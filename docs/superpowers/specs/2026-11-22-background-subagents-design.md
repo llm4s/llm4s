@@ -1,6 +1,7 @@
 # Background subagents: design, sliced
 
-- **Status:** proposed. Design only; nothing here is built.
+- **Status:** slice B1 (the kernel) built: [`2026-12-05-background-subagents-b1-kernel-design.md`](2026-12-05-background-subagents-b1-kernel-design.md),
+  which also records where it departs from this design (both drivers register, then recover). B2 to B8 are not built.
 - **Issue:** #2452. Deferred by Stage 5 (`2026-10-20-stage-5-production-design.md`, Decision 11); builds on Phase 4
   (`2026-10-19-phase-4-subagents-design.md`) and Stage 5's run queue.
 - **Checked against** `main` at `2a26db2aa` (2026-11-22). Every statement about current behaviour names the file or

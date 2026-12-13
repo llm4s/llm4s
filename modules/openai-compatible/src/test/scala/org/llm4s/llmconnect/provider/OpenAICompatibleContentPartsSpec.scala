@@ -87,6 +87,37 @@ class OpenAICompatibleContentPartsSpec extends AnyFlatSpec with Matchers with Ei
     refused(inTool, imageUrl, "tool")
   }
 
+  "The standard dialect" should "send inline WAV and MP3 audio as input_audio, and refuse other audio (#3154)" in {
+    val wav = ContentPart.audio(MediaSource.Inline(bytes), MediaType.Wav).value
+    val mp3 = ContentPart.audio(MediaSource.Inline(bytes), MediaType.Mp3).value
+    messagesOf(Conversation(Seq(UserMessage(Vector(ContentPart.Text("listen"), wav, mp3)))))(0)("content") shouldBe
+      ujson.Arr(
+        ujson.Obj("type" -> "text", "text"               -> "listen"),
+        ujson.Obj("type" -> "input_audio", "input_audio" -> ujson.Obj("data" -> "AQID", "format" -> "wav")),
+        ujson.Obj("type" -> "input_audio", "input_audio" -> ujson.Obj("data" -> "AQID", "format" -> "mp3"))
+      )
+    val standard = OpenAICompatibleDialect.standard()
+    standard.encodeUserPart.isDefinedAt(ContentPart.audio(MediaSource.Inline(bytes), MediaType.Flac).value) shouldBe
+      false
+    standard.encodeUserPart.isDefinedAt(
+      ContentPart.audio(MediaSource.Url(URI.create("https://x.example/a.wav")), MediaType.Wav).value
+    ) shouldBe false
+  }
+
+  "OpenRouter" should "send inline audio of every format as input_audio (#3154)" in {
+    MediaType.audio.foreach { mt =>
+      OpenRouterDialect.encodeUserPart(ContentPart.audio(MediaSource.Inline(bytes), mt).value) shouldBe
+        ujson.Obj("type" -> "input_audio", "input_audio" -> ujson.Obj("data" -> "AQID", "format" -> mt.extension))
+    }
+  }
+
+  "Dialects whose provider takes no audio" should "refuse it (#3154)" in {
+    val wav = ContentPart.audio(MediaSource.Inline(bytes), MediaType.Wav).value
+    Seq(DeepSeekDialect, ZaiDialect, MistralDialect, CohereDialect, XaiDialect).foreach { d =>
+      d.encodeUserPart.isDefinedAt(wav) shouldBe false
+    }
+  }
+
   "OpenRouter" should "add a PDF, by URL or inline, as a file part" in {
     OpenRouterDialect.encodeUserPart(pdfUrl) shouldBe ujson.Obj(
       "type" -> "file",

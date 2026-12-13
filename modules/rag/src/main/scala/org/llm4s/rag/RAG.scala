@@ -5,9 +5,9 @@ import org.llm4s.chunking.{ ChunkMetadata, ChunkerFactory, DocumentChunk, Docume
 import org.llm4s.error.Safety
 import org.llm4s.error.{ ConfigurationError, LLMError, ProcessingError, ValidationError }
 import org.llm4s.security.Secret
-import org.llm4s.knowledgegraph.graphrag.{ GraphRAG, GraphRAGAnswer, GraphRAGMode }
 import org.llm4s.knowledgegraph.{ DocumentProvenance, Edge }
 import org.llm4s.knowledgegraph.extraction.{ DocumentSource, MultiDocumentGraphBuilder, SourceTrackedGraph }
+import org.llm4s.knowledgegraph.graphrag.{ GraphCommunityHierarchy, GraphRAG, GraphRAGAnswer, GraphRAGMode }
 import org.llm4s.llmconnect.{ EmbeddingClient, LLMClient }
 import org.llm4s.llmconnect.config.{ EmbeddingModelConfig, EmbeddingProviderConfig }
 import org.llm4s.llmconnect.model.*
@@ -103,7 +103,9 @@ final class RAG private (
       client     <- llmClient
     } yield new MultiDocumentGraphBuilder(client, extraction, Some(store))
 
-  // Serialises this pipeline's writes to the graph store: each reads the stored graph, then writes what it changed
+  // Serialises this pipeline's writes to the graph store: each reads the stored graph, then writes what it changed.
+  // shortcut: held across a document's model calls (replaceDocument extracts and writes in one call), so extraction is
+  // one document at a time; upgrade when the builder can write an already-extracted document.
   private val graphLock = new Object
 
   // Traced embedding client
@@ -1361,6 +1363,24 @@ final class RAG private (
           routed <- engine.route(question, vectorSearchAvailable = true)
           answer <- queryWithGraphRAGMode(question, routed, topK)
         } yield answer
+    }
+
+  /**
+   * Detects the graph's communities and summarises every one not yet summarised, so no GraphRAG query waits for
+   * summaries: run it at ingest time, after the graph is written. It resumes after a failure, and reuses the
+   * summaries in `GraphRAGConfig.summaryStore` (#2981).
+   *
+   * @param forceRefresh Reload the graph first, as after writing to it; unchanged communities keep their summaries
+   */
+  def summarizeGraphCommunities(forceRefresh: Boolean = false): Result[GraphCommunityHierarchy] =
+    graphRAG match {
+      case None =>
+        Left(
+          ConfigurationError(
+            "GraphRAG not configured. Use .withGraphStore(graphStore) and .withLLM(client) when building RAG."
+          )
+        )
+      case Some(engine) => graphRAGAllowed.flatMap(_ => engine.summarizeCommunities(forceRefresh))
     }
 
   /**

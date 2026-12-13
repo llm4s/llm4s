@@ -4,7 +4,7 @@ title: Kotlin
 description: "Call an LLM from Kotlin with llm4s-kotlin-api: suspend functions, Flow streaming, agents with tools, RAG answers, the Kotlin DSL, cancellation and LLMException."
 search_title: "Call LLMs from Kotlin with LLM4S: coroutines, Flow, agents"
 parent: Java and Kotlin
-nav_order: 412
+nav_order: 413
 grand_parent: User Guide
 ---
 
@@ -43,11 +43,27 @@ JDK 21, like the Java facade it wraps.
 
 ## Installation
 
-The dependency, the BOM and the provider module you add next to it are in
-[For Kotlin (coroutines and Flow)](../getting-started/installation#for-kotlin-coroutines-and-flow). Two things to know
-from there: `llm4s-kotlin-api` is a Kotlin artifact, so it has no `_3` suffix, and it is built by Gradle, not sbt.
-It is on Maven Central from 0.6.0 only; for an earlier release the module is built locally, and the installation page
-has the steps.
+`llm4s-kotlin-api` is a Kotlin artifact, so it has **no** `_3` suffix, and it is released at the same version as
+every other llm4s module, so the BOM manages it too:
+
+```kotlin
+// build.gradle.kts
+dependencies {
+    implementation(platform("org.llm4s:llm4s-bom:{{ site.data.project.latest_release }}"))
+    implementation("org.llm4s:llm4s-kotlin-api")   // brings llm4s-java-api_3 and kotlinx-coroutines-core
+    implementation("org.llm4s:llm4s-ollama_3")     // the provider module you call
+}
+```
+
+Without the BOM, write the version on it: `implementation("org.llm4s:llm4s-kotlin-api:{{ site.data.project.latest_release }}")`.
+It is on Maven Central from 0.6.0; a release workflow fault left it out of 0.5.0 and 0.5.1.
+
+The module is built by Gradle (`modules/kotlin-api`), not sbt, so `sbt publishLocal` does not build it. To build it
+yourself, check out the release tag (`git checkout v{{ site.data.project.latest_release }}`) and run
+`gradle publishToMavenLocal -Pllm4sVersion={{ site.data.project.latest_release }}` in `modules/kotlin-api`, then add
+`mavenLocal()` to your repositories; it depends on `llm4s-java-api_3` at that version, which is on Maven Central.
+Without `-Pllm4sVersion` it builds at `0.1.0-SNAPSHOT`; to try it from `main`, run `sbt publishM2` first and pass the
+version sbt published. Every other module is listed in [Modules](../reference/modules).
 
 ## A first call
 
@@ -93,7 +109,7 @@ val local = Llm4s.ollama {
 
 The `openAi { }` block also has `api` (`"responses"` or `"chat-completions"`; unset, the client chooses OpenAI's API
 from the model registry), `keepReasoning` and `reasoningSummary`, the Java builder's settings of the same names
-([Which API a section uses](providers#which-api-a-section-uses)).
+([Which API a section uses](../reference/providers/openai#which-api-a-section-uses)).
 
 If you already have a `JLlmClient`, for example one from `JLlm4s.ollama()...build().get()` or
 `createClient(ProviderConfig)`, `Llm4s.wrapClient(client)` wraps it; closing the wrapper closes it.
@@ -278,7 +294,7 @@ println(turn.answer().orElse("(" + turn.status().kind() + ")"))
 ```
 
 *Adapted from `AgentKtPendingTest` ("a partial resume leaves the rest pending...") and the Java loop in
-[Suspended turns from Java and Kotlin](agents/#suspended-turns-from-java-and-kotlin).*
+[Suspended turns from Java and Kotlin](agents/runs-and-results#suspended-turns-from-java-and-kotlin).*
 
 An agent suspends only if something asks it to, such as an approval middleware, which the `agent` block does not set:
 build that agent with `Agent.builder` and `Llm4s.wrapAgent`. A malformed answer, an id the thread is not waiting for or
@@ -430,6 +446,6 @@ The same works for an agent: pass the wrapped client to `agent("id", client) { .
 
 - [Java guide](java): the facade `llm4s-kotlin-api` wraps, and the source of the client builders' fields.
 - [Threading and cancellation](java-threading-and-cancellation): which thread a call blocks, and what an interrupt does.
-- [Streaming agents](agents/streaming#java-and-kotlin) and [Suspended turns](agents/#suspended-turns-from-java-and-kotlin):
+- [Streaming agents](agents/streaming#java-and-kotlin) and [Suspended turns](agents/runs-and-results#suspended-turns-from-java-and-kotlin):
   the agent concepts behind `stream` and `resume`.
 - [Human review](agents/human-review): approvals, questions and breakpoints.

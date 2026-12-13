@@ -73,3 +73,54 @@ object LeaseToken:
   def apply(value: Long): LeaseToken            = value
   extension (token: LeaseToken) def value: Long = token
   given Ordering[LeaseToken]                    = Ordering.Long
+
+/**
+ * The name of a webhook endpoint a submission asks to be told of its entry's close by (#2447, run-completion webhooks
+ * design, open question 1): 1 to 64 characters of `A-Z a-z 0-9 _ . : -`. The URL and signing secrets behind it come
+ * from a resolver the application supplies, so no URL and no secret is ever stored with an entry or a delivery.
+ */
+opaque type WebhookName = String
+
+@Experimental
+object WebhookName:
+
+  /** The longest name accepted. */
+  val MaxLength: Int = 64
+
+  private val Allowed = "^[A-Za-z0-9_.:-]{1,64}$".r
+
+  /** `value` as a name; a `ValidationError` unless it is 1 to 64 characters of `A-Z a-z 0-9 _ . : -`. */
+  def of(value: String): Result[WebhookName] =
+    if Allowed.matches(value) then Right(value)
+    else
+      Left(
+        ValidationError(
+          "webhook",
+          s"must be 1 to $MaxLength characters of A-Z a-z 0-9 _ . : -, was '${value.take(80)}'"
+        )
+      )
+
+  /** A name a store read back, unchecked. */
+  private[llm4s] def unsafe(value: String): WebhookName = value
+
+  extension (name: WebhookName) def value: String = name
+
+/**
+ * A webhook delivery's id (#2447): positive, issued by the store as it writes the delivery and never reused. It is the
+ * same on every attempt at the delivery and after a redelivery, so a receiver discards repeats by it.
+ */
+opaque type DeliveryId = Long
+
+@Experimental
+object DeliveryId:
+
+  /** `value` as an id; a `ValidationError` unless it is positive. */
+  def of(value: Long): Result[DeliveryId] =
+    if value > 0 then Right(value) else Left(ValidationError("deliveryId", s"must be positive, was $value"))
+
+  /** An id a store issued, unchecked. */
+  private[llm4s] def unsafe(value: Long): DeliveryId = value
+
+  extension (id: DeliveryId) def value: Long = id
+
+  given Ordering[DeliveryId] = Ordering.Long

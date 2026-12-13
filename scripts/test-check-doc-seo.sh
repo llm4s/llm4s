@@ -2,8 +2,8 @@
 # Tests for scripts/check-doc-seo.sh: a missing, a too-short, a too-long, a duplicated and a site-wide description
 # fail, so do a bad search_title and (in the built-site mode) a <title> that is only `Home`; a good tree passes; every
 # served page is checked, but not one Jekyll ignores or excludes, nor the Scaladoc; the
-# baseline exempts a page and fails when it lists one that passes. No Jekyll and no network: each case builds a small
-# fixture tree.
+# baseline exempts a page and fails when it lists one that passes. The Starlight mode (#3784) applies the built-site
+# rules to one version folder of the new site. No Jekyll and no network: each case builds a small fixture tree.
 #
 # Usage: scripts/test-check-doc-seo.sh [CHECK_SCRIPT]
 #   CHECK_SCRIPT  the check to test (default: scripts/check-doc-seo.sh).
@@ -89,6 +89,16 @@ expect_fail "no title" "guide/notitle.md: has no title"
 
 new_case; page guide/st.md "St" "Explain a page whose search title is far too long to show in a search result." 'search_title: "A search title that goes on and on well past what any search engine will show"'
 expect_fail "long search_title" "guide/st.md: search_title is [0-9]+ characters"
+
+LONG_TITLE="A page title that is short enough to pass alone but too long once suffixed"
+new_case; page guide/lt.md "$LONG_TITLE" "Explain a page whose title and the site name together exceed the title limit."
+expect_fail "long title, no search_title" "guide/lt.md: <title> will be [0-9]+ characters"
+
+new_case; page guide/lt.md "$LONG_TITLE" "Explain a page whose long title is replaced in search results by a search title." 'search_title: "A shorter search title"'
+expect_pass "long title with a search_title"
+
+new_case; page guide/lt.md "LLM4S: a branded page title that runs well past the limit all on its own, suffix or none" "Explain a page whose title names the site and is still too long for a search result."
+expect_fail "long title naming the site" "guide/lt.md: <title> will be [0-9]+ characters"
 
 new_case; page guide/st1.md "St1" "Explain a page that has a search title, which is allowed and checked." 'search_title: "Same search title"'
 page guide/st2.md "St2" "Explain another page that reuses the search title of the other page." 'search_title: "Same search title"'
@@ -182,6 +192,32 @@ expect_pass "site baseline exempts a failing page" --site "$C/site"
 
 new_case; good_site; echo "site:guide/java.html" > "$C/scripts/doc-seo-baseline.txt"
 expect_fail "stale site baseline entry" "listed in scripts/doc-seo-baseline.txt but passes" --site "$C/site"
+
+# ---- Starlight mode (#3784): one version of the new site, under $C/site/next/; the site-wide description is
+# site/astro.config.mjs's.
+star_site() {
+  mkdir -p "$C/site/next" "$C/site"
+  printf "starlight({\n      title: 'LLM4S',\n      description: 'LLM4S - the Starlight site description, on every page that sets none.',\n})\n" > "$C/site/astro.config.mjs"
+  html next/index.html "Scala LLM framework for the JVM | LLM4S" "Scala LLM framework for the JVM" "Scala LLM4S home: type-safe agents, tools and RAG for the JVM with many providers."
+  html next/guide/java/index.html "Call LLMs from Java with LLM4S" "Call LLMs from Java with LLM4S" "$D1"
+  html next/guide/streaming/index.html "Streaming | LLM4S" "Streaming" "$D2"
+}
+
+new_case; star_site; expect_pass "good Starlight version" --starlight "$C/site" /next/
+new_case; star_site; html next/guide/x/index.html "X | LLM4S" "X" "LLM4S - the Starlight site description, on every page that sets none."
+expect_fail "Starlight page with the Starlight site-wide description" "starlight:guide/x/index.html: description is the site-wide description" --starlight "$C/site" /next/
+new_case; star_site; html next/guide/dup/index.html "Streaming | LLM4S" "Dup" "$D1"
+expect_fail "Starlight duplicate title and description" "<title> is shared with.*|description is shared with" --starlight "$C/site" /next/
+new_case; star_site; html other/guide/x/index.html "Home | LLM4S" "Home" ""
+expect_pass "only the named version is read" --starlight "$C/site" /next/
+new_case; star_site; mkdir -p "$C/site/next/old"
+printf '<html><head><meta http-equiv="refresh" content="0;url=/next/guide/java/" /></head></html>\n' > "$C/site/next/old/index.html"
+expect_pass "a Starlight redirect page is not a page" --starlight "$C/site" /next/
+new_case; star_site; echo "starlight:guide/java/index.html" > "$C/scripts/doc-seo-baseline.txt"
+expect_fail "stale starlight baseline entry" "listed in scripts/doc-seo-baseline.txt but passes" --starlight "$C/site" /next/
+new_case; star_site; echo "site:guide/java.html" > "$C/scripts/doc-seo-baseline.txt"
+expect_pass "a site: entry is not judged in the Starlight mode" --starlight "$C/site" /next/
+new_case; star_site; expect_fail "a base that is not a folder" "BASE must look like /next/" --starlight "$C/site" next
 
 new_case; expect_fail "unknown argument" "usage:" --bogus
 

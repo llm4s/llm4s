@@ -3,8 +3,8 @@ layout: page
 title: Image Generation
 description: "Generate and edit images from Scala with LLM4S: OpenAI GPT Image, Stability AI, Hugging Face or a Stable Diffusion server, with options."
 search_title: "Generate images in Scala with LLM4S"
-parent: Core
-nav_order: 116
+parent: Media, Speech and Decisions
+nav_order: 1
 grand_parent: User Guide
 ---
 
@@ -205,7 +205,7 @@ val lion = for {
 
 Image generation records metrics through `InstrumentedImageGenerationClient` and a `MetricsCollector`. The metrics are
 declared in `ImageMetrics` and recorded through the collector's generic `increment` and `observe`, so any backend that
-exports generic metrics exports them; see [Monitoring](observability/#metrics) for the series. A call's cost is priced
+exports generic metrics exports them; see [Monitoring](observability/metrics) for the series. A call's cost is priced
 per returned image by `ImagePricingRegistry.imageCost`: from the token usage OpenAI reports, at OpenAI's per-token
 rates for the GPT Image models (the default `gpt-image-2.6-sunburst` included), else per image by the quality and size
 the image reports. A call with an image the registry cannot price (Hugging Face, a Stable Diffusion server, an unknown

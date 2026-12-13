@@ -85,7 +85,7 @@ val reply = for {
 - **Model listing:** the provider can list the models your key can use.
 - **Web search:** `webSearch = true` in a section adds Anthropic's server-side `web_search` tool to every request;
   the sources the answer cites arrive on `Completion.citations` (see
-  [Web search](../../docs/guide/providers.md#web-search)).
+  [Web search](../../docs/reference/providers/anthropic.md#web-search)).
 
 ## Tests
 

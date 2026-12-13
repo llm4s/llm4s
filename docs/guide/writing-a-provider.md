@@ -3,9 +3,8 @@ layout: page
 title: Writing a Provider
 description: "Publish your own LLM4S provider module, a chat client or embedding provider, against llm4s-core without changing LLM4S itself."
 search_title: "Write a custom LLM provider module for LLM4S"
-parent: Core
-nav_order: 115
-grand_parent: User Guide
+parent: Contribute
+nav_order: 9
 cites_closed_issues: [1493, 1818]
 ---
 
@@ -565,12 +564,11 @@ none, and the provider's message, which every error type it returns keeps.
 ### `CostEstimator`
 
 ```scala
-CostEstimator.estimate(model: String, usage: TokenUsage)(using ModelRegistryService): Option[Double]
-CostEstimator.estimateFromMetadata(metadata: Option[ModelMetadata], usage: TokenUsage): Option[Double]
+CostEstimator.estimate(model: ModelName, usage: TokenUsage)(using ModelRegistryService): Option[BigDecimal]
 ```
 
-Prices a call from the model registry, including cached and reasoning tokens. Put the result in
-`Completion.estimatedCost`; `completeWithMetrics` records it.
+Prices a call from the model registry, including cached and reasoning tokens. It returns `None` for a model the
+registry does not price. Put the result in `Completion.estimatedCost`; `completeWithMetrics` records it.
 
 ### `RequestTransformer` and `TransformationResult`
 
@@ -580,7 +578,7 @@ no native streaming - before you encode a request:
 
 ```scala
 RequestTransformer.default(service: ModelRegistryService): RequestTransformer
-RequestTransformer.adjusted(service)(adjust: (String, ModelCapabilities) => ModelCapabilities): RequestTransformer
+RequestTransformer.adjusted(service)(adjust: (ModelName, ModelCapabilities) => ModelCapabilities): RequestTransformer
 ```
 
 `RequestTransformer` is sealed: these factories are the only way to build one, so every transformer
@@ -590,7 +588,7 @@ example - the o-series take temperature 1 only and no system message, whatever t
 
 ```scala
 RequestTransformer.adjusted(service) { (modelId, caps) =>
-  if modelId.startsWith("acme-reasoner") then caps.withSupportsSystemMessages(false)
+  if modelId.asString.startsWith("acme-reasoner") then caps.withSupportsSystemMessages(false)
   else caps
 }
 ```
@@ -753,8 +751,8 @@ final class AcmeClient(
 
 ### Content parts
 
-A `UserMessage` and a `ToolMessage` carry `parts: Seq[ContentPart]`: `Text`, `Image` and `Document`, each image
-or document from a `MediaSource` (`Url`, `Inline` bytes, or a `ProviderFile` uploaded to a named provider). Your
+A `UserMessage` and a `ToolMessage` carry `parts: Seq[ContentPart]`: `Text`, `Image`, `Document` and `Audio`, each
+media part from a `MediaSource` (`Url`, `Inline` bytes, or a `ProviderFile` uploaded to a named provider). Your
 encoder sends every part your API takes, in each role it takes it, and fails the request **before sending it** with
 `UnsupportedContentPartError(provider, part.kind, role.name)` for any other: never drop a part, and never turn
 one into text. Send a `ProviderFile` only when its `provider` is your provider id. A message with exactly one text

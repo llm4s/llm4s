@@ -226,7 +226,8 @@ trait RunQueue:
 
   /**
    * Re-drives a dead letter (#3257): submits entry `entryId`'s input again, as a new entry of the same thread, agent,
-   * tenant, trace context and priority, queued behind the thread's open entries (`Enqueue`) with `maxAttempts`
+   * tenant, trace context, priority and webhook (#2447: a caller told the entry failed is told how the re-drive ends
+   * too, by a delivery of the new entry), queued behind the thread's open entries (`Enqueue`) with `maxAttempts`
    * attempts of its own. The closed entry is left as it is. Only a `failed` entry is re-driven; an open entry, or one closed otherwise,
    * is a `ValidationError`, and so is one whose stored input cannot be read. A resume re-driven onto a thread that is no
    * longer waiting fails as a resume would.
@@ -257,7 +258,8 @@ trait RunQueue:
               None,
               maxAttempts,
               closed.trace,
-              priority = closed.priority
+              priority = closed.priority,
+              webhook = closed.webhook
             )
             .flatMap(submit)
     }

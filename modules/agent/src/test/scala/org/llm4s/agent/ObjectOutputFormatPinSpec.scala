@@ -65,7 +65,10 @@ class ObjectOutputFormatPinSpec extends AnyFlatSpec with Matchers with EitherVal
   "An object-root response format" should "store and send, byte for byte, what 1.0.0 did" in {
     val now = written(new InMemoryCheckpointer())
 
-    ujson.write(normalised(now), indent = 2) shouldBe ujson.write(normalised(fixture), indent = 2)
+    // 1.0.0 wrote checkpoint format 9; the format number is the one field a later format changes (format 10, #2452)
+    val pinned = ujson.copy(fixture)
+    pinned("checkpoint")("formatVersion") = Checkpoint.CurrentFormat
+    ujson.write(normalised(now), indent = 2) shouldBe ujson.write(normalised(pinned), indent = 2)
     // what is compared is not trivial: the stored answer, the events and both calls' formats are in it
     fixture("answer").str shouldBe """{"customer":"Acme","total":12.5}"""
     fixture("events").arr.size should be > 5

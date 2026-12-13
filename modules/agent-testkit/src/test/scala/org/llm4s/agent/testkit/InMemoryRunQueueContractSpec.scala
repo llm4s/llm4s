@@ -1,7 +1,7 @@
 package org.llm4s.agent.testkit
 
 import org.llm4s.agent.graph.InMemoryCheckpointer
-import org.llm4s.agent.service.{ EntryId, InMemoryRunQueue }
+import org.llm4s.agent.service.{ EntryId, InMemoryRunQueue, WebhookOutbox }
 import org.scalatest.flatspec.AnyFlatSpec
 
 import java.time.Clock
@@ -17,5 +17,11 @@ class InMemoryRunQueueContractSpec extends AnyFlatSpec with RunQueueContract {
     stores.queue match {
       case queue: InMemoryRunQueue => queue.corruptInput(entryId); true
       case _                       => false
+    }
+
+  override protected def webhookOutbox(stores: RunQueueContract.Stores): Option[WebhookOutbox] =
+    stores.checkpointer match {
+      case store: InMemoryCheckpointer => Some(store.webhookOutbox)
+      case _                           => None
     }
 }

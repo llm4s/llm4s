@@ -20,6 +20,8 @@ object PomDescriptions {
   val byArtifact: Map[String, String] = Map(
     "llm4s-agent" ->
       "Agent runtime for LLM4S: agents, guardrails, handoffs, a typed graph runtime, streaming and an assistant.",
+    "llm4s-agent-agui" ->
+      "AG-UI protocol support for LLM4S agents: a run's events as AG-UI events and SSE frames, interrupts included.",
     "llm4s-agent-checkpoint-sqlite" ->
       "SQLite checkpoint store for the LLM4S graph runtime: durable threads, restart and recovery, fenced run claims.",
     "llm4s-agent-checkpoint-postgres" ->
@@ -46,6 +48,8 @@ object PomDescriptions {
       "Setup checker for LLM4S applications: JDK, configuration, provider module, API key and an optional live call.",
     "llm4s-effect" ->
       "cats-effect integration for LLM4S: the LLM client and agent calls as IO.",
+    "llm4s-eval" ->
+      "Evaluation for LLM4S: datasets of cases with stable ids, read and written as JSONL and versioned by content.",
     "llm4s-gemini" ->
       "Google chat providers for LLM4S: the Gemini API and Vertex AI.",
     "llm4s-image" ->

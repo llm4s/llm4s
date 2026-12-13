@@ -90,6 +90,14 @@ class MemorySpec extends AnyFlatSpec with Matchers {
     memory.withImportance(1.5).importance shouldBe Some(1.0)
   }
 
+  it should "read a NaN importance as no score, and clamp the infinities" in {
+    val memory = Memory(MemoryId.generate(), "Test", MemoryType.Knowledge).withImportance(0.5)
+
+    memory.withImportance(Double.NaN).importance shouldBe None
+    memory.withImportance(Double.PositiveInfinity).importance shouldBe Some(1.0)
+    memory.withImportance(Double.NegativeInfinity).importance shouldBe Some(0.0)
+  }
+
   it should "track embedding status" in {
     val memory = Memory(MemoryId.generate(), "Test", MemoryType.Knowledge)
 

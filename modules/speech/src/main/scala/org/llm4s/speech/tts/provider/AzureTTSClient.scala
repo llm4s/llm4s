@@ -20,7 +20,7 @@ import scala.concurrent.duration._
  * MP3 bytes untouched.
  *
  * `options.voice` overrides the configured voice name; `options.language` sets `xml:lang` (default:
- * the locale prefix of the voice name, else `en-US`); `options.speakingRate` becomes a `prosody` rate.
+ * the locale prefix of the voice name, such as `en-US` or `fil-PH`, else `en-US`); `options.speakingRate` becomes a `prosody` rate.
  *
  * @param config     configuration from [[org.llm4s.speech.config.SpeechConfigLoader.tts]]; `baseUrl` is the
  *                   regional `https://<region>.tts.speech.microsoft.com` endpoint
@@ -107,12 +107,17 @@ object AzureTTSClient {
     if (v >= 0) s"+$rounded" else rounded
   }
 
-  /** `en-US-JennyNeural` is `en-US`; anything without a locale prefix defaults to `en-US`. */
+  /**
+   * `en-US-JennyNeural` is `en-US` and `fil-PH-AngeloNeural` is `fil-PH`: a 2- or 3-letter lowercase language and a
+   * 2-letter uppercase region. Anything without such a locale prefix defaults to `en-US`.
+   */
   private def localeOf(voice: String): String =
-    voice.split("-").toList match {
-      case language :: region :: _ if language.length == 2 && region.length == 2 => s"$language-$region"
-      case _                                                                     => "en-US"
+    voice match {
+      case VoiceLocale(locale) => locale
+      case _                   => "en-US"
     }
+
+  private val VoiceLocale = """([a-z]{2,3}-[A-Z]{2})(?:-.*)?""".r
 
   private def escapeXml(s: String): String =
     s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&apos;")

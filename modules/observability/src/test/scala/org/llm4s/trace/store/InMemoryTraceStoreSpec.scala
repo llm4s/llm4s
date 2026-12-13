@@ -106,6 +106,14 @@ class InMemoryTraceStoreSpec extends AnyFlatSpec with Matchers with BeforeAndAft
     page.traces.head.traceId shouldBe TraceId("trace-2")
   }
 
+  it should "match a trace error status by its exact message" in {
+    val trace = makeTrace("trace-1", t1, SpanStatus.Error("boom"))
+    store.saveTrace(trace)
+
+    store.queryTraces(TraceQuery.withStatus(SpanStatus.Error("boom"))).traces shouldBe List(trace)
+    store.queryTraces(TraceQuery.withStatus(SpanStatus.Error(""))).traces shouldBe empty
+  }
+
   it should "query with pagination limit" in {
     for (i <- 1 to 10)
       store.saveTrace(makeTrace(s"trace-$i", t1.plusSeconds(i), SpanStatus.Ok))
@@ -128,6 +136,77 @@ class InMemoryTraceStoreSpec extends AnyFlatSpec with Matchers with BeforeAndAft
     page2.traces should have size 3
 
     page1.traces.map(_.traceId).foreach(id => page2.traces.map(_.traceId) should not contain id)
+  }
+
+  private def saveTraces(n: Int): Seq[TraceId] =
+    (1 to n).map { i =>
+      store.saveTrace(makeTrace(s"trace-$i", t1.plusSeconds(i.toLong), SpanStatus.Ok))
+      TraceId(s"trace-$i")
+    }
+
+  /** Every trace id the pages give, following `nextCursor` from `first` until it runs out. */
+  private def walk(first: TraceQuery): Seq[TraceId] =
+    Iterator
+      .iterate(Option(store.queryTraces(first))) {
+        case Some(page) => page.nextCursor.map(c => store.queryTraces(first.copy(cursor = Some(c))))
+        case None       => None
+      }
+      .takeWhile(_.isDefined)
+      .take(100) // a guard against a loop
+      .flatMap(_.toList.flatMap(_.traces.map(_.traceId)))
+      .toSeq
+
+  it should "page on from the start when the cursor names no trace" in {
+    val ids = saveTraces(10)
+
+    val page = store.queryTraces(TraceQuery(limit = 3, cursor = Some("no-such-trace")))
+
+    page.traces.map(_.traceId) shouldBe ids.take(3)
+    page.nextCursor shouldBe Some("trace-3")
+    walk(TraceQuery(limit = 3, cursor = Some("no-such-trace"))) shouldBe ids
+  }
+
+  it should "reach every trace exactly once by following nextCursor" in {
+    val ids = saveTraces(10)
+
+    walk(TraceQuery(limit = 3)) shouldBe ids
+    walk(TraceQuery(limit = 5)) shouldBe ids
+  }
+
+  it should "return an empty page for a limit below 1, with or without a cursor" in {
+    saveTraces(5)
+
+    for {
+      limit  <- Seq(0, -1, Int.MinValue)
+      cursor <- Seq(None, Some("trace-2"), Some("no-such-trace"))
+    } withClue(s"limit $limit, cursor $cursor: ") {
+      val page = store.queryTraces(TraceQuery(limit = limit, cursor = cursor))
+      page.traces shouldBe empty
+      page.nextCursor shouldBe None
+      page.hasNext shouldBe false
+    }
+  }
+
+  it should "return every trace and no nextCursor when the limit equals the number of matches" in {
+    val ids = saveTraces(4)
+
+    val page = store.queryTraces(TraceQuery(limit = 4))
+
+    page.traces.map(_.traceId) shouldBe ids
+    page.nextCursor shouldBe None
+
+    val rest = store.queryTraces(TraceQuery(limit = 2, cursor = Some("trace-2")))
+    rest.traces.map(_.traceId) shouldBe ids.drop(2)
+    rest.nextCursor shouldBe None
+  }
+
+  it should "not overflow for a limit of Int.MaxValue after a cursor" in {
+    val ids = saveTraces(4)
+
+    val page = store.queryTraces(TraceQuery(limit = Int.MaxValue, cursor = Some("trace-1")))
+
+    page.traces.map(_.traceId) shouldBe ids.drop(1)
+    page.nextCursor shouldBe None
   }
 
   it should "search by metadata key-value" in {
@@ -161,6 +240,35 @@ class InMemoryTraceStoreSpec extends AnyFlatSpec with Matchers with BeforeAndAft
 
   it should "return false when deleting non-existent trace" in {
     store.deleteTrace(TraceId("nonexistent")) shouldBe false
+  }
+
+  it should "remove spans saved without a trace when deleting their trace id" in {
+    val traceId = TraceId("orphan")
+    store.saveSpan(makeSpan("span-1", traceId))
+
+    store.deleteTrace(traceId) shouldBe false
+    store.getSpans(traceId) shouldBe empty
+  }
+
+  it should "leave the spans of another trace untouched when deleting a trace" in {
+    val kept = TraceId("trace-2")
+    store.saveTrace(makeTrace("trace-1", t1, SpanStatus.Ok))
+    store.saveTrace(makeTrace("trace-2", t2, SpanStatus.Ok))
+    store.saveSpan(makeSpan("span-1", TraceId("trace-1")))
+    store.saveSpan(makeSpan("span-2", kept))
+
+    store.deleteTrace(TraceId("trace-1")) shouldBe true
+    store.getSpans(kept).map(_.spanId.value) shouldBe List("span-2")
+    store.getTrace(kept) should not be empty
+  }
+
+  it should "return true then false when the same trace is deleted twice" in {
+    val traceId = TraceId("trace-1")
+    store.saveTrace(makeTrace("trace-1", t1, SpanStatus.Ok))
+    store.saveSpan(makeSpan("span-1", traceId))
+
+    store.deleteTrace(traceId) shouldBe true
+    store.deleteTrace(traceId) shouldBe false
   }
 
   it should "clear all data" in {

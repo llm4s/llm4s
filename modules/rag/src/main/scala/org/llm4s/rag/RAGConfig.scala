@@ -598,7 +598,9 @@ final case class RAGConfig(
    *
    * Needs [[withGraphStore]] and an LLM client; the build fails without a graph store, and on a pipeline with a
    * search index, because GraphRAG does not filter the graph by collection or principal yet. A failed extraction
-   * fails that document's ingest, so sync retries it. Graph writes are serialised within one `RAG`.
+   * fails that document's ingest, so sync retries it. One `RAG` changes the graph one document at a time, the
+   * extraction's model calls included: `ingestAsync` and `syncAsync` extract documents one after another, and a delete
+   * or `clear` waits for the extraction in progress.
    *
    * @param extraction how the documents are extracted: schema, coreference, entity linking and chunk size
    */

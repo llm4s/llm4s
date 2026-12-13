@@ -67,6 +67,27 @@ class GeminiContentPartsSpec extends AnyFlatSpec with Matchers with EitherValues
       ujson.Obj("fileData" -> ujson.Obj("mimeType" -> "image/jpeg", "fileUri" -> s"$base/files/abc"))
   }
 
+  it should "encode audio as inlineData or fileData, MP3 as audio/mp3 (#3154)" in {
+    val encode = GeminiParts.user(gemini)
+    def audio(source: MediaSource, mediaType: org.llm4s.media.AudioMediaType) =
+      encode(ContentPart.audio(source, mediaType).value)
+    audio(MediaSource.Inline(bytes), MediaType.Wav) shouldBe
+      ujson.Obj("inlineData" -> ujson.Obj("mimeType" -> "audio/wav", "data" -> "AQID"))
+    audio(MediaSource.Inline(bytes), MediaType.Mp3) shouldBe
+      ujson.Obj("inlineData" -> ujson.Obj("mimeType" -> "audio/mp3", "data" -> "AQID"))
+    audio(MediaSource.Inline(bytes), MediaType.Flac)("inlineData")("mimeType").str shouldBe "audio/flac"
+    audio(MediaSource.Inline(bytes), MediaType.Ogg)("inlineData")("mimeType").str shouldBe "audio/ogg"
+    audio(MediaSource.ProviderFile("gemini", "files/clip"), MediaType.Mp3) shouldBe
+      ujson.Obj("fileData" -> ujson.Obj("mimeType" -> "audio/mp3", "fileUri" -> s"$base/files/clip"))
+    GeminiParts.user(GeminiParts.vertexFileUri)(
+      ContentPart.audio(MediaSource.Url(URI.create("gs://bucket/clip.wav")), MediaType.Wav).value
+    ) shouldBe ujson.Obj("fileData" -> ujson.Obj("mimeType" -> "audio/wav", "fileUri" -> "gs://bucket/clip.wav"))
+    // a web URL is fetched by neither
+    encode.isDefinedAt(
+      ContentPart.audio(MediaSource.Url(URI.create("https://example.com/clip.wav")), MediaType.Wav).value
+    ) shouldBe false
+  }
+
   it should "send an uploaded file by its URI, never by its bare name" in {
     def uri(id: String) = gemini(MediaSource.ProviderFile("gemini", id))
     uri("files/abc") shouldBe Some(s"$base/files/abc")

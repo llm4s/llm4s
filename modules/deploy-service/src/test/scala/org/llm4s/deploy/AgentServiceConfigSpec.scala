@@ -9,6 +9,8 @@ import scala.concurrent.duration.*
 /** [[AgentServiceConfig]] from `llm4s.deploy-service` (design 4.60). */
 class AgentServiceConfigSpec extends AnyFlatSpec with Matchers {
 
+  private val SecretText = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"
+
   private val defaults =
     """agent { id = "assistant", model = "demo", toolDelay = 2 seconds }
       |events { wait = 15 seconds, pageSize = 100 }
@@ -50,6 +52,100 @@ class AgentServiceConfigSpec extends AnyFlatSpec with Matchers {
           case Left(message) => message should include(s"llm4s.deploy-service.$key")
           case Right(config) => fail(s"accepted $config")
         }
+      }
+    }
+  }
+
+  // ---- the one webhook endpoint (#2447, slice H4) ----
+
+  it should "configure no webhook endpoint when no url is set" in {
+    AgentServiceConfig.load(source()).map(_.webhook) shouldBe Right(None)
+    AgentServiceConfig.load(source(s"""webhook { name = "default", secret = "$SecretText" }""")).map(_.webhook) shouldBe
+      Right(None)
+  }
+
+  it should "configure one endpoint, under its name, from a url and a secret" in {
+    val loaded = AgentServiceConfig.load(
+      source(
+        s"""webhook { name = "orders", url = "https://hooks.example.com/llm4s", secret = "$SecretText" }"""
+      )
+    )
+    val (name, endpoint) = loaded.toOption.flatMap(_.webhook).getOrElse(fail(s"no endpoint: $loaded"))
+    name.value shouldBe "orders"
+    endpoint.url.toString shouldBe "https://hooks.example.com/llm4s"
+    endpoint.secrets.map(_.reveal) shouldBe Vector(SecretText)
+    endpoint.allowPrivateAddresses shouldBe false
+  }
+
+  it should "take an http url only for an endpoint that allows private addresses" in {
+    val http = s"""webhook { url = "http://127.0.0.1:9000/hook", secret = "$SecretText" }"""
+    AgentServiceConfig.load(source(http)).left.map(_.message).left.getOrElse(fail("accepted http")) should
+      include("llm4s.deploy-service.webhook")
+    val allowed = AgentServiceConfig.load(source(http + "\nwebhook.allowPrivateAddresses = true"))
+    allowed.toOption.flatMap(_.webhook).map(_._2.allowPrivateAddresses) shouldBe Some(true)
+  }
+
+  it should "refuse a url with no secret, a bad secret and a bad name, never echoing the secret" in {
+    val url = """webhook.url = "https://hooks.example.com/T0SECRETPATH""""
+    Seq(
+      url                                                                     -> "webhook.secret",
+      s"""$url\nwebhook.secret = "whsec_c2hvcnQ=""""                          -> "webhook.secret",
+      s"""$url\nwebhook.secret = "$SecretText"\nwebhook.name = "no spaces"""" -> "webhook.name"
+    ).foreach { (setting, key) =>
+      withClue(setting) {
+        AgentServiceConfig.load(source(setting)).left.map(_.message) match {
+          case Left(message) =>
+            message should include(s"llm4s.deploy-service.$key")
+            (message should not).include("c2hvcnQ")
+            (message should not).include(SecretText)
+            (message should not).include("T0SECRETPATH")
+          case Right(config) => fail(s"accepted $config")
+        }
+      }
+    }
+  }
+
+  // ---- the one schedule (#2446, slice C5) ----
+
+  it should "configure no schedule when no cron is set" in {
+    AgentServiceConfig.load(source("""schedule { id = "example", zone = "UTC" }""")).map(_.schedule) shouldBe Right(
+      None
+    )
+  }
+
+  it should "configure one schedule from a cron, with reference.conf's id, zone, query and keepFor by default" in {
+    val loaded = AgentServiceConfig.load(source("""schedule.cron = "0 9 * * MON-FRI"""")).toOption.flatMap(_.schedule)
+    val s      = loaded.getOrElse(fail("no schedule"))
+    s.id.value shouldBe "example"
+    s.cron.toString shouldBe "0 9 * * MON-FRI"
+    s.zone shouldBe java.time.ZoneId.of("UTC")
+    s.query shouldBe "Scheduled check-in"
+    s.keepFor shouldBe 7.days
+    val full = AgentServiceConfig
+      .load(
+        source(
+          """schedule { id = "daily-report", cron = "30 2 * * *", zone = "Europe/London", query = "Report",
+            |  keepFor = 2 hours }""".stripMargin
+        )
+      )
+      .toOption
+      .flatMap(_.schedule)
+      .getOrElse(fail("no schedule"))
+    (full.id.value, full.zone.getId, full.query, full.keepFor) shouldBe
+      (("daily-report", "Europe/London", "Report", 2.hours))
+  }
+
+  it should "refuse a bad cron, zone, id, empty query or a keepFor that is not positive, naming the key" in {
+    Seq(
+      """schedule.cron = "61 * * * *""""                                -> "schedule.cron",
+      "schedule.cron = \"* * * * *\"\nschedule.zone = \"Mars/Olympus\"" -> "schedule.zone",
+      "schedule.cron = \"* * * * *\"\nschedule.id = \"no spaces\""      -> "schedule.id",
+      "schedule.cron = \"* * * * *\"\nschedule.query = \" \""           -> "schedule.query",
+      "schedule.cron = \"* * * * *\"\nschedule.keepFor = 0 seconds"     -> "schedule.keepFor"
+    ).foreach { (overrides, key) =>
+      withClue(overrides) {
+        AgentServiceConfig.load(source(overrides)).left.toOption.map(_.message).getOrElse(fail("accepted")) should
+          include(s"llm4s.deploy-service.$key")
       }
     }
   }

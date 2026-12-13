@@ -150,6 +150,38 @@ class DeterministicCompressorSpec extends AnyFlatSpec with Matchers {
     result.head.content shouldBe single
   }
 
+  it should "keep a sentence that sits between two copies of a repeated one" in {
+    val messages = Seq(AssistantMessage("Run the tests. Check the logs. Run the tests."))
+
+    val result = CompressionRule.compressRepetitiveContent.transform(messages)
+
+    result.head.content shouldBe "Run the tests [×2]. Check the logs."
+  }
+
+  it should "count interleaved repeats on the first occurrence of each sentence" in {
+    val messages = Seq(AssistantMessage("A. B. A. B. A."))
+
+    val result = CompressionRule.compressRepetitiveContent.transform(messages)
+
+    result.head.content shouldBe "A [×3]. B [×2]."
+  }
+
+  it should "still collapse adjacent repeats into one sentence" in {
+    val messages = Seq(AssistantMessage("The answer is 42. The answer is 42. The answer is 42."))
+
+    val result = CompressionRule.compressRepetitiveContent.transform(messages)
+
+    result.head.content shouldBe "The answer is 42 [×3]."
+  }
+
+  it should "leave text without repeats unchanged apart from its trailing full stop" in {
+    val messages = Seq(AssistantMessage("First step. Second step. Third step"))
+
+    val result = CompressionRule.compressRepetitiveContent.transform(messages)
+
+    result.head.content shouldBe "First step. Second step. Third step."
+  }
+
   // ============ CompressionRule.truncateVerboseResponses ============
 
   "CompressionRule.truncateVerboseResponses" should "truncate very long assistant responses" in {
@@ -247,6 +279,90 @@ class DeterministicCompressorSpec extends AnyFlatSpec with Matchers {
     val result = CompressionRule.consolidateExamples.transform(messages)
 
     result.length shouldBe messages.length
+  }
+
+  it should "keep a user question and the assistant's answer as two messages of their own types" in {
+    val messages = Seq(
+      UserMessage("Can you show an example?"),
+      AssistantMessage("Sure, for example: x = 1")
+    )
+
+    CompressionRule.consolidateExamples.transform(messages) shouldBe messages
+  }
+
+  it should "keep an assistant tool call and its tool result apart" in {
+    val messages = Seq(
+      AssistantMessage("Fetching an example", toolCalls = List(ToolCall(ToolCallId("c1"), "lookup", "{}"))),
+      ToolMessage("example output", ToolCallId("c1"))
+    )
+
+    CompressionRule.consolidateExamples.transform(messages) shouldBe messages
+  }
+
+  it should "never merge a tool call or tool results, even with others of their own type" in {
+    val messages = Seq(
+      AssistantMessage("First example", toolCalls = List(ToolCall(ToolCallId("c1"), "lookup", "{}"))),
+      AssistantMessage("Second example", toolCalls = List(ToolCall(ToolCallId("c2"), "lookup", "{}"))),
+      ToolMessage("example output one", ToolCallId("c1")),
+      ToolMessage("example output two", ToolCallId("c2"))
+    )
+
+    CompressionRule.consolidateExamples.transform(messages) shouldBe messages
+  }
+
+  it should "keep a system message that mentions an example a SystemMessage" in {
+    val messages = Seq(
+      SystemMessage("Answer with an example."),
+      SystemMessage("Give one example at most.")
+    )
+
+    CompressionRule.consolidateExamples.transform(messages) shouldBe messages
+  }
+
+  it should "still merge three assistant example messages into one assistant message" in {
+    val messages = Seq(
+      AssistantMessage("Here's an example: first one"),
+      AssistantMessage("Another example: second one"),
+      AssistantMessage("One more example: third one")
+    )
+
+    val result = CompressionRule.consolidateExamples.transform(messages)
+
+    (result should have).length(1)
+    result.head shouldBe a[AssistantMessage]
+    result.head.content should startWith("[Examples consolidated - 3 total]")
+    result.head.content should include("first one")
+    result.head.content should include("third one")
+  }
+
+  it should "merge a run of user example messages into one user message" in {
+    val messages = Seq(
+      UserMessage("For example, a cat"),
+      UserMessage("Another example, a dog"),
+      AssistantMessage("Both are animals")
+    )
+
+    val result = CompressionRule.consolidateExamples.transform(messages)
+
+    (result should have).length(2)
+    result.head shouldBe a[UserMessage]
+    result.head.content should startWith("[Examples consolidated - 2 total]")
+    result(1) shouldBe AssistantMessage("Both are animals")
+  }
+
+  it should "start a new run when the type changes, merging each run separately" in {
+    val messages = Seq(
+      UserMessage("Example one"),
+      UserMessage("Example two"),
+      AssistantMessage("Example three"),
+      AssistantMessage("Example four")
+    )
+
+    val result = CompressionRule.consolidateExamples.transform(messages)
+
+    result.map(_.getClass) shouldBe Seq(classOf[UserMessage], classOf[AssistantMessage])
+    result.head.content should (include("Example one").and(include("Example two")))
+    result(1).content should (include("Example three").and(include("Example four")))
   }
 
   // ============ CompressionRule.removeRedundantPhrases ============

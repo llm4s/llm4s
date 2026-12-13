@@ -13,6 +13,8 @@ import org.slf4j.LoggerFactory
  *
  * Start the MCPServer first: sbt "samples/runMain org.llm4s.samples.mcp.DemonstrationMCPServer"
  * Then run: sbt "samples/runMain org.llm4s.samples.mcp.MCPToolExample"
+ *
+ * @needs service the demonstration MCP server, started first in another terminal (`sbt "samples/runMain org.llm4s.samples.mcp.DemonstrationMCPServer"`)
  */
 object MCPToolExample {
   private val logger = LoggerFactory.getLogger(getClass)

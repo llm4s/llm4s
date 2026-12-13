@@ -737,4 +737,38 @@ class Llm4sHttpClientSpec extends AnyFlatSpec with Matchers with BeforeAndAfterA
     HttpFailures.safeEndpoint("not a url?key=secret") shouldBe "not a url"
     HttpFailures.safeEndpoint("http://h/p?q=1") shouldBe "http://h/p"
   }
+
+  it should "drop the user info of a URL java.net.URI reports without a host" in {
+    // an underscore in the host name parses, but with a null host, so the fallback is taken
+    HttpFailures.safeEndpoint("http://user:secret@my_host/x?k=v") shouldBe "http://my_host/x"
+  }
+
+  it should "drop the user info of a URL java.net.URI cannot parse" in {
+    HttpFailures.safeEndpoint("http://user:secret@host name/x?k=v") shouldBe "http://host name/x"
+  }
+
+  it should "drop user info up to the last @ of the authority, and keep an @ in the path" in {
+    HttpFailures.safeEndpoint("http://us@er:se@cret@my_host/a@b?k=v") shouldBe "http://my_host/a@b"
+    HttpFailures.safeEndpoint("http://my_host/a@b") shouldBe "http://my_host/a@b"
+    HttpFailures.safeEndpoint("http://user:secret@my_host") shouldBe "http://my_host"
+  }
+
+  "HttpRequest.toString" should "not print the user info or query of a URL that falls back" in {
+    val printed = HttpRequest(HttpMethod.Get, "http://user:secret@my_host/x?k=v").toString
+    printed shouldBe "HttpRequest(GET http://my_host/x)"
+    (printed should not).include("secret")
+    (printed should not).include("user")
+    (printed should not).include("k=v")
+  }
+
+  "HttpFailures.toLLMError" should "not put the user info of a URL that falls back in the endpoint" in {
+    HttpFailures.toLLMError(
+      new java.io.IOException("reset"),
+      "GET",
+      "http://user:secret@host name/x?k=v",
+      5.seconds
+    ) match
+      case err: NetworkError => err.endpoint shouldBe "http://host name/x"
+      case other             => fail(s"Expected NetworkError, got: $other")
+  }
 }

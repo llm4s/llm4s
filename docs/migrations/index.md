@@ -1,26 +1,33 @@
 ---
 layout: page
 title: Migrations
-description: "Step-by-step guides for upgrading between LLM4S versions, including the 0.4.1 to 0.5.0 modularisation and the upgrade from 0.x to 1.0."
+description: "Which LLM4S upgrade page do I need? Find the release you are on, then read its page and every later release's, grouped by what you use."
 search_title: "Migrate between LLM4S versions: upgrade guides"
 nav_order: 11
 has_children: true
 ---
 
-# Migration Guides
+# Which page do I need?
+{: .no_toc }
 
-Step-by-step guides for upgrading between LLM4S versions.
+Find the release you are upgrading from, then read its page and every page above it in the table, oldest first. Each
+page holds the notes for one release, grouped by what you use: providers, agents, RAG, configuration, tools and MCP,
+Java, and observability.
 {: .fs-6 .fw-300 }
 
-| Guide | Summary |
-|---|---|
-| [0.x → 1.0](0x-to-1x) | Start here: the upgrade path to 1.0.0 from any 0.x release, with the one-line Scalafix command and an entry point per release into the [Migration Guide](../reference/migration) |
-| [0.7.0 → 1.0.0](0x-to-1x#from-070-to-100) | The stability release: an error's `provider` is a `ProviderId`, a cut-off `withOutput` answer ends `Truncated`, Anthropic's `max_tokens` default follows the model; the Scalafix rules are published |
-| [0.6.0 → 0.7.0](0x-to-1x#from-060-to-070) | The baseline release: one retry rule and typed errors, typed finish reasons, `Thinking`, `ModelName`/`ProviderId` newtypes, final provider clients, the tiered `llm4s-agent`, permission-only RAG with a `SearchIndex` |
-| [0.5.1 → 0.6.0](0x-to-1x#from-051-to-060) | Growth-safe types, `Secret` credentials, content-free tracing, provider modules no longer brought by the Java API |
-| [0.5.0 → 0.5.1](0x-to-1x#from-050-to-051) | Multimodal content parts; harness middleware placement |
-| [0.4.1 → 0.5.0](0-4-1-to-0-5-0) | The modularisation release: `llm4s-core` splits into per-concern artifacts, the agent runtime is rewritten, API keys are read from each vendor's variable |
-| [v0.2.9 → v0.3.0](v0.2.9-to-v0.3.0) | Replace exception-throwing APIs with type-safe `Result[T]` |
+| You are on | Read | What changed |
+|---|---|---|
+| 1.0.x | [1.0 → 1.1](1-0-to-1-1), and [1.0 → 1.1: RAG and memory](1-0-to-1-1-rag-and-memory) | Unreleased: the notes for `main`. No `@Stable` API breaks in 1.x; behaviour changes, deprecations, and changes to Beta and Experimental modules |
+| 0.7.0 | [0.7.0 → 1.0.0](0-7-0-to-1-0), then the 1.0 → 1.1 pages | The stability release: an error's `provider` is a `ProviderId`, a cut-off `withOutput` answer ends `Truncated`, Anthropic's `max_tokens` default follows the model |
+| 0.6.0 | [0.6.0 → 0.7.0](0-6-0-to-0-7-0), with its [providers and configuration](0-6-0-to-0-7-0-providers-and-config) and [agents, tools and RAG](0-6-0-to-0-7-0-agents-tools-rag) pages, then every page above | The baseline release: one retry rule and typed errors, typed finish reasons, `Thinking`, `ModelName`/`ProviderId` newtypes, final provider clients, the tiered `llm4s-agent`, permission-only RAG with a `SearchIndex` |
+| 0.5.1 | [0.5.1 → 0.6.0](0-5-1-to-0-6-0), then every page above | Growth-safe types, `Secret` credentials, content-free tracing, provider modules no longer brought by the Java API |
+| 0.5.0 | [0.5.0 → 0.5.1](0-5-0-to-0-5-1), then every page above | Multimodal content parts; harness middleware placement |
+| 0.4.1 | [0.4.1 → 0.5.0](0-4-1-to-0-5-0), then every page above | The modularisation release: `llm4s-core` splits into per-concern artifacts, the agent runtime is rewritten, API keys are read from each vendor's variable. Its detail is on five pages: [agents](0-4-1-to-0-5-0-agents), [providers](0-4-1-to-0-5-0-providers), [configuration](0-4-1-to-0-5-0-configuration), [modules](0-4-1-to-0-5-0-modules) and [API cleanup](0-4-1-to-0-5-0-api-cleanup) |
+| 0.2.x to 0.4.0 | [0.2 → 0.4.1](0-2-to-0-4-1), then every page above | Artifact coordinates, `MessageRole`, the error hierarchy and configuration |
+| 0.2.9 | [v0.2.9 → v0.3.0](v0.2.9-to-v0.3.0) as well | Replace exception-throwing APIs with type-safe `Result[T]` |
 
-The [Migration Guide](../reference/migration) holds the note for every breaking change since 0.4.1; these pages say
-which notes apply to the release you are upgrading from.
+On any 0.x release, [Migrating from 0.x to 1.0](0x-to-1x) is the path to 1.0.0 in one page: the one-line Scalafix
+command and which notes apply to your release.
+
+The [Migration Guide](../reference/migration) is an index of every note by release. A link to one of its notes, from
+the CHANGELOG, an issue or the Scaladoc, still lands there and links to the note's page.

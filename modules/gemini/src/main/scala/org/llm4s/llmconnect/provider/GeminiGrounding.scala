@@ -37,7 +37,7 @@ private[provider] object GeminiGrounding {
 
   /** The section's `googleSearch` setting: `true` or `false` (any case), absent meaning `false`. */
   def googleSearch(providerName: String, section: NamedProviderConfig): Result[Boolean] =
-    section.extra(GoogleSearchKey).map(_.trim.toLowerCase) match
+    section.extra(GoogleSearchKey).map(_.trim.toLowerCase(java.util.Locale.ROOT)) match
       case None | Some("false") => Right(false)
       case Some("true")         => Right(true)
       case Some(other) =>

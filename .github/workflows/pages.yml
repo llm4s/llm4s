@@ -16,6 +16,8 @@ on:
       - 'modules/*/src/**'
       - 'modules/workspace/*/src/**'
       - '.github/workflows/pages.yml'
+      # The new site's preview (#3783): its code and site/versions.yml, so flipping a version or `preview` deploys.
+      - 'site/**'
 
   # Daily, so the GitHub numbers on the home page (scripts/update-site-stats.sh) are never more than a day old.
   schedule:
@@ -102,7 +104,7 @@ jobs:
           fetch-depth: 0  # needed for `git describe` to see release tags
 
       - name: Setup Ruby
-        uses: ruby/setup-ruby@145243922b4465b78e04dd66294782c7de45901f # v1.345.0
+        uses: ruby/setup-ruby@13841a643d859a0b8166ebb0211afbf488121be4 # v1.346.0
         with:
           ruby-version: '3.2'
           bundler-cache: true
@@ -132,7 +134,7 @@ jobs:
             sbt-deps-v2-${{ runner.os }}-
 
       - name: Setup sbt
-        uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
+        uses: sbt/setup-sbt@20cf087132cf939c160f0e53f87ba33634003e3e # v1.5.16
         with:
           disk-cache: false  # the docs build runs on an empty disk cache: it reads Scaladoc's warnings (#3191)
 
@@ -313,6 +315,110 @@ jobs:
           scripts/generate-scaladoc-sitemap.sh docs/_site
           scripts/check-site-sitemaps.sh docs/_site
 
+      # The new docs site's preview (#3783, part of #3770), added beside the live site, which it does not change: the
+      # Starlight versions of site/versions.yml under /<version>/ (/1.1/, /next/), the frozen Jekyll 1.0 under /1.0/,
+      # and /versions.json for the version menu. Nothing at the root (/, robots.txt, the sitemaps, llms*.txt) is
+      # touched: that is the cutover (#3785, site/README.md). These steps come after every check of the live site
+      # above, which reads docs/_site whole.
+      #
+      # The preview never stops the live deploy: from here to the upload, every step is continue-on-error, setup
+      # included. Each version builds independently and is recorded in site/out/built/ only when it succeeds; the merge
+      # copies just those and writes /versions.json listing just those, so the menu never offers a version that is not
+      # deployed. Each version's images, fonts and PDFs go to one shared pool, /_assets/<sha-256 prefix>.<ext>, and its
+      # references are rewritten to it, so identical files are deployed once for every version and a frozen Jekyll
+      # build keeps only the image_assets/ files it links (site/versions/assets.ts): a release adds its pages, not
+      # another copy of the photos (the first preview deploy, with a copy per version, doubled the artifact to 740 MB
+      # and timed out the Pages deploy). It refuses, writing nothing, when the live site already has /<version>/,
+      # /_assets/ or /versions.json, or when a reference would point at a missing file. A failure is reported as a
+      # warning (each pull request already builds every Starlight version, in docs-site.yml). A ref from before
+      # site/versions.yml skips it all.
+      - name: Setup Node for the docs site preview
+        id: preview_node
+        if: hashFiles('site/versions.yml') != ''
+        continue-on-error: true
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+
+      - name: Install the preview's dependencies
+        id: preview_setup
+        if: steps.preview_node.outcome == 'success'
+        continue-on-error: true
+        working-directory: site
+        run: npm ci --no-audit --no-fund
+
+      # The Scaladoc's types in the preview's search (#3784): a Pagefind index of them beside the Scaladoc, at
+      # /scaladoc/pagefind/, which each Starlight version merges into its own search when DOCS_SCALADOC_SEARCH names it.
+      # The same types the live site's search adds (scripts/add-scaladoc-to-search.py --records). A few seconds.
+      - name: Index the Scaladoc for the preview's search
+        id: preview_scaladoc_index
+        if: steps.preview_setup.outcome == 'success'
+        continue-on-error: true
+        working-directory: site
+        run: node search/scaladoc-index.ts --scaladoc ../docs/_site/scaladoc
+
+      - name: Build the preview's Starlight versions
+        id: preview_starlight
+        if: steps.preview_setup.outcome == 'success'
+        continue-on-error: true
+        working-directory: site
+        env:
+          # Only when the index exists: a version merging a missing index would have no working search.
+          DOCS_SCALADOC_SEARCH: ${{ steps.preview_scaladoc_index.outcome == 'success' && '/scaladoc/pagefind/' || '' }}
+        run: node versions/cli.ts build --kind starlight
+
+      # The Jekyll site at the frozen version's tag (v1.0.0), built with this checkout's bundle (docs/Gemfile), and
+      # marked noindex. Independent of the Starlight builds.
+      - name: Build the preview's frozen Jekyll versions
+        id: preview_frozen
+        if: steps.preview_setup.outcome == 'success'
+        continue-on-error: true
+        working-directory: site
+        run: node versions/cli.ts build --kind jekyll --bundle-dir ../docs
+
+      - name: Add the built versions to the site
+        id: preview_merge
+        if: steps.preview_setup.outcome == 'success'
+        continue-on-error: true
+        working-directory: site
+        run: node versions/cli.ts merge --into ../docs/_site --built yes
+
+      # The search gate on the deployed /next/ (#3784): every query of scripts/search-queries.tsv, the 11 Scaladoc ones
+      # included (docs-site.yml runs the guide ones on each pull request), typed into the search box in headless Chrome,
+      # each expected page in the top 3. About 40 seconds. Like every preview step it never stops the live deploy: a miss
+      # is a warning until the cutover (#3785) makes this site the live one and the gate blocking (site/README.md).
+      - name: Search gate of the preview (next, every query)
+        id: preview_search
+        if: steps.preview_merge.outcome == 'success' && steps.preview_scaladoc_index.outcome == 'success'
+        continue-on-error: true
+        working-directory: site
+        run: node checks/search.ts --root ../docs/_site --base /next/
+
+      - name: Report a preview search miss
+        if: steps.preview_search.outcome == 'failure'
+        continue-on-error: true
+        run: |
+          echo "::warning::The docs site preview's search misses a query of scripts/search-queries.tsv on /next/ (see the search gate step). It does not block this deploy before the cutover (#3785)."
+
+      - name: Report a preview left out
+        if: >-
+          hashFiles('site/versions.yml') != '' && (steps.preview_node.outcome != 'success'
+          || steps.preview_setup.outcome != 'success' || steps.preview_starlight.outcome != 'success'
+          || steps.preview_frozen.outcome != 'success' || steps.preview_merge.outcome != 'success'
+          || steps.preview_scaladoc_index.outcome != 'success')
+        continue-on-error: true
+        env:
+          NODE: ${{ steps.preview_node.outcome }}
+          SETUP: ${{ steps.preview_setup.outcome }}
+          INDEX: ${{ steps.preview_scaladoc_index.outcome }}
+          STARLIGHT: ${{ steps.preview_starlight.outcome }}
+          FROZEN: ${{ steps.preview_frozen.outcome }}
+          MERGE: ${{ steps.preview_merge.outcome }}
+        run: |
+          echo "::warning::The docs site preview is incomplete (setup-node: $NODE, npm ci: $SETUP, Scaladoc search index: $INDEX, Starlight builds: $STARLIGHT, frozen builds: $FROZEN, merge: $MERGE); the live site deploys with only the versions that built, or none, and without the Scaladoc in their search if its index failed. See the steps' logs."
+
       - name: Upload artifact
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
@@ -333,3 +439,7 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        with:
+          # Milliseconds (the action's default is 10 minutes): a margin for a slow sync, not a size budget. The artifact's
+          # size is kept down by the shared asset pool above (part of #3770).
+          timeout: 1200000

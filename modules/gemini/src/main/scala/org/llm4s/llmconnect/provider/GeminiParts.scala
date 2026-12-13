@@ -9,8 +9,9 @@ import org.llm4s.types.Result
  * The content parts the Gemini API and Vertex AI take, in the `parts` of a `contents` entry, shared by
  * [[GeminiClient]] and [[VertexAIClient]], which speak the same request format.
  *
- * A user message's text parts are `text` parts; an image or document is `inlineData` (`mimeType`, base64
- * `data`) when inline, and `fileData` (`mimeType`, `fileUri`) for a reference the client resolves to a URI.
+ * A user message's text parts are `text` parts; an image, a document or audio is `inlineData` (`mimeType`,
+ * base64 `data`) when inline, and `fileData` (`mimeType`, `fileUri`) for a reference the client resolves to a
+ * URI. MP3 goes as `audio/mp3`, the type Gemini documents, not `audio/mpeg`.
  * Each client passes its own `fileUri`, because the two take different references: the Gemini API a web
  * URL or a file uploaded through its Files API, Vertex AI a Cloud Storage object. A tool result is a
  * `functionResponse`, whose `response.result` is its text: media in one is refused. Any other part fails
@@ -26,6 +27,7 @@ private[provider] object GeminiParts {
     case ContentPart.Text(text)                                     => ujson.Obj("text" -> text)
     case ContentPart.Image(source, mt) if sends(fileUri, source)    => encode(fileUri, source, mt)
     case ContentPart.Document(source, mt) if sends(fileUri, source) => encode(fileUri, source, mt)
+    case ContentPart.Audio(source, mt) if sends(fileUri, source)    => encode(fileUri, source, mt)
   }
 
   /** `Right` when a client with `fileUri` can send every part of `messages`. */
@@ -59,10 +61,16 @@ private[provider] object GeminiParts {
 
   private def encode(fileUri: FileUri, source: MediaSource, mediaType: MediaType): ujson.Value = source match {
     case inline: MediaSource.Inline =>
-      ujson.Obj("inlineData" -> ujson.Obj("mimeType" -> mediaType.mimeType, "data" -> PartEncoding.base64(inline)))
+      ujson.Obj("inlineData" -> ujson.Obj("mimeType" -> mimeType(mediaType), "data" -> PartEncoding.base64(inline)))
     case reference =>
       ujson.Obj(
-        "fileData" -> ujson.Obj("mimeType" -> mediaType.mimeType, "fileUri" -> fileUri(reference).getOrElse(""))
+        "fileData" -> ujson.Obj("mimeType" -> mimeType(mediaType), "fileUri" -> fileUri(reference).getOrElse(""))
       )
+  }
+
+  // Gemini lists MP3 as audio/mp3; every other type goes as its own MIME type
+  private def mimeType(mediaType: MediaType): String = mediaType match {
+    case MediaType.Mp3 => "audio/mp3"
+    case other         => other.mimeType
   }
 }

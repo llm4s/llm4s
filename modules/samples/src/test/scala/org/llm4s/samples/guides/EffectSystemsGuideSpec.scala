@@ -187,9 +187,9 @@ class EffectSystemsGuideSpec extends AnyFlatSpec with Matchers with BeforeAndAft
     Files.exists(root.resolve(contract)) shouldBe true
   }
 
-  it should "be linked from the User Guide's Effect Systems section" in {
+  it should "be linked from the User Guide's Frameworks and Runtimes section" in {
     val index   = read(root.resolve("docs/guide/index.md"))
-    val section = index.split("### ").find(_.startsWith("Effect Systems")).getOrElse("")
+    val section = index.split("### ").find(_.startsWith("Frameworks and Runtimes")).getOrElse("")
     section should include("(effect-systems)")
   }
 }

@@ -3,7 +3,7 @@ layout: page
 title: Reliable LLM Calling
 description: "Wrap any LLM4S client in ReliableClient: retry policies, a circuit breaker, deadlines, local rate limiting and metrics for provider calls."
 search_title: "Retries and circuit breakers for LLM calls in Scala"
-parent: Core
+parent: Calling Models
 nav_order: 104
 grand_parent: User Guide
 cites_issues: [3210]
@@ -1122,7 +1122,7 @@ def resetCircuitBreaker(): Unit         // testing / emergencies only
 2. Monitor circuit breaker transitions in production.
 3. Tune retry attempts from the failure rates you observe.
 4. Set deadlines that suit each use case.
-5. Send the metrics to your backend: see [Monitoring](observability/#metrics).
+5. Send the metrics to your backend: see [Monitoring](observability/metrics).
 
 See also the [source](https://github.com/llm4s/llm4s/tree/main/modules/core/src/main/scala/org/llm4s/reliability)
 and the [Providers](providers) guide.

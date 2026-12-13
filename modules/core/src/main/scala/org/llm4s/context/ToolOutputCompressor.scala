@@ -1,6 +1,7 @@
 package org.llm4s.context
 
 import org.llm4s.annotation.Experimental
+import java.util.Locale
 import org.llm4s.error.ContextError
 import org.llm4s.llmconnect.model.{ ContentPart, Message, ToolMessage }
 import org.llm4s.types.{ ArtifactKey, ContentSize, Result }
@@ -191,7 +192,7 @@ object ToolOutputCompressor {
 
   private def compressInlineContent(content: String, contentType: String): Result[String] =
     contentType match {
-      case "json" | "yaml" => compressStructuredData(content)
+      case "json"          => compressStructuredData(content)
       case "log" | "trace" => compressLogContent(content)
       case "error"         => compressErrorContent(content)
       case "binary"        => Right(content) // never cut: it would be useless, and nothing could restore it
@@ -230,7 +231,6 @@ object ToolOutputCompressor {
       case c if looksBinary(c)                                                             => "binary"
       case c if c.startsWith("{") && c.endsWith("}")                                       => "json"
       case c if c.startsWith("[") && c.endsWith("]")                                       => "json"
-      case c if c.contains("---") && (c.contains(":") || c.contains("-"))                  => "yaml"
       case c if c.contains("ERROR:") || c.contains("Exception") || c.contains("Traceback") => "error"
       case c if c.contains("INFO ") || c.contains("DEBUG ") || c.contains("WARN ")         => "log"
       case _                                                                               => "text"
@@ -324,41 +324,55 @@ object ToolOutputCompressor {
     }
   }
 
+  /**
+   * Text over 1000 characters keeps its start and its end: the first 50 and the last 20 words, with a marker counting
+   * the words left out. With 70 words or fewer the two ends would overlap (minified code, a long token), and when the
+   * words left out are too short to pay for the marker the summary would be longer, so then it keeps the first 500
+   * and the last 200 characters instead, with `[+N characters]` counting the UTF-16 characters between them. Either
+   * way the result is shorter than the input (#3628).
+   */
   private def compressGenericText(content: String): Result[String] =
     content.length match {
       case len if len <= 1000 => Right(content)
       case _ =>
         val words = content.split("\\s+")
-        val summary = words.take(50).mkString(" ") +
-          s" ... [+${words.length - 50} words] ... " +
-          words.takeRight(20).mkString(" ")
-        Right(summary)
+        lazy val byWords =
+          words.take(50).mkString(" ") + s" ... [+${words.length - 70} words] ... " + words.takeRight(20).mkString(" ")
+        if (words.length > 70 && byWords.length < content.length) Right(byWords)
+        else {
+          val headEnd   = codePointBoundary(content, 500)
+          val tailStart = codePointBoundary(content, content.length - 200)
+          Right(
+            content.substring(0, headEnd) +
+              s" ... [+${tailStart - headEnd} characters] ... " +
+              content.substring(tailStart)
+          )
+        }
     }
 
+  /** `index`, moved back one when it would split a surrogate pair. */
+  private def codePointBoundary(s: String, index: Int): Int =
+    if (
+      index > 0 && index < s.length && Character.isLowSurrogate(s.charAt(index)) &&
+      Character.isHighSurrogate(s.charAt(index - 1))
+    ) index - 1
+    else index
+
+  /**
+   * Collapses each run of identical lines into one line, written `line ×count` when the run is longer than one. The
+   * count is carried in the fold, never read back from the text, which may itself contain `×` (#3626).
+   */
   private def collapseRepeatedLines(lines: Seq[String]): Seq[String] = {
-    val (_, collapsed) = lines.foldLeft((Option.empty[String], Seq.empty[String])) { case ((lastLine, acc), line) =>
-      lastLine match {
-        case Some(prev) if prev == line =>
-          // Found repeat - check if we already have a repeat marker
-          acc.lastOption match {
-            case Some(marker) if marker.contains("×") =>
-              val count   = extractRepeatCount(marker) + 1
-              val updated = acc.init :+ s"$line ×$count"
-              (Some(line), updated)
-            case _ =>
-              val updated = acc.init :+ s"$line ×2"
-              (Some(line), updated)
-          }
-        case _ =>
-          (Some(line), acc :+ line)
-      }
+    def written(line: String, count: Int): String = if (count > 1) s"$line ×$count" else line
+
+    val (current, collapsed) = lines.foldLeft((Option.empty[(String, Int)], Vector.empty[String])) {
+      case ((Some((prev, count)), acc), line) if prev == line => (Some((prev, count + 1)), acc)
+      case ((Some((prev, count)), acc), line)                 => (Some((line, 1)), acc :+ written(prev, count))
+      case ((None, acc), line)                                => (Some((line, 1)), acc)
     }
 
-    collapsed
+    current.fold(collapsed) { case (line, count) => collapsed :+ written(line, count) }
   }
-
-  private def extractRepeatCount(marker: String): Int =
-    "×(\\d+)".r.findFirstMatchIn(marker).map(_.group(1).toInt).getOrElse(1)
 
   private def generateContentSummary(content: String, contentType: String): String = {
     val size = content.length
@@ -386,7 +400,7 @@ object ToolOutputCompressor {
   }
 
   private def createContentPointer(externalized: ExternalizedContent): String =
-    s"[EXTERNALIZED: ${externalized.key} | ${externalized.contentType.toUpperCase} | ${externalized.summary}]"
+    s"[EXTERNALIZED: ${externalized.key} | ${externalized.contentType.toUpperCase(Locale.ROOT)} | ${externalized.summary}]"
 }
 
 /**

@@ -1,8 +1,10 @@
 package org.llm4s.javaapi;
 
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.List;
 import java.util.StringJoiner;
+import java.util.stream.Collectors;
 
 /**
  * The proxy and TLS settings a client builder has been told, each {@code null} until set: the builder's form of
@@ -53,7 +55,10 @@ final class ClientNetwork {
   }
 
   ClientNetwork nonProxyHosts(String... hosts) {
-    List<String> list = hosts == null ? null : List.of(hosts);
+    // A null or blank host is ignored, so a setter never throws (List.of rejects a null element).
+    List<String> list = hosts == null ? null : Arrays.stream(hosts)
+        .filter(host -> host != null && !host.isBlank())
+        .collect(Collectors.toUnmodifiableList());
     return new ClientNetwork(proxyUrl, proxyUsername, proxyPassword, list, trustStore, trustStorePassword, keyStore,
         keyStorePassword);
   }

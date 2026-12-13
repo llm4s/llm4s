@@ -31,6 +31,10 @@ import org.llm4s.types.Result
  * ([[QueueEntry.priority]]). It is the submitter's to choose: a service that lets its clients set it should bound
  * what each may ask for, since a tenant's high-priority entries go ahead of every other tenant's lower ones.
  *
+ * `webhook` names the endpoint to tell of the entry's close (#2447, run-completion webhooks design, Decision 6): the
+ * store writes one delivery in the transaction that closes the entry ([[WebhookOutbox]]); `None`, the default, asks
+ * for none. It is part of [[sameAs]]. The entry keeps it ([[QueueEntry.webhook]]).
+ *
  * `apply` and the `with*` setters throw `IllegalArgumentException` for `maxAttempts`, `maxOpenPerThread` or
  * `maxInputBytes` below 1, or a [[QueuedInput.Unreadable]] input; [[Submission.of]] returns it as a `ValidationError`.
  */
@@ -46,7 +50,8 @@ final case class Submission private (
   traceContext: Option[TraceContext],
   maxOpenPerThread: Int,
   maxInputBytes: Long,
-  priority: Int
+  priority: Int,
+  webhook: Option[WebhookName]
 ):
   private def changed(
     threadId: ThreadId = threadId,
@@ -59,7 +64,8 @@ final case class Submission private (
     traceContext: Option[TraceContext] = traceContext,
     maxOpenPerThread: Int = maxOpenPerThread,
     maxInputBytes: Long = maxInputBytes,
-    priority: Int = priority
+    priority: Int = priority,
+    webhook: Option[WebhookName] = webhook
   ): Submission =
     Submission(
       threadId,
@@ -72,7 +78,8 @@ final case class Submission private (
       traceContext,
       maxOpenPerThread,
       maxInputBytes,
-      priority
+      priority,
+      webhook
     )
 
   def withThreadId(t: ThreadId): Submission                   = changed(threadId = t)
@@ -89,16 +96,19 @@ final case class Submission private (
   def withMaxOpenPerThread(n: Int): Submission                = changed(maxOpenPerThread = n)
   def withMaxInputBytes(n: Long): Submission                  = changed(maxInputBytes = n)
   def withPriority(p: Int): Submission                        = changed(priority = p)
+  def withWebhook(n: WebhookName): Submission                 = withWebhook(Some(n))
+  def withWebhook(n: Option[WebhookName]): Submission         = changed(webhook = n)
 
   /**
    * Whether `other` is this submission again, as a retry under the same key would send it: everything but
    * `maxAttempts`, `priority` and the bounds, which a retry may have read from changed settings, and `traceContext`,
-   * which a retry's own request names afresh.
+   * which a retry's own request names afresh. The webhook is compared (#2447): a retry naming another one, or none, is
+   * a different submission.
    */
   def sameAs(other: Submission): Boolean =
     threadId == other.threadId && agentId == other.agentId && tenantId == other.tenantId &&
       QueuedInput.toJson(input) == QueuedInput.toJson(other.input) && policy == other.policy &&
-      submissionKey == other.submissionKey
+      submissionKey == other.submissionKey && webhook == other.webhook
 
   /** The length in bytes of the input's stored JSON, which `maxInputBytes` bounds. */
   def inputBytes: Long = Submission.bytesOf(input)
@@ -133,7 +143,8 @@ object Submission:
     traceContext: Option[TraceContext] = None,
     maxOpenPerThread: Int = RunQueueSettings.DefaultMaxOpenPerThread,
     maxInputBytes: Long = RunQueueSettings.DefaultMaxInputBytes,
-    priority: Int = Submission.DefaultPriority
+    priority: Int = Submission.DefaultPriority,
+    webhook: Option[WebhookName] = None
   ): Submission =
     val found = problems(maxAttempts, maxOpenPerThread, maxInputBytes, input)
     require(found.isEmpty, found.mkString("; "))
@@ -148,7 +159,8 @@ object Submission:
       traceContext,
       maxOpenPerThread,
       maxInputBytes,
-      priority
+      priority,
+      webhook
     )
 
   def of(
@@ -162,7 +174,8 @@ object Submission:
     traceContext: Option[TraceContext] = None,
     maxOpenPerThread: Int = RunQueueSettings.DefaultMaxOpenPerThread,
     maxInputBytes: Long = RunQueueSettings.DefaultMaxInputBytes,
-    priority: Int = Submission.DefaultPriority
+    priority: Int = Submission.DefaultPriority,
+    webhook: Option[WebhookName] = None
   ): Result[Submission] =
     problems(maxAttempts, maxOpenPerThread, maxInputBytes, input) match
       case Nil =>
@@ -178,7 +191,8 @@ object Submission:
             traceContext,
             maxOpenPerThread,
             maxInputBytes,
-            priority
+            priority,
+            webhook
           )
         )
       case found => Left(ValidationError("submission", found))

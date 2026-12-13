@@ -2,9 +2,9 @@
 layout: page
 title: Media Types
 description: "llm4s-media: the MediaType, MediaCategory and MediaSource vocabulary that multimodal messages, image generation and RAG extraction share, and its lookups."
-parent: Core
+parent: Calling Models
 grand_parent: User Guide
-nav_order: 108.5
+nav_order: 109
 ---
 
 # Media types

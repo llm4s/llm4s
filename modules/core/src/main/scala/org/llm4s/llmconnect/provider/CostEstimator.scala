@@ -20,9 +20,10 @@ import org.llm4s.model.{ ModelMetadata, ModelRegistryService }
  *
  * Example usage:
  * {{{
+ *   given ModelRegistryService = registry // e.g. from ModelRegistryService.default()
  *   val usage = TokenUsage(promptTokens = 100, completionTokens = 50, totalTokens = 150)
- *   val cost = CostEstimator.estimate("gpt-4o", usage)
- *   // cost: Some(BigDecimal("0.0015")) for gpt-4o pricing
+ *   val cost = CostEstimator.estimate(ModelName("gpt-4o"), usage)
+ *   // cost: Some(BigDecimal("0.00075")) at the bundled gpt-4o prices ($2.50 and $10 per million tokens)
  * }}}
  */
 @Stable

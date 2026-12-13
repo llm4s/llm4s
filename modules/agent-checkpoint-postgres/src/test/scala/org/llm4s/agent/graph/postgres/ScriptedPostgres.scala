@@ -27,6 +27,18 @@ final private[postgres] case class ScriptedPostgres(
   /** When set, every commit fails as a connection reset mid-commit does: its outcome is unknown (#3262). */
   @volatile var failCommits: Boolean = false
 
+  /** Updates whose SQL is one of these change no row, as one another transaction won does; every other changes one. */
+  @volatile var unchanged: Set[String] = Set.empty
+
+  /** Whether an update fails, as a foreign-key violation of an item deleted mid-write can. */
+  @volatile var failUpdate: (String, Vector[Any]) => Boolean = (_, _) => false
+
+  /** The SQL state with which an update selected by [[failUpdate]] fails. */
+  @volatile var updateFailureState: String = "23503"
+
+  /** When set, an update selected by [[failUpdate]] throws this exception instead of a SQLException. */
+  @volatile var updateFailureException: Option[Throwable] = None
+
   /** When set, a query whose SQL contains it interrupts its thread and fails as a closed socket does (#3264). */
   @volatile var interruptOn: Option[String] = None
 
@@ -125,7 +137,9 @@ final private[postgres] case class ScriptedPostgres(
         case "executeBatch" => Array.empty[Int]
         case "executeUpdate" =>
           log.add(prepared -> bound)
-          Integer.valueOf(1)
+          if failUpdate(prepared, bound) then
+            throw updateFailureException.getOrElse(new SQLException("scripted update failure", updateFailureState))
+          Integer.valueOf(if unchanged(prepared) then 0 else 1)
         case "executeQuery" =>
           val sql = Option(args).map(_.head.toString).getOrElse(prepared)
           log.add(sql -> bound)
@@ -167,6 +181,7 @@ final private[postgres] case class ScriptedPostgres(
             case n: Number => Integer.valueOf(n.intValue)
             case other     => throw new SQLException(s"not a number: $other")
           }
+        case "getBytes"   => value(args(0)).asInstanceOf[Array[Byte]]
         case "getBoolean" => java.lang.Boolean.valueOf(value(args(0)) == true)
         case "getObject"  => value(args(0)).asInstanceOf[AnyRef]
         case "wasNull"    => java.lang.Boolean.valueOf(lastNull)

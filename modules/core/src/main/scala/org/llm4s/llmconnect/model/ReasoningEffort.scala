@@ -1,6 +1,7 @@
 package org.llm4s.llmconnect.model
 
 import org.llm4s.annotation.Stable
+import java.util.Locale
 
 import upickle.default.{ ReadWriter => RW, readwriter }
 
@@ -117,7 +118,7 @@ object ReasoningEffort {
    * @param s the string to parse
    * @return Some(ReasoningEffort) if valid, scala.None otherwise
    */
-  def fromString(s: String): Option[ReasoningEffort] = s.toLowerCase.trim match {
+  def fromString(s: String): Option[ReasoningEffort] = s.toLowerCase(Locale.ROOT).trim match {
     case "minimal" => Some(Minimal)
     case "low"     => Some(Low)
     case "medium"  => Some(Medium)

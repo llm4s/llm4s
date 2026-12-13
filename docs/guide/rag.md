@@ -58,6 +58,36 @@ val config = RAGConfig.default
   .withGraphRAG(GraphRAGConfig(routeToHybrid = true)) // questions that are not broad run Hybrid
 ```
 
+### Community summaries: build them at ingest, keep them across restarts
+
+Global search reads a model-written summary of every community of the graph; Local and Hybrid read the summaries of
+the few communities they use. A query makes the summaries it needs and is missing, so the first Global question on a
+large graph waits for one model call per community. Make them ahead of time instead, after writing the graph:
+
+```scala
+import java.nio.file.Paths
+import org.llm4s.knowledgegraph.graphrag.{ CommunitySummaryStore, GraphRAGConfig }
+
+val config = RAGConfig.default
+  .withGraphStore(graphStore)
+  .withGraphRAG(
+    GraphRAGConfig(summaryConcurrency = 8) // at most 8 summary calls at once; the default is 4
+      .withSummaryStore(CommunitySummaryStore.json(Paths.get("data/community-summaries.json")))
+  )
+
+// at ingest time, with `rag` built from `config`
+rag.summarizeGraphCommunities() // Result[GraphCommunityHierarchy]
+```
+
+`summarizeGraphCommunities` (or `GraphRAG.summarizeCommunities` on a `GraphRAG` of your own) resumes: each summary is
+kept as soon as it is made, so after a failure, such as a rate limit, calling it again asks the model only for the
+rest, and a blank summary counts as made. A summary store keeps them beyond the instance, under a hash of each
+community's members, their labels and properties and the edges among them: a new `RAG` or a restarted process reuses
+every summary whose community is unchanged, and summarises only the communities whose content changed.
+`CommunitySummaryStore.inMemory()` shares summaries within a process; implement `CommunitySummaryStore` (`get` and
+`putAll`) to keep them in a database. The store is never your graph store. A query goes on without the store when the
+store fails, and logs it; `summarizeGraphCommunities` returns the store's error.
+
 The graph question-answering pipeline (`GraphQAPipeline`, `GraphQueryTranslator`) describes the graph to the model from
 `GraphStore.schema`: at most 50 node labels, relationship types and property keys per label by default
 (`maxSchemaEntries`), saying when it cut a list, so the prompt stays bounded on a large graph. A store backed by a
@@ -82,13 +112,20 @@ extracted into the graph store, each node and edge recording the document in its
 [provenance](knowledge-graph#remove-or-replace-a-document). Ingesting a document again replaces what its earlier
 version contributed. With entity linking on (the default), a document is linked against the whole stored graph, read
 once per document, so an entity two documents mention is one node citing both. A failed extraction fails that
-document's ingest, so the next `sync` tries it again. `ingestChunks` extracts nothing, and graph extraction is refused
-on a pipeline with a search index, because GraphRAG does not filter the graph by collection or principal yet.
+document's ingest, so the next `sync` tries it again. `ingestChunks` extracts nothing (and leaves in place what an
+earlier `ingestText` of that id extracted), and graph extraction is refused on a pipeline with a search index, because
+GraphRAG does not filter the graph by collection or principal yet.
+
+One `RAG` changes the graph one document at a time, and holds that turn for the whole of a document's extraction, its
+model calls included: `ingestAsync` and `syncAsync` embed in parallel but extract documents one after another, and a
+`deleteDocument` or `clear` waits for the extraction in progress.
 
 Whether or not ingest built the graph, the document lifecycle keeps it in step by provenance:
 
 - `deleteDocument(id)`, and the documents `sync` deletes, remove what only that document contributed; an entity other
-  documents also mention stays, citing them. An element with no recorded provenance is never touched.
+  documents also mention stays, citing them. An element with no recorded provenance is never touched: a node or edge
+  you wrote by hand stays as you wrote it even when an ingested document mentions the same entity, though the
+  document's own edges may attach to it.
 - `clear()` (and `refresh`, which clears first) deletes every element that records provenance, and keeps the rest.
 - GraphRAG caches the graph and its communities on the first query. Each of these changes drops that cache, so the
   next query sees the graph as it now is. After writing to the graph store some other way, call `rag.refreshGraph()`.

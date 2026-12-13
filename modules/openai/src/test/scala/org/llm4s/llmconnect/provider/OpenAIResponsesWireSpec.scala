@@ -251,6 +251,13 @@ final class OpenAIResponsesWireSpec extends AnyFlatSpec with Matchers with Eithe
     sent.seen shouldBe None
   }
 
+  it should "refuse audio, which the Responses API takes no part for, before any request (#3154)" in {
+    val wav  = ContentPart.audio(MediaSource.Inline(bytes), MediaType.Wav).value
+    val sent = send(Conversation(Seq(UserMessage(Vector(ContentPart.Text("listen"), wav)))))
+    sent.result.left.value shouldBe UnsupportedContentPartError(ProviderId("openai"), wav.kind, "user")
+    sent.seen shouldBe None
+  }
+
   private lazy val call1 = ToolCall(ToolCallId("call_1"), "get_weather", ujson.Obj("city" -> "Paris"))
   private lazy val call2 = ToolCall(ToolCallId("call_2"), "get_time", ujson.Obj("zone" -> "CET"))
 

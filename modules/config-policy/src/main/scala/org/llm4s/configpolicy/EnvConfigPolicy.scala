@@ -78,12 +78,16 @@ object PolicyBuilder {
     new EnvConfigPolicy {
       override val name: String = "allowed-models"
 
+      // Both sides are trimmed, as in allowedProviders, but keep their case: model ids are case-sensitive.
+      // The allowed entries are trimmed once outside evaluate (#3580).
+      private val trimmedAllowed = allowed.map(_.trim)
+
       override def evaluate(config: ConfigSnapshot, env: String): PolicyResult =
         if (!shouldRun(envs, env)) PolicySkip(name)
         else
           config.model match {
             case Some(model) if model.trim.nonEmpty =>
-              if (allowed.contains(model)) PolicyPass(name)
+              if (trimmedAllowed.contains(model.trim)) PolicyPass(name)
               else PolicyFail(name, s"model '$model' is not allowed in env '$env'")
             case _ =>
               PolicyFail(name, s"model is not set (env '$env')")
@@ -143,13 +147,20 @@ object PolicyBuilder {
     new EnvConfigPolicy {
       override val name: String = "required-region"
 
+      // Both sides compared as trim.toLowerCase(Locale.ROOT), normalized once outside evaluate, as in
+      // allowedProviders: region names are case-insensitive, and the JVM default locale must not
+      // influence the match. A region that is blank after trimming counts as not set (#3578).
+      private val normalizedAllowed = allowedRegions.map(_.trim.toLowerCase(java.util.Locale.ROOT))
+
       override def evaluate(config: ConfigSnapshot, env: String): PolicyResult =
         if (!shouldRun(envs, env)) PolicySkip(name)
         else {
           config.region match {
-            case None | Some("") => PolicyFail(name, s"region is required for env '$env'")
-            case Some(value) if allowedRegions.isEmpty || allowedRegions.contains(value) => PolicyPass(name)
-            case Some(value) => PolicyFail(name, s"region '$value' is not allowed for env '$env'")
+            case Some(value) if value.trim.nonEmpty =>
+              val normalized = value.trim.toLowerCase(java.util.Locale.ROOT)
+              if (normalizedAllowed.isEmpty || normalizedAllowed.contains(normalized)) PolicyPass(name)
+              else PolicyFail(name, s"region '$value' is not allowed for env '$env'")
+            case _ => PolicyFail(name, s"region is required for env '$env'")
           }
         }
     }

@@ -27,6 +27,7 @@ and `TypedAgent`, removed in [#1330](https://github.com/llm4s/llm4s/issues/1330)
 The whole program, [`MultiAgentGraphRecipe.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/cookbook/MultiAgentGraphRecipe.scala). `script` is the stand-in for a model that answers without a
 network or a key; `demo` runs the recipe and returns what to print.
 
+{% raw %}
 ```scala
 package org.llm4s.samples.cookbook
 
@@ -180,6 +181,7 @@ object MultiAgentGraphRecipe extends RecipeApp {
     }
 }
 ```
+{% endraw %}
 
 ## Run it
 

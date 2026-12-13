@@ -2,7 +2,7 @@ package org.llm4s.agent.graph.sqlite
 
 import org.llm4s.agent.encryption.{ EncryptingCheckpointer, EncryptingRunQueue, EncryptionKey, KeyId, StaticKeySource }
 import org.llm4s.agent.graph.*
-import org.llm4s.agent.service.{ BusyThreadPolicy, QueuedInput, Submission }
+import org.llm4s.agent.service.{ BusyThreadPolicy, QueuedInput, Submission, WebhookOutbox }
 import org.llm4s.agent.testkit.{ CheckpointerContract, ManualClock, RunQueueContract }
 import org.llm4s.agent.AgentId
 import org.scalatest.EitherValues
@@ -67,6 +67,10 @@ class SqliteEncryptingRunQueueContractSpec extends AnyFlatSpec with RunQueueCont
     stores(SqliteFiles.opened(sqliteOf(current.checkpointer).path, clock))
 
   override protected def closeExtra(current: RunQueueContract.Stores): Unit = sqliteOf(current.checkpointer).close()
+
+  // the file's outbox, which the wrapped queue's closes write (#2447)
+  override protected def webhookOutbox(current: RunQueueContract.Stores): Option[WebhookOutbox] =
+    Some(sqliteOf(current.checkpointer).webhookOutbox)
 }
 
 /** The bytes of an encrypted SQLite store hold none of what the application committed or queued (#2449). */

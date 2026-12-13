@@ -1,0 +1,111 @@
+{
+  "waited": {
+    "formatVersion": 9,
+    "id": "34f8a2fa-cec3-4a95-b770-370bd180bef2/3",
+    "parent": "34f8a2fa-cec3-4a95-b770-370bd180bef2/2",
+    "threadId": "parent-format-9/~task/worker/49622ab11c59077d44837ac0",
+    "runId": "34f8a2fa-cec3-4a95-b770-370bd180bef2",
+    "status": "Completed",
+    "createdAt": "2026-10-19T12:00:00Z",
+    "snapshot": {
+      "graphId": "children",
+      "graphVersion": "v1",
+      "fingerprint": "7533255a71c32a214c11e5c71dae892d51809da0ad7c96c3c87ebd5a986f848b",
+      "superstep": 1,
+      "state": {
+        "log": {
+          "version": 1,
+          "value": [
+            "go"
+          ]
+        }
+      },
+      "frontier": [],
+      "staticJoins": [],
+      "dynamicJoins": [],
+      "parked": [],
+      "paused": false,
+      "shape": {
+        "entry": "act",
+        "nodes": [
+          "act",
+          "review"
+        ],
+        "edges": {},
+        "staticJoins": [],
+        "dynamicJoins": {},
+        "resumes": [
+          "review"
+        ],
+        "keys": [
+          "log"
+        ]
+      }
+    },
+    "fencingToken": 2,
+    "origin": {
+      "parent": "parent-format-9",
+      "call": "call-1",
+      "agent": "worker",
+      "startedAt": "2026-10-19T12:00:00Z",
+      "depth": 1
+    },
+    "outcome": "Answered",
+    "trace": "00-46a9c7234b594e6e19d410ce4c82b22e-09fcab22dbfb0832-01"
+  },
+  "traced": {
+    "formatVersion": 9,
+    "id": "2c80351b-355b-4ed6-8ba8-d4866281f4c8/3",
+    "parent": "2c80351b-355b-4ed6-8ba8-d4866281f4c8/2",
+    "threadId": "parent-format-9/~task/worker/b4a2bb7484b84d0b11651470",
+    "runId": "2c80351b-355b-4ed6-8ba8-d4866281f4c8",
+    "status": "Completed",
+    "createdAt": "2026-10-19T12:00:00Z",
+    "snapshot": {
+      "graphId": "children",
+      "graphVersion": "v1",
+      "fingerprint": "7533255a71c32a214c11e5c71dae892d51809da0ad7c96c3c87ebd5a986f848b",
+      "superstep": 1,
+      "state": {
+        "log": {
+          "version": 1,
+          "value": [
+            "go"
+          ]
+        }
+      },
+      "frontier": [],
+      "staticJoins": [],
+      "dynamicJoins": [],
+      "parked": [],
+      "paused": false,
+      "shape": {
+        "entry": "act",
+        "nodes": [
+          "act",
+          "review"
+        ],
+        "edges": {},
+        "staticJoins": [],
+        "dynamicJoins": {},
+        "resumes": [
+          "review"
+        ],
+        "keys": [
+          "log"
+        ]
+      }
+    },
+    "fencingToken": 3,
+    "origin": {
+      "parent": "parent-format-9",
+      "call": "call-2",
+      "agent": "worker",
+      "startedAt": "2026-10-19T12:00:00Z",
+      "depth": 2,
+      "trace": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+    },
+    "outcome": "Answered",
+    "trace": "00-00e5677ac8bfbb475eda8a0ff8a25ccf-68fc615f7f37d6de-01"
+  }
+}

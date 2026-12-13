@@ -496,6 +496,9 @@ final class CompiledGraph[I, O] private[graph] (
   private[graph] def executorFor(budgets: RunBudgets): TaskExecutor =
     executorOverride.getOrElse(TaskExecutor.bounded(budgets.maxConcurrency))
 
+  /** Whether `execution` is still at its entry task: the run has committed nothing its entry node writes. */
+  private[graph] def atEntry(execution: Execution): Boolean = execution.frontier.map(_.node) == Vector(entry.id)
+
   /** An execution at `superstep` over `state` with only the entry task ready. */
   private[graph] def startAt(superstep: Int, state: ThreadState, input: I): Execution =
     new Execution(

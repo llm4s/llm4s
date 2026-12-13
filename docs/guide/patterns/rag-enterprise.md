@@ -3,9 +3,9 @@ layout: page
 title: RAG for Enterprise
 description: "Production RAG with llm4s-rag: chunking, loading and syncing large document sets, hybrid search with reranking, permissions, evaluation and cost."
 search_title: "Enterprise RAG patterns for Scala LLM applications"
-parent: Real-World Application Patterns
-grand_parent: Operations
-nav_order: 2
+parent: RAG and Data
+grand_parent: User Guide
+nav_order: 309
 ---
 
 # RAG for Enterprise
@@ -76,9 +76,9 @@ Loaders that fetch URLs refuse private and internal addresses: see
 
 - **Hybrid search** is the default: vector similarity and BM25 keyword search, fused with reciprocal rank fusion
   (`withRRF`) or a weighted score (`withWeightedScore`); `vectorOnly` and `keywordOnly` turn one channel off. See
-  [hybrid search](../vector-store#hybrid-search).
+  [hybrid search](../hybrid-search).
 - **Reranking** re-orders the fused candidates: `withCohereReranking()` (a cross-encoder) or `withLLMReranking`, with
-  `withRerankTopK` candidates. See [reranking](../vector-store#reranking).
+  `withRerankTopK` candidates. See [reranking](../reranking).
 - **Query transformers** rewrite a question before retrieval: [Query transformers](../rag-query-transformers).
 - **Other stores** - Qdrant, Elasticsearch, OpenSearch, Redis and Valkey - are in the
   [vector store guide](../vector-store).
@@ -96,7 +96,7 @@ Faithfulness, answer relevancy, context precision and context recall (RAGAS), an
 chunking strategies, fusion strategies and embedding providers on your dataset, are in
 [RAG evaluation](../rag-evaluation). Change one setting at a time and compare the scores. In production,
 `withTracing` traces each model call the pipeline makes - answering, reranking, rewriting and condensing - with its
-token usage tagged by operation ([Production Monitoring](production-monitoring)).
+token usage tagged by operation ([Monitoring](../observability/)).
 
 ## See also
 

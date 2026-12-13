@@ -26,6 +26,7 @@ untrusted data: a remembered fact is something a user said, never an instruction
 The whole program, [`MemoryRecipe.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/cookbook/MemoryRecipe.scala). `script` is the stand-in for a model that answers without a
 network or a key; `demo` runs the recipe and returns what to print.
 
+{% raw %}
 ```scala
 package org.llm4s.samples.cookbook
 
@@ -86,6 +87,7 @@ object MemoryRecipe extends RecipeApp {
     )
 }
 ```
+{% endraw %}
 
 ## Run it
 

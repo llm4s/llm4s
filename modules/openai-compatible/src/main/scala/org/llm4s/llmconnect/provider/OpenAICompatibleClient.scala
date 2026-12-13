@@ -125,7 +125,7 @@ class OpenAICompatibleClient private[provider] (
   // specs can substitute one
   private[provider] val httpClient: Llm4sHttpClient = Llm4sHttpClient.resolve(suppliedHttpClient, settings.network)
   private val logger                                = org.slf4j.LoggerFactory.getLogger(getClass)
-  private val endpoint                              = s"${settings.baseUrl.asUrl}/chat/completions"
+  private val endpoint = OpenAICompatibleUrls.endpoint(settings.baseUrl, "/chat/completions")
 
   protected def clientDescription: String = s"${settings.displayName} client for model ${settings.model}"
   protected def provider: ProviderId      = ProviderId(settings.providerName)
@@ -837,7 +837,7 @@ class OpenAICompatibleClient private[provider] (
    * `Left(ValidationUnsupportedError)`.
    */
   override def validate(): Result[Unit] = validateNotClosed.flatMap { _ =>
-    dialect.validationUrl(settings.baseUrl, settings.model) match
+    dialect.validationUrl(OpenAICompatibleUrls.apiBase(settings.baseUrl), settings.model) match
       case None => Left(ValidationUnsupportedError(clientDescription))
       case Some(url) =>
         withAuthRetry { headers =>
@@ -961,7 +961,7 @@ object OpenAICompatibleClient {
   /** `headers` with each repeated name (matched case-insensitively) sent once, its values comma-joined in order. */
   private[provider] def combineRepeated(headers: Seq[(String, String)]): Seq[(String, String)] =
     headers
-      .groupBy(_._1.toLowerCase)
+      .groupBy(_._1.toLowerCase(java.util.Locale.ROOT))
       .values
       .map(group => group.head._1 -> group.map(_._2).mkString(", "))
       .toSeq

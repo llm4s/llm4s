@@ -117,7 +117,7 @@ object HTTPTool {
     ToolBuilder[HTTPResult](
       name = "http_request",
       description = s"Make HTTP requests to fetch or send data. " +
-        s"Allowed methods: ${config.allowedMethods.mkString(", ")}. " +
+        s"Allowed methods: ${config.normalizedAllowedMethods.mkString(", ")}. " +
         s"Blocked domains: ${config.blockedDomains.mkString(", ")}. " +
         config.allowedDomains
           .map(d => s"Allowed domains: ${d.mkString(", ")}")
@@ -437,7 +437,7 @@ object HTTPTool {
       // HttpURLConnection cannot send PATCH (setRequestMethod throws), so it is refused before anything is sent (#3057)
       Left("HTTP method 'PATCH' is not supported by http_request; use PUT or POST")
     } else if (!config.isMethodAllowed(method)) {
-      Left(s"HTTP method '$method' is not allowed. Allowed: ${config.allowedMethods.mkString(", ")}")
+      Left(s"HTTP method '$method' is not allowed. Allowed: ${config.normalizedAllowedMethods.mkString(", ")}")
     } else if (body.isDefined && !KeyedMethods.contains(method.toUpperCase(Locale.ROOT))) {
       Left(
         s"HTTP method '${method.toUpperCase(Locale.ROOT)}' must not carry a request body; use POST, PUT or DELETE"
@@ -566,7 +566,7 @@ object HTTPTool {
                         if (!config.isMethodAllowed(nextMethod))
                           Left(
                             s"HTTP method '$nextMethod' that the ${result.statusCode} redirect asks for is not allowed. " +
-                              s"Allowed: ${config.allowedMethods.mkString(", ")}"
+                              s"Allowed: ${config.normalizedAllowedMethods.mkString(", ")}"
                           )
                         else go(absoluteLocation, nextMethod, nextBody, Some(origin), nowOff, hopsLeft - 1)
                     }

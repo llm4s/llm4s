@@ -14,6 +14,8 @@ import org.slf4j.LoggerFactory
  * {{{
  * sbt "samples/runMain org.llm4s.samples.basic.GeminiTestExample"
  * }}}
+ *
+ * @needs api-key `GOOGLE_API_KEY`, with a `gemini` section selected as the default provider
  */
 
 object GeminiTestExample {

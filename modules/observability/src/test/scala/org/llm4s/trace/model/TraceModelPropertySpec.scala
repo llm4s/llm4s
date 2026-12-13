@@ -213,6 +213,14 @@ class TraceModelPropertySpec extends AnyFlatSpec with Matchers with ScalaCheckPr
     }
   }
 
+  it should "round-trip DoubleValue through text" in {
+    forAll(Gen.double.suchThat(d => !d.isNaN && !d.isInfinite)) { d =>
+      val sv     = SpanValue.DoubleValue(d)
+      val parsed = TraceModelJson.parseSpanValue(ujson.read(ujson.write(sv.toJson)))
+      parsed.map(_.asDouble) shouldBe Right(Some(d))
+    }
+  }
+
   it should "round-trip LongValue" in {
     forAll(Gen.long) { n =>
       val sv     = SpanValue.LongValue(n)

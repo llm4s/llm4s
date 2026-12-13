@@ -21,7 +21,7 @@ import scala.concurrent.duration.*
 import java.time.Instant
 
 /**
- * Runs what the "Metrics" section of `docs/guide/observability/index.md` states: the configuration
+ * Runs what `docs/guide/observability/metrics.md` states: the configuration
  * block, the recording rules, the exported series and the limits. Each test names the passage it
  * backs. The sample scrape in the guide is compared, line for line, with what a real endpoint serves.
  * No network beyond a loopback `/metrics` endpoint on an operating-system-chosen port.

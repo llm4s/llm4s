@@ -1,6 +1,8 @@
 package org.llm4s.metrics
 
 import org.llm4s.types.ProviderModelTypes.ModelName
+import org.slf4j.LoggerFactory
+
 import java.util.concurrent.atomic.AtomicReference
 import scala.annotation.tailrec
 import scala.concurrent.duration.FiniteDuration
@@ -17,6 +19,9 @@ import org.llm4s.llmconnect.model.{ ModelUsage, UsageSummary }
  * Cost is stored as [[BigDecimal]] to prevent floating-point accumulation drift,
  * matching the pattern used by [[org.llm4s.llmconnect.model.UsageSummary UsageSummary]] and [[org.llm4s.llmconnect.model.ModelUsage ModelUsage]].
  *
+ * A cost that is NaN, infinite or negative, and a negative token count, are ignored (and logged at DEBUG), so a
+ * bad figure from a provider neither throws nor lowers the totals.
+ *
  * Example usage:
  * {{{
  * val tracker = CostTracker.create()
@@ -27,6 +32,8 @@ import org.llm4s.llmconnect.model.{ ModelUsage, UsageSummary }
  * }}}
  */
 final class CostTracker private () extends MetricsCollector {
+
+  private val logger = LoggerFactory.getLogger(getClass)
 
   private case class ModelAccumulator(
     requestCount: Long = 0L,
@@ -59,20 +66,28 @@ final class CostTracker private () extends MetricsCollector {
     model: String,
     inputTokens: Long,
     outputTokens: Long
-  ): Unit =
-    update(model) { a =>
-      a.copy(
-        inputTokens = a.inputTokens + inputTokens,
-        outputTokens = a.outputTokens + outputTokens
+  ): Unit = {
+    if (inputTokens < 0L || outputTokens < 0L)
+      logger.debug(
+        "Ignoring a negative token count for model {}: input {}, output {}",
+        model,
+        inputTokens,
+        outputTokens
       )
-    }
+    val input  = math.max(inputTokens, 0L)
+    val output = math.max(outputTokens, 0L)
+    if (inputTokens >= 0L || outputTokens >= 0L)
+      update(model)(a => a.copy(inputTokens = a.inputTokens + input, outputTokens = a.outputTokens + output))
+  }
 
   override def recordCost(
     provider: String,
     model: String,
     costUsd: Double
   ): Unit =
-    update(model)(a => a.copy(totalCost = a.totalCost + BigDecimal.decimal(costUsd)))
+    if (costUsd.isNaN || costUsd.isInfinite || costUsd < 0.0)
+      logger.debug("Ignoring a cost that is not a non-negative number for model {}: {}", model, costUsd)
+    else update(model)(a => a.copy(totalCost = a.totalCost + BigDecimal.decimal(costUsd)))
 
   /** Total estimated cost in USD across all models. */
   def totalCost: BigDecimal =

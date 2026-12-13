@@ -83,6 +83,7 @@ llm4s/
 ├── modules/
 │   ├── core/                  # Core library (published)
 │   ├── rag/                   # RAG, vector stores, chunking, reranking, extraction (published)
+│   ├── eval/                  # llm4s-eval: evaluation over datasets; org.llm4s.eval.dataset (Beta), DatasetFile, DatasetVersion (published, experimental)
 │   ├── rag-testkit/           # VectorStoreContract, KeywordIndexContract: the suites every store must pass (published)
 │   ├── vectorstore-elasticsearch/ # ElasticsearchVectorStore and OpenSearchVectorStore over their REST APIs (published)
 │   ├── vectorstore-redis/     # RedisVectorStore over Redis Query Engine or valkey-search, via Jedis (published)
@@ -128,6 +129,7 @@ llm4s/
 │   ├── agent-checkpoint-sqlite/ # SqliteCheckpointer: the first durable Checkpointer, one SQLite file (published)
 │   ├── agent-checkpoint-postgres/ # PostgresCheckpointer: threads, run queue and LongTermStore shared across machines (published)
 │   ├── agent-memory/          # SemanticMemoryMiddleware: per-tenant recall and replay-safe recording on llm4s-memory (published)
+│   ├── agent-agui/            # llm4s-agent-agui: AG-UI protocol support, a run's events as AG-UI events and SSE frames (published, experimental)
 │   ├── bom/                   # llm4s-bom: POM-only bill of materials pinning every published artifact, generated (published)
 │   ├── llm4s-effect/          # cats-effect IO / fs2 wrappers over LLMClient and Agent (published)
 │   ├── llm4s-zio/             # ZIO 2 / ZIO Streams wrappers over LLMClient and Agent (published)
@@ -156,6 +158,7 @@ llm4s/
 │   ├── gradle-demo/           # Gradle consumer of llm4s, kept buildable (not published)
 │   └── it/                    # Integration tests
 ├── docs/                # Documentation
+├── site/                # Docs site v2 (Starlight, #3770): convert/ turns docs/ at a git ref into its content; never edit the output
 ├── project/             # SBT config
 └── build.sbt
 ```
@@ -194,11 +197,11 @@ sbt "samples/runMain org.llm4s.samples.basic.BasicLLMCallingExample"
 ## Reading files and output efficiently
 
 Every token read stays in context for the rest of the session, so read narrowly.
-- **Locate, then read a range.** `grep -n` first, then `sed -n 'a,bp'` or Read with `offset`/`limit`. Never print all of `CHANGELOG.md`, `build.sbt` (1.6k), `docs/reference/migration.md` or a design document.
+- **Locate, then read a range.** `grep -n` first, then `sed -n 'a,bp'` or Read with `offset`/`limit`. Never print all of `CHANGELOG.md`, `build.sbt` (1.6k), a page under `docs/migrations/` or a design document.
 - **Don't re-read** a file already read in this session unless it has changed since. Keep the line numbers from the first read.
 - **Changelog: write a fragment, never edit CHANGELOG.md.** An entry is its own file, `changelog.d/<area>/<issue>.md`, so PRs in one area never conflict; the release folds them into `[Unreleased]` (`scripts/changelog-fragments.sh assemble`). The format is in `changelog.d/README.md`. Never read CHANGELOG.md whole.
-  - Areas (18, the release sections' headings; the table in `changelog.d/README.md`): `core`, `capabilities`, `providers`, `observability`, `agent-runtime`, `agent-harness`, `memory`, `tools`, `mcp`, `embeddings-rag`, `speech-image`, `configuration`, `java-kotlin`, `streaming-integrations`, `security`, `testkits`, `docs`, `build-tooling`. The file holds the entry as it will read: `- **Added**` / `**Changed**` / `**Removed**` / `**Fixed**`, a continuation line indented two spaces, linking `[#N](https://github.com/llm4s/llm4s/issues/N)`. A breaking change adds front matter `breaking: <line>` that links its `docs/reference/migration.md#...` note.
-  - An entry is 1-2 lines (at most 900 characters): the user-visible change plus the issue and design-record links; relative links are from the repository root. Detail goes in the design records and `docs/reference/migration.md`.
+  - Areas (18, the release sections' headings; the table in `changelog.d/README.md`): `core`, `capabilities`, `providers`, `observability`, `agent-runtime`, `agent-harness`, `memory`, `tools`, `mcp`, `embeddings-rag`, `speech-image`, `configuration`, `java-kotlin`, `streaming-integrations`, `security`, `testkits`, `docs`, `build-tooling`. The file holds the entry as it will read: `- **Added**` / `**Changed**` / `**Removed**` / `**Fixed**`, a continuation line indented two spaces, linking `[#N](https://github.com/llm4s/llm4s/issues/N)`. A breaking change adds front matter `breaking: <line>` that links its `docs/reference/migration.md#...` entry; the note itself goes on the next release's page under `docs/migrations/` (`1-0-to-1-1.md`), its entry in `migration.md` (`changelog.d/README.md`).
+  - An entry is 1-2 lines (at most 900 characters): the user-visible change plus the issue and design-record links; relative links are from the repository root. Detail goes in the design records and the release's page under `docs/migrations/`.
   - A fix or follow-up to something not yet released edits that issue's fragment, or its entry already under `[Unreleased]` (`grep -rn '#N\b' changelog.d CHANGELOG.md`), or adds nothing. It never adds a new entry.
   - `scripts/changelog-fragments.sh check` (Quick Checks, `scripts/check-docs.sh`) fails a malformed fragment.
 - **Typed agent runtime design:** `docs/design/typed-agent-runtime-design.md` holds the model and roadmap, with one file per slice (§4.2 onwards) under `docs/design/typed-agent-runtime/`. Open only the § you need.

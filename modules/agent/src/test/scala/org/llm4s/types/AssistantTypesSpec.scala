@@ -14,6 +14,25 @@ class AssistantTypesSpec extends AnyFlatSpec with Matchers {
     FilePath("/path/to/.hidden").extension shouldBe Some("hidden")
   }
 
+  it should "read the extension from the file name only, not from a directory name" in {
+    FilePath("/home/jane.doe/notes").extension shouldBe None
+    FilePath("/srv/app.v2/README").extension shouldBe None
+    FilePath("C:\\Users\\me.x\\report").extension shouldBe None
+    FilePath("/srv/app.v2/readme.md").extension shouldBe Some("md")
+  }
+
+  it should "have no extension when the name ends with a dot" in {
+    FilePath("/tmp/archive.").extension shouldBe None
+  }
+
+  it should "take the last extension of a name with several dots" in {
+    FilePath("archive.tar.gz").extension shouldBe Some("gz")
+  }
+
+  it should "read the extension of a relative path" in {
+    FilePath("file.txt").extension shouldBe Some("txt")
+  }
+
   it should "convert to string via toString" in {
     FilePath("/path/to/file.txt").toString shouldBe "/path/to/file.txt"
   }

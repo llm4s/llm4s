@@ -5,7 +5,7 @@ import org.llm4s.types.ProviderModelTypes.{ BaseUrl, ModelName, ProviderId }
 import org.llm4s.error.ValidationError
 import org.llm4s.http.HttpResponse.*
 import org.llm4s.http.Llm4sHttpClient
-import org.llm4s.llmconnect.provider.OllamaProvider
+import org.llm4s.llmconnect.provider.{ OllamaProvider, OllamaUrls }
 import org.llm4s.types.Result
 import org.llm4s.util.BoundedJson
 
@@ -35,7 +35,7 @@ object OllamaModelLister extends ProviderModelLister:
   private def listOllamaModels(baseUrl: BaseUrl, httpClient: Llm4sHttpClient): Result[List[DiscoveredModel]] =
     for
       response <- httpClient
-        .get(s"${baseUrl.asUrl}/api/tags", timeout = 10.seconds)
+        .get(OllamaUrls.endpoint(baseUrl, "/api/tags"), timeout = 10.seconds)
         .mapServiceError(OllamaProvider.id, "Failed to discover models")
       okResponse <- response.ensureSuccess(OllamaProvider.id)
       json       <- readBody(okResponse.body)

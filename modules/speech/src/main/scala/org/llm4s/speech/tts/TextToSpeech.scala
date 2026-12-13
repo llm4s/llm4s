@@ -10,7 +10,7 @@ import org.llm4s.speech.{ AudioFormat, GeneratedAudio }
 final case class TTSOptions(
   voice: Option[String] = None,
   language: Option[String] = None,
-  speakingRate: Option[Double] = None, // 1.0 = normal
+  speakingRate: Option[Double] = None, // 1.0 = normal; must be greater than 0
   pitchSemitones: Option[Double] = None,
   volumeGainDb: Option[Double] = None,
   outputFormat: AudioFormat = AudioFormat.WavPcm16

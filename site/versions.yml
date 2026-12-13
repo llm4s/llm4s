@@ -1,0 +1,38 @@
+# The versions of the docs site (#3783, part of #3770): the one list every build and the version menu read.
+#
+# Each version is built from its git ref into its own folder, never from a copy of docs/:
+#   kind: starlight  site/build.sh <ref> <base>: docs/ at the ref, converted and built with the current site/ code
+#   kind: jekyll     a frozen old site: the ref's own Jekyll build, with baseurl <base>, marked noindex (old docs never
+#                    compete with the latest in search), its Scaladoc links sent to the site's /scaladoc/
+#
+# Fields: version (its folder and its name in the menu: `base` must be /<version>/), label (what the menu shows),
+# ref (a tag, or a branch, read as origin/<branch>), base, kind, and latest: true on exactly one.
+# The order is the menu's. node versions/cli.ts writes /versions.json from this file (versions/versions.ts).
+#
+# At the 1.1 release: point 1.1's ref at v1.1.0 (one line), then delete the docs-1.1-preview tag.
+# At a later release N: add N (ref vN.0.0, latest: true) and drop `latest` from the previous one.
+
+# preview: true while the new site is a preview beside the live Jekyll site at /: every Starlight version is noindex and
+# carries a banner saying so. The cutover (#3785, site/README.md) sets it to false.
+preview: true
+
+# The address the site is served at; a frozen build's menu entry is absolute: site + base.
+site: https://llm4s.org
+
+versions:
+  - version: '1.1'
+    label: 1.1 (latest)
+    ref: docs-1.1-preview # at the 1.1 release: v1.1.0
+    base: /1.1/
+    kind: starlight
+    latest: true
+  - version: next
+    label: next (main)
+    ref: main
+    base: /next/
+    kind: starlight
+  - version: '1.0'
+    label: '1.0'
+    ref: v1.0.0
+    base: /1.0/
+    kind: jekyll

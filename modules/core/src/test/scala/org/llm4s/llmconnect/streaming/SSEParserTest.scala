@@ -55,6 +55,41 @@ class SSEParserTest extends AnyFunSuite with Matchers {
     event.data shouldBe Some("line 1\nline 2\nline 3")
   }
 
+  test("parseEvent should keep an empty first data line as an empty line") {
+    SSEParser.parseEvent("data:\ndata: x\n").data shouldBe Some("\nx")
+    SSEParser.parseEvent("data:\ndata:\ndata: x\n").data shouldBe Some("\n\nx")
+  }
+
+  test("parseEvent should keep an empty data line between two others") {
+    SSEParser.parseEvent("data: a\ndata:\ndata: b\n").data shouldBe Some("a\n\nb")
+  }
+
+  test("parseEvent should read a lone empty data line as empty data") {
+    SSEParser.parseEvent("data:\n").data shouldBe Some("")
+  }
+
+  test("parseEvent should keep empty data lines with CRLF line endings") {
+    SSEParser.parseEvent("data:\r\ndata: x\r\n").data shouldBe Some("\nx")
+    SSEParser.parseEvent("data: a\r\ndata:\r\ndata: b\r\n").data shouldBe Some("a\n\nb")
+    SSEParser.parseEvent("data:\r\n").data shouldBe Some("")
+  }
+
+  test("StreamingParser should keep an empty first data line when the event arrives in two chunks") {
+    val parser = SSEParser.createStreamingParser()
+    parser.addChunk("data:\nda")
+    parser.hasEvents shouldBe false
+    parser.addChunk("ta: x\n\n")
+    parser.nextEvent().flatMap(_.data) shouldBe Some("\nx")
+    parser.hasEvents shouldBe false
+
+    // the same block with CRLF line endings, split between the CR and LF of the first one
+    val crlf = SSEParser.createStreamingParser()
+    crlf.addChunk("data:\r")
+    crlf.addChunk("\ndata: x\r\n\r\n")
+    crlf.nextEvent().flatMap(_.data) shouldBe Some("\nx")
+    crlf.hasEvents shouldBe false
+  }
+
   test("StreamingParser should accumulate chunks") {
     val parser = SSEParser.createStreamingParser()
 
@@ -157,6 +192,70 @@ class SSEParserTest extends AnyFunSuite with Matchers {
     parser.nextEvent().flatMap(_.data) shouldBe Some("two")
     parser.hasEvents shouldBe false
     parser.flush() shouldBe None
+  }
+
+  test("StreamingParser.clear should drop a half-fed event") {
+    val flushed = SSEParser.createStreamingParser()
+    flushed.addChunk("data: par")
+    flushed.clear()
+    flushed.flush() shouldBe None
+
+    val continued = SSEParser.createStreamingParser()
+    continued.addChunk("data: par")
+    continued.clear()
+    continued.addChunk("data: whole\n\n")
+    continued.nextEvent() shouldBe Some(SSEParser.SSEEvent(data = Some("whole")))
+  }
+
+  test("StreamingParser.clear should drop a complete event that was not read") {
+    val parser = SSEParser.createStreamingParser()
+    parser.addChunk("data: one\n\n")
+    parser.hasEvents shouldBe true
+    parser.clear()
+
+    parser.hasEvents shouldBe false
+    parser.nextEvent() shouldBe None
+  }
+
+  test("StreamingParser should read after clear as a new parser does") {
+    val crlfEvent = "event: message\r\ndata: hi\r\nid: 7\r\n\r\n"
+    def feed(parser: SSEParser.StreamingParser): Vector[SSEParser.SSEEvent] = {
+      crlfEvent.foreach(c => parser.addChunk(c.toString))
+      Iterator.continually(parser.nextEvent()).takeWhile(_.isDefined).flatten.toVector
+    }
+    val reused = SSEParser.createStreamingParser()
+    reused.addChunk("data: junk\n\ndata: half")
+    reused.clear()
+
+    val fromReused = feed(reused)
+    fromReused shouldBe feed(SSEParser.createStreamingParser())
+    fromReused shouldBe Vector(SSEParser.SSEEvent(data = Some("hi"), event = Some("message"), id = Some("7")))
+  }
+
+  test("StreamingParser should give nothing to flush or read when nothing was fed") {
+    val parser = SSEParser.createStreamingParser()
+    parser.flush() shouldBe None
+    parser.nextEvent() shouldBe None
+  }
+
+  test("StreamingParser should give no event for a comment-only block") {
+    val parser = SSEParser.createStreamingParser()
+    parser.addChunk(": ping\n\n")
+
+    parser.hasEvents shouldBe false
+    parser.flush() shouldBe None
+    SSEParser.parseEvent(": ping").isEmpty shouldBe true
+  }
+
+  test("SSEEvent should be empty only with no field, and complete only with data or an event type") {
+    val none      = SSEParser.SSEEvent()
+    val onlyId    = SSEParser.SSEEvent(id = Some("1"))
+    val onlyRetry = SSEParser.SSEEvent(retry = Some(1.second))
+    val onlyEvent = SSEParser.SSEEvent(event = Some("message"))
+    val onlyData  = SSEParser.SSEEvent(data = Some("x"))
+
+    Seq(none, onlyId, onlyRetry, onlyEvent, onlyData).map(_.isEmpty) shouldBe Seq(true, false, false, false, false)
+    Seq(none, onlyId, onlyRetry, onlyEvent, onlyData).map(_.isComplete) shouldBe Seq(false, false, false, true, true)
   }
 
   test("parseEvent should read CRLF and CR line endings") {

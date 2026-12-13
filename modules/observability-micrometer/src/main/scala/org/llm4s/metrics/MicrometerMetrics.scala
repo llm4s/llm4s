@@ -40,8 +40,8 @@ import scala.util.{ Failure, Success, Try }
  *    provider and model tag values admitted under the caps above, which are concurrent sets guarded for the
  *    check-then-add.
  *
- * Difference from `PrometheusMetrics`: it ignores negative or non-finite amounts instead of passing them to the
- * registry. `ReliableClient`'s retries, circuit-breaker transitions and errors are generic metrics
+ * Like `PrometheusMetrics`, it ignores negative or non-finite amounts instead of passing them to the registry.
+ * `ReliableClient`'s retries, circuit-breaker transitions and errors are generic metrics
  * (`org.llm4s.reliability.ReliabilityMetrics`), recorded through [[increment]] here as in every backend. Its errors
  * go to their own meter, [[MicrometerMetrics.Names.ReliabilityErrors]], never to `llm4s.errors`: `ReliableClient`
  * reports each failed attempt through the provider client's `observeRequest` and then the final failure as that

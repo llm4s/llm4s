@@ -3,8 +3,8 @@ layout: page
 title: Custom Tools
 description: "Write a tool for an LLM4S agent with ToolBuilder: declare parameters, read arguments safely, return a result or error, and test it without a model."
 search_title: "Build custom LLM tools in Scala with ToolBuilder"
-parent: Agents
-nav_order: 213
+parent: Tools and MCP
+nav_order: 2
 grand_parent: User Guide
 ---
 
@@ -27,7 +27,7 @@ for the thing most users do first: write a tool. Everything here is in `llm4s-co
 the tool in an agent needs `llm4s-agent`.
 
 A tool that only an agent runs, and that needs the agent loop - typed arguments, the thread's state, an approval
-or a question to the user - can be an `AgentTool` instead: see [Typed Tools](agents/#typed-tools).
+or a question to the user - can be an `AgentTool` instead: see [Typed Tools](agents/agent-tools#typed-tools).
 
 ## 1. Anatomy of a tool
 

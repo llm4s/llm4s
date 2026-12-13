@@ -44,17 +44,25 @@ class STTValidationSpec extends AnyFlatSpec with Matchers {
   // ===== BCP 47 Language Tag Validation =====
   "STTOptions with language" should "accept valid BCP 47 tags" in {
     val validTags = List(
-      "en",    // Two-letter code
-      "en-US", // Language-Region
-      "zh-CN", // Chinese (Simplified)
-      "pt-BR", // Portuguese (Brazil)
-      "fr",    // French
-      "de-DE"  // German (Germany)
+      "en",        // Two-letter code
+      "en-US",     // Language-Region
+      "zh-CN",     // Chinese (Simplified)
+      "pt-BR",     // Portuguese (Brazil)
+      "fr",        // French
+      "de-DE",     // German (Germany)
+      "fil",       // Filipino: no two-letter code
+      "fil-PH",    // Filipino (Philippines)
+      "yue-CN",    // Cantonese (China)
+      "haw",       // Hawaiian
+      "es-419",    // Spanish (Latin America): numeric region
+      "zh-Hant-TW" // Chinese, Traditional script (Taiwan)
     )
 
     validTags.foreach { tag =>
       val opts = STTOptions(language = Some(tag))
       opts.language shouldBe Some(tag)
+      // The constructor does not check the tag; validate does (#3648)
+      withClue(tag)(STTOptions.validate(language = Some(tag)).map(_.language) shouldBe Right(Some(tag)))
     }
   }
 
@@ -66,7 +74,11 @@ class STTValidationSpec extends AnyFlatSpec with Matchers {
       "en-",     // Incomplete
       "-US",     // Missing language
       "en_US",   // Underscore instead of dash
-      "eng",     // Three letters
+      "engl",    // Four letters
+      "e",       // One letter
+      "en-USA",  // Three-letter region
+      "es-41",   // Two-digit region
+      "EN",      // Uppercase language
       "english"  // Full word
     )
 

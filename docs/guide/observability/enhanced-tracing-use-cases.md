@@ -4,8 +4,8 @@ title: Enhanced Tracing Use Cases
 description: "Use cases for in-process tracing in LLM4S with TraceCollectorTracing and InMemoryTraceStore: trace lookup by id, deterministic agent tests and latency."
 search_title: "In-process LLM tracing use cases in Scala"
 parent: Monitoring
-grand_parent: Operations
-nav_order: 3
+grand_parent: Production
+nav_order: 6
 ---
 
 # Enhanced Tracing: Use Cases
@@ -71,12 +71,15 @@ val page  = store.queryTraces(query)
 
 ### 4. Status-Based Filtering
 
-Surface failed traces across all runs without touching external systems.
+Use the trace ID to find failed spans recorded by `TraceCollectorTracing`.
 
 ```scala
-val query  = TraceQuery.withStatus(SpanStatus.Error(""))
-val errors = store.queryTraces(query).traces
+val failedSpans = store.getSpans(traceId).filter(_.status.isInstanceOf[SpanStatus.Error])
 ```
+
+The collector leaves the trace status at `SpanStatus.Running`. An application can set a trace-level
+failure status with `trace.withStatus(...)` and save the returned trace. `TraceQuery.withStatus`
+matches that status exactly, including the error message.
 
 ### 5. Metadata-Based Trace Lookup (Experiment Grouping)
 

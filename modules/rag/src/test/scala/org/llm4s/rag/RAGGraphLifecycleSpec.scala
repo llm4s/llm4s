@@ -252,6 +252,72 @@ class RAGGraphLifecycleSpec extends AnyFunSuite with Matchers {
     graph(store).edges shouldBe empty
   }
 
+  test("ingest never adopts a hand-written node or edge it links to: delete and clear leave them as they were") {
+    for (remove <- Seq[RAG => Result[Any]](_.deleteDocument("doc1"), _.clear())) {
+      val store = new InMemoryGraphStore()
+      val acme  = Node("acme", "Organization", Map("name" -> ujson.Str("Acme")))
+      val alice = Node("alice", "Person", Map("name" -> ujson.Str("Alice")))
+      val works = Edge("alice", "acme", "WORKS_FOR")
+      ok(store.upsertAll(Graph(Map("acme" -> acme, "alice" -> alice), List(works))))
+      val rag = build(store)
+      ok(rag.ingestText(AliceText, "doc1"))
+      graph(store) shouldBe Graph(Map("acme" -> acme, "alice" -> alice), List(works))
+      ok(remove(rag))
+      graph(store) shouldBe Graph(Map("acme" -> acme, "alice" -> alice), List(works))
+    }
+  }
+
+  // --- Namespaces with entity linking off: a new version never takes an id another document's node holds (#2979) ---
+
+  private def unlinked(store: InMemoryGraphStore): RAG =
+    ok(
+      RAG.buildWithClient(
+        RAGConfig.default
+          .withGraphStore(store)
+          .withGraphExtraction(extraction.copy(enableEntityLinking = false))
+          .copy(llmClient = Some(new GraphLLM())),
+        EmbeddingClient(Embeddings)
+      )
+    )
+
+  /** doc2's nodes as they are in the store: what an ingest of doc1 must leave alone. */
+  private def ofDoc2(store: InMemoryGraphStore): Set[Node] =
+    graph(store).nodes.values.filter(DocumentProvenance.sources(_) == Set("doc2")).toSet
+
+  private def namespaceSurvives(reingest: RAG => Unit): Unit = {
+    val store = new InMemoryGraphStore()
+    val rag   = unlinked(store)
+    ok(rag.ingestText(AliceText, "doc1"))
+    ok(rag.ingestText(BobText, "doc2"))
+    val doc2 = ofDoc2(store)
+    doc2.map(_.properties("name").str) shouldBe Set("Bob", "Acme")
+    reingest(rag)
+    ofDoc2(store) shouldBe doc2
+    graph(store).nodes.values.count(DocumentProvenance.sources(_) == Set("doc1")) shouldBe 2
+    graph(store).edges.map(DocumentProvenance.sources).toSet shouldBe Set(Set("doc1"), Set("doc2"))
+  }
+
+  test("linking off: deleting a document and ingesting it again overwrites no other document's node") {
+    namespaceSurvives { rag =>
+      ok(rag.deleteDocument("doc1"))
+      ok(rag.ingestText(GlobexText, "doc1"))
+    }
+  }
+
+  test("linking off: a third version of a document overwrites no other document's node") {
+    namespaceSurvives { rag =>
+      ok(rag.ingestText(GlobexText, "doc1"))
+      ok(rag.ingestText(AliceText, "doc1"))
+    }
+  }
+
+  test("linking off: an empty re-ingest followed by a real one overwrites no other document's node") {
+    namespaceSurvives { rag =>
+      ok(rag.ingestText("", "doc1"))
+      ok(rag.ingestText(GlobexText, "doc1"))
+    }
+  }
+
   // --- GraphRAG reads the graph afresh ---
 
   /** The nodes a local GraphRAG search reaches; none when it finds no seed in the graph it has loaded. */

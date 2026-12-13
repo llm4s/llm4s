@@ -60,3 +60,18 @@ object QueueError:
    */
   final case class InputTooLarge(bytes: Long, limit: Long) extends QueueError:
     override val message: String = s"A queued input of $bytes bytes is larger than the limit of $limit bytes"
+
+  /**
+   * A settle under the lease `token` on webhook delivery `deliveryId` was refused (#2447): that lease is not the
+   * delivery's current one - another dispatcher took it over after the lease expired, or the delivery was settled.
+   */
+  final case class DeliveryLeaseLost(deliveryId: DeliveryId, token: LeaseToken) extends QueueError:
+    override val message: String =
+      s"Lease ${token.value} on webhook delivery ${deliveryId.value} is not its current lease"
+
+  /**
+   * No webhook delivery `deliveryId` of the caller's tenant (#2447): the store never issued the id, reclaimed the
+   * delivery, or it is another tenant's.
+   */
+  final case class DeliveryNotFound(deliveryId: DeliveryId) extends QueueError:
+    override val message: String = s"No webhook delivery ${deliveryId.value}"

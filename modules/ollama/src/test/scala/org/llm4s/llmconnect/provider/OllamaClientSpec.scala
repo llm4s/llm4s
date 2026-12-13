@@ -669,3 +669,52 @@ class OllamaClientRateLimitSpec extends AnyFunSuite with org.scalatest.BeforeAnd
     }
   }
 }
+
+// ============================================================
+// A base URL with a trailing slash still reaches /api/chat (#3647)
+// ============================================================
+class OllamaClientTrailingSlashSpec extends AnyFunSuite {
+  import com.sun.net.httpserver.HttpExchange
+  import org.llm4s.testkit.LocalProviderTestServer.{ sendJsonResponse, withServer }
+  import java.util.concurrent.ConcurrentLinkedQueue
+  import scala.jdk.CollectionConverters.*
+
+  private given ModelRegistryService = org.llm4s.model.ModelRegistryTestSupport.defaultService()
+
+  private def client(baseUrl: String): OllamaClient =
+    new OllamaClient(
+      OllamaConfig(
+        model = ModelName("llama3.1"),
+        baseUrl = BaseUrl(baseUrl),
+        contextWindow = 4096,
+        reserveCompletion = 512
+      )
+    )
+
+  /** Runs `call` against a server that answers every path, and returns the paths it was asked for. */
+  private def requestedPaths(call: OllamaClient => Either[?, ?]): List[String] = {
+    val paths = new ConcurrentLinkedQueue[String]()
+    withServer("/") { (ex: HttpExchange) =>
+      ex.getRequestBody.readAllBytes()
+      paths.add(ex.getRequestURI.getPath)
+      sendJsonResponse(ex, 200, """{"message":{"role":"assistant","content":"Hi"},"done":true}""")
+    } { baseUrl =>
+      val result = call(client(s"$baseUrl/"))
+      assert(result.isRight, s"expected a reply, got $result")
+    }
+    paths.asScala.toList
+  }
+
+  test("complete() posts to /api/chat when the base URL ends in a slash") {
+    assert(
+      requestedPaths(_.complete(Conversation(Seq(UserMessage("Hello"))), CompletionOptions())) == List("/api/chat")
+    )
+  }
+
+  test("streamComplete() posts to /api/chat when the base URL ends in a slash") {
+    assert(
+      requestedPaths(_.streamComplete(Conversation(Seq(UserMessage("Hello"))), CompletionOptions())(_ => ())) ==
+        List("/api/chat")
+    )
+  }
+}

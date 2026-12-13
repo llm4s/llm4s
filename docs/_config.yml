@@ -65,14 +65,6 @@ defaults:
         height: 630
         alt: "Why LLM4S: LLM applications in Scala, on the JVM you already run. llm4s.org"
   - scope:
-      path: "learn.md"
-    values:
-      image:
-        path: /image_assets/social/learn.png
-        width: 1200
-        height: 630
-        alt: "Learn LLM4S: from your first LLM call to agents, RAG, tools and MCP. llm4s.org"
-  - scope:
       path: "showcase.md"
     values:
       image:

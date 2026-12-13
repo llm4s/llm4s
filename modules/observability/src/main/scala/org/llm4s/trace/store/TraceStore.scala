@@ -41,9 +41,10 @@ trait TraceStore[F[_]] {
   def searchByMetadata(key: String, value: String): F[List[TraceId]]
 
   /**
-   * Remove the trace and all its spans atomically.
+   * Remove the trace and all its spans atomically. Spans stored under `traceId` are removed
+   * even when no trace record exists for it.
    *
-   *  @return `true` if the trace existed and was removed, `false` if not found
+   *  @return `true` if the trace existed and was removed, `false` if no trace record was found
    */
   def deleteTrace(traceId: TraceId): F[Boolean]
 

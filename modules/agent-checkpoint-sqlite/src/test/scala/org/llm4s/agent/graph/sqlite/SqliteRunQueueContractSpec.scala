@@ -1,6 +1,6 @@
 package org.llm4s.agent.graph.sqlite
 
-import org.llm4s.agent.service.EntryId
+import org.llm4s.agent.service.{ EntryId, WebhookOutbox }
 import org.llm4s.agent.testkit.{ ManualClock, RunQueueContract }
 import org.scalatest.flatspec.AnyFlatSpec
 
@@ -9,7 +9,7 @@ import java.time.Clock
 /**
  * The SQLite store's queue passes the contract every run queue must pass, each case on a file of its own, `reopen`
  * closing the connection and opening the file again and `sibling` opening another connection to it, as another
- * process would.
+ * process would. Its webhook outbox is the file's, which the queue's closes write (#2447).
  */
 class SqliteRunQueueContractSpec extends AnyFlatSpec with RunQueueContract {
 
@@ -47,5 +47,11 @@ class SqliteRunQueueContractSpec extends AnyFlatSpec with RunQueueContract {
           }
           .isRight
       case _ => false
+    }
+
+  override protected def webhookOutbox(current: RunQueueContract.Stores): Option[WebhookOutbox] =
+    current.checkpointer match {
+      case sqlite: SqliteCheckpointer => Some(sqlite.webhookOutbox)
+      case _                          => None
     }
 }

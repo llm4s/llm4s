@@ -34,9 +34,10 @@ against `FakeLlmClient` or a scripted client by `JavaAiServicesGuideSpec`.
 ## Declaring a service
 
 The annotations are in `org.llm4s.javaapi.services`. `@SystemMessage` and `@UserMessage` on a method are templates;
-`@V("name")` names the parameter that fills `{{name}}`; `@UserMessage` on a parameter makes that argument the user
+`@V("name")` names the parameter that fills `{% raw %}{{name}}{% endraw %}`; `@UserMessage` on a parameter makes that argument the user
 message as it is.
 
+{% raw %}
 ```java
 enum Sentiment { POSITIVE, NEGATIVE, NEUTRAL }
 
@@ -53,14 +54,15 @@ interface SupportAssistant {
     LlmResult<Ticket> draftTicket(@UserMessage String complaint);
 }
 ```
+{% endraw %}
 
 The rules, which `build()` checks:
 
 - Every parameter carries exactly one of `@UserMessage`, `@V` and `@MemoryId`.
 - A method has one user message: a `@UserMessage` template on the method, or one `@UserMessage` parameter.
 - `@SystemMessage` on the interface applies to each method that has none of its own.
-- Templates are a plain `{{name}}` substitution, not a template engine: each placeholder is replaced by
-  `String.valueOf` of its `@V` argument, in one pass, so a value that itself contains `{{...}}` is sent as it is. A
+- Templates are a plain `{% raw %}{{name}}{% endraw %}` substitution, not a template engine: each placeholder is replaced by
+  `String.valueOf` of its `@V` argument, in one pass, so a value that itself contains `{% raw %}{{...}}{% endraw %}` is sent as it is. A
   placeholder that no `@V` names is an error. The name is given in `@V`, so no `javac -parameters` flag is needed.
 - A `null` argument fails the call with kind `VALIDATION` before any request is sent.
 
@@ -122,6 +124,7 @@ failure of kind `VALIDATION` whose message names the field.
 
 ## Asynchronous and streamed answers
 
+{% raw %}
 ```java
 interface Writer {
 
@@ -131,6 +134,7 @@ interface Writer {
     Flow.Publisher<String> story(@UserMessage String prompt);
 }
 ```
+{% endraw %}
 
 A `CompletableFuture` method returns at once and runs the call on the client's async executor (a virtual thread by
 default, or the one [`withAsyncExecutor`](java#asynchronous-calls) names); `cancel(true)` interrupts it. A
@@ -194,6 +198,7 @@ kind `VALIDATION`: an unsupported return type, a parameter without a role, a met
 unknown placeholder, a `@V` name used twice, two `@MemoryId` parameters, a streaming method with tools or memory, a
 `JCompletion` method with tools, and tools that cannot be offered together.
 
+{% raw %}
 ```java
 interface Mistaken {
 
@@ -201,6 +206,7 @@ interface Mistaken {
     String summarise(@V("doc") String document);   // {{document}} is named by no @V
 }
 ```
+{% endraw %}
 
 So a mistake stops the application at startup, not at the first call.
 

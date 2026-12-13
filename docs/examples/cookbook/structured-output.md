@@ -26,6 +26,7 @@ reply that does not fit is a `Left`, not an exception.
 The whole program, [`StructuredOutputRecipe.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/cookbook/StructuredOutputRecipe.scala). `script` is the stand-in for a model that answers without a
 network or a key; `demo` runs the recipe and returns what to print.
 
+{% raw %}
 ```scala
 package org.llm4s.samples.cookbook
 
@@ -96,6 +97,7 @@ object StructuredOutputRecipe extends RecipeApp {
     classify(client, message).map(t => s"category=${t.category} urgency=${t.urgency} summary=${t.summary}")
 }
 ```
+{% endraw %}
 
 ## Run it
 

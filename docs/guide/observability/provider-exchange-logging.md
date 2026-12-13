@@ -3,8 +3,8 @@ layout: page
 title: Provider Exchange Logging
 description: "Capture the raw request and response of each provider call in LLM4S, to a JSON Lines file or your own sink, with redaction and truncation."
 parent: Monitoring
-grand_parent: Operations
-nav_order: 1
+grand_parent: Production
+nav_order: 7
 ---
 
 # Provider Exchange Logging

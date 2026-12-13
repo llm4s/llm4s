@@ -3,8 +3,9 @@ layout: page
 title: Ollama Quick Start
 description: "Run LLM4S against Ollama for free local inference in Scala: install Ollama, pull a model, configure the provider and make your first call."
 search_title: "Run local LLMs from Scala with Ollama and LLM4S"
-parent: Getting Started
-nav_order: 5
+parent: Try It With No API Key
+nav_order: 2
+grand_parent: Getting Started
 ---
 
 # Ollama Quick Start Guide

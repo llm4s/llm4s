@@ -286,7 +286,7 @@ private[llm4s] object ZaiDialect extends OpenAICompatibleDialect:
 
   /** The family of a configured model id, matched case-insensitively. */
   private[provider] def family(model: String): Family =
-    model.toLowerCase match {
+    model.toLowerCase(java.util.Locale.ROOT) match {
       case ForcedThinkingModel() => Family.ForcedThinking
       case EffortModel()         => Family.Effort
       case ToggleModel()         => Family.Toggle

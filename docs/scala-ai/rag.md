@@ -111,7 +111,7 @@ question whenever the condenser fails, wrap it: `QuestionCondenser((q, h) => con
 condenser too: `withQuestionCondenser((question, history) => ...)`. Instead
 of text, `rag.ingest(path)` reads a file or a whole directory, and `rag.query(question)` returns the passages without
 asking the model. Retrieval is hybrid: vector similarity and keyword (BM25) search, fused, with optional reranking by
-Cohere or by a model ([vector store guide](../guide/vector-store#hybrid-search)).
+Cohere or by a model ([vector store guide](../guide/hybrid-search)).
 
 ## Filter, threshold and count
 
