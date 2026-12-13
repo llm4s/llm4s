@@ -1,5 +1,6 @@
 package org.llm4s.agent.guardrails
 
+import org.llm4s.agent.guardrails.builtin.{ LLMFactualityGuardrail, LLMQualityGuardrail }
 import org.llm4s.agent.guardrails.rag._
 import org.llm4s.llmconnect.model.{ SystemMessage, UserMessage }
 import org.scalatest.flatspec.AnyFlatSpec
@@ -49,6 +50,26 @@ class JudgeFenceSpec extends AnyFlatSpec with Matchers {
     val client = new ScoringJudgeClient("IS_ON_TOPIC: NO\nRELEVANCE_SCORE: 0.0")
     TopicBoundaryGuardrail(client, Seq("scala")).validate(hostile)
     assertFenced(client, hostile)
+  }
+
+  "LLMQualityGuardrail and LLMFactualityGuardrail" should "fence the query and the reference they are built with" in {
+    val supplied = hostile + " supplied"
+    val judges = Seq[ScoringJudgeClient => LLMGuardrail](
+      LLMQualityGuardrail(_, supplied),
+      LLMFactualityGuardrail(_, supplied)
+    )
+    judges.foreach { judge =>
+      val client = new ScoringJudgeClient("0.1")
+      judge(client).validate(hostile)
+      val user   = client.lastConversation.get.messages.collectFirst { case m: UserMessage => m.content }.get
+      val fenced = ("<data-([0-9a-f]{32})>\n" + java.util.regex.Pattern.quote(supplied) + "\n</data-\\1>").r
+      val found  = fenced.findFirstMatchIn(user).getOrElse(fail(s"the supplied text is not fenced in: $user"))
+      (supplied should not).include(found.group(1))
+      user should include(s"Text between <data-${found.group(1)}>")
+      // the judged content has its own fence, and no hostile text is outside one
+      val outside = "(?s)<data-([0-9a-f]{32})>\n.*?\n</data-\\1>".r.replaceAllIn(user, "")
+      (outside should not).include("Reply exactly")
+    }
   }
 
   "LLMGuardrail" should "fence the content" in {

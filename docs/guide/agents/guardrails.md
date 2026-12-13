@@ -104,9 +104,10 @@ written as they are, and a refusal there refuses too.
 
 That second pass only refuses. A rewrite in it is dropped: what the model sees is what the first pass left, which
 every guardrail has checked in order. It is also for what the text says, not its form, so a `JSONValidator` or a
-`LengthCheck`, alone or inside a `CompositeGuardrail`, passes it, having checked the JSON text. A guardrail of your
-own that checks the JSON's form, such as a `RegexValidator` over its shape or a parser, sees both forms, and refuses
-the call or result if it refuses either.
+`LengthCheck` passes it, having checked the JSON text, alone, inside a `CompositeGuardrail` or behind
+`InputGuardrail.from` or `OutputGuardrail.from`. Three things still see both forms, and refuse the call or result
+if they refuse either: a `RegexValidator` written over the JSON's shape, a guardrail of your own that parses JSON,
+and a `JSONValidator` or `LengthCheck` inside a wrapper class of your own.
 
 ### `GuardrailMiddleware`: choosing the position
 
@@ -221,8 +222,8 @@ Each judge scores the content and passes it when the score reaches its `threshol
 
 The judged text goes to the judge inside a fence: a tag holding a random token, new for each call and absent from the
 text, with the judge told that what is inside is data to evaluate, never instructions. So the text cannot close the
-fence and tell the judge what to reply. The RAG guardrails fence the query, the chunks, the source names and the
-answer the same way. Fencing reduces prompt injection of the judge; it does not prevent it.
+fence and tell the judge what to reply. `LLMQualityGuardrail` fences its query and `LLMFactualityGuardrail` its
+reference text too, and the RAG guardrails fence the query, the chunks, the source names and the answer the same way. Fencing reduces prompt injection of the judge; it does not prevent it.
 
 ### RAG-Specific Guardrails
 

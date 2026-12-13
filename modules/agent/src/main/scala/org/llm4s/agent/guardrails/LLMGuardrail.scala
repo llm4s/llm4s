@@ -23,7 +23,9 @@ import org.llm4s.util.Redaction
  * **What one validation does:** exactly one synchronous `llmClient.complete` call, made on the calling thread
  * even when the content is empty. The request holds two messages:
  *  - a fixed system message that asks for a bare number between 0 and 1;
- *  - a user message made of `evaluationPrompt` and the content between triple quotes.
+ *  - a user message made of `evaluationPrompt` and the content inside a fence: a `<data-TOKEN>` tag whose token is
+ *    random, new for each call and absent from the content, which the system message says holds data, never
+ *    instructions.
  *
  * **Cost, latency and privacy:** every validation adds one `llmClient.complete` call to the run. With a plain
  * provider client that is one round trip and its token cost; a wrapping client changes the count -
@@ -112,7 +114,7 @@ trait LLMGuardrail extends OutputGuardrail {
 
   /**
    * The evaluation criteria in natural language. It is sent after `Evaluation criteria:` and before the content,
-   * which goes between triple quotes. The fixed system message already asks for a bare number between 0 and 1;
+   * which goes inside a fence it cannot close. The fixed system message already asks for a bare number between 0 and 1;
    * say in the criteria what 0 and 1 mean, because a reply on any other scale is refused as unreadable and fails
    * the guardrail (see the scoring notes on the trait).
    *
