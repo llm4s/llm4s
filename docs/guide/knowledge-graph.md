@@ -92,7 +92,7 @@ An edge is identified by its source, target and relationship type (`edge.key`), 
 
 - `store.upsertEdge` replaces the stored edge with that identity, properties included, and `deleteEdge` removes it.
 
-Relationship types must be nonempty after trimming. Stores reject blank types in `upsertEdge` and `GraphFilter`; extraction drops a blank-type edge and logs a warning.
+- Relationship types must be nonempty after trimming. Stores reject blank types in `upsertEdge` and `GraphFilter`; extraction drops a blank-type edge and logs a warning.
 - `Graph.addEdge` and `Graph.merge` combine a repeated edge into the first one and merge the properties, the later value winning. `Graph.merge` merges a same-id node's properties the same way.
 - A graph handed to `new InMemoryGraphStore(graph)` or `JsonGraphStore.save`, or read from a JSON file, has its repeated edges combined the same way. `InMemoryGraphStore.fromGraph(graph)` also refuses an edge to a missing node.
 
