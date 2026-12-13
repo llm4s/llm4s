@@ -599,7 +599,7 @@ Each LLM-judged guardrail is one model call per turn.
 The constructor parameters, with their defaults:
 
 ```scala
-// Is the answer supported by the retrieved chunks? strictMode also fails on any unsupported claim, however high the score
+// Is the answer supported by the retrieved chunks? strictMode fails on any unsupported claim, whatever the score
 val grounding = new GroundingGuardrail(
   llmClient = judge,
   threshold = 0.7,

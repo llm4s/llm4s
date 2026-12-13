@@ -17,6 +17,7 @@ Java, and observability.
 
 | You are on | Read | What changed |
 |---|---|---|
+| 1.1.x | [1.1 → 1.2](1-1-to-1-2) | Unreleased: guardrails refuse more (tool results in JSON, fenced judge prompts, strict grounding) |
 | 1.0.x | [1.0 → 1.1](1-0-to-1-1), and [1.0 → 1.1: RAG and memory](1-0-to-1-1-rag-and-memory) | No `@Stable` API breaks in 1.x: behaviour changes, deprecations, and changes to Beta and Experimental modules; `openai` sections move to the Responses API |
 | 0.7.0 | [0.7.0 → 1.0.0](0-7-0-to-1-0), then the 1.0 → 1.1 pages | The stability release: an error's `provider` is a `ProviderId`, a cut-off `withOutput` answer ends `Truncated`, Anthropic's `max_tokens` default follows the model |
 | 0.6.0 | [0.6.0 → 0.7.0](0-6-0-to-0-7-0), with its [providers and configuration](0-6-0-to-0-7-0-providers-and-config) and [agents, tools and RAG](0-6-0-to-0-7-0-agents-tools-rag) pages, then every page above | The baseline release: one retry rule and typed errors, typed finish reasons, `Thinking`, `ModelName`/`ProviderId` newtypes, final provider clients, the tiered `llm4s-agent`, permission-only RAG with a `SearchIndex` |

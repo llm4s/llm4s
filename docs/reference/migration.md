@@ -18,11 +18,17 @@ a note, links to its own anchor on the note's new page. The links are llm4s.org 
 as on the site.
 {: .fs-6 .fw-300 }
 
-A new breaking change adds its note to the next release's page (now [Upgrading from 1.0 to
-1.1](https://llm4s.org/migrations/1-0-to-1-1)) and an entry here, and its changelog fragment links the entry
+A new breaking change adds its note to the next release's page (now [Upgrading from 1.1 to
+1.2](https://llm4s.org/migrations/1-1-to-1-2)) and an entry here, and its changelog fragment links the entry
 (`changelog.d/README.md`).
 
-## From 1.0.0 to 1.1 (unreleased) {#from-100-to-11}
+## From 1.1.0 to 1.2 (unreleased) {#from-110-to-12}
+
+On [Upgrading from 1.1 to 1.2](https://llm4s.org/migrations/1-1-to-1-2).
+
+- <a id="tool-guardrails-see-json-strings-unescaped-judges-fence-their-input-strict-grounding-holds-its-threshold-3930"></a>[Tool guardrails see JSON strings unescaped, judges fence their input, and strict grounding holds its threshold](https://llm4s.org/migrations/1-1-to-1-2#tool-guardrails-see-json-strings-unescaped-judges-fence-their-input-strict-grounding-holds-its-threshold-3930) ([#3930](https://github.com/llm4s/llm4s/issues/3930))
+
+## From 1.0.0 to 1.1 {#from-100-to-11}
 
 On [Upgrading from 1.0 to 1.1](https://llm4s.org/migrations/1-0-to-1-1), [Upgrading from 1.0 to 1.1: RAG and
 memory](https://llm4s.org/migrations/1-0-to-1-1-rag-and-memory).
