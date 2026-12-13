@@ -13,9 +13,10 @@ import scala.concurrent.duration.{ FiniteDuration, NANOSECONDS }
  * and the output a [[RagOutput]], the answer and the contexts it was generated from, which [[RagasScorer]] reads.
  *
  * '''A case is an error, never an empty output''', when the pipeline returns a `Left`, throws, or returns no answer
- * (an empty, blank or `null` one) or `null` contexts: the runner records the case's error and it counts as missing for
- * every metric, so no scorer ever scores an answer the pipeline did not give. An empty question is refused before the
- * pipeline is called. A pipeline that retrieved nothing and still answered is a result: its contexts are empty.
+ * (an empty, blank or `null` one), `null` contexts or a blank or `null` context: the runner records the case's error
+ * and it counts as missing for every metric, so no scorer ever scores an answer the pipeline did not give. Blank counts
+ * Unicode spaces (U+00A0, U+2007, U+202F), which `trim` keeps. A blank question is refused before the pipeline is
+ * called. A pipeline that retrieved nothing and still answered is a result: its contexts are empty.
  *
  * '''Interrupts.''' A case past `EvalOptions.caseTimeout` is interrupted. An `InterruptedException` from the pipeline,
  * or a `Left` it returns while the thread is interrupted, is a `CancelledError`, with the thread's interrupt flag set

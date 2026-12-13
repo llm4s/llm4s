@@ -332,12 +332,15 @@ pass: a judge or embedding call that failed, a reply it could not read, a metric
 an answer that makes no claim), a metric that throws, and a case the metric cannot read. That last one covers a blank
 answer, where Faithfulness alone would score 1.0, and, for `ContextPrecision` and `ContextRecall`, which need ground
 truth, a case with no reference or a blank one, refused before any judge call. **A RAGAS result is a score only when
-every unit it covers was judged**: a Faithfulness result with a claim batch that failed, or a claim the judge's reply
-left out, is an error, and so is a result over nothing judged (no claim, no fact extracted from the ground truth, no
-question generated) and a ContextRecall result whose attributions do not match its facts one for one. An interrupt, the
-case's timeout included, is a cancellation even when the metric had a partial result. A pipeline that retrieved
-nothing and still answered is a result: its contexts are empty, and the context metrics score it 0 with no call. One
-gap is not caught: `ContextPrecision` reads a context its judge's reply leaves out as irrelevant and says nothing.
+every unit it covers was judged, exactly once**: each claim of the answer (Faithfulness), each fact of the reference
+(ContextRecall), each retrieved context (ContextPrecision) and each generated question (AnswerRelevancy). A judge reply
+that leaves a unit out, judges one twice, judges something that is not a unit or names a context that does not exist,
+and an embedding that is empty, zero, not finite or of another length, make the metric's result an error, and so does a
+result over nothing judged. An interrupt, the case's timeout included, is a cancellation even when the metric had a
+partial result. A blank context is the target's error, Unicode spaces included. A pipeline that retrieved nothing and
+still answered is a result: its contexts are empty, and Faithfulness, ContextPrecision and ContextRecall score it 0
+with no call. A reply whose rows name nothing is read by position, so one that judges a unit twice and another not,
+without names, is not caught.
 
 | Piece | What it does | Named |
 |---|---|---|

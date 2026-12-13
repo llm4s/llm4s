@@ -20,15 +20,24 @@ import org.llm4s.types.Result
  *    apply (`NOT_APPLICABLE`, such as Faithfulness on an answer that makes no claim), a timeout;
  *  - an exception the metric throws, a score outside [0, 1] or `NaN` included (`MetricResult` refuses one);
  *  - a case the metric cannot read, refused before any call: an empty or blank question or answer (where
- *    Faithfulness would score a blank answer 1.0), `null` contexts, and, for a metric that needs ground truth
- *    (`ContextPrecision`, `ContextRecall`), a case with no reference or a blank one (where `ContextPrecision` would
- *    score 0.0);
- *  - a result that does not cover every unit it scores: a partial Faithfulness result (a claim batch failed or a
- *    reply left a claim without a row), a result over zero judged units (no claim, fact, generated question or
- *    context judged), and a ContextRecall result with fewer or more attributions than facts. A RAGAS result is a score
- *    only when every unit it covers was judged. Not caught: `ContextPrecision` reads a context its judge's reply
- *    leaves out as irrelevant and reports no count of them. A pipeline that retrieved nothing is a result, scored by
- *    the context metrics with no call (#3017), not an error.
+ *    Faithfulness would score a blank answer 1.0; blank counts Unicode spaces), `null` or blank contexts, and, for a
+ *    metric that needs ground truth (`ContextPrecision`, `ContextRecall`), a case with no reference or a blank one
+ *    (where `ContextPrecision` would score 0.0);
+ *  - a result that does not judge every unit it covers exactly once. A RAGAS result is a score only then:
+ *
+ * | Metric           | Unit                                 | Judged when                                              |
+ * |------------------|--------------------------------------|----------------------------------------------------------|
+ * | Faithfulness     | a claim of the answer (`claims`)     | one `claimVerifications` row names it; not `partial`     |
+ * | ContextRecall    | a fact of the reference (`facts`)    | one `factAttributions` row names it; source in range     |
+ * | ContextPrecision | a retrieved context, by index        | in `judgedIndices` once; no index out of range           |
+ * | AnswerRelevancy  | a generated question                 | `requestedQuestions` distinct ones, one finite similarity |
+ * |                  |                                      | each, all embeddings of one non-zero length              |
+ *
+ * A row names its unit by text where the reply gives it, else by its position. Duplicates, extras, missing units,
+ * indices out of range and values that are not finite are errors, as is a result over no unit. A metric of your own
+ * gets only the generic checks (`partial`, a unit count of 0). Faithfulness, ContextPrecision and ContextRecall on no
+ * retrieved context keep their 0 with no call (#3017). Not caught: a reply whose rows carry no name, judging one unit
+ * twice and another not.
  *
  * An interrupt (the case's timeout) is a `CancelledError`, with the thread's interrupt flag set again, also when the
  * metric had returned a partial result.
