@@ -1318,9 +1318,9 @@ categories:
         anchor: "mcp-tool"
         main: "org.llm4s.samples.mcp.MCPToolExample"
         source: "modules/samples/src/main/scala/org/llm4s/samples/mcp/MCPToolExample.scala"
-        description: "Example demonstrating basic MCP tool usage with automatic fallback"
+        description: "MCP tool usage over Streamable HTTP (2025-06-18) with automatic fallback to HTTP+SSE (2024-11-05): connects to `DemonstrationMCPServer`, discovers its tools through an `MCPToolRegistry`, and calls them directly alongside a local tool for comparison."
         needs: "service"
-        needs_detail: "the demonstration MCP server, started first in another terminal (`sbt \"samples/runMain org.llm4s.samples.mcp.DemonstrationMCPServer\"`)"
+        needs_detail: "`DemonstrationMCPServer` running first in another terminal (`sbt \"samples/runMain org.llm4s.samples.mcp.DemonstrationMCPServer\"`)"
         modules: ["llm4s-agent-tools", "llm4s-mcp"]
         run: "sbt \"samples/runMain org.llm4s.samples.mcp.MCPToolExample\""
       - name: "OfflineMCPRoundTripExample"
