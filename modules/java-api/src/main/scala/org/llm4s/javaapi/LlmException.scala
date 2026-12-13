@@ -1,5 +1,6 @@
 package org.llm4s.javaapi
 
+import org.llm4s.agent.graph.GraphError
 import org.llm4s.error.*
 
 import java.time.Duration
@@ -17,6 +18,11 @@ import scala.jdk.DurationConverters.*
  * whether sending the same request again may succeed, and [[getRetryAfter]], [[getStatusCode]] and [[getRequestId]]
  * report what the provider said.
  *
+ * A provider's failure inside an agent run arrives wrapped by the graph runtime (`GraphError.NodeFailed`,
+ * `ToolFailed`, `StateUpdateFailed`). Every accessor, and `getCause`, reads the wrapped provider error; `error` and
+ * `getMessage` stay the graph error's own. For such a failure [[isRetryable]] speaks of the provider's request: the
+ * run's thread is continued with `recover`, not by sending the query again.
+ *
  * {{{
  * LlmException e = result.getError();
  * switch (e.getKind()) {
@@ -29,6 +35,9 @@ import scala.jdk.DurationConverters.*
  */
 final class LlmException(val error: LLMError) extends RuntimeException(error.message, LlmException.causeOf(error)) {
 
+  /** The error the accessors read: `error`, or the provider error a graph error wraps. */
+  private def root: LLMError = LlmErrorKinds.rootCause(error)
+
   /** What kind of failure this is; [[LlmErrorKind.OTHER]] for an error the library does not know. */
   def getKind: LlmErrorKind = LlmErrorKinds.of(error)
 
@@ -38,7 +47,7 @@ final class LlmException(val error: LLMError) extends RuntimeException(error.mes
    * 429 or 5xx; `false` for a request the provider refused as wrong (such as a `400` or a `404`), a rejected
    * credential and a cancellation.
    */
-  def isRetryable: Boolean = error.isRetryable
+  def isRetryable: Boolean = root.isRetryable
 
   /**
    * How long the provider asked the caller to wait before trying again - its `Retry-After` header - or empty when it
@@ -46,30 +55,34 @@ final class LlmException(val error: LLMError) extends RuntimeException(error.mes
    * error response (`SERVICE`).
    */
   def getRetryAfter: Optional[Duration] =
-    error.retryAfter.fold(Optional.empty[Duration]())(delay => Optional.of(delay.toJava))
+    root.retryAfter.fold(Optional.empty[Duration]())(delay => Optional.of(delay.toJava))
 
   /**
    * The HTTP status of the provider's error response (core's `LLMError.httpStatus`), or empty when the error is not
    * a provider's response: `401` for a rejected key, `429` for a rate limit, `400` for a refused request, and
    * whatever a `SERVICE` error answered with.
    */
-  def getStatusCode: OptionalInt = error.httpStatus.fold(OptionalInt.empty())(OptionalInt.of)
+  def getStatusCode: OptionalInt = root.httpStatus.fold(OptionalInt.empty())(OptionalInt.of)
 
   /**
    * The provider's id for the failed request (core's `LLMError.requestId`), from the response's headers, or empty
    * when it sent none: what a support ticket to the provider quotes.
    */
-  def getRequestId: Optional[String] = error.requestId.fold(Optional.empty[String]())(Optional.of)
+  def getRequestId: Optional[String] = root.requestId.fold(Optional.empty[String]())(Optional.of)
 }
 
 object LlmException {
 
   /** Finds the underlying `Throwable` carried by an error, or `null` when there is none. */
   private def causeOf(error: LLMError): Throwable =
-    error.productIterator.collectFirst {
-      case t: Throwable       => t
-      case Some(t: Throwable) => t
-    }.orNull
+    LlmErrorKinds
+      .rootCause(error)
+      .productIterator
+      .collectFirst {
+        case t: Throwable       => t
+        case Some(t: Throwable) => t
+      }
+      .orNull
 }
 
 /**
@@ -111,18 +124,26 @@ private[javaapi] object LlmErrorKinds {
   )
 
   /**
-   * The kind of `error`. A provider's error response whose status core's `HttpErrorMapper` gives a class of its own -
+   * The kind of `error`, read from its [[rootCause]]. A provider's error response whose status core's `HttpErrorMapper` gives a class of its own -
    * `401`/`403` an `AuthenticationError`, `429` a `RateLimitError`, `400` a `ValidationError` - has that class's kind
    * even when a client reported it as a `ServiceError`.
    */
-  def of(error: LLMError): LlmErrorKind = error match {
+  def of(error: LLMError): LlmErrorKind = rootCause(error) match {
     // an embedding provider's error response, which the embedding clients report as an `EmbeddingError` carrying the
     // status as its code, reads as a chat provider's `ServiceError` with that status does; one with no status (a
     // request that never reached the provider, a reply that could not be parsed) is `OTHER`
     case e: EmbeddingError =>
       e.httpStatus.fold(LlmErrorKind.OTHER)(s => byStatus(s).getOrElse(LlmErrorKind.SERVICE))
     case e: ServiceError => byStatus(e.status).getOrElse(LlmErrorKind.SERVICE)
-    case _               => byClass.getOrElse(error.getClass, LlmErrorKind.OTHER)
+    case root            => byClass.getOrElse(root.getClass, LlmErrorKind.OTHER)
+  }
+
+  /** The error a graph error wraps, however deep: what the provider or tool said, not which node carried it. */
+  def rootCause(error: LLMError): LLMError = error match {
+    case GraphError.NodeFailed(_, _, cause)     => rootCause(cause)
+    case failed: GraphError.ToolFailed          => rootCause(failed.cause)
+    case GraphError.StateUpdateFailed(_, cause) => rootCause(cause)
+    case other                                  => other
   }
 
   private def byStatus(status: Int): Option[LlmErrorKind] = status match {
