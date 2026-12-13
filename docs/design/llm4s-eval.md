@@ -921,3 +921,53 @@ Where the sections above are silent, or this slice changed them, slice (e) chose
   an empty `expected` under `InOrder` or `AnyOrder`, an empty `forbidden`, a negative limit. Under `Exact`, an empty
   `expected` means "no tool call".
 - **`maxTokens`** counts input and output tokens, as `RunBudgets.maxTokens` does, not thinking tokens.
+
+## Choices made in slice (f)
+
+Where the sections above are silent, or this slice changed them, slice (f) chose as follows.
+
+- **Package.** `RagTarget`, `RagOutput`, `RagasScorer` and `RagDataset` are in `org.llm4s.rag.evaluation`, beside the
+  RAGAS metrics ("Module placement"), each `@Experimental` in the Beta `llm4s-rag`. No RAGAS type, `RAGASEvaluator`,
+  `TestDataset` or the benchmark changed. Living outside `org.llm4s.eval`, they cannot reach its `private[eval]`
+  members, so a RAGAS score is never kept in the output cache (`Scorer.cacheable`) and a failed call is not recorded
+  in a case meter (`Meter.recordFailedCall`).
+- **Two targets.** `RagTarget(name, version, rag, queryOptions)` runs `RAG.queryWithAnswer(question, queryOptions)`;
+  `RagTarget.of(name, version)(String => Result[RagOutput])` takes any pipeline. The fingerprint has no model (`RAG`
+  does not expose its answer model) and, for `apply`, options `{"filter", "minScore", "noContextAnswer", "topK"}`, the
+  filter as its text. The cache key is the kind `rag`, name, version, those options and the question; `promptHash` is
+  `None`, so outputs are cached only with `cacheOpaqueTargets`. `TargetOutput.models` is empty.
+- **No answer is an error.** A pipeline's `Left`, an exception, a `null` output, an empty, blank or `null` answer,
+  `null` contexts or a `null` context is the case's error, so the case is missing for every metric; an empty question
+  is refused before the pipeline is called. Empty contexts are a result (the pipeline retrieved nothing), which the
+  context metrics score low, as #3017 decided for `canEvaluate`.
+- **No case meter for RAG.** `RAGAnswerResult` carries neither the answer's model nor the rewrite, condenser and
+  LLM-rerank calls (`RAGQueryMetrics`: "not in these totals"), so the target records nothing rather than a partial
+  count; a RAGAS metric exposes no completion either. Metering is the run meter's: the RAG built over
+  `Eval.meter(client, meter)` and an `EmbeddingClient` over `Eval.meter(provider, meter)`, the metrics over metered
+  clients. `RagEvalRunSpec` pins that `maxCalls` then counts the answer, the query embedding and every judge call.
+  Without a run meter the limits do not see RAG calls, as "Metering" already says of calls a target does not record.
+- **Every RAGAS failure is an error, checked before the metric where the metric would score it.** `EvalSample.of`
+  refuses an empty question or answer; the scorer also refuses a blank one (Faithfulness scores a blank answer 1.0,
+  "no claims to verify", and AnswerRelevancy 0.0), `null` contexts, and, for a metric whose `requiredInputs` holds
+  `GroundTruth`, a case with no reference or a blank one (ContextPrecision scores a blank ground truth 0.0), all before
+  any judge call. After the call: a `Left` (a failed judge or embedding call, `NOT_APPLICABLE`, `TIMED_OUT`), an
+  exception (a `MetricResult` out of [0, 1] or `NaN` throws), and a score `Score.of` refuses. An `InterruptedException`,
+  or a `Left` returned while the thread is interrupted, is a `CancelledError` with the flag set again
+  (`CancelledError.attempt` around `Try`, since `Try` lets the interrupt through); the target does the same.
+- **The score.** The metric's value, no pass flag (RAGAS metrics are graded), `reason` from a `"reason"` detail, and
+  `details` the metric's details as JSON (numbers, strings, booleans, collections and case classes walked, anything
+  else as its text) plus `"metric"`, the name the `MetricResult` gave.
+- **Names, kind, fingerprint.** `ragas.<metric name>`, lowercased with other characters `_`; kind `Judge`. The
+  version is `1-` and the first 8 hex digits of the sha-256 of the canonical `{"class", "metric", "requires"}`.
+  `RagasScorer(metric, judgeModel)`, beside the design's `RagasScorer(metric)`, adds a `JudgeRecord` (the model, and
+  as `rubricHash` the full sha-256 of that descriptor): a RAGAS metric does not expose its client's model, and without
+  a judge record `Regression` treats the metric's errors as a deterministic scorer's, so a baseline written during a
+  judge outage would pass. The guide says to pass the model.
+- **`RagDataset.fromTestDataset`.** A sample is a case: question the input, ground truth the reference, and its
+  contexts (a JSON array of strings, `ragas.contexts`) and answer (`ragas.answer`) in the case's metadata with the
+  sample's own, read back by `RagDataset.contexts` and `answer`. The id is the sample's `id` metadata, else `q-` and
+  the first 16 hex digits of the sha-256 of the question, so it does not move when samples are added or reordered. It
+  refuses, listing every bad sample by position: a `null` sample, a blank question, a blank or `null` ground truth,
+  `null` contexts or a `null` context, a `null` metadata key or value, a blank `id`, metadata using the two keys it
+  writes, and two samples with one id (a repeated question with no `id`). The dataset's id is its name; its metadata
+  is not carried, since a `Dataset` has no field for it.
