@@ -331,19 +331,29 @@ RAGAS metric that fails is an error for that metric, counted under `errors` and 
 pass: a judge or embedding call that failed, a reply it could not read, a metric that does not apply (Faithfulness on
 an answer that makes no claim), a metric that throws, and a case the metric cannot read. That last one covers a blank
 answer, where Faithfulness alone would score 1.0, and, for `ContextPrecision` and `ContextRecall`, which need ground
-truth, a case with no reference or a blank one, refused before any judge call. A pipeline that retrieved nothing and
-still answered is a result: its contexts are empty, and the context metrics score it low.
+truth, a case with no reference or a blank one, refused before any judge call. **A RAGAS result is a score only when
+every unit it covers was judged**: a Faithfulness result with a claim batch that failed, or a claim the judge's reply
+left out, is an error, and so is a result over nothing judged (no claim, no fact extracted from the ground truth, no
+question generated) and a ContextRecall result whose attributions do not match its facts one for one. An interrupt, the
+case's timeout included, is a cancellation even when the metric had a partial result. A pipeline that retrieved
+nothing and still answered is a result: its contexts are empty, and the context metrics score it 0 with no call. One
+gap is not caught: `ContextPrecision` reads a context its judge's reply leaves out as irrelevant and says nothing.
 
 | Piece | What it does | Named |
 |---|---|---|
 | `RagTarget(name, version, rag, queryOptions)` | `rag.queryWithAnswer` per case; the contexts' content in rank order | the target's name |
 | `RagTarget.of(name, version)(question => Result[RagOutput])` | any pipeline, llm4s's or not | the target's name |
-| `RagasScorer(metric)`, `RagasScorer(metric, judgeModel)` | one RAGAS metric; with the judge's model, the fingerprint names the judge, so a changed judge makes the metric incomparable and a baseline may not hold its errors | `ragas.faithfulness`, `ragas.context_recall`, ... |
-| `RagDataset.fromTestDataset(dataset)` | a `TestDataset` as cases; each sample's contexts and answer kept in the case's metadata (`RagDataset.contexts(example)`) | ids from the sample's `id` metadata, else `q-` and a hash of the question |
+| `RagasScorer(metric)`, `RagasScorer(metric, judgeModel)` | one RAGAS metric; its fingerprint always names a judge (model `unspecified` in the first form), so a baseline may not hold its errors; with the judge's model, a changed judge also makes the metric incomparable | `ragas.faithfulness`, `ragas.context_recall`, ... |
+| `RagDataset.fromTestDataset(dataset)` | a `TestDataset` as cases; each sample's contexts and answer kept in the case's metadata (`RagDataset.contexts(example)`), the dataset's own metadata in its description (`RagDataset.datasetMetadata`) | ids from the sample's `id` metadata, else `q-` and a hash of the trimmed question |
 
-Pass the judge's model to `RagasScorer` whenever the metric calls an LLM, as all four RAGAS metrics do. A
-`TestDataset` row that cannot be a case (a blank question or ground truth, missing contexts, two samples with one id)
-fails the conversion with every bad sample listed. A RAG pipeline's prompt is invisible to llm4s, so its outputs are
+Pass the judge's model to `RagasScorer`, so a changed judge shows. A `TestDataset` that cannot be a dataset (a blank
+name, no sample) or holds a row that cannot be a case (a blank question or ground truth, missing contexts, two samples
+with one id) fails the conversion with every bad sample listed.
+
+**Mixed ground truth needs two runs.** A case `ContextPrecision` or `ContextRecall` refuses for want of a reference is
+an error of a judge scorer, and a baseline may hold none, since the record keeps an error's message, not its kind. A
+dataset mixing cases with and without ground truth therefore never makes a baseline under those two metrics: run the
+cases with ground truth under them, and every case under `Faithfulness` and `AnswerRelevancy`. A RAG pipeline's prompt is invisible to llm4s, so its outputs are
 cached only with `cacheOpaqueTargets`: bump `version` whenever the documents, prompt, models or config change. RAGAS
 scores are not kept in the output cache.
 

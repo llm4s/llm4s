@@ -959,15 +959,35 @@ Where the sections above are silent, or this slice changed them, slice (f) chose
   else as its text) plus `"metric"`, the name the `MetricResult` gave.
 - **Names, kind, fingerprint.** `ragas.<metric name>`, lowercased with other characters `_`; kind `Judge`. The
   version is `1-` and the first 8 hex digits of the sha-256 of the canonical `{"class", "metric", "requires"}`.
-  `RagasScorer(metric, judgeModel)`, beside the design's `RagasScorer(metric)`, adds a `JudgeRecord` (the model, and
-  as `rubricHash` the full sha-256 of that descriptor): a RAGAS metric does not expose its client's model, and without
-  a judge record `Regression` treats the metric's errors as a deterministic scorer's, so a baseline written during a
-  judge outage would pass. The guide says to pass the model.
+  Both forms carry a `JudgeRecord`, as `rubricHash` the full sha-256 of that descriptor: `RagasScorer(metric,
+  judgeModel)`, beside the design's `RagasScorer(metric)`, names the model, and the design's form names
+  `unspecified`. A RAGAS metric does not expose its client's model, and `Regression` reads "judge" from the
+  fingerprint alone: without a record it treated the metric's errors as a deterministic scorer's, so a baseline
+  written during a judge outage passed (review of this slice, reproduced with a judge failing on one case). Without
+  the model, only a change of judge goes unseen.
+- **A RAGAS result is a score only when every unit it covers was judged** (review of this slice). The scorer reads the
+  details the four metrics report, whatever the metric: `partial` (Faithfulness, when a claim batch failed or a reply
+  left a claim without a row: it returned a `Right`, scored over the rest), a count of 0 under `totalClaims`,
+  `totalFacts`, `numQuestions` or `totalContexts` (ContextRecall scored 1.0 when the judge extracted no fact from a
+  non-blank ground truth, AnswerRelevancy 0.0 when it generated no question), and `factAttributions` not one for one
+  with `totalFacts` (a ContextRecall reply short of rows counted the rest as missing). Each is an error. The check runs
+  inside the interrupt guard, so an interrupt after one batch succeeded is a `CancelledError`, not a partial result.
+  Kept: empty retrieved contexts stay a 0 the context metrics give with no call, since refusing them would lift a
+  pipeline that retrieves nothing out of the mean (#3017). Not caught: `ContextPrecision` reads a context its reply
+  omits as irrelevant and reports no count of them; changing that is a RAGAS change, out of this slice.
+- **Mixed ground truth (a limit).** With a judge record, a case refused before the call for want of a reference is a
+  judge error to `Regression`, which excuses only scorers with no judge and records an error's message, not its kind.
+  So a dataset mixing cases with and without ground truth never makes a baseline under `ContextPrecision` or
+  `ContextRecall`. `llm4s-eval` has no marker for "does not apply" that `Regression` excuses, and adding one changes
+  slice (d)'s rule, so it is not added here; the guide says to split the dataset, and `RagRegressionSpec` pins the
+  limit.
 - **`RagDataset.fromTestDataset`.** A sample is a case: question the input, ground truth the reference, and its
   contexts (a JSON array of strings, `ragas.contexts`) and answer (`ragas.answer`) in the case's metadata with the
   sample's own, read back by `RagDataset.contexts` and `answer`. The id is the sample's `id` metadata, else `q-` and
-  the first 16 hex digits of the sha-256 of the question, so it does not move when samples are added or reordered. It
-  refuses, listing every bad sample by position: a `null` sample, a blank question, a blank or `null` ground truth,
-  `null` contexts or a `null` context, a `null` metadata key or value, a blank `id`, metadata using the two keys it
-  writes, and two samples with one id (a repeated question with no `id`). The dataset's id is its name; its metadata
-  is not carried, since a `Dataset` has no field for it.
+  the first 16 hex digits of the sha-256 of the trimmed question, so it does not move when samples are added or
+  reordered, and two questions differing only in surrounding spaces collide. It refuses a blank dataset name, a
+  dataset with no sample, and, listing every bad sample by position: a `null` sample, a blank question, a blank or
+  `null` ground truth, `null` contexts or a `null` context, a `null` metadata key or value, a blank `id`, metadata
+  using the two keys it writes, and two samples with one id (a repeated question with no `id`). The dataset's id is
+  its name; its own metadata (`generateFromDocuments`' `failedDocuments`, #3020, among it) is its description, as
+  canonical JSON with sorted keys, read back exactly by `RagDataset.datasetMetadata`.
