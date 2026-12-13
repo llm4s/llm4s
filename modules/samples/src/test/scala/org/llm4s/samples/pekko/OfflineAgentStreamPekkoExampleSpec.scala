@@ -32,6 +32,7 @@ class OfflineAgentStreamPekkoExampleSpec extends AnyFlatSpec with Matchers with 
   it should "hand each delta to the callback as it arrives, in order" in {
     val seen        = Vector.newBuilder[String]
     val (deltas, _) = Await.result(streamTurn(scripted, delta => seen.addOne(delta): Unit), 1.minute)
+    deltas should not be empty
     seen.result() shouldBe deltas
   }
 }

@@ -22,6 +22,7 @@ class OfflineAgentStreamIOExampleSpec extends AnyFlatSpec with Matchers {
   it should "hand each delta to the callback as it arrives, in order" in {
     val seen        = Vector.newBuilder[String]
     val (deltas, _) = streamTurn(scripted, delta => IO(seen.addOne(delta)).void).unsafeRunSync()
+    deltas should not be empty
     seen.result() shouldBe deltas
   }
 }
