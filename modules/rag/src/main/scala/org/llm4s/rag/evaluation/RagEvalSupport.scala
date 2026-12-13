@@ -39,10 +39,6 @@ private[evaluation] object RagEvalSupport {
 
   private def space(c: Char): Boolean = Character.isWhitespace(c) || Character.isSpaceChar(c)
 
-  /** Text compared as a unit's identity: stripped, inner whitespace collapsed, lowercased. */
-  def identity(text: String): String =
-    if (text == null) "" else text.strip.split("\\s+").mkString(" ").toLowerCase(Locale.ROOT)
-
   /** A part of a scorer name: lowercased, every character outside `[a-z0-9_.-]` replaced by `_`. */
   def namePart(text: String): String =
     text

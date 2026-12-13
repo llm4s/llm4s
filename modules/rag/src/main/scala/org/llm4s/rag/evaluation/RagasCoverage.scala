@@ -11,29 +11,36 @@ import org.llm4s.rag.evaluation.metrics.{
 import org.llm4s.types.Result
 
 /**
- * The rule of slice (f): a RAGAS result is a score only when every unit it covers was judged, exactly once
- * (docs/design/llm4s-eval.md, "Choices made in slice (f)"). Each check reads the details its metric reports.
+ * The rule of slice (f): a RAGAS result is a score only when the metric read one verdict on every unit it covers
+ * (docs/design/llm4s-eval.md, "Choices made in slice (f)"). Units are positional, as the metrics read them: row `i` of
+ * a reply is unit `i`, and the text a row echoes is display only. Each check reads the details its metric reports.
  *
- * | Metric           | Unit                    | Judged when                                                          |
- * |------------------|-------------------------|----------------------------------------------------------------------|
- * | Faithfulness     | a claim of the answer   | one `claimVerifications` row names it (`claims` lists the units)     |
- * | ContextRecall    | a fact of the reference | one `factAttributions` row names it (`facts`), its source in range   |
- * | ContextPrecision | a retrieved context     | its index is in `judgedIndices` once                                 |
- * | AnswerRelevancy  | a generated question    | it is one of `requestedQuestions` distinct ones, with one finite     |
- * |                  |                         | similarity, its embedding as long as the question's, none empty      |
+ * | Metric           | Unit                         | Scored when                                                     |
+ * |------------------|------------------------------|-----------------------------------------------------------------|
+ * | Faithfulness     | a claim (`claims`), by place | not `partial`; each batch's reply has one row per claim of the  |
+ * |                  |                              | batch (`rowsPerBatch` = `batchSizes`); every row's `supported`  |
+ * |                  |                              | is a readable verdict (`readableVerdicts`)                      |
+ * | ContextRecall    | a fact (`facts`), by place   | one `factAttributions` row per fact; every `covered` readable;  |
+ * |                  |                              | a covered fact's `source`, when given, in 1..contexts           |
+ * | ContextPrecision | a context, by its index      | the indices read (`judgedIndices`) cover 0..contexts-1 once;   |
+ * |                  |                              | every row an object with a readable `relevant`                  |
+ * | AnswerRelevancy  | a generated question         | `requestedQuestions` of them; one finite similarity each; every |
+ * |                  |                              | embedding (`embeddingDimensions`) of one non-zero length        |
  *
- * A row names its unit by text where the reply gives it (compared stripped, whitespace collapsed, lowercased), else by
- * position (the metrics fill a nameless row with the unit at its position). Duplicates, extras, missing units, an
- * index out of range and a value that is not finite are each an error. A context metric on no context (the pipeline
- * retrieved nothing) keeps its 0: there is no unit to judge (#3017). Any other metric gets the generic checks only:
- * not `partial`, and no count of units of 0.
+ * A readable verdict is a JSON boolean, `"true"`/`"yes"`/`"y"`/`"1"` or `"false"`/`"no"`/`"n"`/`"0"`, or 1 or 0
+ * (`JudgeValues.verdict`); the metrics read anything else, a missing one included, as false. A context metric on no
+ * context (the pipeline retrieved nothing) keeps its 0: there is no unit to judge (#3017). Any other metric gets the
+ * generic checks only: not `partial`, and no count of units of 0.
+ *
+ * Not caught, because it is how the metrics read a reply: a row about the wrong unit at the right place, and a
+ * ContextPrecision row whose index is under another key (read as its position).
  */
 private[evaluation] object RagasCoverage {
 
   def check(metric: RAGASMetric, sample: EvalSample, result: MetricResult): Result[MetricResult] = {
     val d = result.details
     def refuse(why: String): Result[MetricResult] =
-      Left(ValidationError(metric.name, s"not scored: not every unit was judged once: $why"))
+      Left(ValidationError(metric.name, s"not scored: not every unit has one verdict: $why"))
     val noContext = sample.contexts.isEmpty
     val problem: Option[String] = metric match {
       case _: Faithfulness | _: ContextRecall | _: ContextPrecision if noContext =>
@@ -52,9 +59,15 @@ private[evaluation] object RagasCoverage {
     case l: Long => l
   }
 
-  private def strings(d: Map[String, Any], key: String): Option[Seq[String]] = d.get(key).collect {
-    case s: Seq[?] if s.forall(_.isInstanceOf[String]) => s.map(_.asInstanceOf[String])
-  }
+  private def seqOf[A](d: Map[String, Any], key: String)(pick: PartialFunction[Any, A]): Option[Seq[A]] =
+    d.get(key).collect { case s: Seq[?] if s.forall(pick.isDefinedAt) => s.map(pick) }
+
+  private def ints(d: Map[String, Any], key: String)         = seqOf(d, key) { case i: Int => i }
+  private def flags(d: Map[String, Any], key: String)        = seqOf(d, key) { case b: Boolean => b }
+  private def strings(d: Map[String, Any], key: String)      = seqOf(d, key) { case s: String => s }
+  private def attributions(d: Map[String, Any], key: String) = seqOf(d, key) { case a: FactAttribution => a }
+
+  private def first(problems: Option[String]*): Option[String] = problems.flatten.headOption
 
   private def generic(d: Map[String, Any]): Option[String] =
     if (d.get("partial").contains(true)) {
@@ -66,64 +79,60 @@ private[evaluation] object RagasCoverage {
         .find(k => count(d, k).contains(0L))
         .map(k => s"the judge gave no unit to score ($k is 0)")
 
-  /** Whether `named` names each of `units` exactly once; `None` when it does. */
-  private def once(kind: String, units: Seq[String], named: Seq[String]): Option[String] = {
-    val u = units.map(RagEvalSupport.identity)
-    val n = named.map(RagEvalSupport.identity)
-    if (u.isEmpty) Some(s"no $kind to judge")
-    else if (u.distinct.size != u.size) Some(s"a $kind was extracted twice")
-    else {
-      val missing = u.filterNot(n.contains)
-      val extra   = n.filterNot(u.contains).distinct
-      val twice   = n.diff(n.distinct).distinct
-      Seq(
-        Option.when(missing.nonEmpty)(s"${missing.size} of ${u.size} ${kind}s not judged"),
-        Option.when(extra.nonEmpty)(s"${extra.size} judged ${kind}s that are not among them"),
-        Option.when(twice.nonEmpty)(s"${twice.size} ${kind}s judged more than once")
-      ).flatten.reduceOption((a, b) => s"$a; $b")
-    }
+  private def unreadable(kind: String, units: Int, readable: Seq[Boolean]): Option[String] = {
+    val n = readable.count(!_)
+    Option.when(n > 0)(s"$n of $units ${kind}s have no readable verdict (missing, or neither true nor false)")
   }
 
   private def faithfulness(d: Map[String, Any]): Option[String] =
     generic(d).orElse {
-      (strings(d, "claims"), d.get("claimVerifications")) match {
-        case (Some(claims), Some(rows: Seq[?])) =>
-          once("claim", claims, rows.collect { case v: ClaimVerification => v.claim })
-            .orElse(Option.when(rows.exists(!_.isInstanceOf[ClaimVerification]))("a row that is not a verification"))
-        case _ => Some("the result does not list its claims and their verifications")
+      (strings(d, "claims"), ints(d, "batchSizes"), ints(d, "rowsPerBatch"), flags(d, "readableVerdicts")) match {
+        case (Some(claims), Some(sizes), Some(rows), Some(readable)) =>
+          first(
+            Option.when(rows != sizes)(
+              s"the replies held ${rows.mkString(", ")} rows for batches of ${sizes.mkString(", ")} claims"
+            ),
+            Option.when(readable.size != claims.size)(s"${readable.size} verdicts read for ${claims.size} claims"),
+            unreadable("claim", claims.size, readable)
+          )
+        case _ => Some("the result does not report its claims, batches and verdicts")
       }
     }
 
   private def recall(d: Map[String, Any], contexts: Int): Option[String] =
     generic(d).orElse {
-      (strings(d, "facts"), d.get("factAttributions")) match {
-        case (Some(facts), Some(rows: Seq[?])) =>
-          val attributions = rows.collect { case a: FactAttribution => a }
-          once("fact", facts, attributions.map(_.fact))
-            .orElse(Option.when(attributions.size != rows.size)("a row that is not an attribution"))
-            .orElse(
-              attributions
-                .flatMap(_.sourceContext)
-                .find(s => s < 1 || s > contexts)
-                .map(s => s"a fact attributed to context $s, outside 1..$contexts")
-            )
-        case _ => Some("the result does not list its facts and their attributions")
+      (strings(d, "facts"), attributions(d, "factAttributions"), flags(d, "readableVerdicts")) match {
+        case (Some(facts), Some(rows), Some(readable)) =>
+          first(
+            Option.when(rows.size != facts.size)(s"${rows.size} attributions for ${facts.size} facts"),
+            Option.when(readable.size != rows.size)(s"${readable.size} verdicts read for ${rows.size} attributions"),
+            unreadable("fact", facts.size, readable),
+            // the prompt numbers the contexts from 1 and asks for "context number or null": a covered fact's source
+            // outside 1..n names no context; an uncovered fact's source is not read
+            rows
+              .filter(_.covered)
+              .flatMap(_.sourceContext)
+              .find(s => s < 1 || s > contexts)
+              .map(s => s"a covered fact attributed to context $s, outside 1..$contexts")
+          )
+        case _ => Some("the result does not report its facts, attributions and verdicts")
       }
     }
 
   private def precision(d: Map[String, Any], contexts: Int): Option[String] =
-    d.get("judgedIndices") match {
-      case Some(indices: Seq[?]) if indices.forall(_.isInstanceOf[Int]) =>
-        val judged  = indices.map(_.asInstanceOf[Int])
+    (ints(d, "judgedIndices"), flags(d, "readableVerdicts")) match {
+      case (Some(judged), Some(readable)) =>
         val outside = judged.filter(i => i < 0 || i >= contexts).distinct
         val missing = (0 until contexts).filterNot(judged.contains)
         val twice   = judged.diff(judged.distinct).distinct
-        Seq(
+        first(
           Option.when(outside.nonEmpty)(s"indices outside 0..${contexts - 1}: ${outside.mkString(", ")}"),
           Option.when(missing.nonEmpty)(s"${missing.size} of $contexts contexts not judged"),
-          Option.when(twice.nonEmpty)(s"contexts judged more than once: ${twice.mkString(", ")}")
-        ).flatten.reduceOption((a, b) => s"$a; $b")
-      case _ => Some("the result does not list the context indices it judged")
+          Option.when(twice.nonEmpty)(s"contexts judged more than once: ${twice.mkString(", ")}"),
+          Option.when(readable.size != judged.size)(s"${readable.size} verdicts read for ${judged.size} rows"),
+          unreadable("context", contexts, readable)
+        )
+      case _ => Some("the result does not report the context indices and verdicts it read")
     }
 
   private def relevancy(d: Map[String, Any]): Option[String] =
@@ -131,31 +140,26 @@ private[evaluation] object RagasCoverage {
       strings(d, "generatedQuestions"),
       count(d, "requestedQuestions"),
       d.get("similarities"),
-      d.get("embeddingDimensions")
+      ints(d, "embeddingDimensions")
     ) match {
-      case (Some(questions), Some(requested), Some(sims: Seq[?]), Some(dims: Seq[?])) =>
+      case (Some(questions), Some(requested), Some(sims: Seq[?]), Some(lengths)) =>
         val similarities = sims.collect { case x: Double => x }
-        val lengths      = dims.collect { case x: Int => x }
-        val unique       = questions.map(RagEvalSupport.identity).distinct.size
-        Seq(
-          Option.when(questions.size.toLong != requested)(
-            s"${questions.size} questions generated, $requested asked for"
-          ),
-          Option.when(questions.exists(RagEvalSupport.blank))("a blank question generated"),
-          Option.when(unique != questions.size)(s"${questions.size - unique} questions generated twice"),
+        first(
+          Option
+            .when(questions.size.toLong != requested)(s"${questions.size} questions generated, $requested asked for"),
           Option.when(similarities.size != sims.size || similarities.size != questions.size)(
             s"${sims.size} similarities for ${questions.size} questions"
           ),
           Option.when(similarities.exists(s => s.isNaN || s.isInfinite))(
             "a similarity that is not finite (an empty, zero or non-finite embedding)"
           ),
-          Option.when(lengths.size != dims.size || lengths.size != questions.size + 1)(
-            s"${dims.size} embeddings for the question and ${questions.size} questions"
+          Option.when(lengths.size != questions.size + 1)(
+            s"${lengths.size} embeddings for the question and ${questions.size} questions"
           ),
           Option.when(lengths.distinct.size > 1 || lengths.contains(0))(
             s"embeddings of different or no length: ${lengths.mkString(", ")}"
           )
-        ).flatten.reduceOption((a, b) => s"$a; $b")
-      case _ => Some("the result does not list its questions, similarities and embeddings")
+        )
+      case _ => Some("the result does not report its questions, similarities and embeddings")
     }
 }

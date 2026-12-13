@@ -71,8 +71,9 @@ class ContextRecall(llmClient: LLMClient) extends RAGASMetric {
         }
 
         for {
-          gtFacts      <- extractFacts(gt)
-          attributions <- attributeFacts(gtFacts, sample.contexts)
+          gtFacts <- extractFacts(gt)
+          read    <- attributeFacts(gtFacts, sample.contexts)
+          attributions = read.map(_._1)
           coveredCount = attributions.count(_.covered)
           score        = if (gtFacts.isEmpty) 1.0 else coveredCount.toDouble / gtFacts.size
         } yield MetricResult(
@@ -83,8 +84,10 @@ class ContextRecall(llmClient: LLMClient) extends RAGASMetric {
             "coveredFacts"     -> coveredCount,
             "missingFacts"     -> attributions.filterNot(_.covered).map(_.fact),
             "factAttributions" -> attributions,
-            // the facts extracted from the ground truth, so a reader can check each was attributed once (#3431 slice f)
-            "facts" -> gtFacts
+            // what a reader needs to check that every fact got one verdict (#3431 slice f): the facts, in order, and per
+            // row read whether its `covered` was a verdict at all (a missing or unreadable one is scored as not covered)
+            "facts"            -> gtFacts,
+            "readableVerdicts" -> read.map(_._2)
           )
         )
     }
@@ -136,7 +139,7 @@ Respond with ONLY a JSON array of strings:"""
   private def attributeFacts(
     facts: Seq[String],
     contexts: Seq[String]
-  ): Result[Seq[FactAttribution]] =
+  ): Result[Seq[(FactAttribution, Boolean)]] =
     if (facts.isEmpty) {
       Right(Seq.empty)
     } else {
@@ -197,7 +200,10 @@ For each fact, determine if it is covered by any of the contexts. Respond with O
   /**
    * Parse fact attributions from LLM response.
    */
-  private def parseAttributions(response: String, originalFacts: Seq[String]): Result[Seq[FactAttribution]] =
+  private def parseAttributions(
+    response: String,
+    originalFacts: Seq[String]
+  ): Result[Seq[(FactAttribution, Boolean)]] =
     Judge
       .readArray(response, "attributions")
       .flatMap { arr =>
@@ -208,7 +214,7 @@ For each fact, determine if it is covered by any of the contexts. Respond with O
             val fact    = obj.get("fact").flatMap(_.strOpt).getOrElse(originalFacts.lift(idx).getOrElse(""))
             val covered = obj.get("covered").exists(JudgeValues.bool)
             val source  = obj.get("source").flatMap(JudgeValues.int)
-            FactAttribution(fact, covered, source)
+            FactAttribution(fact, covered, source) -> JudgeValues.verdict(obj.get("covered")).isDefined
           }
         }.toResult
       }

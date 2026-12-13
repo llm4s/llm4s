@@ -74,7 +74,7 @@ class Faithfulness(
       // an answer that makes no claim ("I don't know") is not faithful by default: the metric does not apply (#3018)
       _ <- Either.cond(claims.nonEmpty, (), EvaluationError.notApplicable(name, "the answer makes no factual claim"))
       checked <- verifyClaims(claims, sample.contexts)
-      (verified, failedBatchClaims, missingRows) = checked
+      (verified, failedBatchClaims, missingRows, rowsPerBatch, readable) = checked
       // the share of the claims a judge answered for that it found supported: a claim of a failed verification batch
       // is left out, a claim a reply had no row for counts as not supported (a short reply cannot shrink the
       // denominator), and a judge that splits a claim cannot push the score past 1 (#3017)
@@ -91,8 +91,13 @@ class Faithfulness(
         "unverifiedClaims"   -> unverified,
         "partial"            -> (unverified > 0),
         "claimVerifications" -> verified,
-        // the claims extracted from the answer, so a reader can check each was verified once (#3431 slice f)
-        "claims" -> claims
+        // what a reader needs to check that every claim got one verdict (#3431 slice f): the claims, in order; how
+        // many claims each batch asked about and how many rows its reply held (0 for a failed batch); and, per row
+        // read, whether its `supported` was a verdict at all (a missing or unreadable one is scored as not supported)
+        "claims"           -> claims,
+        "batchSizes"       -> claims.grouped(batchSize).map(_.size).toSeq,
+        "rowsPerBatch"     -> rowsPerBatch,
+        "readableVerdicts" -> readable
       )
     )
   }
@@ -141,11 +146,15 @@ Respond with ONLY a JSON array of strings:"""
    * Verify claims against the provided contexts.
    */
   /**
-   * The verifications, the claims of failed batches, and the claims a successful batch's reply had no row for.
+   * The verifications, the claims of failed batches, the claims a successful batch's reply had no row for, the rows
+   * each batch's reply held (0 for a failed batch), and per row whether its verdict was readable.
    */
-  private def verifyClaims(claims: Seq[String], contexts: Seq[String]): Result[(Seq[ClaimVerification], Int, Int)] =
+  private def verifyClaims(
+    claims: Seq[String],
+    contexts: Seq[String]
+  ): Result[(Seq[ClaimVerification], Int, Int, Seq[Int], Seq[Boolean])] =
     if (claims.isEmpty) {
-      Right((Seq.empty, 0, 0))
+      Right((Seq.empty, 0, 0, Seq.empty, Seq.empty))
     } else {
       // Verify in batches to manage token limits
       val batches = claims.grouped(batchSize).toSeq
@@ -155,7 +164,9 @@ Respond with ONLY a JSON array of strings:"""
       }
 
       // Combine results; the claims of a failed batch are counted as unverified, not as unsupported (#3017)
-      val allVerifications = results.collect { case Right(v) => v }.flatten
+      val allRows          = results.collect { case Right(v) => v }.flatten
+      val allVerifications = allRows.map(_._1)
+      val rowsPerBatch     = results.map(_.fold(_ => 0, _.size))
       val errors           = results.collect { case Left(e) => e }
       val unverified       = batches.zip(results).collect { case (batch, Left(_)) => batch.size }.sum
       val missing =
@@ -164,14 +175,17 @@ Respond with ONLY a JSON array of strings:"""
       if (errors.nonEmpty && allVerifications.isEmpty) {
         Left(errors.head)
       } else {
-        Right((allVerifications, unverified, missing))
+        Right((allVerifications, unverified, missing, rowsPerBatch, allRows.map(_._2)))
       }
     }
 
   /**
    * Verify a batch of claims.
    */
-  private def verifyClaimBatch(claims: Seq[String], contexts: Seq[String]): Result[Seq[ClaimVerification]] = {
+  private def verifyClaimBatch(
+    claims: Seq[String],
+    contexts: Seq[String]
+  ): Result[Seq[(ClaimVerification, Boolean)]] = {
     val combinedContext = contexts.zipWithIndex
       .map { case (ctx, i) => s"[Context ${i + 1}]:\n${JudgeValues.fence("context", ctx)}" }
       .mkString("\n\n")
@@ -228,7 +242,10 @@ For each claim, determine if it is supported by the context. Respond with ONLY J
   /**
    * Parse verification results from LLM response.
    */
-  private def parseVerifications(response: String, originalClaims: Seq[String]): Result[Seq[ClaimVerification]] =
+  private def parseVerifications(
+    response: String,
+    originalClaims: Seq[String]
+  ): Result[Seq[(ClaimVerification, Boolean)]] =
     Judge
       .readArray(response, "verifications")
       .flatMap { arr =>
@@ -239,7 +256,7 @@ For each claim, determine if it is supported by the context. Respond with ONLY J
             // read leniently, field by field: `"supported": "true"` is a yes, not a failed metric (#3018)
             val supported = obj.get("supported").exists(JudgeValues.bool)
             val evidence  = obj.get("evidence").flatMap(e => e.strOpt.orElse(Option.when(!e.isNull)(e.toString)))
-            ClaimVerification(claim, supported, evidence)
+            ClaimVerification(claim, supported, evidence) -> JudgeValues.verdict(obj.get("supported")).isDefined
           }
         }.toResult
       }
