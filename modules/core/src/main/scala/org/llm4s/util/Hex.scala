@@ -8,3 +8,9 @@ private[llm4s] object Hex:
   private val lower = java.util.HexFormat.of()
 
   def of(bytes: Array[Byte]): String = lower.formatHex(bytes)
+
+  /** The SHA-256 of `bytes`, as 64 lower-case hex digits. */
+  def sha256(bytes: Array[Byte]): String = of(java.security.MessageDigest.getInstance("SHA-256").digest(bytes))
+
+  /** The SHA-256 of `text`'s UTF-8 bytes. */
+  def sha256(text: String): String = sha256(text.getBytes(java.nio.charset.StandardCharsets.UTF_8))

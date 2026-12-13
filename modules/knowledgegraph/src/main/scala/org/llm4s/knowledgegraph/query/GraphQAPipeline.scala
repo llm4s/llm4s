@@ -209,13 +209,8 @@ class GraphQAPipeline(
     else text.take(math.max(0, config.maxPropertyChars)) + s"... [${text.length - config.maxPropertyChars} more chars]"
   }
 
-  /**
-   * Builds a human-readable context string from the query result for the LLM.
-   */
-  private[query] def buildContext(queryResult: GraphQueryResult): String = selectContext(queryResult)._1
-
-  /** The context string and the nodes, edges and paths it shows, after the token budget. */
-  private def selectContext(queryResult: GraphQueryResult): (String, GraphQueryResult) = {
+  /** The human-readable context string for the LLM and the nodes, edges and paths it shows, after the token budget. */
+  private[query] def selectContext(queryResult: GraphQueryResult): (String, GraphQueryResult) = {
     val nodeLines = queryResult.nodes.map { node =>
       // Provenance is not a fact about the entity: it is cited, not shown (#2979)
       val propsStr = DocumentProvenance

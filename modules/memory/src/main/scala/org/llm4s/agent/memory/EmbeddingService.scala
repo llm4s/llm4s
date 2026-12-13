@@ -166,39 +166,13 @@ object VectorOps {
    * Calculate cosine similarity between two vectors.
    *
    * @return Similarity score between -1.0 and 1.0 (1.0 = identical)
-   *         Returns 0.0 for non-finite vectors (NaN, Inf, -Inf)
+   *         Returns 0.0 for empty, all-zero and non-finite vectors (NaN, Inf, -Inf)
    */
   def cosineSimilarity(a: Array[Float], b: Array[Float]): Double = {
     require(a.length == b.length, s"Vector dimensions must match: ${a.length} != ${b.length}")
 
-    if (a.isEmpty) return 0.0
-
-    // Check for non-finite values early
-    var i = 0
-    while (i < a.length) {
-      if (!java.lang.Float.isFinite(a(i)) || !java.lang.Float.isFinite(b(i))) {
-        return 0.0
-      }
-      i += 1
-    }
-
-    var dotProduct = 0.0
-    var normA      = 0.0
-    var normB      = 0.0
-
-    i = 0
-    while (i < a.length) {
-      dotProduct += a(i) * b(i)
-      normA += a(i) * a(i)
-      normB += b(i) * b(i)
-      i += 1
-    }
-
-    val denominator = math.sqrt(normA) * math.sqrt(normB)
-    val result      = if (denominator == 0.0) 0.0 else dotProduct / denominator
-
-    // Guard against NaN in result
-    if (java.lang.Double.isFinite(result)) result else 0.0
+    // an empty, all-zero or non-finite vector has no direction to compare: 0.0
+    org.llm4s.vectorstore.SearchScores.cosine(a, b).getOrElse(0.0)
   }
 
   /**

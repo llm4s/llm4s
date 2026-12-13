@@ -269,9 +269,6 @@ object ExaSearchTool {
       case None => Right(None)
     }
 
-  private[llm4s] def validateSearchTypeValue(searchType: SearchType): Result[SearchType] =
-    Right(searchType) // Already type-safe via sealed trait
-
   /**
    * Validate entire ExaSearchToolConfig.
    * Used by create() to ensure all fields are valid.
