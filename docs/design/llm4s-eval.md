@@ -975,19 +975,22 @@ Where the sections above are silent, or this slice changed them, slice (f) chose
   | Metric | Unit | Scored when |
   |---|---|---|
   | Faithfulness | a claim, by place (detail `claims`) | not `partial` (no batch reply short or failed); one verdict read per claim (so no batch reply long); every row's `supported` a readable verdict (`readableVerdicts`) |
-  | ContextRecall | a fact, by place (detail `facts`) | one `factAttributions` row per fact; every `covered` a readable verdict; a covered fact's `source`, when given, in 1..contexts |
+  | ContextRecall | a fact, by place (detail `facts`) | one `factAttributions` row per fact; every `covered` a readable verdict; a covered fact's whole-number `source` in 1..contexts |
   | ContextPrecision | a context, by the index the metric reads | the indices read (`judgedIndices`) cover every context once, none out of range; every row an object with a readable `relevant` |
   | AnswerRelevancy | a generated question, by place | `requestedQuestions` of them; one finite similarity each; every embedding (`embeddingDimensions`, the question's first) of one non-zero length |
 
   A readable verdict is a JSON boolean, a string the parser reads as true (`"true"`, `"yes"`, `"y"`, `"1"`) or its
   counterpart (`"false"`, `"no"`, `"n"`, `"0"`), or the number 1 or 0 (`JudgeValues.verdict`). The metrics read
-  anything else, a missing verdict, `"partially"` or a row that is no object included, as false and score it 0; their
+  anything else, a missing verdict or `"partially"` included, as false and score it 0 (a row that is no object is
+  read the same way by ContextPrecision, and fails the whole reply's parse in Faithfulness and ContextRecall); their
   own scoring is unchanged, so `RAGASEvaluator` users see no difference, and only the scorer refuses. Each parser
   reports, as additive detail keys, what the scorer needs (`claims`, `facts`, `judgedIndices`,
   `readableVerdicts`, `requestedQuestions`, `embeddingDimensions`); no RAGAS type or signature
   changed, and the metrics' own specs pass unchanged. A unit that repeats (an answer that states a claim twice) is two
-  units. A covered fact's source must name a context: the prompt numbers them from 1 and asks for "context number or
-  null", so 0 is refused; an uncovered fact's source is not read, as the score does not read it. A metric of your own
+  units. A covered fact's source, when it reads as a whole number, must name a context: the prompt numbers them from 1
+  and asks for "context number or null", so 0 is refused. A source that does not read as a whole number
+  (`"Context 5"`, `1.5`) is treated as no source, as `JudgeValues.int` reads it; an uncovered fact's source is not
+  read, as the score does not read it. A metric of your own
   gets only the generic checks (`partial`, a unit count of 0). The check runs inside the interrupt guard, so an
   interrupt after one batch succeeded is a `CancelledError`. `RagasCoverageSpec`'s properties generate replies with
   loose, renumbered, reworded and reordered echoes, missing and unreadable verdicts, rows that are no object, short and

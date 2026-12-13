@@ -21,7 +21,7 @@ import org.llm4s.types.Result
  * |                  |                              | claim; every row's `supported` a readable verdict               |
  * |                  |                              | (`readableVerdicts`)                                            |
  * | ContextRecall    | a fact (`facts`), by place   | one `factAttributions` row per fact; every `covered` readable;  |
- * |                  |                              | a covered fact's `source`, when given, in 1..contexts           |
+ * |                  |                              | a covered fact's whole-number `source` in 1..contexts           |
  * | ContextPrecision | a context, by its index      | the indices read (`judgedIndices`) cover 0..contexts-1 once;   |
  * |                  |                              | every row an object with a readable `relevant`                  |
  * | AnswerRelevancy  | a generated question         | `requestedQuestions` of them; one finite similarity each; every |

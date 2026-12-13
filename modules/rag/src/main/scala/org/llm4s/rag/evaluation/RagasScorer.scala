@@ -31,7 +31,7 @@ import org.llm4s.types.Result
  * | Faithfulness     | a claim (`claims`)            | not `partial`; one row per claim (no batch short or long)|
  * |                  |                               | `supported` a readable verdict                           |
  * | ContextRecall    | a fact (`facts`)              | one row per fact; every `covered` readable; a covered    |
- * |                  |                               | fact's `source`, when given, in 1..contexts              |
+ * |                  |                               | fact's whole-number `source` in 1..contexts              |
  * | ContextPrecision | a context, by the index read  | indices cover every context once; every row an object    |
  * |                  |                               | with a readable `relevant`                               |
  * | AnswerRelevancy  | a generated question          | `requestedQuestions` of them; one finite similarity      |
