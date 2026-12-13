@@ -12,7 +12,7 @@ import org.llm4s.types.Result
 import org.llm4s.zio.{ AgentStreamItem, AgentZ, LLMClientZ }
 import zio.{ Chunk, IO, UIO, ULayer, ZIO, ZIOAppDefault, ZLayer }
 
-import java.util.concurrent.CountDownLatch
+import java.util.concurrent.{ CountDownLatch, TimeUnit }
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -58,7 +58,8 @@ object AgentStreamZIOOfflineExample extends ZIOAppDefault:
         CancelledError.attempt("slow-model.streamComplete") {
           underlying.streamComplete(conversation, options) { chunk =>
             onChunk(chunk)
-            new CountDownLatch(1).await() // until the run is cancelled
+            // until the run is cancelled; bounded, so a cancel that stops interrupting fails, not hangs
+            val _ = new CountDownLatch(1).await(1, TimeUnit.MINUTES)
           }
         }
       else underlying.streamComplete(conversation, options)(onChunk)
@@ -122,7 +123,7 @@ object AgentStreamZIOOfflineExample extends ZIOAppDefault:
       interrupted <- interruptThenRecover(agent, model, store)(printText)
       _ <- ZIO.succeed {
         println(s"\nStream stopped after ${interrupted.deltas.size} delta; the run was cancelled.")
-        println(s"Thread status: ${interrupted.status.fold("none")(_.toString)}")
+        println(s"Latest checkpoint: ${interrupted.status.fold("none")(_.toString)} (left for recover)")
         println(s"Recovered: ${AgentResults.answerOrStatus(interrupted.recovered)}")
       }
     yield ()).provide(layer(model))
