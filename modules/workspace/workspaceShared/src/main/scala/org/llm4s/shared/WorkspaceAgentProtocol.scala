@@ -439,11 +439,7 @@ object FileSnapshotResponse {
 
   /** The `hash` of a file of `bytes`. */
   def hashOf(bytes: Array[Byte]): String =
-    "sha256:" + java.security.MessageDigest
-      .getInstance("SHA-256")
-      .digest(bytes)
-      .map(b => f"${b & 0xff}%02x")
-      .mkString
+    "sha256:" + java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes))
 }
 
 // 9. DeleteFile Command and Response

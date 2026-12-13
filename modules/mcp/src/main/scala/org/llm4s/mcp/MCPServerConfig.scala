@@ -71,12 +71,7 @@ private[mcp] object MCPToolNames {
     val whole = (prefix + name).map(c => if (Allowed(c)) c else '_')
     if (whole.length <= MaxLength) whole
     else {
-      val digest = java.security.MessageDigest
-        .getInstance("SHA-256")
-        .digest((prefix + name).getBytes(java.nio.charset.StandardCharsets.UTF_8))
-        .take(4)
-        .map("%02x".format(_))
-        .mkString
+      val digest = org.llm4s.util.Hex.sha256(prefix + name).take(8)
       s"${whole.take(MaxLength - 9)}_$digest"
     }
   }

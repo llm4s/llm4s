@@ -139,13 +139,6 @@ class EntityLinker(
   private type Merged = (Graph, Map[String, String], List[PropertyConflict])
 
   /**
-   * Deterministic merge: groups nodes by (label, normalized name) and merges duplicates.
-   * Returns the merged graph. Delegates to [[deterministicMergeWithMapping]] internally.
-   */
-  private[extraction] def deterministicMerge(graph: Graph): Graph =
-    deterministicMergeWithMapping(graph)._1
-
-  /**
    * Deterministic merge that also returns the old-ID → canonical-ID mapping.
    *
    * The canonical node of a group is a `preferredIds` member when there is one, else the smallest id, so the choice
