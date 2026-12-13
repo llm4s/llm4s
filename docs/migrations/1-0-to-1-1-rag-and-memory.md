@@ -47,6 +47,7 @@ cites_issues: all
   - [Graph stores share one contract: Neo4j relationship types, self-loops, ordering and schema](#graph-stores-share-one-contract-neo4j-relationship-types-self-loops-ordering-and-schema-2970)
   - [Graph stores refuse an empty or whitespace-only relationship type](#graph-stores-refuse-an-empty-or-whitespace-only-relationship-type-3334)
   - [Knowledge graph provenance is persisted, and Graph QA cites documents](#knowledge-graph-provenance-is-persisted-and-graph-qa-cites-documents-2979)
+  - [`RAG` keeps the knowledge graph in step with the document lifecycle](#rag-keeps-the-knowledge-graph-in-step-with-the-document-lifecycle-2980)
   - [Knowledge graph extraction is tolerant and reports per document](#knowledge-graph-extraction-is-tolerant-and-reports-per-document-2978)
   - [Knowledge graph prompts fence untrusted text, and generated native queries are read-only](#knowledge-graph-prompts-fence-untrusted-text-and-generated-native-queries-are-read-only-2982)
   - [An edge is identified by source, target and relationship](#an-edge-is-identified-by-source-target-and-relationship-2977)
@@ -56,6 +57,7 @@ cites_issues: all
   - [Graph queries: robust translation, bounded execution, and QA context the question picks](#graph-queries-robust-translation-bounded-execution-and-qa-context-the-question-picks-2973-2974-2975)
   - [GraphRAG Hybrid shows its evidence; seeds match whole words](#graphrag-hybrid-shows-its-evidence-seeds-match-whole-words-2972)
   - [Graph schema prompts read `GraphStore.schema`; GraphRAG can route to Hybrid](#graph-schema-prompts-read-graphstoreschema-graphrag-can-route-to-hybrid-3336)
+  - [`llm4s-knowledgegraph-postgres`, a new module](#llm4s-knowledgegraph-postgres-a-new-module-2985)
 - [Memory](#group-memory)
   - [Memory stores embed what they store, and `PostgresMemoryStore` filters like `matches`](#memory-stores-embed-what-they-store-and-postgresmemorystore-filters-like-matches-3030-3031)
   - [`SemanticMemoryMiddleware` bounds only what it wrote, and tenants never share storage](#semanticmemorymiddleware-bounds-only-what-it-wrote-and-tenants-never-share-storage-3032-3034)
@@ -614,6 +616,19 @@ citations change shape.
 | Provenance lived only in a `SourceTrackedGraph`; writing its `graph` to a store lost it | `SourceTrackedGraph.stamped` writes each element's document ids into the reserved property `_llm4s_sources` (`DocumentProvenance.SourcesKey`), and `SourceTrackedGraph.fromStamped` reads them back; `new MultiDocumentGraphBuilder(client, config, Some(store))` writes stamped elements after linking. Do not use `_llm4s_sources` as a property of your own |
 | Re-extracting a document left its old nodes and edges in place | `MultiDocumentGraphBuilder.replaceDocument`, `SourceTrackedGraph.removeDocument` and `GraphStore.removeDocument` delete what only that document contributed and keep what other documents also contributed. A store that implements `GraphStore` itself inherits a `removeDocument` that pages through the graph; override it to remove all or nothing |
 
+### `RAG` keeps the knowledge graph in step with the document lifecycle {#rag-keeps-the-knowledge-graph-in-step-with-the-document-lifecycle-2980}
+
+Issue: [#2980](https://github.com/llm4s/llm4s/issues/2980).
+
+`llm4s-rag` is Beta. Nothing changes for a `RAG` with no graph store. With one (`RAGConfig.withGraphStore`), deleting
+documents now writes to it.
+
+| Before (1.0.0) | After |
+|---|---|
+| `deleteDocument`, `sync`'s deletions, `clear` and `refresh` never touched the graph store | `deleteDocument` and each document `sync` deletes call `GraphStore.removeDocument`, and `clear` (and `refresh`, which clears first) deletes every element that records provenance. An element with no `_llm4s_sources` is never changed. A graph-store error now fails the delete, and a store that inherits the default `removeDocument` pages through the whole graph for each one: override it on a large store |
+| Ingest wrote nothing to the graph store | Still nothing by default. `RAGConfig.withGraphExtraction` extracts each ingested document into it ([Guide](../guide/rag#build-the-graph-at-ingest-and-keep-it-in-step-with-the-documents)) |
+| `RAGConfig` had 33 fields | It has 34 (`graphExtraction`, last). A positional pattern on `RAGConfig(...)` takes one more `_` (`Llm4sMigrateFrom_1_0` adds it); named arguments and the `with*` setters are unaffected |
+
 ### Knowledge graph extraction is tolerant and reports per document {#knowledge-graph-extraction-is-tolerant-and-reports-per-document-2978}
 
 Issue: [#2978](https://github.com/llm4s/llm4s/issues/2978).
@@ -794,6 +809,15 @@ Issue: [#3336](https://github.com/llm4s/llm4s/issues/3336).
 
 With `GraphRAGConfig(routeToHybrid = true)`, `RAG.queryWithGraphRAG` runs Hybrid for every question that is not broad,
 which costs a query embedding and a vector search each; broad questions still go to Global.
+
+### `llm4s-knowledgegraph-postgres`, a new module {#llm4s-knowledgegraph-postgres-a-new-module-2985}
+
+Issue: [#2985](https://github.com/llm4s/llm4s/issues/2985).
+
+Nothing to change: `llm4s-knowledgegraph-postgres` is a new, experimental module over `llm4s-knowledgegraph`, and no
+published module depends on it. To keep a knowledge graph in the PostgreSQL database your RAG store already uses, add
+it and open a `PostgresGraphStore`; its first open creates the schema's graph tables. See
+[Knowledge Graph](../guide/knowledge-graph#store-the-graph-in-postgresql).
 
 ## Memory {#group-memory}
 

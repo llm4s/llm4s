@@ -77,9 +77,23 @@ object AguiFixtures:
   def result(status: AgentStatus, messages: Seq[Message] = Nil, runUsage: UsageSummary = UsageSummary()): AgentResult =
     AgentResult(Thread, Llm4sRun, AgentId.unsafe("a"), status, messages, UsageSummary(), runUsage)
 
-  def checkpoint(messages: Seq[Message]): Checkpoint =
+  /**
+   * A checkpoint holding `messages`, its turn's outcome `outcome`: by default `Completed`, as a turn whose finish
+   * passed leaves it (the tool loop's `turn` key); `None` for a turn whose answer the hooks have not passed.
+   */
+  def checkpoint(
+    messages: Seq[Message],
+    outcome: Option[org.llm4s.agent.graph.toolloop.TurnOutcome] = Some(
+      org.llm4s.agent.graph.toolloop.TurnOutcome.Completed
+    )
+  ): Checkpoint =
+    import org.llm4s.agent.graph.toolloop.{ LoopKeys, TurnState }
     val stored = messages.toVector.zipWithIndex.map((m, i) => StoredMessage(s"m$i", m))
-    val state  = Map("messages" -> VersionedJson(2, upickle.default.writeJs(stored)))
+    val turn = VersionedJson(
+      LoopKeys.turn.stateVersion.current,
+      upickle.default.writeJs(TurnState(1, outcome))(using LoopKeys.turn.stateCodec)
+    )
+    val state = Map("messages" -> VersionedJson(2, upickle.default.writeJs(stored)), LoopKeys.turn.id.value -> turn)
     val snapshot =
       GraphSnapshot("g", "1", "f", 1, state, Vector.empty, Vector.empty, Vector.empty, Vector.empty, false)
     Checkpoint(1, "c1", None, Thread.value, Llm4sRun.value, CheckpointStatus.Completed, Instant.EPOCH, snapshot)

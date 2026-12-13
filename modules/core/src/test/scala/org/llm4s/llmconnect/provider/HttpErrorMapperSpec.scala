@@ -380,6 +380,20 @@ class HttpErrorMapperSpec extends AnyFlatSpec with Matchers {
         _.getClass
       ) shouldBe Some(classOf[ModelNotFoundError])
   }
+
+  it should "not cut an emoji in half when it shortens a long error detail" in {
+    // The 256-character limit falls between the two halves of the emoji's surrogate pair.
+    val message = "a" * 255 + "\uD83D\uDE00" + "tail"
+    val body    = ujson.Obj("error" -> ujson.Obj("message" -> message)).render()
+    val error   = HttpErrorMapper.toError(400, body, provider, Map.empty)
+    val text    = error.message
+
+    new String(
+      text.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+      java.nio.charset.StandardCharsets.UTF_8
+    ) shouldBe text
+    text should include("a" * 255 + "…[truncated]")
+  }
 }
 
 object HttpErrorMapperSpec {
