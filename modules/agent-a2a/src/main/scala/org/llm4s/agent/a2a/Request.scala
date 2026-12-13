@@ -55,7 +55,11 @@ private[a2a] object Request:
         json.objOpt match
           case None =>
             refuse(ujson.Null, RpcError.invalidRequest("a request is a JSON object; batches are not supported"))
-          case Some(obj) if !obj.contains("id") => Left(None)
+          // a notification is a well-formed request without an id; a malformed one is answered, under a null id
+          case Some(obj)
+              if !obj.contains("id") && obj.get("jsonrpc").contains(ujson.Str(Wire.Version)) &&
+                obj.get("method").exists(_.strOpt.isDefined) =>
+            Left(None)
           case Some(obj) =>
             val id = obj.get("id").collect { case v @ (ujson.Str(_) | ujson.Num(_)) => v }
             (id, obj.get("jsonrpc"), obj.get("method").flatMap(_.strOpt), obj.get("params")) match

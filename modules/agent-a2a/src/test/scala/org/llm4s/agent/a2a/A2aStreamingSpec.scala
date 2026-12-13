@@ -130,6 +130,26 @@ class A2aStreamingSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
     answerText(task(s.send(userMessage(Seq(text("again")), Some("c"))))) shouldBe "after"
   }
 
+  "A SendMessage whose thread is interrupted" should "stop the run before the task is canceled" in {
+    val entered = new CountDownLatch(1)
+    val slow = SpecTools.tool("slow") { (_, _) =>
+      entered.countDown()
+      Thread.sleep(60_000) // interrupted when the run is cancelled
+      ToolOutcome.success(ToolContent.Json(ujson.Str("never")))
+    }
+    val client = ScriptedLLMClient.of(calling(call("c1", "slow")), CompletionFixture.simple("after"))
+    val s      = server(AgentFixture.built(Agent.builder("assistant", client).withToolSet(SpecTools.set(slow))))
+    val sent   = new java.util.concurrent.atomic.AtomicReference[ujson.Value](null)
+    val caller = Thread.ofPlatform().start(() => sent.set(s.send(userMessage(Seq(text("go")), Some("ci")))))
+    entered.await(10, TimeUnit.SECONDS) shouldBe true
+
+    caller.interrupt()
+    caller.join(10_000)
+    state(task(sent.get)) shouldBe "TASK_STATE_CANCELED"
+    // the run has ended, not only the wait for it: its thread is free for the next turn
+    answerText(task(s.send(userMessage(Seq(text("again")), Some("ci"))))) shouldBe "after"
+  }
+
   "A client that goes away" should "cancel the task's run, and nothing more is written" in {
     val entered = new CountDownLatch(1)
     val slow = SpecTools.tool("slow") { (_, _) =>

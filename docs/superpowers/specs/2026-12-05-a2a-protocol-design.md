@@ -99,8 +99,8 @@ every llm4s server would repeat the mapping. *A dependency on an HTTP library*: 
 ### 2. A context is a thread; a task is one turn
 
 **Decision.** A context's `ThreadId` is `A2aScope.threadId(contextId)`: `a2a/<contextId>` when unscoped, and
-`a2a/<digest>/<contextId>` under a tenant, the digest the first 16 hex characters of the SHA-256 of the tenant id, a
-NUL and the principal. The client chooses the context id, so it is never the thread id itself: within a tenant one
+`a2a/<digest>/<contextId>` under a tenant, the digest the first 16 hex characters of the SHA-256 of the tenant id's
+length, a colon, the tenant id and the principal, as UTF-16 code units. The client chooses the context id, so it is never the thread id itself: within a tenant one
 principal's context cannot name another's thread, and no context names a thread the application created outside A2A
 (review of #3554). The derivation needs no stored binding, so it holds across a restart. A message without a
 `contextId` starts a new context (a random UUID); a context id must match `[A-Za-z0-9._:-]{1,128}`. A task is one turn on
@@ -201,7 +201,8 @@ next looked at. Without that a client that never answers held a task, with its t
 ### 8. Errors
 
 A request that cannot be parsed or is not a single JSON-RPC 2.0 request with a string or number `id` is answered with
-the JSON-RPC error for it, under the request's id when it has one. A request with no `id` member is a notification:
+the JSON-RPC error for it, under the request's id when it has one. An otherwise well-formed request with no `id`
+member is a notification:
 nothing runs and `handle` returns `A2aReply.NoReply`. A body longer than `A2aOptions.maxRequestChars` (1,048,576) or
 nested deeper than 64 levels is refused before it is parsed (`InvalidRequest`): ujson reads 100,000 nested arrays
 but overflows the stack writing them back. A refused start maps to an error a client can act

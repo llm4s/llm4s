@@ -5,6 +5,7 @@ import org.llm4s.agent.events.AgentEvents
 import org.llm4s.agent.graph.{ GraphError, InterruptId, StreamEvent }
 import org.llm4s.annotation.Experimental
 import org.llm4s.error.{ CancelledError, LLMError, ValidationError }
+import org.llm4s.syntax.toResult
 import org.llm4s.types.Result
 
 import java.util.concurrent.atomic.AtomicReference
@@ -72,8 +73,23 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
     begin(request.params, scope, None) match
       case Left(error) => Wire.error(request.id, error)
       case Right((task, run)) =>
-        settle(task, run, run.await())
+        settle(task, run, outcome(run))
         Wire.result(request.id, ujson.Obj("task" -> tasks.json(task)))
+
+  /**
+   * How `run` ended. An interrupt of this thread (the transport giving up on the request) ends the wait and not the
+   * run, so the run is cancelled and waited for: the task is never recorded canceled while its run goes on.
+   */
+  private def outcome(run: AgentRun): Result[AgentResult] = run.await() match
+    case Left(_: CancelledError) if Thread.interrupted() =>
+      run.cancel()
+      val ended = run.await()
+      Thread.currentThread().interrupt()
+      ended
+    case ended => ended
+
+  /** A start or resume that threw, where the agent's API returns its failures, as the failure it is. */
+  private def started(run: => Result[AgentRun]): Result[AgentRun] = Try(run).toResult.flatten
 
   private def stream(request: Request, scope: A2aScope, write: String => Unit): Unit =
     val out = new Out(write, request.id)
@@ -81,7 +97,7 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
       case Left(error) => out.direct(Wire.error(request.id, error))
       case Right((task, run)) =>
         out.started(run, Wire.result(request.id, ujson.Obj("task" -> tasks.json(task))))
-        settle(task, run, run.await())
+        settle(task, run, outcome(run))
         val (answer, status) = tasks.read(task)(t => (t.answer, Wire.status(t.state, t.message)))
         answer.foreach(text =>
           out.emit(Wire.result(request.id, Wire.artifactUpdate(task.id, task.contextId, text, false, true)))
@@ -131,9 +147,10 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
       Left(RpcError.internal("the server holds as many unfinished tasks as it keeps; send the message again later"))
     else
       val config = scope.runConfig
-      val run = out match
+      val run = started(out match
         case Some(o) => agent.stream(thread, message.text, config)(o.listener(task))
         case None    => agent.start(thread, message.text, config)
+      )
       run.left.foreach(_ => tasks.remove(task))
       run.left.map(refused(contextId, _)).map { r =>
         tasks.started(task, r)
@@ -164,9 +181,10 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
       task -> run
 
   private def startResume(task: TaskRecord, answers: Map[InterruptId, ujson.Value], scope: A2aScope, out: Option[Out]) =
-    out match
+    started(out match
       case Some(o) => agent.streamResume(task.thread, answers, scope.runConfig)(o.listener(task))
       case None    => agent.startResume(task.thread, answers, scope.runConfig)
+    )
 
   /** A refused start or resume as the JSON-RPC error a client can act on, hiding internals unless `exposeErrors`. */
   private def refused(contextId: String, error: LLMError): RpcError = error match
@@ -241,13 +259,17 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
     for
       id   <- taskId(params)
       task <- tasks.get(id, scope).toRight(RpcError.taskNotFound(id))
-      _ <- tasks.current(task) match
-        case (TaskState.Working, Some(run)) =>
-          run.cancel()
-          Right(settle(task, run, run.await()))
-        case (TaskState.InputRequired, _) if tasks.cancelWaiting(task) => Right(())
-        case (state, _) => Left(RpcError.taskNotCancelable(id, s"it is ${state.wire}"))
+      _    <- cancel(task)
     yield tasks.json(task)
+
+  @scala.annotation.tailrec
+  private def cancel(task: TaskRecord): Either[RpcError, Unit] = tasks.current(task) match
+    case (TaskState.Working, Some(run)) =>
+      run.cancel()
+      Right(settle(task, run, outcome(run)))
+    // answered between the two reads: look again, at the resume it started
+    case (TaskState.InputRequired, _) => if tasks.cancelWaiting(task) then Right(()) else cancel(task)
+    case (state, _)                   => Left(RpcError.taskNotCancelable(task.id, s"it is ${state.wire}"))
 
   /** Serialises a stream's writes, holding the run's text until the task itself has been written. */
   final private class Out(write: String => Unit, id: ujson.Value):

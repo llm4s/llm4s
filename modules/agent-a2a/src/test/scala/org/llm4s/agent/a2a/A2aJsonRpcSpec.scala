@@ -18,6 +18,9 @@ class A2aJsonRpcSpec extends AnyFlatSpec with Matchers:
     raw("{not json")("id") shouldBe ujson.Null
     errorCode(raw("""[{"jsonrpc":"2.0","id":1,"method":"GetTask"}]""")) shouldBe -32600
     errorCode(raw("""{"jsonrpc":"2.0","id":null,"method":"GetTask"}""")) shouldBe -32600
+    // no id, and not a well-formed notification either
+    errorCode(raw("{}")) shouldBe -32600
+    errorCode(raw("""{"jsonrpc":"2.0"}""")) shouldBe -32600
     errorCode(raw("""{"jsonrpc":"2.0","id":{"a":1},"method":"GetTask"}""")) shouldBe -32600
     errorCode(raw("""{"jsonrpc":"1.0","id":1,"method":"GetTask"}""")) shouldBe -32600
     errorCode(raw("""{"jsonrpc":"2.0","id":1}""")) shouldBe -32600
