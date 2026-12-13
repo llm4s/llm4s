@@ -289,22 +289,20 @@ class CachingLLMClientTest extends AnyFunSuite with Matchers {
     tracing.events shouldBe empty
   }
 
-  test("Security: Prompt text excludes assistant messages") {
+  test("A conversation with an assistant turn bypasses the cache: it is never served another conversation's answer") {
     val mockLLM   = new MockLLMClient()
     val mockEmbed = new MockEmbeddingClient(Map.empty)
-    val client =
-      CachingLLMClient(mockLLM, mockEmbed, embeddingModel, config, new MockTracing()).withClock(new MockClock())
+    val tracing   = new MockTracing()
+    val client    = CachingLLMClient(mockLLM, mockEmbed, embeddingModel, config, tracing).withClock(new MockClock())
 
-    val conversation = Conversation(
-      messages = List(
-        UserMessage("What is the weather?"),
-        AssistantMessage("It is 20C in Paris"),
-        UserMessage("And in London?")
-      )
-    )
+    def picked(number: String) =
+      Conversation(Seq(UserMessage("pick a number"), AssistantMessage(number), UserMessage("double it")))
 
-    client.complete(conversation)
+    client.complete(picked("7"))
+    client.complete(picked("3"))
 
-    mockEmbed.lastInput shouldBe Some("user: What is the weather?\nuser: And in London?")
+    mockLLM.callCount shouldBe 2
+    mockEmbed.lastInput shouldBe None
+    tracing.events shouldBe empty
   }
 }
