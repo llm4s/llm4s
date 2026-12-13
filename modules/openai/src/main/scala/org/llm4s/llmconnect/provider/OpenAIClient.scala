@@ -1314,9 +1314,10 @@ object OpenAIClient {
     timeout: Option[scala.concurrent.duration.FiniteDuration],
     operation: String
   ): LLMError =
-    SdkErrorMapper
-      .timeout(e, timeout, operation)
-      .getOrElse(OpenAIClientTransport.identityTokenFailure(e).getOrElse(mapSdkError(e, provider)))
+    OpenAIClientTransport
+      .identityTokenFailure(e)
+      .orElse(SdkErrorMapper.timeout(e, timeout, operation))
+      .getOrElse(mapSdkError(e, provider))
 
   /**
    * A service reply's body is scrubbed of registered credentials and of credential JSON fields before `HttpErrorMapper`
