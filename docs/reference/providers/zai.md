@@ -47,15 +47,15 @@ the effort, and `High` sends `max`, Z.ai's maximum and its default, so no level 
 
 | Model | `Thinking.Off` | `Minimal`, `Low` | `Medium` | `High`, `XHigh`, `Max` |
 |---|---|---|---|---|
-| GLM-5.3, GLM-5.3-Flash, GLM-5.3-FlashX | `reasoning_effort: low` | `low` | `high` | `max` |
+| GLM-5.4, GLM-5.3, GLM-5.3-Flash, GLM-5.3-FlashX | `reasoning_effort: low` | `low` | `high` | `max` |
 | GLM-5.2 | `reasoning_effort: none` | `low` | `medium` | `max` |
 | GLM-5.1, GLM-5, GLM-4.7, GLM-4.6, GLM-4.5 (and variants) | `thinking.type: disabled` | not sent | not sent | not sent |
 | any other model | not sent | not sent | not sent | not sent |
 
-GLM-5.3 always thinks and rejects `thinking.type: disabled`, so `Thinking.Off` gets the lowest effort
+GLM-5.4 and GLM-5.3 always think and reject `thinking.type: disabled`, so `Thinking.Off` gets the lowest effort
 it accepts, as Z.ai advises; it still produces, and bills, thinking tokens, which the completion reports
 as an `Adjusted` adjustment naming the model. `Thinking.Off` wins over a `reasoning` also set. `Minimal`
-and `XHigh` have no Z.ai level of their own and are reported as adjusted. GLM-5.3 accepts only `low`, `high` and `max`. GLM-5.2
+and `XHigh` have no Z.ai level of their own and are reported as adjusted. GLM-5.4 and GLM-5.3 accept only `low`, `high` and `max`. GLM-5.2
 accepts `none`, `low`, `medium`, `high` and `max`, but Z.ai currently runs `low` and `medium` as
 `high` on it; llm4s still sends the level requested. The GLM-4.x and earlier GLM-5 models document
 no `reasoning_effort`, so a level set for one is reported `Dropped`. With `reasoning` unset, neither field is sent. A GLM thinking
