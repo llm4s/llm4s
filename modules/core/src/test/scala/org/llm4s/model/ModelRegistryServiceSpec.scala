@@ -262,7 +262,9 @@ class ModelRegistryServiceSpec extends AnyFlatSpec with Matchers:
     alias.map(_.provider) shouldBe Right(ProviderId("custom"))
     alias.map(_.maxInputTokens) shouldBe Right(Some(50000))
     alias.map(_.modelId) shouldBe Right(ModelName("moving-latest"))
-    registry.flatMap(_.lookup(ModelName("real-model"))).isRight shouldBe true // a cycle neither hangs nor fails the load
+    registry
+      .flatMap(_.lookup(ModelName("real-model")))
+      .isRight shouldBe true // a cycle neither hangs nor fails the load
 
   it should "return an error for malformed JSON from a URL source" in:
     val badJson = "{ invalid json }"
