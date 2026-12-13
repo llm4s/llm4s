@@ -375,12 +375,13 @@ class CachingGuideSpec extends AnyWordSpec with Matchers with EitherValues with 
       embedder.calls.get shouldBe 0
     }
 
-    "match on user and system messages only: assistant text is not compared" in {
+    "bypass the cache for a conversation with an assistant turn: its text is not compared" in {
       val embedder = new FakeEmbeddingClient(Map("thinking" -> Seq(1.0, 0.0, 0.0), "other" -> Seq(0.0, 1.0, 0.0)))
       val (client, llm, _, _, _) = fixture(embedder = embedder)
       client.complete(Conversation(Seq(UserMessage("what is 2+2"), AssistantMessage("thinking"), UserMessage("and?"))))
       client.complete(Conversation(Seq(UserMessage("what is 2+2"), AssistantMessage("other"), UserMessage("and?"))))
-      llm.calls.get shouldBe 1
+      llm.calls.get shouldBe 2
+      embedder.calls.get shouldBe 0
     }
 
     "evict the least recently used entry beyond maxSize" in {
