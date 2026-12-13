@@ -66,7 +66,7 @@ class RetryContractSpec extends AnyFlatSpec with Matchers {
     Row("NotFoundError", NotFoundError("missing", "key-1"), retried = false),
     Row("OptimisticLockFailure", OptimisticLockFailure("conflict", "mem-1", 3L), retried = false),
     Row("ProcessingError", ProcessingError("op", "failed"), retried = false),
-    Row("RateLimitError", RateLimitError(ProviderId("anthropic"), 60.seconds), retried = true),
+    Row("RateLimitError", RateLimitError(ProviderId("anthropic"), 20.seconds), retried = true),
     Row("ServiceError 503", ServiceError(503, ProviderId("p"), "unavailable"), retried = true),
     Row("ServiceError 500", ServiceError(500, ProviderId("p"), "internal"), retried = true),
     Row("ServiceError 429", ServiceError(429, ProviderId("p"), "slow down"), retried = true),

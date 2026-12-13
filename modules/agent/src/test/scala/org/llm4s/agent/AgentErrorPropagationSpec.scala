@@ -132,7 +132,7 @@ class AgentErrorPropagationSpec extends AnyFlatSpec with TestTimeLimit with Matc
     ("NotFoundError", NotFoundError("missing", "key-1"), false),
     ("OptimisticLockFailure", OptimisticLockFailure("conflict", "mem-1", 3L), false),
     ("ProcessingError", ProcessingError("op", "failed"), false),
-    ("RateLimitError", RateLimitError(ProviderId("anthropic"), 60.seconds), true),
+    ("RateLimitError", RateLimitError(ProviderId("anthropic"), 20.seconds), true),
     ("ServiceError 503", ServiceError(503, ProviderId("p"), "unavailable"), true),
     ("ServiceError 429", ServiceError(429, ProviderId("p"), "slow down"), true),
     ("ServiceError 408", ServiceError(408, ProviderId("p"), "request timeout"), true),

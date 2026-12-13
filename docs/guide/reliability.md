@@ -55,7 +55,8 @@ every one ([#3210](https://github.com/llm4s/llm4s/issues/3210)).
 - **Linear Backoff**: `2s → 4s → 6s → 8s → ...`
 - **Fixed Delay**: `3s → 3s → 3s → ...`
 - **Custom Logic**: User-defined delay functions
-- **Server-Aware**: Respects `Retry-After` headers from providers
+- **Server-Aware**: Respects `Retry-After` headers from providers, up to the policy's own longest delay (and at least
+  30 seconds); a longer one is not waited: the call returns the error, with its `retryAfter`
 
 **Retryable Errors:**
 - `RateLimitError` - 429 responses (uses server retry delay if provided)
@@ -72,7 +73,8 @@ every one ([#3210](https://github.com/llm4s/llm4s/issues/3210)).
 
 **1. Closed (Normal Operation)**
 - All requests pass through
-- Failures are counted
+- Failures are counted. A request the provider refused for what it is (`ValidationError`, `ContextLengthError`,
+  `ModelNotFoundError`, a 400, 413 or 422 `ServiceError`, `ContentFilteredError`) is not a failure
 - Transitions to Open after N consecutive failures
 
 **2. Open (Failing Fast)**
@@ -95,7 +97,8 @@ every one ([#3210](https://github.com/llm4s/llm4s/issues/3210)).
 
 - Tracks elapsed time across all retry attempts
 - Checked before each attempt and before each wait: no retry starts once it has passed
-- Returns `TimeoutError` with context about attempts made
+- Returns `TimeoutError` with context about attempts made; a rate limit, or an error with a `retryAfter`, whose wait
+  does not fit is returned as itself
 - Does not interrupt an attempt in flight: a call hung inside the provider client is bounded by that client's own
   timeout (`llm4s.providers.<name>.timeouts`), not by the deadline
 
