@@ -1383,6 +1383,15 @@ categories:
         needs_detail: ""
         modules: ["llm4s-agent-checkpoint-sqlite", "llm4s-agent-memory"]
         run: "sbt \"samples/runMain org.llm4s.samples.harness.ParallelDeepResearchExample\""
+      - name: "SkillsOfflineExample"
+        anchor: "skillsofflineexample"
+        main: "org.llm4s.samples.harness.SkillsOfflineExample"
+        source: "modules/samples/src/main/scala/org/llm4s/samples/harness/SkillsOfflineExample.scala"
+        description: "Lists [agent skills](../guide/agents/harness#skills) from an in-memory directory, skips a malformed skill and uses `read_file` to load the selected skill's instructions on demand."
+        needs: "none"
+        needs_detail: ""
+        modules: ["llm4s-agent"]
+        run: "sbt \"samples/runMain org.llm4s.samples.harness.SkillsOfflineExample\""
   - name: "Durable runs"
     folder: "durable"
     anchor: "durable-examples"
