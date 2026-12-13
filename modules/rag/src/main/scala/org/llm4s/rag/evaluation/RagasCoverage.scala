@@ -17,9 +17,9 @@ import org.llm4s.types.Result
  *
  * | Metric           | Unit                         | Scored when                                                     |
  * |------------------|------------------------------|-----------------------------------------------------------------|
- * | Faithfulness     | a claim (`claims`), by place | not `partial`; each batch's reply has one row per claim of the  |
- * |                  |                              | batch (`rowsPerBatch` = `batchSizes`); every row's `supported`  |
- * |                  |                              | is a readable verdict (`readableVerdicts`)                      |
+ * | Faithfulness     | a claim (`claims`), by place | not `partial` (no batch short or failed); one verdict read per  |
+ * |                  |                              | claim; every row's `supported` a readable verdict               |
+ * |                  |                              | (`readableVerdicts`)                                            |
  * | ContextRecall    | a fact (`facts`), by place   | one `factAttributions` row per fact; every `covered` readable;  |
  * |                  |                              | a covered fact's `source`, when given, in 1..contexts           |
  * | ContextPrecision | a context, by its index      | the indices read (`judgedIndices`) cover 0..contexts-1 once;   |
@@ -86,16 +86,15 @@ private[evaluation] object RagasCoverage {
 
   private def faithfulness(d: Map[String, Any]): Option[String] =
     generic(d).orElse {
-      (strings(d, "claims"), ints(d, "batchSizes"), ints(d, "rowsPerBatch"), flags(d, "readableVerdicts")) match {
-        case (Some(claims), Some(sizes), Some(rows), Some(readable)) =>
+      // per batch: a batch whose reply is short is `partial` (above), and one whose reply is long makes more verdicts
+      // than claims, as no other batch can then be short without being partial
+      (strings(d, "claims"), flags(d, "readableVerdicts")) match {
+        case (Some(claims), Some(readable)) =>
           first(
-            Option.when(rows != sizes)(
-              s"the replies held ${rows.mkString(", ")} rows for batches of ${sizes.mkString(", ")} claims"
-            ),
             Option.when(readable.size != claims.size)(s"${readable.size} verdicts read for ${claims.size} claims"),
             unreadable("claim", claims.size, readable)
           )
-        case _ => Some("the result does not report its claims, batches and verdicts")
+        case _ => Some("the result does not report its claims and verdicts")
       }
     }
 
