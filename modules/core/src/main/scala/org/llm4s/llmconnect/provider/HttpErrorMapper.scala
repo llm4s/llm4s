@@ -260,6 +260,12 @@ object HttpErrorMapper {
     val redacted = org.llm4s.util.Redaction.redact(raw)
     val trimmed  = redacted.trim
     if (trimmed.length <= MaxErrorDetailLength) trimmed
-    else trimmed.take(MaxErrorDetailLength) + "…[truncated]"
+    else {
+      // Do not cut between the two halves of a surrogate pair: an emoji at the limit would leave a lone surrogate.
+      val end =
+        if Character.isHighSurrogate(trimmed.charAt(MaxErrorDetailLength - 1)) then MaxErrorDetailLength - 1
+        else MaxErrorDetailLength
+      trimmed.take(end) + "…[truncated]"
+    }
   }
 }

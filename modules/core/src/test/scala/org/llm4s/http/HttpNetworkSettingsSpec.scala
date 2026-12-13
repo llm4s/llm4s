@@ -132,9 +132,10 @@ class HttpNetworkSettingsSpec extends AnyFlatSpec with Matchers with EitherValue
   }
 
   "The settings types" should "keep passwords out of toString" in {
-    val proxy = HttpProxy("proxy", 3128).withUsername("alice").withPassword(Secret("s3cret"))
+    val proxy      = HttpProxy("proxy", 3128).withUsername("alice").withPassword(Secret("s3cret"))
+    val trustStore = Path.of("/etc/ca.p12")
     val tls = HttpTls.default
-      .withTrustStore(Path.of("/etc/ca.p12"))
+      .withTrustStore(trustStore)
       .withTrustStorePassword(Secret("trustpw"))
       .withKeyStore(Path.of("/etc/client.p12"))
       .withKeyStorePassword(Secret("keypw"))
@@ -146,7 +147,7 @@ class HttpNetworkSettingsSpec extends AnyFlatSpec with Matchers with EitherValue
       (text should not).include("keypw")
     }
     proxy.toString should (include("proxy:3128").and(include("alice")).and(include("password=***")))
-    tls.toString should (include("/etc/ca.p12")
+    tls.toString should (include(trustStore.toString)
       .and(include("trustStorePassword=***"))
       .and(include("keyStorePassword=***")))
     HttpProxy("p", 1).toString should include("password=None")
@@ -241,8 +242,9 @@ class HttpNetworkSettingsSpec extends AnyFlatSpec with Matchers with EitherValue
   }
 
   it should "name the store, never the password, when it cannot be read" in {
-    val missing = HttpNetwork.tlsMaterial(HttpTls(trustStore = Some(Path.of("/no/such/ca.p12")))).left.value
-    missing.message should (include("tls.trustStore").and(include("/no/such/ca.p12")))
+    val trustStore = Path.of("/no/such/ca.p12")
+    val missing    = HttpNetwork.tlsMaterial(HttpTls(trustStore = Some(trustStore))).left.value
+    missing.message should (include("tls.trustStore").and(include(trustStore.toString)))
     val wrong = HttpNetwork
       .tlsMaterial(HttpTls.default.withTrustStore(TestTls.trustStore).withTrustStorePassword(Secret("wrong-secret-pw")))
       .left

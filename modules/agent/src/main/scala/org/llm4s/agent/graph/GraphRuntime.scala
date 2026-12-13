@@ -1046,9 +1046,22 @@ final class GraphRuntime(
     message: String,
     config: RunConfig,
     amend: ThreadState => Result[StateUpdate],
-    owns: Checkpoint => Boolean
+    owns: Checkpoint => Boolean,
+    unstarted: ThreadState => StateUpdate = _ => StateUpdate.empty
   ): Result[Unit] =
-    settling(threadId, graph, outcome, message, config, amend, owns, None, child = false, abandoning = false)
+    settling(
+      threadId,
+      graph,
+      outcome,
+      message,
+      config,
+      amend,
+      owns,
+      None,
+      child = false,
+      abandoning = false,
+      unstarted
+    )
 
   /**
    * Abandons the incomplete run on the top-level thread `threadId` ([[https://github.com/llm4s/llm4s/issues/1750 #1750]]):
@@ -1072,6 +1085,9 @@ final class GraphRuntime(
    * A thread a run holds - in this runtime, or by a live claim in the store - is [[GraphError.ThreadBusy]], another
    * tenant's [[GraphError.TenantMismatch]], a child thread [[GraphError.ChildThread]]; none of them is changed. Never
    * throws, as an admission never does.
+   *
+   * `unstarted` adds to `amend`'s update when the run stopped at the graph's entry task, having committed nothing of
+   * its own: what the entry node would have cleared of the run before it (#2454). [[settleQueued]] takes it too.
    */
   private[agent] def abandon[I, O](
     threadId: ThreadId,
@@ -1079,9 +1095,22 @@ final class GraphRuntime(
     outcome: RunOutcome,
     message: String,
     config: RunConfig,
-    amend: ThreadState => Result[StateUpdate]
+    amend: ThreadState => Result[StateUpdate],
+    unstarted: ThreadState => StateUpdate = _ => StateUpdate.empty
   ): Result[Unit] = admission(threadId) {
-    settling(threadId, graph, outcome, message, config, amend, _ => true, None, child = false, abandoning = true)
+    settling(
+      threadId,
+      graph,
+      outcome,
+      message,
+      config,
+      amend,
+      _ => true,
+      None,
+      child = false,
+      abandoning = true,
+      unstarted
+    )
   }
 
   private def settling[I, O](
@@ -1094,7 +1123,9 @@ final class GraphRuntime(
     owns: Checkpoint => Boolean,
     parentClaim: Option[FencingToken],
     child: Boolean,
-    abandoning: Boolean
+    abandoning: Boolean,
+    // added to `amend`'s update when the run being settled is still at its entry task
+    unstarted: ThreadState => StateUpdate = _ => StateUpdate.empty
   ): Result[Unit] =
     def latest: Result[Option[StoredCheckpoint]] = checkpointer.latest(threadId)
     // an abandoned thread must be incomplete: there is a turn to close only where `recover` would continue one
@@ -1136,8 +1167,11 @@ final class GraphRuntime(
           for
             restored  <- graph.restoreStored(open)
             execution <- if abandoning then withFinishedWrites(graph, restored, stored) else Right(restored)
-            settled   <- amended(execution, amend)
-            snapshot  <- graph.snapshot(settled)
+            settled <- amended(
+              execution,
+              state => amend(state).map(u => if graph.atEntry(restored) then u.combine(unstarted(state)) else u)
+            )
+            snapshot <- graph.snapshot(settled)
             now = clock.instant()
             // an abandoned run is settled as itself, so its queue entry's run-id lookup finds the settlement
             run = if abandoning then RunId(open.runId) else config.runId
