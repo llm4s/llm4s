@@ -69,6 +69,7 @@ the positional patterns of the classes that gained fields.
 - `llm4s-openai`: a faked Chat Completions stream whose `onChunk` throws returns a `Left` instead of throwing ([migration](docs/reference/migration.md#openai-chat-completions-a-refusal-is-the-answer-and-a-faked-stream-reports-a-failed-listener-3922-3923)) [#3922](https://github.com/llm4s/llm4s/issues/3922).
 - `llm4s-openai`, `llm4s-openai-compatible`: a Chat Completions refusal is the completion's content, not an empty answer ([migration](docs/reference/migration.md#openai-chat-completions-a-refusal-is-the-answer-and-a-faked-stream-reports-a-failed-listener-3922-3923)) [#3923](https://github.com/llm4s/llm4s/issues/3923).
 - `llm4s-agent`: guardrails refuse more: `ToolGuardrailMiddleware` on JSON strings holding escapes, strict `GroundingGuardrail` below its threshold or without a claims line; judge prompts changed ([migration](docs/reference/migration.md#tool-guardrails-see-json-strings-unescaped-judges-fence-their-input-strict-grounding-holds-its-threshold-3930)) [#3930](https://github.com/llm4s/llm4s/issues/3930).
+- `llm4s-core` and every module that imports no cats: cats-core is no longer a dependency; a build that used cats only through one of them declares it ([migration](docs/reference/migration.md#llm4s-core-no-longer-depends-on-cats-core-3928)) [#3928](https://github.com/llm4s/llm4s/issues/3928).
 
 **Beta and Experimental modules**
 
@@ -275,6 +276,8 @@ the positional patterns of the classes that gained fields.
   neither success nor failure ([#3921](https://github.com/llm4s/llm4s/issues/3921); [Error handling](docs/guide/error-handling.md)).
 - **Fixed** `ReliableClient` sleeping for any `Retry-After` a server sent: a delay past two minutes (or the policy's longest, if longer) is returned with
   the error, and a rate limit the deadline cannot wait out is no longer a `TimeoutError` ([#3925](https://github.com/llm4s/llm4s/issues/3925); [Error handling](docs/guide/error-handling.md)).
+- **Removed** the cats-core dependency from `llm4s-core` and from each module that does not use cats; `llm4s-agent`, `llm4s-eval`,
+  `llm4s-image`, `llm4s-mcp`, `llm4s-observability`, `llm4s-speech` and `llm4s-effect` still declare it ([#3928](https://github.com/llm4s/llm4s/issues/3928)).
 
 ### Providers
 
