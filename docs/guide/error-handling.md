@@ -352,8 +352,9 @@ val result = reliable.complete(conversation)
 It retries what every retry in the library retries (an error that is `isRetryable`; see
 [section 4](#4-error-types-and-when-each-is-raised)). An error whose provider gave a `retryAfter` waits that long, and
 a `RateLimitError` without one waits `RetryPolicy.DefaultRateLimitDelay` (30 seconds).
-A `retryAfter` longer than the policy's own longest delay (`exponentialBackoff`'s `maxDelay`, 32 seconds by default;
-`linearBackoff`'s `baseDelay * maxAttempts`; `fixedDelay`'s `delay`; and never less than those 30 seconds) is not
+A `retryAfter` of up to two minutes is always waited, so a provider's usual `Retry-After: 60` is a wait and a retry.
+One longer than two minutes, and than the policy's own longest delay (`exponentialBackoff`'s `maxDelay`;
+`linearBackoff`'s `baseDelay * maxAttempts`; `fixedDelay`'s `delay`), is not
 waited: the call ends at once with that error, still carrying its `retryAfter`, so one `Retry-After: 86400` cannot
 hold a thread for a day and the caller decides what to do with the wait. Under a `deadline` too short for the wait, a
 rate limit, or an error with a `retryAfter`, is returned as itself, not as a `TimeoutError`.

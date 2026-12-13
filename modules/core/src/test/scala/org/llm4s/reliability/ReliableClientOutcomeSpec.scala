@@ -214,19 +214,23 @@ class ReliableClientOutcomeSpec extends AnyFlatSpec with Matchers {
     waits shouldBe List(20.seconds, 20.seconds)
   }
 
-  it should "be waited by a policy whose own delays are shorter than the rate-limit default" in {
-    val (_, _, waits) = retrying(RateLimitError(provider, 9.seconds), RetryPolicy.fixedDelay(2, 1.millis))
-    waits shouldBe List(9.seconds)
-    // The longest wait is the larger of the policy's own and the one it already takes for a rate limit
-    val (result, _, none) = retrying(RateLimitError(provider, 31.seconds), RetryPolicy.fixedDelay(2, 1.millis))
-    result shouldBe Left(RateLimitError(provider, 31.seconds))
+  it should "be waited up to two minutes by a policy whose own delays are shorter" in {
+    val bound = RetryPolicy.MinServerDelayBound
+    bound shouldBe 2.minutes
+    for (asked <- Seq(60.seconds, bound - 1.second, bound)) {
+      val (_, _, waits) = retrying(RateLimitError(provider, asked), RetryPolicy.fixedDelay(2, 1.millis))
+      waits shouldBe List(asked)
+    }
+    val over              = RateLimitError(provider, bound + 1.second)
+    val (result, _, none) = retrying(over, RetryPolicy.fixedDelay(2, 1.millis))
+    result shouldBe Left(over)
     none shouldBe Nil
   }
 
-  it should "be waited longer than the rate-limit default when the policy's own longest delay is" in {
+  it should "be waited longer than two minutes when the policy's own longest delay is" in {
     val (_, _, waits) =
-      retrying(RateLimitError(provider, 2.minutes), RetryPolicy.exponentialBackoff(2, 1.second, 5.minutes))
-    waits shouldBe List(2.minutes)
+      retrying(RateLimitError(provider, 4.minutes), RetryPolicy.exponentialBackoff(2, 1.second, 5.minutes))
+    waits shouldBe List(4.minutes)
   }
 
   "A custom policy" should "wait what its delay function says, whatever the server asked" in {

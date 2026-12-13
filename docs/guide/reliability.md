@@ -55,8 +55,8 @@ every one ([#3210](https://github.com/llm4s/llm4s/issues/3210)).
 - **Linear Backoff**: `2s → 4s → 6s → 8s → ...`
 - **Fixed Delay**: `3s → 3s → 3s → ...`
 - **Custom Logic**: User-defined delay functions
-- **Server-Aware**: Respects `Retry-After` headers from providers, up to the policy's own longest delay (and at least
-  30 seconds); a longer one is not waited: the call returns the error, with its `retryAfter`
+- **Server-Aware**: Respects `Retry-After` headers from providers, up to two minutes (or the policy's own longest
+  delay, if that is longer); a longer one is not waited: the call returns the error, with its `retryAfter`
 
 **Retryable Errors:**
 - `RateLimitError` - 429 responses (uses server retry delay if provided)

@@ -22,7 +22,7 @@ import java.util.concurrent.atomic.{ AtomicInteger, AtomicLong, AtomicReference 
  * Provides:
  * - Retry with configurable policies (exponential backoff, linear, fixed)
  * - Retry with configurable policies waits the delay a server asked for (`retryAfter`) unless it is longer than
- *   the policy's own longest delay (and than [[RetryPolicy.DefaultRateLimitDelay]]): then, or when the deadline
+ *   two minutes and than the policy's own longest delay: then, or when the deadline
  *   leaves no time for it, the call ends with that error, still carrying its `retryAfter`
  * - Circuit breaker to fail fast when service is down: while the circuit is open, or half-open with a probe in
  *   flight, a call is refused with a [[org.llm4s.error.CircuitOpenError CircuitOpenError]], which is not retried.

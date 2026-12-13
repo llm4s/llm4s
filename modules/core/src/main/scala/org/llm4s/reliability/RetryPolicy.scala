@@ -48,9 +48,9 @@ object RetryPolicy {
    * `Retry-After`: the library's own guess, longer than the first steps of a backoff because a rate-limit window
    * rarely reopens within a second or two. A delay the provider did give (`error.retryAfter`) is used as it is.
    *
-   * [[ReliableClient]] does not wait for a provider's delay longer than the policy's own longest delay (an
-   * exponential backoff's `maxDelay`, a linear backoff's `baseDelay * maxAttempts`, a fixed delay's `delay`), or
-   * than this one when it is the longer: it returns the error, still carrying its `retryAfter`.
+   * [[ReliableClient]] does not wait for a provider's delay longer than two minutes, or than the policy's own
+   * longest delay (an exponential backoff's `maxDelay`, a linear backoff's `baseDelay * maxAttempts`, a fixed
+   * delay's `delay`) when that is longer: it returns the error, still carrying its `retryAfter`.
    */
   val DefaultRateLimitDelay: FiniteDuration = 30.seconds
 
@@ -65,9 +65,15 @@ object RetryPolicy {
       case _                 => None
     })
 
-  /** A backoff policy's [[RetryPolicy.maxServerDelay]]: its own longest delay, or the rate-limit default if longer. */
+  /**
+   * The least a backoff policy's [[RetryPolicy.maxServerDelay]] can be: providers' rate-limit windows are a minute
+   * long and they commonly send `Retry-After: 60`, which must stay a wait and a retry, not a failed call.
+   */
+  private[llm4s] val MinServerDelayBound: FiniteDuration = 2.minutes
+
+  /** A backoff policy's [[RetryPolicy.maxServerDelay]]: its own longest delay, or [[MinServerDelayBound]] if longer. */
   private[reliability] def serverDelayBound(longestOwnDelay: FiniteDuration): Option[FiniteDuration] =
-    Some(longestOwnDelay.max(DefaultRateLimitDelay))
+    Some(longestOwnDelay.max(MinServerDelayBound))
 
   /**
    * Exponential backoff: 2^n * baseDelay.

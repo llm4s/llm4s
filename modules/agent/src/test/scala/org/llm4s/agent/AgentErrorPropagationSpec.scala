@@ -132,7 +132,8 @@ class AgentErrorPropagationSpec extends AnyFlatSpec with TestTimeLimit with Matc
     ("NotFoundError", NotFoundError("missing", "key-1"), false),
     ("OptimisticLockFailure", OptimisticLockFailure("conflict", "mem-1", 3L), false),
     ("ProcessingError", ProcessingError("op", "failed"), false),
-    ("RateLimitError", RateLimitError(ProviderId("anthropic"), 20.seconds), true),
+    ("RateLimitError", RateLimitError(ProviderId("anthropic"), 60.seconds), true),
+    ("RateLimitError at the bound", RateLimitError(ProviderId("anthropic"), 2.minutes), true),
     ("ServiceError 503", ServiceError(503, ProviderId("p"), "unavailable"), true),
     ("ServiceError 429", ServiceError(429, ProviderId("p"), "slow down"), true),
     ("ServiceError 408", ServiceError(408, ProviderId("p"), "request timeout"), true),
@@ -198,6 +199,13 @@ class AgentErrorPropagationSpec extends AnyFlatSpec with TestTimeLimit with Matc
         inner.calls.get() shouldBe (if (retried) 3 else 1)
       }
     }
+  }
+
+  it should "come back unretried, with its retryAfter, when the server asks for longer than ReliableClient waits" in {
+    val error = RateLimitError(ProviderId("anthropic"), 2.minutes + 1.second)
+    val inner = new CountingFailingClient(error)
+    runError(reliable(inner, "p")) shouldBe error
+    inner.calls.get() shouldBe 1
   }
 
   "A CancelledError from the model" should "fail the run, never complete it" in {

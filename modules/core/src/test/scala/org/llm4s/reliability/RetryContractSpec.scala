@@ -66,7 +66,7 @@ class RetryContractSpec extends AnyFlatSpec with Matchers {
     Row("NotFoundError", NotFoundError("missing", "key-1"), retried = false),
     Row("OptimisticLockFailure", OptimisticLockFailure("conflict", "mem-1", 3L), retried = false),
     Row("ProcessingError", ProcessingError("op", "failed"), retried = false),
-    Row("RateLimitError", RateLimitError(ProviderId("anthropic"), 20.seconds), retried = true),
+    Row("RateLimitError", RateLimitError(ProviderId("anthropic"), 60.seconds), retried = true),
     Row("ServiceError 503", ServiceError(503, ProviderId("p"), "unavailable"), retried = true),
     Row("ServiceError 500", ServiceError(500, ProviderId("p"), "internal"), retried = true),
     Row("ServiceError 429", ServiceError(429, ProviderId("p"), "slow down"), retried = true),
@@ -192,6 +192,23 @@ class RetryContractSpec extends AnyFlatSpec with Matchers {
         client.calls.get() shouldBe (if (row.retried) 3 else 1)
       }
     }
+  }
+
+  it should "wait a server's delay up to the policy's bound, and return an error asking for longer unretried" in {
+    val bound = RetryPolicy.MinServerDelayBound
+    for ((retryAfter, attempts) <- Seq(bound - 1.second -> 3, bound -> 3, bound + 1.second -> 1))
+      withClue(retryAfter) {
+        val error  = RateLimitError(ProviderId("anthropic"), retryAfter)
+        val client = new AlwaysFailing(error)
+        val reliable = ReliableClient(
+          client,
+          "contract",
+          ReliabilityConfig(retryPolicy = RetryPolicy.exponentialBackoff(maxAttempts = 3, baseDelay = 1.millis))
+        ).withSleep(_ => ())
+
+        reliable.complete(Conversation(Seq(UserMessage("hi"))), CompletionOptions()) shouldBe Left(error)
+        client.calls.get() shouldBe attempts
+      }
   }
 
   "Every concrete LLMError the library defines" should "have a row in the contract" in {
