@@ -149,11 +149,12 @@ trait ScheduleStore:
    * [[DueSchedules.unreadable]], up to `limit` of them, and never fails the call or counts against the readable
    * schedules' `limit`: a store reads on past it, so rows that cannot be read never keep a readable schedule from firing.
    *
-   * A call reads a bounded number of rows however many are due: at most [[ScheduleStore.DuePages]] pages of `limit` rows,
-   * so one call never scans the table. It may therefore return fewer than `limit` schedules while due ones remain, when
-   * rows that cannot be read fill every page it reads. Such a row stays due and is reported in
-   * [[DueSchedules.unreadable]] on every call, so an operator must delete or repair the reported rows; the readable
-   * schedules behind them fire again once they have.
+   * A store may bound what one call reads, so a call may return fewer than `limit` schedules while due ones remain. The
+   * SQLite and PostgreSQL stores read at most 10 pages of `limit` rows in one call, whatever the table holds. When
+   * rows that cannot be read fill every page, the readable schedules behind them are not returned, on this call or any
+   * later one, until the unreadable rows are deleted or repaired: such a row stays due and is reported in
+   * [[DueSchedules.unreadable]] on every call, but only `limit` of them, so an operator clears them over several
+   * calls. The store logs a warning when the bound ends a read.
    */
   def due(redriveAfter: FiniteDuration, limit: Int): Result[DueSchedules]
 
@@ -203,8 +204,8 @@ trait ScheduleStore:
 private[llm4s] object ScheduleStore:
 
   /**
-   * The most pages of `limit` rows one [[ScheduleStore.due]] call reads, so a call reads at most `DuePages * limit` due
-   * rows however many the table holds.
+   * The most pages of `limit` rows one `due` call reads in the SQLite and PostgreSQL stores, so a call reads at most
+   * `DuePages * limit` due rows however many the table holds.
    */
   private[llm4s] val DuePages: Int = 10
 

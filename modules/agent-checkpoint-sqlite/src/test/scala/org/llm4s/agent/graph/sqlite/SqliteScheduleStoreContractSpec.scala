@@ -1,6 +1,6 @@
 package org.llm4s.agent.graph.sqlite
 
-import org.llm4s.agent.service.Schedule
+import org.llm4s.agent.service.{ Schedule, ScheduleStore }
 import org.llm4s.agent.testkit.{ ManualClock, ScheduleStoreContract }
 import org.scalatest.Outcome
 import org.scalatest.flatspec.AnyFlatSpec
@@ -33,6 +33,8 @@ class SqliteScheduleStoreContractSpec extends AnyFlatSpec with ScheduleStoreCont
     }
 
   protected def newStores(clock: Clock): ScheduleStoreContract.Stores = open(SqliteFiles.fresh(), clock)
+
+  override protected def dueReadBound: Option[Int] = Some(ScheduleStore.DuePages)
 
   override protected def reopen(
     current: ScheduleStoreContract.Stores,
