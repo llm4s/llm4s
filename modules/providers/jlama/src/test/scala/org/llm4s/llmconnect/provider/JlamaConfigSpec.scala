@@ -1,11 +1,15 @@
 package org.llm4s.llmconnect.provider
 
-import org.llm4s.types.ProviderModelTypes.ModelName
-import org.llm4s.llmconnect.config.JlamaConfig
+import org.llm4s.error.ConfigurationError
+import org.llm4s.http.{ HttpNetworkSettings, HttpProxy }
+import org.llm4s.types.ProviderModelTypes.{ ApiKey, ModelName }
+import org.llm4s.llmconnect.auth.ApiKeyProvider
+import org.llm4s.llmconnect.config.{ JlamaConfig, ProviderTimeouts }
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
 import java.nio.file.Paths
+import scala.concurrent.duration.*
 
 /**
  * [[JlamaConfig]]: its validation, and the default model directory under the user's home - a path built with the
@@ -47,6 +51,39 @@ class JlamaConfigSpec extends AnyWordSpec with Matchers:
       config.withModelDir(dir).modelDir shouldBe dir
       config.withThreads(4).threads shouldBe Some(4)
       config.withThreads(None).threads shouldBe None
+    }
+  }
+
+  "a JlamaConfig as a ProviderConfig" should {
+
+    def config: JlamaConfig = JlamaConfig.fromValues(ModelName("tjake/x")).fold(e => fail(e.message), identity)
+
+    "keep the default timeouts, whatever withTimeouts is given" in {
+      val c = config
+      c.withTimeouts(ProviderTimeouts.default.withRequest(5.seconds)) shouldBe theSameInstanceAs(c)
+      c.timeouts shouldBe ProviderTimeouts.default
+    }
+
+    "keep the default network settings, whatever withNetwork is given" in {
+      val c = config
+      c.withNetwork(HttpNetworkSettings.default.withProxy(HttpProxy("proxy.example.com", 3128))) shouldBe
+        theSameInstanceAs(c)
+      c.network shouldBe HttpNetworkSettings.default
+    }
+
+    "have no ApiKeyProvider and refuse one" in {
+      val c = config
+      c.apiKeyProvider shouldBe None
+      c.withApiKeyProvider(ApiKeyProvider.static(ApiKey("k"))) match
+        case Left(e: ConfigurationError) =>
+          e.message should include("provider 'jlama'")
+          e.missingKeys should contain("apiKeyProvider")
+        case other => fail(s"expected a ConfigurationError, got $other")
+    }
+
+    "be the jlama provider, with no endpoint" in {
+      config.providerId.asString shouldBe "jlama"
+      config.endpointUrl shouldBe None
     }
   }
 
