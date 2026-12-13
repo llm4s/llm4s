@@ -568,6 +568,19 @@ trait ScheduleStoreContract extends AnyFlatSpecLike with Matchers with EitherVal
     one.unreadable.map(_.id) should contain(broken.id)
   }
 
+  it should "read a bounded number of due rows, and still report the unreadable ones, when more are unreadable than a call reads" in {
+    val c     = Case()
+    val limit = 2
+    // more unreadable due rows than one call reads: DuePages pages of `limit` rows
+    val broken = Vector.fill(ScheduleStore.DuePages * limit + 5)(c.created(in = -3650.days))
+    broken.foreach(corruptSchedule(c.stores, _))
+    c.advance(1.minute)
+    val due = c.store.due(30.seconds, limit).value
+    due.unreadable.size shouldBe limit
+    due.unreadable.foreach(_.problem should not be empty)
+    due.schedules.size should be <= limit
+  }
+
   it should "list unsettled firings claimed at one time by tenant, schedule id and fire time" in {
     val c      = Case()
     val prefix = s"s-${unique()}"

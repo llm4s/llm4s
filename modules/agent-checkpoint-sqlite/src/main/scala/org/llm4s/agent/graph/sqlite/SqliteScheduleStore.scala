@@ -164,7 +164,7 @@ final private[sqlite] class SqliteScheduleStore(store: SqliteCheckpointer, clock
 
   /**
    * The due rows, read in pages of `limit` in the due order, each page after the last row of the one before, until
-   * `limit` of them read back or none are left. A row that does not read back goes to `unreadable` (up to `limit` of
+   * `limit` of them read back, none are left, or [[ScheduleStore.DuePages]] pages are read. A row that does not read back goes to `unreadable` (up to `limit` of
    * them) and never counts against `limit`: the SQL's LIMIT sizes a page, never the answer, so rows that cannot be
    * read never keep a readable schedule behind them from firing.
    */
@@ -172,7 +172,8 @@ final private[sqlite] class SqliteScheduleStore(store: SqliteCheckpointer, clock
     @tailrec def from(
       after: Option[Raw],
       read: Vector[Schedule],
-      unread: Vector[UnreadableSchedule]
+      unread: Vector[UnreadableSchedule],
+      pages: Int
     ): (Vector[Schedule], Vector[UnreadableSchedule]) =
       val rows = after match
         case None => query(c, s"$DueSelect ORDER BY $DueOrder LIMIT ?", at, limit)(raw)
@@ -195,8 +196,9 @@ final private[sqlite] class SqliteScheduleStore(store: SqliteCheckpointer, clock
               (r, u :+ UnreadableSchedule(tenantOf(row.scope), ScheduleId.unsafe(row.id), problem))
             case Left(_) => (r, u)
       }
-      if r.size >= limit || rows.size < limit then (r, u) else from(rows.lastOption, r, u)
-    if limit == 0 then (Vector.empty, Vector.empty) else from(None, Vector.empty, Vector.empty)
+      if r.size >= limit || rows.size < limit || pages >= ScheduleStore.DuePages then (r, u)
+      else from(rows.lastOption, r, u, pages + 1)
+    if limit == 0 then (Vector.empty, Vector.empty) else from(None, Vector.empty, Vector.empty, 1)
 
   /** The schedule `row` holds, or why it cannot be read back; never logged, as the caller counts it. */
   private def readBack(row: Raw): Either[String, Schedule] =
