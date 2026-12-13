@@ -186,6 +186,17 @@ class WorkspaceAgentInterfaceTest extends AnyFlatSpec with Matchers with OptionV
     exception.details.value shouldBe "The file missing.txt does not exist"
   }
 
+  it should "answer a handler's unexpected failure without its stack trace" in {
+    val interface = WorkspaceAgentInterfaceRemote.withErrorHandling { case _: ReadFileCommand =>
+      throw new IllegalStateException("boom")
+    }
+    val exception = intercept[WorkspaceAgentException](interface.readFile("any.txt"))
+    exception.code shouldBe "EXECUTION_FAILED"
+    exception.error should include("boom")
+    // the response reaches the model: no trace in it (#3926)
+    exception.details shouldBe None
+  }
+
   it should "throw exception for unexpected response types" in {
     // Create a handler that returns the wrong response type
     val handler: WorkspaceAgentCommand => WorkspaceAgentResponse = { case _ =>

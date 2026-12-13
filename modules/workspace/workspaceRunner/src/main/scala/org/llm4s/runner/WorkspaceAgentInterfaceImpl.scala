@@ -481,7 +481,7 @@ class WorkspaceAgentInterfaceImpl(
     val metadata = createFileMetadata(resolvedPath)
 
     // read bounded by the limit, whatever the file has grown to since its size was checked, then decoded strictly
-    val read = readBounded(checkedForRead(path, resolvedPath)).getOrElse(
+    val read = readOrRefuse(path)(readBounded(checkedForRead(path, resolvedPath))).getOrElse(
       throw new WorkspaceAgentException(
         s"File '$path' exceeds maximum size limit (${maxFileSize} bytes)",
         "SIZE_LIMIT_EXCEEDED",
@@ -516,13 +516,28 @@ class WorkspaceAgentInterfaceImpl(
     } match {
       case Success(response)                   => response
       case Failure(e: WorkspaceAgentException) => throw e
-      case Failure(e) =>
-        throw new WorkspaceAgentException(
-          s"Failed to read file '$path': ${e.getMessage}",
-          "READ_ERROR",
-          None
-        )
+      case Failure(e)                          => throw readError(path, e)
     }
+  }
+
+  /**
+   * `read`, with a failure that is not already a refusal as `READ_ERROR` (#3926): a file the runner's user cannot
+   * open is the caller's to hear of by its code, never an unexpected failure.
+   */
+  private def readOrRefuse[A](path: String)(read: => A): A =
+    Try(read) match {
+      case Success(a)                          => a
+      case Failure(e: WorkspaceAgentException) => throw e
+      case Failure(e)                          => throw readError(path, e)
+    }
+
+  /** `READ_ERROR` for `path` as the caller gave it: a file-system failure by its kind, since its message is the absolute path. */
+  private def readError(path: String, e: Throwable): WorkspaceAgentException = {
+    val why = e match {
+      case fs: java.nio.file.FileSystemException => Option(fs.getReason).getOrElse(fs.getClass.getSimpleName)
+      case other                                 => other.getMessage
+    }
+    new WorkspaceAgentException(s"Failed to read file '$path': $why", "READ_ERROR", None)
   }
 
   /**
@@ -1060,7 +1075,7 @@ class WorkspaceAgentInterfaceImpl(
     if (currentSize > maxFileSize) throw tooLarge(currentSize, "exceeds")
 
     // read once, strictly as UTF-8: the bytes edited are the bytes whose hash the commit compares with
-    val read    = readBounded(target).getOrElse(throw tooLarge(Files.size(target), "exceeds"))
+    val read    = readOrRefuse(path)(readBounded(target)).getOrElse(throw tooLarge(Files.size(target), "exceeds"))
     val decoded = Try(StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(read)).toString)
     // the file's own line ending and final newline, re-emitted as they were (#3060)
     val layout = decoded
@@ -1068,12 +1083,7 @@ class WorkspaceAgentInterfaceImpl(
       .getOrElse(WorkspaceAgentInterfaceImpl.LineLayout("\n", true))
     val lines = decoded.map(text => Source.fromString(text).getLines().toList) match {
       case Success(fileLines) => fileLines
-      case Failure(e) =>
-        throw new WorkspaceAgentException(
-          s"Failed to read file '$path': ${e.getMessage}",
-          "READ_ERROR",
-          None
-        )
+      case Failure(e)         => throw readError(path, e)
     }
 
     // Apply operations: a regex replacement within the match time limit, and never building more than the size limit
@@ -2188,6 +2198,22 @@ final private[runner] case class PreparedCommand(
 }
 
 private[runner] object WorkspaceAgentInterfaceImpl {
+
+  /**
+   * The response to a command that failed with `e`: a refusal as it was raised; any other failure `Try` caught, an
+   * `Error` such as a StackOverflowError among them, as `EXECUTION_FAILED`, so the command still gets its response
+   * (#3063), never a silence the client waits out. No stack trace: the response reaches the model (#3926).
+   */
+  def errorResponse(commandId: String, e: Throwable): WorkspaceAgentErrorResponse = e match {
+    case ex: WorkspaceAgentException => WorkspaceAgentErrorResponse(commandId, ex.error, ex.code, ex.details)
+    case ex =>
+      WorkspaceAgentErrorResponse(
+        commandId,
+        Option(ex.getMessage).getOrElse("Execution failed"),
+        "EXECUTION_FAILED",
+        None
+      )
+  }
 
   /**
    * The line a command's stderr starts with when the OOM killer killed a process of it (#3379), naming the sandbox's
