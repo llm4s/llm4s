@@ -19,9 +19,10 @@ import scala.jdk.DurationConverters.*
  * report what the provider said.
  *
  * A provider's failure inside an agent run arrives wrapped by the graph runtime (`GraphError.NodeFailed`,
- * `ToolFailed`, `StateUpdateFailed`). Every accessor, and `getCause`, reads the wrapped provider error; `error` and
- * `getMessage` stay the graph error's own. For such a failure [[isRetryable]] speaks of the provider's request: the
- * run's thread is continued with `recover`, not by sending the query again.
+ * `ToolFailed`, `StateUpdateFailed`). [[getKind]], [[getRetryAfter]], [[getStatusCode]], [[getRequestId]] and
+ * `getCause` then describe the provider's answer, the wrapped error; `error`, `getMessage` and [[isRetryable]] stay
+ * the graph error's own. So an agent's failure on a 429 is `RATE_LIMIT` with the provider's retry-after and is not
+ * retryable: the run's thread is continued with `recover`, not by making the call again.
  *
  * {{{
  * LlmException e = result.getError();
@@ -45,9 +46,10 @@ final class LlmException(val error: LLMError) extends RuntimeException(error.mes
    * Whether sending the same request again may succeed: core's `LLMError.isRetryable`, the one rule the library's
    * own retries apply. `true` for a rate limit, a timeout, a network failure and a provider's answer with status 408,
    * 429 or 5xx; `false` for a request the provider refused as wrong (such as a `400` or a `404`), a rejected
-   * credential and a cancellation.
+   * credential and a cancellation. It reads `error` itself, never the provider error a graph error wraps: an agent
+   * run that failed is not retryable whatever its cause, because its thread is continued with `recover`.
    */
-  def isRetryable: Boolean = root.isRetryable
+  def isRetryable: Boolean = error.isRetryable
 
   /**
    * How long the provider asked the caller to wait before trying again - its `Retry-After` header - or empty when it

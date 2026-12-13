@@ -52,7 +52,7 @@ class LlmExceptionSpec extends AnyFlatSpec with Matchers {
     caught.error shouldBe error
   }
 
-  it should "read the kind, status, retry-after, request id and retryability of a graph error's root cause" in {
+  it should "read the kind, status, retry-after and request id of a graph error's root cause, not its retryability" in {
     wrapped.foreach { (name, graphError) =>
       withClue(name) {
         val ex = new LlmException(graphError)
@@ -60,7 +60,8 @@ class LlmExceptionSpec extends AnyFlatSpec with Matchers {
         ex.getRetryAfter shouldBe Optional.of(Duration.ofSeconds(20))
         ex.getStatusCode shouldBe OptionalInt.of(429)
         ex.getRequestId shouldBe Optional.of("req-1")
-        ex.isRetryable shouldBe true
+        // the runtime's answer: the thread is continued with `recover`, not by making the call again
+        ex.isRetryable shouldBe false
       }
     }
   }
