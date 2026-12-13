@@ -3,7 +3,7 @@ package org.llm4s.capabilityusage
 import org.llm4s.types.ProviderModelTypes.ProviderId
 import org.llm4s.types.ProviderModelTypes.ModelName
 import org.llm4s.capability.{ model, requireCapabilities, Capability, Capable, ModelRef, Vision }
-import org.llm4s.capability.{ ParallelTools, PromptCaching, StructuredOutput, SystemMessages, Tools }
+import org.llm4s.capability.{ ParallelTools, PromptCaching, Reasoning, StructuredOutput, SystemMessages, Tools }
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model.ContentPart
 import org.llm4s.media.{ MediaSource, MediaType }
@@ -38,7 +38,7 @@ class CapabilitiesGuideSpec extends AnyFlatSpec with Matchers with EitherValues 
     def altText(client: LLMClient, image: ContentPart.Image)(using ModelRegistryService): Result[String] =
       for {
         capable <- client
-          .requireCapabilities[Vision & Tools](ProviderId("openai"), ModelName("gpt-4o")) // checked once, here
+          .requireCapabilities[Vision & Tools](ProviderId("openai"), ModelName("gpt-6-luna")) // checked once, here
         alt <- caption(capable, image) // compiles: Vision & Tools is a Vision
       } yield alt
   }
@@ -48,11 +48,11 @@ class CapabilitiesGuideSpec extends AnyFlatSpec with Matchers with EitherValues 
   object Literal {
     import org.llm4s.capability.*
 
-    val gpt4o =
-      model"openai/gpt-4o" // ModelRef[Vision & Tools & ParallelTools & StructuredOutput & PromptCaching & SystemMessages]
+    val luna =
+      model"openai/gpt-6-luna" // ModelRef[Vision & Tools & ParallelTools & StructuredOutput & Reasoning & PromptCaching & SystemMessages]
 
     def structured(client: LLMClient)(using ModelRegistryService): Result[Capable[Vision & StructuredOutput]] =
-      client.requireCapabilities[Vision & StructuredOutput](gpt4o) // checked again, at run time
+      client.requireCapabilities[Vision & StructuredOutput](luna) // checked again, at run time
   }
 
   // ---- Models the registry does not know
@@ -103,7 +103,7 @@ class CapabilitiesGuideSpec extends AnyFlatSpec with Matchers with EitherValues 
     )
   }
 
-  "The edge of the guide" should "check gpt-4o against the bundled data and caption the image" in {
+  "The edge of the guide" should "check gpt-6-luna against the bundled data and caption the image" in {
     val client = ScriptedLLMClient.always(Reply.text("A cat on a mat"))
     Edge.altText(client, image).value shouldBe "A cat on a mat"
     client.lastCall.value.lastUserText.value shouldBe "One-line alt text"
@@ -123,9 +123,9 @@ class CapabilitiesGuideSpec extends AnyFlatSpec with Matchers with EitherValues 
 
   "The model literal of the guide" should "be typed as the guide says and checked again at run time" in {
     summon[
-      Literal.gpt4o.type <:<
+      Literal.luna.type <:<
         ModelRef[
-          Vision & Tools & ParallelTools & StructuredOutput & PromptCaching & SystemMessages
+          Vision & Tools & ParallelTools & StructuredOutput & Reasoning & PromptCaching & SystemMessages
         ]
     ]
     val client = ScriptedLLMClient.always(Reply.text("unused"))
@@ -134,12 +134,13 @@ class CapabilitiesGuideSpec extends AnyFlatSpec with Matchers with EitherValues 
 
   it should "fail to compile for a mistyped id and a model without the capability, as the guide says" in {
     scala.compiletime.testing
-      .typeCheckErrors("model\"openai/gpt-4oo\"")
+      .typeCheckErrors("model\"openai/gpt-6-lunaa\"")
       .map(_.message)
       .mkString should include(
-      "unknown model openai/gpt-4oo in the bundled model data; did you mean openai/gpt-4o?"
+      "unknown model openai/gpt-6-lunaa in the bundled model data; did you mean openai/gpt-6-luna?"
     )
-    scala.compiletime.testing.typeCheckErrors("val r: ModelRef[Vision] = model\"openai/o3-mini\"") should not be empty
+    scala.compiletime.testing
+      .typeCheckErrors("val r: ModelRef[Vision] = model\"openai/gpt-audio-1.5\"") should not be empty
   }
 
   "The unknown model of the guide" should "be assumed, with no metadata" in {
