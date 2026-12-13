@@ -161,6 +161,46 @@ class ToolGuardrailMiddlewareSpec extends AnyFlatSpec with Matchers with EitherV
       withClue(what)(stored.head should include("refused by a guardrail over its result"))
   }
 
+  // Rewrites: `Widen` makes the text longer, `Unquote` makes it no longer JSON.
+  private def rewriting(called: String)(change: String => String): Guardrail[String] = new Guardrail[String]:
+    val name                                    = called
+    def validate(value: String): Result[String] = Right(change(value))
+  private def widen   = rewriting("widen")(_.replace("1", "[one]"))
+  private def unquote = rewriting("unquote")(_.replace("1", "\""))
+
+  // {"x":"1\n"} is 11 characters as JSON text, 15 once widened
+  private def laterChecks: Seq[(String, Seq[Guardrail[String]])] = Seq(
+    "a length check"    -> Seq(widen, LengthCheck.maxOnly(12)),
+    "all"               -> Seq(CompositeGuardrail.all(Seq(widen, LengthCheck.maxOnly(12)))),
+    "sequential"        -> Seq(CompositeGuardrail.sequential(Seq(widen, LengthCheck.maxOnly(12)))),
+    "a JSON check"      -> Seq(unquote, JSONValidator()),
+    "a composed schema" -> Seq(CompositeGuardrail.sequential(Seq(unquote, JSONValidator.withSchema(ujson.Obj()))))
+  )
+
+  it should "hold a rewritten result to every later guardrail, in the form it is returned" in {
+    for (what, guardrails) <- laterChecks do
+      val stored = returning(
+        ToolOutcome.success(ToolContent.Json(ujson.Obj("x" -> "1\n"))),
+        new ToolGuardrailMiddleware(results = guardrails)
+      ).value
+      withClue(what)(stored.head should include("refused by a guardrail over its result"))
+  }
+
+  it should "refuse a call whose arguments a guardrail would rewrite, whatever comes after it" in {
+    for (what, guardrails) <- laterChecks do
+      val ran    = new AtomicInteger()
+      val stored = argumentsOf("1\n", new ToolGuardrailMiddleware(Seq.empty, arguments = guardrails), ran).value
+      withClue(what)(stored.head should include("refused by a guardrail over its arguments"))
+      ran.get shouldBe 0
+  }
+
+  it should "rewrite a JSON result's text as it always did, escapes and all" in {
+    val value = ujson.Obj("card" -> "4111\n1111")
+    val stored =
+      returning(ToolOutcome.success(ToolContent.Json(value)), new ToolGuardrailMiddleware(Seq(MaskDigits))).value
+    stored.head shouldBe value.render().replaceAll("[0-9]", "#")
+  }
+
   private def argumentsOf(text: String, middleware: AgentMiddleware, ran: AtomicInteger) =
     val tool = org.llm4s.agent.SpecTools.tool("fetch") { (_, _) =>
       ran.incrementAndGet()

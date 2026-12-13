@@ -20,14 +20,11 @@ import org.llm4s.llmconnect.model.ContentPart
  *    does not end the run `Blocked`. Errors, questions and approvals are passed through unchecked.
  *  - '''Escaped strings.''' JSON text writes a newline, tab or quote inside a string as an escape, which a guardrail
  *    that expects the character itself does not match. So a JSON result that is not a bare string, and a call's
- *    arguments, whose strings (keys included) hold such a character are guarded twice: first as the same JSON with
- *    its strings written as they are, then as the JSON text. A refusal of either refuses; a rewrite of the first
- *    becomes the result, as a JSON string. That first form is for what the text says: a `JSONValidator` or
- *    `LengthCheck`, alone or inside a `CompositeGuardrail`, checks the JSON text in both passes. A guardrail of your
- *    own that checks the JSON's form (a `RegexValidator` over its shape, a parser) sees both forms.
- *  - '''Arguments.''' With `arguments`, the call's arguments, as JSON text, pass through them before the tool runs. A
- *    refusal, or a rewrite (a middleware cannot change the arguments a tool runs with), refuses the call the same way,
- *    and the tool does not run.
+ *    arguments, whose strings (keys included) hold such a character get a second pass once the first has passed them:
+ *    the guardrails see the same JSON with its strings written as they are, and a refusal there refuses too. That
+ *    pass only refuses: a rewrite in it is dropped, and what is returned is what the first pass left. It is for what
+ *    the text says, so a `JSONValidator` or `LengthCheck`, alone or inside a `CompositeGuardrail`, passes it,
+ *    having checked the JSON text. A guardrail of your own that checks the JSON's form sees both.
  *
  * What the model sees is what the thread stores: the rewritten or refused result is the call's outcome, so its tool
  * message, its durable event and every checkpoint after it hold that, never the original. A guardrail that fails
@@ -48,29 +45,28 @@ final class ToolGuardrailMiddleware(
     val accounting = new ModelContext(context.run, context.state, AgentId.unsafe(id.value))
     def refused(what: String, why: String) =
       ToolOutcome.Error(s"The ${request.call.name} call was refused by a guardrail over its $what: $why")
-    // each view of the text through every guardrail; the first view a guardrail refuses or rewrites ends it
-    def guard(guardrails: Seq[Guardrail[String]], views: Seq[String]): Either[String, Option[String]] =
-      views.foldLeft[Either[String, Option[String]]](Right(None)) {
-        case (Right(None), view) =>
-          // the last view is the JSON text itself, guarded as it always was
-          GuardrailMiddleware
-            .run(if view == views.last then guardrails else guardrails.map(formChecksOn(views.last)), view, accounting)
-            .left
-            .map(_.message)
-            .map(Some(_).filter(_ != view))
-        case (done, _) => done
-      }
-    guard(arguments, views(request.call.arguments)) match
+    // What the guardrails would refuse in `value`'s strings as they are written, which its JSON text escapes.
+    def unescapedRefusal(guardrails: Seq[Guardrail[String]], value: ujson.Value): Option[String] =
+      Some(unescaped(value))
+        .filter(_ != value.render())
+        .flatMap(GuardrailMiddleware.run(guardrails.map(contentChecks), _, accounting).left.toOption)
+        .map(_.message)
+    val args = request.call.arguments.render()
+    GuardrailMiddleware.run(arguments, args, accounting).left.map(_.message).flatMap { checked =>
+      if checked != args then Left("a guardrail would rewrite them, and a tool runs with the arguments the model gave")
+      else unescapedRefusal(arguments, request.call.arguments).toLeft(())
+    } match
       case Left(why) => refused("arguments", why)
-      case Right(Some(_)) =>
-        refused("arguments", "a guardrail would rewrite them, and a tool runs with the arguments the model gave")
-      case Right(None) =>
+      case Right(_) =>
         next() match
           case ToolOutcome.Success(result) =>
             val guarded: Either[String, ToolContent] = result.content match
               case ToolContent.Json(value) =>
-                guard(results, value.strOpt.map(Seq(_)).getOrElse(views(value)))
-                  .map(_.fold(result.content)(rewritten => ToolContent.Json(ujson.Str(rewritten))))
+                val text = value.strOpt.getOrElse(value.render())
+                GuardrailMiddleware.run(results, text, accounting).left.map(_.message).flatMap { checked =>
+                  val content = if checked == text then result.content else ToolContent.Json(ujson.Str(checked))
+                  value.strOpt.fold(unescapedRefusal(results, value))(_ => None).toLeft(content)
+                }
               case ToolContent.Parts(parts) =>
                 parts
                   .foldLeft[Either[String, Vector[ContentPart]]](Right(Vector.empty)) {
@@ -89,28 +85,21 @@ final class ToolGuardrailMiddleware(
               case Right(content) => ToolOutcome.Success(result.withContent(content))
           case other => other
 
-  /**
-   * The texts `value` is guarded as: its JSON text, and before it, when it differs, the same JSON with every string
-   * and key written as it is instead of escaped, which is what a guardrail matching whitespace or quotes must see.
-   */
-  private def views(value: ujson.Value): Seq[String] =
-    def raw(value: ujson.Value): String = value match
-      case ujson.Str(text)   => s"\"$text\""
-      case ujson.Obj(fields) => fields.map((key, field) => s"\"$key\":${raw(field)}").mkString("{", ",", "}")
-      case ujson.Arr(items)  => items.map(raw).mkString("[", ",", "]")
-      case other             => other.render()
-    Seq(raw(value), value.render()).distinct
+  /** `value`'s JSON text with every string and key written as it is, not escaped: what a guardrail matching whitespace or quotes must see. */
+  private def unescaped(value: ujson.Value): String = value match
+    case ujson.Str(text)   => s"\"$text\""
+    case ujson.Obj(fields) => fields.map((key, field) => s"\"$key\":${unescaped(field)}").mkString("{", ",", "}")
+    case ujson.Arr(items)  => items.map(unescaped).mkString("[", ",", "]")
+    case other             => other.render()
 
   /**
-   * `guardrail` with each check of the text's form, at any depth of composition, checking `serialized` (the JSON
-   * text) whatever text it is given, and passing that text on unchanged.
+   * `guardrail` for the unescaped text, which is not JSON and not the value's length: each check of the text's form,
+   * at any depth of composition, passes it, having checked the JSON text already.
    */
-  private def formChecksOn(serialized: String)(guardrail: Guardrail[String]): Guardrail[String] = guardrail match
+  private def contentChecks(guardrail: Guardrail[String]): Guardrail[String] = guardrail match
     case _: SerializedFormCheck =>
       new Guardrail[String]:
         val name                                    = guardrail.name
-        def validate(value: String): Result[String] = guardrail.validate(serialized).map(_ => value)
-        override def validateIn(value: String, context: UsageAccounting): Result[String] =
-          guardrail.validateIn(serialized, context).map(_ => value)
-    case composed: ComposedGuardrail[String @unchecked] => composed.mapMembers(formChecksOn(serialized))
+        def validate(value: String): Result[String] = Right(value)
+    case composed: ComposedGuardrail[String @unchecked] => composed.mapMembers(contentChecks)
     case other                                          => other

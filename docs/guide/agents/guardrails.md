@@ -99,13 +99,14 @@ without refusing (a judge whose provider is down) refuses, closed. For anything 
 
 A JSON result, and a call's arguments, are guarded as JSON text, where a newline, tab or quote inside a string is
 written as an escape (`\n`). A guardrail that expects the character itself would miss it, so when a string or key
-holds one, the guardrails first see the same JSON with its strings written as they are, and a refusal of either
-form refuses. A rewrite of that first form becomes the result, as a JSON string.
+holds one and the guardrails have passed the JSON text, they get a second pass over the same JSON with its strings
+written as they are, and a refusal there refuses too.
 
-That first form is for what the text says, and it is not JSON. A `JSONValidator` or a `LengthCheck`, alone or inside
-a `CompositeGuardrail`, therefore checks the JSON text in both passes. A guardrail of your own that checks the JSON's
-form, such as a `RegexValidator` over its shape or a parser, sees both forms, and refuses the call or result if it
-refuses either.
+That second pass only refuses. A rewrite in it is dropped: what the model sees is what the first pass left, which
+every guardrail has checked in order. It is also for what the text says, not its form, so a `JSONValidator` or a
+`LengthCheck`, alone or inside a `CompositeGuardrail`, passes it, having checked the JSON text. A guardrail of your
+own that checks the JSON's form, such as a `RegexValidator` over its shape or a parser, sees both forms, and refuses
+the call or result if it refuses either.
 
 ### `GuardrailMiddleware`: choosing the position
 
