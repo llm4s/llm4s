@@ -23,21 +23,25 @@ import org.llm4s.types.Result
  *    Faithfulness would score a blank answer 1.0; blank counts Unicode spaces), `null` or blank contexts, and, for a
  *    metric that needs ground truth (`ContextPrecision`, `ContextRecall`), a case with no reference or a blank one
  *    (where `ContextPrecision` would score 0.0);
- *  - a result that does not judge every unit it covers exactly once. A RAGAS result is a score only then:
+ *  - a result in which the metric did not read one verdict on every unit it covers. A RAGAS result is a score only
+ *    then. Units are read by place, as the metrics read them; a row's echoed text is not compared:
  *
- * | Metric           | Unit                                 | Judged when                                              |
- * |------------------|--------------------------------------|----------------------------------------------------------|
- * | Faithfulness     | a claim of the answer (`claims`)     | one `claimVerifications` row names it; not `partial`     |
- * | ContextRecall    | a fact of the reference (`facts`)    | one `factAttributions` row names it; source in range     |
- * | ContextPrecision | a retrieved context, by index        | in `judgedIndices` once; no index out of range           |
- * | AnswerRelevancy  | a generated question                 | `requestedQuestions` distinct ones, one finite similarity |
- * |                  |                                      | each, all embeddings of one non-zero length              |
+ * | Metric           | Unit                          | Scored when                                              |
+ * |------------------|-------------------------------|----------------------------------------------------------|
+ * | Faithfulness     | a claim (`claims`)            | not `partial`; one row per claim in each batch; every    |
+ * |                  |                               | `supported` a readable verdict                           |
+ * | ContextRecall    | a fact (`facts`)              | one row per fact; every `covered` readable; a covered    |
+ * |                  |                               | fact's `source`, when given, in 1..contexts              |
+ * | ContextPrecision | a context, by the index read  | indices cover every context once; every row an object    |
+ * |                  |                               | with a readable `relevant`                               |
+ * | AnswerRelevancy  | a generated question          | `requestedQuestions` of them; one finite similarity      |
+ * |                  |                               | each; all embeddings of one non-zero length              |
  *
- * A row names its unit by text where the reply gives it, else by its position. Duplicates, extras, missing units,
- * indices out of range and values that are not finite are errors, as is a result over no unit. A metric of your own
- * gets only the generic checks (`partial`, a unit count of 0). Faithfulness, ContextPrecision and ContextRecall on no
- * retrieved context keep their 0 with no call (#3017). Not caught: a reply whose rows carry no name, judging one unit
- * twice and another not.
+ * A readable verdict is a JSON boolean, `"true"`/`"yes"`/`"y"`/`"1"`, `"false"`/`"no"`/`"n"`/`"0"`, or 1 or 0; the
+ * metrics score anything else, a missing one included, as false. A metric of your own gets only the generic checks
+ * (`partial`, a unit count of 0). Faithfulness, ContextPrecision and ContextRecall on no retrieved context keep their 0
+ * with no call (#3017). Not caught, as it is the metrics' own reading: a row about the wrong unit at the right place,
+ * and a ContextPrecision row whose index is under another key (read as its position).
  *
  * An interrupt (the case's timeout) is a `CancelledError`, with the thread's interrupt flag set again, also when the
  * metric had returned a partial result.

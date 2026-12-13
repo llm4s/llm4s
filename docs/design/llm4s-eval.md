@@ -965,32 +965,37 @@ Where the sections above are silent, or this slice changed them, slice (f) chose
   fingerprint alone: without a record it treated the metric's errors as a deterministic scorer's, so a baseline
   written during a judge outage passed (review of this slice, reproduced with a judge failing on one case). Without
   the model, only a change of judge goes unseen.
-- **A RAGAS result is a score only when every unit it covers was judged, exactly once** (two review rounds of this
-  slice; the second found holes the first round's per-metric counts left, so the check became a unit table matched by
-  identity). `RagasCoverage` holds it:
+- **A RAGAS result is a score only when the metric read one verdict on every unit it covers** (three review rounds of
+  this slice). Round 1 counted units per metric and round 2 matched rows to units by text; both missed or over-reached,
+  and round 2's text identity was stricter than the metrics, which read row `i` as unit `i` and keep a row's echoed
+  text for display only (a claim echoed without its period, with its list number or reworded became an error the
+  metric alone scores 1.0). The rule now is the metric's own reading: the scorer accepts exactly what the metric read as
+  a verdict on each unit. `RagasCoverage` holds the table:
 
-  | Metric | Unit | Judged when |
+  | Metric | Unit | Scored when |
   |---|---|---|
-  | Faithfulness | a claim extracted from the answer (detail `claims`) | exactly one `claimVerifications` row names it; not `partial` |
-  | ContextRecall | a fact extracted from the reference (detail `facts`) | exactly one `factAttributions` row names it; every `source` in 1..contexts |
-  | ContextPrecision | a retrieved context, by index | its index is in `judgedIndices` exactly once; no index outside 0..contexts-1 |
-  | AnswerRelevancy | a generated question | `requestedQuestions` distinct, non-blank questions, one finite similarity each, every embedding (the question's first, `embeddingDimensions`) of one non-zero length |
+  | Faithfulness | a claim, by place (detail `claims`) | not `partial`; each batch's reply has one row per claim of the batch (`rowsPerBatch` equals `batchSizes`); every row's `supported` a readable verdict (`readableVerdicts`) |
+  | ContextRecall | a fact, by place (detail `facts`) | one `factAttributions` row per fact; every `covered` a readable verdict; a covered fact's `source`, when given, in 1..contexts |
+  | ContextPrecision | a context, by the index the metric reads | the indices read (`judgedIndices`) cover every context once, none out of range; every row an object with a readable `relevant` |
+  | AnswerRelevancy | a generated question, by place | `requestedQuestions` of them; one finite similarity each; every embedding (`embeddingDimensions`, the question's first) of one non-zero length |
 
-  A row names its unit by text where the reply gives it, compared stripped, whitespace collapsed and lowercased; a
-  nameless row (or a relevance row with no index) is the unit at its position, as the metrics read it. A duplicated
-  unit, an extra row, a missing unit, an index out of range, a similarity that is not finite (an empty, zero or
-  non-finite embedding gives `NaN`) and embeddings of different lengths (a short one gave a finite, wrong cosine through
-  `zip`) are each an error, and so is a result over no unit. The four metrics now report their units as additive
-  detail keys (`claims`, `facts`, `judgedIndices`, `requestedQuestions`, `embeddingDimensions`): no RAGAS type or
-  signature changed, and the metrics' own specs pass unchanged. A RAGAS metric of your own gets only the generic checks
-  (`partial`, a count of 0 under `totalClaims`, `totalFacts`, `numQuestions` or `totalContexts`). The check runs
-  inside the interrupt guard, so an interrupt after one batch succeeded is a `CancelledError`, not a partial result.
-  `RagasCoverageSpec` generates malformed replies for each metric (missing, extra and duplicated rows, out-of-range
-  indices, empty replies, zero, non-finite and short embeddings, short and long embedding batches) and holds that the
-  scorer scores exactly when the reply judges every unit once, the oracle written from the rule. Kept: a context
-  metric (Faithfulness, ContextPrecision, ContextRecall) on no retrieved context stays the 0 it gives with no call,
-  since refusing it would lift a pipeline that retrieves nothing out of the mean (#3017). Not caught: a reply whose
-  rows carry no name, judging one unit twice and another not, reads as judging both.
+  A readable verdict is a JSON boolean, a string the parser reads as true (`"true"`, `"yes"`, `"y"`, `"1"`) or its
+  counterpart (`"false"`, `"no"`, `"n"`, `"0"`), or the number 1 or 0 (`JudgeValues.verdict`). The metrics read
+  anything else, a missing verdict, `"partially"` or a row that is no object included, as false and score it 0; their
+  own scoring is unchanged, so `RAGASEvaluator` users see no difference, and only the scorer refuses. Each parser
+  reports, as additive detail keys, what the scorer needs (`claims`, `batchSizes`, `rowsPerBatch`, `facts`,
+  `judgedIndices`, `readableVerdicts`, `requestedQuestions`, `embeddingDimensions`); no RAGAS type or signature
+  changed, and the metrics' own specs pass unchanged. A unit that repeats (an answer that states a claim twice) is two
+  units. A covered fact's source must name a context: the prompt numbers them from 1 and asks for "context number or
+  null", so 0 is refused; an uncovered fact's source is not read, as the score does not read it. A metric of your own
+  gets only the generic checks (`partial`, a unit count of 0). The check runs inside the interrupt guard, so an
+  interrupt after one batch succeeded is a `CancelledError`. `RagasCoverageSpec`'s properties generate replies with
+  loose, renumbered, reworded and reordered echoes, missing and unreadable verdicts, rows that are no object, short and
+  long replies, out-of-range and misplaced indices, and zero, non-finite and short embeddings, and hold that the scorer
+  scores exactly when an oracle written from this rule says every unit has one readable verdict. Kept: a context metric
+  (Faithfulness, ContextPrecision, ContextRecall) on no retrieved context stays the 0 it gives with no call (#3017).
+  Not caught, because it is the metric's own reading: a row about the wrong unit at the right place, and a
+  ContextPrecision row whose index sits under another key (`"context_index"`), which it reads as its position.
 - **Blank text** is Unicode-aware everywhere (question, answer, reference, contexts, dataset rows): whitespace and the
   no-break spaces U+00A0, U+2007 and U+202F, which `trim` and `isBlank` keep. A blank context entry is a target error
   in `RagTarget` and an error in the scorer; an empty context list is the result above.

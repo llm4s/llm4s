@@ -331,16 +331,18 @@ RAGAS metric that fails is an error for that metric, counted under `errors` and 
 pass: a judge or embedding call that failed, a reply it could not read, a metric that does not apply (Faithfulness on
 an answer that makes no claim), a metric that throws, and a case the metric cannot read. That last one covers a blank
 answer, where Faithfulness alone would score 1.0, and, for `ContextPrecision` and `ContextRecall`, which need ground
-truth, a case with no reference or a blank one, refused before any judge call. **A RAGAS result is a score only when
-every unit it covers was judged, exactly once**: each claim of the answer (Faithfulness), each fact of the reference
-(ContextRecall), each retrieved context (ContextPrecision) and each generated question (AnswerRelevancy). A judge reply
-that leaves a unit out, judges one twice, judges something that is not a unit or names a context that does not exist,
-and an embedding that is empty, zero, not finite or of another length, make the metric's result an error, and so does a
-result over nothing judged. An interrupt, the case's timeout included, is a cancellation even when the metric had a
-partial result. A blank context is the target's error, Unicode spaces included. A pipeline that retrieved nothing and
-still answered is a result: its contexts are empty, and Faithfulness, ContextPrecision and ContextRecall score it 0
-with no call. A reply whose rows name nothing is read by position, so one that judges a unit twice and another not,
-without names, is not caught.
+truth, a case with no reference or a blank one, refused before any judge call. **A RAGAS result is a score only when the
+metric read one verdict on every unit it covers**: each claim of the answer (Faithfulness), each fact of the reference
+(ContextRecall), each retrieved context (ContextPrecision) and each generated question (AnswerRelevancy). Units are
+read by place, as the metrics read them, so a judge that echoes a claim loosely (no period, a list number, other
+words) is fine. A reply with too few or too many rows, a verdict that is missing or reads neither way (`"partially"`,
+`"unclear"`), a row that is no object, contexts not each judged once, a covered fact attributed to a context that does
+not exist, and an embedding that is empty, zero, not finite or of another length make the metric's result an error; the
+metric alone would score most of them 0. An interrupt, the case's timeout included, is a cancellation. A blank context
+is the target's error, Unicode spaces included. A pipeline that retrieved nothing and still answered is a result: its
+contexts are empty, and Faithfulness, ContextPrecision and ContextRecall score it 0 with no call. Two things are not
+caught, because they are how the metrics read a reply: a row about the wrong unit at the right place, and a
+ContextPrecision row whose index is under another key, which it reads as its position.
 
 | Piece | What it does | Named |
 |---|---|---|

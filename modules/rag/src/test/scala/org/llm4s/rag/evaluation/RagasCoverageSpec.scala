@@ -104,6 +104,15 @@ class RagasCoverageSpec extends AnyFlatSpec with Matchers with EitherValues with
     scoring(metric, Seq("c")).isRight shouldBe true
   }
 
+  it should "score a question generated twice: three units, by place (round 3)" in {
+    val metric = AnswerRelevancy(
+      RagEvalFixtures.inTurn(Right("""["Q one?", "Q one?", "Q two?"]""")),
+      embedder(Seq(1.0, 0.0, 0.0), Seq(Seq(1.0, 0.0, 0.0), Seq(1.0, 0.0, 0.0), Seq(0.0, 1.0, 0.0))),
+      model
+    )
+    scoring(metric, Seq("c")).isRight shouldBe true
+  }
+
   "RagasScorer on Faithfulness" should "refuse a reply whose rows are not the claims (review B2), not score 1.0" in {
     val judge = new RagEvalFixtures.ScriptedJudge((_, prompt) =>
       if (prompt.contains("Extract all factual claims from this text"))
