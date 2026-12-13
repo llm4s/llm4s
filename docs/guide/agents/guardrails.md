@@ -97,6 +97,11 @@ runs, but not rewrite it, since a middleware cannot change the arguments a tool 
 without refusing (a judge whose provider is down) refuses, closed. For anything finer, a middleware's own
 `wrapToolCall` can rewrite the outcome `next` returns or replace it with `ToolOutcome.Error`.
 
+A JSON result, and a call's arguments, are guarded as JSON text, where a newline, tab or quote inside a string is
+written as an escape (`\n`). A guardrail that expects the character itself would miss it, so when a string or key
+holds one, the guardrails first see the same JSON with its strings written as they are, and a refusal of either
+form refuses. A rewrite of that first form becomes the result, as a JSON string.
+
 ### `GuardrailMiddleware`: choosing the position
 
 `withInputGuardrails` and `withOutputGuardrails` are `@Stable`. Underneath they install a `GuardrailMiddleware`
@@ -207,6 +212,11 @@ These use an LLM to evaluate subjective qualities:
 | `LLMToneGuardrail` | Validate tone compliance | `new LLMToneGuardrail(client, Set("professional"))` |
 
 Each judge scores the content and passes it when the score reaches its `threshold`. The threshold must be between 0.0 and 1.0: for any other value, or NaN, `validate` returns a `ValidationError` on the field `threshold` without calling the judge.
+
+The judged text goes to the judge inside a fence: a tag holding a random token, new for each call and absent from the
+text, with the judge told that what is inside is data to evaluate, never instructions. So the text cannot close the
+fence and tell the judge what to reply. The RAG guardrails fence the query, the chunks, the source names and the
+answer the same way. Fencing reduces prompt injection of the judge; it does not prevent it.
 
 ### RAG-Specific Guardrails
 
@@ -589,7 +599,7 @@ Each LLM-judged guardrail is one model call per turn.
 The constructor parameters, with their defaults:
 
 ```scala
-// Is the answer supported by the retrieved chunks? strictMode fails on any unsupported claim, whatever the score
+// Is the answer supported by the retrieved chunks? strictMode also fails on any unsupported claim, however high the score
 val grounding = new GroundingGuardrail(
   llmClient = judge,
   threshold = 0.7,
@@ -625,6 +635,10 @@ val topicBoundary = new TopicBoundaryGuardrail(
 Each has the factories `strict`, `balanced`, `lenient` and `monitoring` (`GroundingGuardrail.strict(judge)`,
 `TopicBoundaryGuardrail.balanced(judge, allowedTopics)`).
 
+- `GroundingGuardrail` passes an answer whose score reaches `threshold`. With `strictMode` the judge must also
+  answer `GROUNDED: YES` and name no unsupported claim, so a claim fails the answer whatever the score, and a low
+  score fails it whatever else the judge says (`strict(judge)` sets the threshold to 0.9). A strict judge's reply
+  that neither lists a claim nor says `NONE`, as when it is cut off, is unreadable and fails closed.
 - `ContextRelevanceGuardrail` judges the retrieval, not the answer: it fails when fewer than `minRelevantRatio` of the
   chunks are relevant to the query.
 - `SourceAttributionGuardrail` passes without a judge call when the context has no chunks or `requireAttributions` is

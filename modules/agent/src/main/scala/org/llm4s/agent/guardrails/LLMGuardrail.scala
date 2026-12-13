@@ -183,25 +183,24 @@ trait LLMGuardrail extends OutputGuardrail {
   /**
    * Makes the judge call and reads its score; `validate` compares it with the threshold.
    *
-   * @param content the text to judge, inserted verbatim between triple quotes after the criteria
+   * @param content the text to judge, put after the criteria inside a `JudgeFence`, which it cannot close
    * @return the score, from 0 to 1, as the exact decimal the judge wrote; a `ValidationError` on field
    *         `llm_response` when the reply is not one plain decimal number from 0 to 1 (see the scoring notes on the
    *         trait); or the error of the failed `llmClient.complete` call
    */
   protected def evaluateWithLLM(content: String, client: LLMClient): Result[BigDecimal] = {
+    val fence = JudgeFence.around(Seq(content))
     val systemPrompt =
       """You are an evaluation assistant. Your task is to rate content based on specific criteria.
         |You MUST respond with ONLY a single number between 0 and 1 (e.g., 0.85).
         |Do not include any other text, explanation, or formatting.
         |0 = completely fails the criteria
-        |1 = perfectly meets the criteria""".stripMargin
+        |1 = perfectly meets the criteria""".stripMargin + "\n" + fence.notice
 
     val userPrompt = s"""Evaluation criteria: $evaluationPrompt
 
 Content to evaluate:
-\"\"\"
-$content
-\"\"\"
+${fence.wrap(content)}
 
 Score (0-1):"""
 
