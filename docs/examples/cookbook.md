@@ -49,6 +49,7 @@ A recipe solves one problem on one page. For one application built a part at a t
 | [Answer questions with keyword search](cookbook/document-qa) | a BM25 keyword index, no embedding model |
 | [Remember facts between turns](cookbook/memory) | a memory manager feeding the system prompt |
 | [Several agents in one graph](cookbook/multi-agent-graph) | parallel specialist agents and an editor, joined in a graph |
+| [Evaluate an agent's tool use](cookbook/agent-eval) | `llm4s-eval` over a golden set: the answer, the tools called in order, the steps |
 
 ## Running a recipe
 
