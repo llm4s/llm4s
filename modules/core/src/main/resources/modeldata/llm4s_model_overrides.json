@@ -930,5 +930,21 @@
     "zai/glm-flash-latest": {
         "llm4s_patch": true,
         "supports_response_schema": false
+    },
+    "perplexity/pplx-decider-latest": {
+        "input_cost_per_token": 2e-08,
+        "litellm_provider": "perplexity",
+        "max_input_tokens": 262144,
+        "mode": "evaluation",
+        "output_cost_per_token": 0.0,
+        "source": "https://docs.perplexity.ai/docs/decisions/decisions"
+    },
+    "perplexity/pplx-decider-flash-latest": {
+        "input_cost_per_token": 1e-08,
+        "litellm_provider": "perplexity",
+        "max_input_tokens": 262144,
+        "mode": "evaluation",
+        "output_cost_per_token": 0.0,
+        "source": "https://docs.perplexity.ai/docs/decisions/decisions"
     }
 }

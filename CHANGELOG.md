@@ -259,7 +259,6 @@ the positional patterns of the classes that gained fields.
   Compose and Kubernetes service names, which `java.net.URI` reads no host from ([#3632](https://github.com/llm4s/llm4s/issues/3632)).
 - **Fixed** `ContextStep.compressionRatio` and `ManagedConversation.overallCompressionRatio` are 1.0 when the count before is 0, instead of `NaN` or infinity, so `summary` says "100% remaining" rather than "0% remaining"
   ([#3635](https://github.com/llm4s/llm4s/issues/3635)).
-- **Fixed** the model registry gives a moving id the bundled data lists as an alias (`claude-opus-latest`, `gpt-sol-latest`, `perplexity/pplx-decider-latest`, 111 ids) its target's context window, capabilities and prices, where it loaded as an unknown model ([#3900](https://github.com/llm4s/llm4s/pull/3900)).
 
 ### Providers
 

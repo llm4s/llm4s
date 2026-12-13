@@ -77,13 +77,8 @@ gpt-6.2-astra-law
 gpt-6.2-sol
 gpt-6.2-sol-healthcare
 gpt-6.3-astra
-gpt-astra-latest
 gpt-daybreak-blue-latest
 gpt-daybreak-red-latest
-gpt-luna-latest
-gpt-mini-latest
-gpt-sol-latest
-gpt-terra-latest
 o1-pro
 o1-pro-2025-03-19
 o3
