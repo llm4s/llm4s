@@ -328,8 +328,14 @@ object ModelRegistryService:
     Try {
       val modelEntries = json.value.view.filterKeys(_ != "sample_spec").toMap
 
+      // LiteLLM lists a moving id (`claude-opus-latest`) as `{"alias_of": "<id>"}`: it takes its target's entry.
+      def resolved(data: ujson.Value, hops: Int = 0): ujson.Value =
+        data.objOpt.flatMap(_.get("alias_of")).flatMap(_.strOpt).flatMap(modelEntries.get) match
+          case Some(target) if hops < 8 => resolved(target, hops + 1)
+          case _                        => data
+
       modelEntries.flatMap { case (modelId, data) =>
-        ModelMetadata.fromJson(ModelName(modelId), data) match
+        ModelMetadata.fromJson(ModelName(modelId), resolved(data)) match
           case Right(modelMetadata) => Some(modelId -> modelMetadata)
           case Left(error) =>
             logger.warn(s"Skipping model $modelId: ${error.message}")

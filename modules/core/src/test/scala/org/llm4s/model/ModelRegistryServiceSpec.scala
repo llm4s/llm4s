@@ -248,6 +248,22 @@ class ModelRegistryServiceSpec extends AnyFlatSpec with Matchers:
         metadata.provider shouldBe ProviderId("custom")
         metadata.maxInputTokens shouldBe Some(50000)
 
+  it should "give an alias_of entry its target's metadata, under the alias's own id" in:
+    val json =
+      """{
+        |  "real-model": {"litellm_provider": "custom", "mode": "chat", "max_input_tokens": 50000},
+        |  "moving-latest": {"alias_of": "real-model"},
+        |  "loop-a": {"alias_of": "loop-b"},
+        |  "loop-b": {"alias_of": "loop-a"}
+        |}""".stripMargin
+
+    val registry = ModelRegistryService.fromJsonString(json)
+    val alias    = registry.flatMap(_.lookup(ModelName("moving-latest")))
+    alias.map(_.provider) shouldBe Right(ProviderId("custom"))
+    alias.map(_.maxInputTokens) shouldBe Right(Some(50000))
+    alias.map(_.modelId) shouldBe Right(ModelName("moving-latest"))
+    registry.flatMap(_.lookup(ModelName("real-model"))).isRight shouldBe true // a cycle neither hangs nor fails the load
+
   it should "return an error for malformed JSON from a URL source" in:
     val badJson = "{ invalid json }"
     val dataUrl = s"data:application/json,${URLEncoder.encode(badJson, "UTF-8")}"
