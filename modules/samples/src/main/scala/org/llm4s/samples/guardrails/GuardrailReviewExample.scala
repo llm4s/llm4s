@@ -75,7 +75,7 @@ object GuardrailReviewExample {
   private def reviewOnce(query: String, verdict: GuardrailVerdict, decision: String): Result[ReviewRun] = {
     val client = echoClient
     for {
-      agent <- agentWithReview(client)
+      agent  <- agentWithReview(client)
       parked <- agent.run(query)
       suspension <- parked.status match {
         case AgentStatus.Suspended(s) if s.middlewareQuestions.sizeIs == 1 => Right(s)
@@ -112,7 +112,7 @@ object GuardrailReviewExample {
   private def passThrough(query: String): Result[ReviewRun] = {
     val client = echoClient
     for {
-      agent <- agentWithReview(client)
+      agent     <- agentWithReview(client)
       completed <- agent.run(query)
       _ <- completed.status match {
         case AgentStatus.Suspended(_) =>
