@@ -11,7 +11,7 @@ cites_issues: all
 # Upgrading from 1.0 to 1.1: RAG and memory
 {: .no_toc }
 
-1.1 is not released yet: these are the notes for the changes on `main` since 1.0.0 to `llm4s-rag`, the vector stores,
+These are the notes for upgrading from 1.0.x to 1.1.0 in `llm4s-rag`, the vector stores,
 `llm4s-knowledgegraph`, `llm4s-eval` and the memory modules. Everything else is on [Upgrading from 1.0 to
 1.1](1-0-to-1-1).
 {: .fs-6 .fw-300 }
