@@ -2,7 +2,8 @@ package org.llm4s.agent.graph.middleware
 
 import org.llm4s.agent.AgentId
 import org.llm4s.agent.graph.tool.{ ToolContent, ToolContext, ToolOutcome }
-import org.llm4s.agent.guardrails.Guardrail
+import org.llm4s.agent.guardrails.{ ComposedGuardrail, Guardrail, SerializedFormCheck }
+import org.llm4s.types.Result
 import org.llm4s.annotation.Experimental
 import org.llm4s.llmconnect.model.ContentPart
 
@@ -21,7 +22,9 @@ import org.llm4s.llmconnect.model.ContentPart
  *    that expects the character itself does not match. So a JSON result that is not a bare string, and a call's
  *    arguments, whose strings (keys included) hold such a character are guarded twice: first as the same JSON with
  *    its strings written as they are, then as the JSON text. A refusal of either refuses; a rewrite of the first
- *    becomes the result, as a JSON string.
+ *    becomes the result, as a JSON string. That first form is for what the text says: a `JSONValidator` or
+ *    `LengthCheck`, alone or inside a `CompositeGuardrail`, checks the JSON text in both passes. A guardrail of your
+ *    own that checks the JSON's form (a `RegexValidator` over its shape, a parser) sees both forms.
  *  - '''Arguments.''' With `arguments`, the call's arguments, as JSON text, pass through them before the tool runs. A
  *    refusal, or a rewrite (a middleware cannot change the arguments a tool runs with), refuses the call the same way,
  *    and the tool does not run.
@@ -49,7 +52,12 @@ final class ToolGuardrailMiddleware(
     def guard(guardrails: Seq[Guardrail[String]], views: Seq[String]): Either[String, Option[String]] =
       views.foldLeft[Either[String, Option[String]]](Right(None)) {
         case (Right(None), view) =>
-          GuardrailMiddleware.run(guardrails, view, accounting).left.map(_.message).map(Some(_).filter(_ != view))
+          // the last view is the JSON text itself, guarded as it always was
+          GuardrailMiddleware
+            .run(if view == views.last then guardrails else guardrails.map(formChecksOn(views.last)), view, accounting)
+            .left
+            .map(_.message)
+            .map(Some(_).filter(_ != view))
         case (done, _) => done
       }
     guard(arguments, views(request.call.arguments)) match
@@ -92,3 +100,17 @@ final class ToolGuardrailMiddleware(
       case ujson.Arr(items)  => items.map(raw).mkString("[", ",", "]")
       case other             => other.render()
     Seq(raw(value), value.render()).distinct
+
+  /**
+   * `guardrail` with each check of the text's form, at any depth of composition, checking `serialized` (the JSON
+   * text) whatever text it is given, and passing that text on unchanged.
+   */
+  private def formChecksOn(serialized: String)(guardrail: Guardrail[String]): Guardrail[String] = guardrail match
+    case _: SerializedFormCheck =>
+      new Guardrail[String]:
+        val name                                    = guardrail.name
+        def validate(value: String): Result[String] = guardrail.validate(serialized).map(_ => value)
+        override def validateIn(value: String, context: UsageAccounting): Result[String] =
+          guardrail.validateIn(serialized, context).map(_ => value)
+    case composed: ComposedGuardrail[String @unchecked] => composed.mapMembers(formChecksOn(serialized))
+    case other                                          => other

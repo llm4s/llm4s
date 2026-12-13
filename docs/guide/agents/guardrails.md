@@ -102,6 +102,11 @@ written as an escape (`\n`). A guardrail that expects the character itself would
 holds one, the guardrails first see the same JSON with its strings written as they are, and a refusal of either
 form refuses. A rewrite of that first form becomes the result, as a JSON string.
 
+That first form is for what the text says, and it is not JSON. A `JSONValidator` or a `LengthCheck`, alone or inside
+a `CompositeGuardrail`, therefore checks the JSON text in both passes. A guardrail of your own that checks the JSON's
+form, such as a `RegexValidator` over its shape or a parser, sees both forms, and refuses the call or result if it
+refuses either.
+
 ### `GuardrailMiddleware`: choosing the position
 
 `withInputGuardrails` and `withOutputGuardrails` are `@Stable`. Underneath they install a `GuardrailMiddleware`
