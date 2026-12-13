@@ -18,17 +18,11 @@ a note, links to its own anchor on the note's new page. The links are llm4s.org 
 as on the site.
 {: .fs-6 .fw-300 }
 
-A new breaking change adds its note to the next release's page (now [Upgrading from 1.1 to
-1.2](https://llm4s.org/migrations/1-1-to-1-2)) and an entry here, and its changelog fragment links the entry
+A new breaking change adds its note to the next release's page (now [Upgrading from 1.0 to
+1.1](https://llm4s.org/migrations/1-0-to-1-1)) and an entry here, and its changelog fragment links the entry
 (`changelog.d/README.md`).
 
-## From 1.1.0 to 1.2 (unreleased) {#from-110-to-12}
-
-On [Upgrading from 1.1 to 1.2](https://llm4s.org/migrations/1-1-to-1-2).
-
-- <a id="tool-guardrails-see-json-strings-unescaped-judges-fence-their-input-strict-grounding-holds-its-threshold-3930"></a>[Tool guardrails see JSON strings unescaped, judges fence their input, and strict grounding holds its threshold](https://llm4s.org/migrations/1-1-to-1-2#tool-guardrails-see-json-strings-unescaped-judges-fence-their-input-strict-grounding-holds-its-threshold-3930) ([#3930](https://github.com/llm4s/llm4s/issues/3930))
-
-## From 1.0.0 to 1.1 {#from-100-to-11}
+## From 1.0.0 to 1.1 (unreleased) {#from-100-to-11}
 
 On [Upgrading from 1.0 to 1.1](https://llm4s.org/migrations/1-0-to-1-1), [Upgrading from 1.0 to 1.1: RAG and
 memory](https://llm4s.org/migrations/1-0-to-1-1-rag-and-memory).
@@ -92,6 +86,7 @@ memory](https://llm4s.org/migrations/1-0-to-1-1-rag-and-memory).
 - <a id="file-tools-hide-blocked-entries-guard-git-read-bounded-and-keep-numbers-3054-3055-3056-3065"></a>[File tools hide blocked entries, guard `.git`, read bounded, and keep numbers](https://llm4s.org/migrations/1-0-to-1-1#file-tools-hide-blocked-entries-guard-git-read-bounded-and-keep-numbers-3054-3055-3056-3065) ([#3054](https://github.com/llm4s/llm4s/issues/3054), [#3055](https://github.com/llm4s/llm4s/issues/3055), [#3056](https://github.com/llm4s/llm4s/issues/3056), [#3065](https://github.com/llm4s/llm4s/issues/3065))
 - <a id="guardrails-see-and-keep-every-rewrite-and-fail-closed-3231-3232-3233-3234-3235"></a>[Guardrails see and keep every rewrite, and fail closed](https://llm4s.org/migrations/1-0-to-1-1#guardrails-see-and-keep-every-rewrite-and-fail-closed-3231-3232-3233-3234-3235) ([#3231](https://github.com/llm4s/llm4s/issues/3231), [#3232](https://github.com/llm4s/llm4s/issues/3232), [#3233](https://github.com/llm4s/llm4s/issues/3233), [#3234](https://github.com/llm4s/llm4s/issues/3234), [#3235](https://github.com/llm4s/llm4s/issues/3235))
 - <a id="guardrails-match-look-alike-text-tell-an-outage-from-a-refusal-and-keep-rewrites-under-review-3244-3247-3248"></a>[Guardrails match look-alike text, tell an outage from a refusal, and keep rewrites under review](https://llm4s.org/migrations/1-0-to-1-1#guardrails-match-look-alike-text-tell-an-outage-from-a-refusal-and-keep-rewrites-under-review-3244-3247-3248) ([#3244](https://github.com/llm4s/llm4s/issues/3244), [#3247](https://github.com/llm4s/llm4s/issues/3247), [#3248](https://github.com/llm4s/llm4s/issues/3248))
+- <a id="tool-guardrails-see-json-strings-unescaped-judges-fence-their-input-strict-grounding-holds-its-threshold-3930"></a>[Tool guardrails see JSON strings unescaped, judges fence their input, and strict grounding holds its threshold](https://llm4s.org/migrations/1-0-to-1-1#tool-guardrails-see-json-strings-unescaped-judges-fence-their-input-strict-grounding-holds-its-threshold-3930) ([#3930](https://github.com/llm4s/llm4s/issues/3930))
 - <a id="handoffs-admit-the-targets-query-and-delegation-and-memory-stay-inside-the-parents-guards-3245-3274-3275-3276"></a>[Handoffs admit the target's query, and delegation and memory stay inside the parent's guards](https://llm4s.org/migrations/1-0-to-1-1#handoffs-admit-the-targets-query-and-delegation-and-memory-stay-inside-the-parents-guards-3245-3274-3275-3276) ([#3245](https://github.com/llm4s/llm4s/issues/3245), [#3274](https://github.com/llm4s/llm4s/issues/3274), [#3275](https://github.com/llm4s/llm4s/issues/3275), [#3276](https://github.com/llm4s/llm4s/issues/3276))
 - <a id="checkpointercontract-cancels-a-durable-case-its-hooks-cannot-test-3278"></a>[`CheckpointerContract` cancels a durable case its hooks cannot test](https://llm4s.org/migrations/1-0-to-1-1#checkpointercontract-cancels-a-durable-case-its-hooks-cannot-test-3278) ([#3278](https://github.com/llm4s/llm4s/issues/3278))
 - <a id="the-workers-thread-ids-are-reserved-a-dead-slot-is-given-back-and-a-drain-costs-no-attempt-3239-3240-3241"></a>[The worker's thread ids are reserved, a dead slot is given back, and a drain costs no attempt](https://llm4s.org/migrations/1-0-to-1-1#the-workers-thread-ids-are-reserved-a-dead-slot-is-given-back-and-a-drain-costs-no-attempt-3239-3240-3241) ([#3239](https://github.com/llm4s/llm4s/issues/3239), [#3240](https://github.com/llm4s/llm4s/issues/3240), [#3241](https://github.com/llm4s/llm4s/issues/3241))
