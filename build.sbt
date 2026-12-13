@@ -1154,12 +1154,14 @@ lazy val knowledgegraph = (project in file("modules/knowledgegraph"))
 // over a dataset. Experimental, except `org.llm4s.eval.dataset`, which moved here from `llm4s-rag` with its specs,
 // package unchanged, and keeps its Beta tier. Depends on core only; `rag` depends on it, never the reverse, so it
 // never pulls RAG's dependencies onto a prompt or agent user. ScalaTest is optional, for `EvalSuite` only (slice d): a
-// user who extends it has ScalaTest already, and no one else gets it. The optional `llm4s-agent` comes with slice (e).
+// user who extends it has ScalaTest already, and no one else gets it. `llm4s-agent` is optional too, for
+// `org.llm4s.eval.agent` only (`AgentTarget`, `Trajectory`, slice e), as `capabilities` takes `schemaDerivation`: an
+// agent user has it already, and a prompt or RAG user never gets it (nor a Frozen module an Experimental one).
 // `llm4s-testkit` is test-only: the runner's specs script their model with `ScriptedLLMClient`; no eval type needs a
 // testkit type. `openaiCompatible` is test-only too: `CassetteReplaySpec`
 // replays a full run, target and judge, through a real SDK-free provider client over `CassetteHttpClient` (#459).
 lazy val llm4sEval = (project in file("modules/eval"))
-  .dependsOn(core, testkit % Test, openaiCompatible % Test)
+  .dependsOn(core, agent % "optional", testkit % Test, openaiCompatible % Test)
   .settings(
     name := "llm4s-eval",
     commonSettings,
@@ -3635,7 +3637,18 @@ lazy val scalafixOutput = (project in file("modules/scalafix-rules/output"))
     gemini,
     agent,
     memory,
-    memoryPostgres
+    memoryPostgres,
+    agentCheckpointPostgres,
+    jev,
+    secretsAws,
+    secretsVault,
+    knowledgegraph,
+    knowledgegraphNeo4j,
+    mcp,
+    image,
+    speech,
+    observability,
+    workspaceShared
   )
   .settings(scalafixTestLayout)
 
@@ -3680,7 +3693,18 @@ lazy val scalafixInput10 = (project in file("modules/scalafix-rules/input-1.0"))
       "agent",
       "memory",
       "memory-postgres",
-      "agent-tools"
+      "agent-tools",
+      "agent-checkpoint-postgres",
+      "jev",
+      "secrets-aws",
+      "secrets-vault",
+      "knowledgegraph",
+      "knowledgegraph-neo4j",
+      "mcp",
+      "image",
+      "speech",
+      "observability",
+      "workspace-shared"
     ).map(m => "org.llm4s" %% s"llm4s-$m" % scalafix10Llm4s)
   )
 
