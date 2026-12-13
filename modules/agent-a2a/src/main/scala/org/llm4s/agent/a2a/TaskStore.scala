@@ -1,48 +1,79 @@
 package org.llm4s.agent.a2a
 
 import org.llm4s.agent.AgentRun
-import org.llm4s.agent.graph.{ TenantId, ThreadId }
+import org.llm4s.agent.graph.ThreadId
 
-/** One A2A task: a turn on `context`. Its mutable fields are read and written only under its [[TaskStore]]'s lock. */
-final private[a2a] class TaskRecord(val id: String, val context: ThreadId, val scope: A2aScope):
+import java.time.Instant
+import scala.concurrent.duration.FiniteDuration
+
+/**
+ * One A2A task: a turn of the context `contextId`, on `thread`. Its mutable fields are read and written only under its
+ * [[TaskStore]]'s lock.
+ */
+final private[a2a] class TaskRecord(val id: String, val contextId: String, val thread: ThreadId, val scope: A2aScope):
   var state: TaskState                  = TaskState.Submitted
   var run: Option[AgentRun]             = None
   var answer: Option[String]            = None
   var message: Option[ujson.Obj]        = None
   var pending: Vector[PendingInterrupt] = Vector.empty
+  var waitingSince: Option[Instant]     = None
 
 /**
- * The tasks a server remembers, in the order they were created, at most `maxTasks`: adding one past that forgets the
- * oldest finished task. Every read and write of a [[TaskRecord]] takes this store's lock.
+ * The tasks a server remembers, in the order they were created, at most `maxTasks`: keeping one past that forgets the
+ * oldest finished task, and is refused when none has finished. A task that has waited for input longer than
+ * `inputTimeout` is canceled when it is next looked at. Every read and write of a [[TaskRecord]] takes this store's
+ * lock.
  */
-final private[a2a] class TaskStore(maxTasks: Int):
+final private[a2a] class TaskStore(maxTasks: Int, inputTimeout: FiniteDuration):
 
   private val tasks = scala.collection.mutable.LinkedHashMap.empty[String, TaskRecord]
 
-  def add(task: TaskRecord, run: AgentRun): Unit = synchronized {
+  /** Keeps a new task, not yet started; `false`, keeping nothing, when every task remembered is still in progress. */
+  def reserve(task: TaskRecord): Boolean = synchronized {
+    tasks.valuesIterator.foreach(expire)
+    val room = tasks.size < maxTasks || tasks.valuesIterator.find(_.state.terminal).exists { oldest =>
+      tasks.remove(oldest.id)
+      true
+    }
+    if room then tasks.update(task.id, task)
+    room
+  }
+
+  /** A reserved task's run has started. */
+  def started(task: TaskRecord, run: AgentRun): Unit = synchronized {
     task.state = TaskState.Working
     task.run = Some(run)
-    tasks.update(task.id, task)
-    while tasks.size > maxTasks && evictOne() do ()
   }
 
-  private def evictOne(): Boolean =
-    tasks.valuesIterator.find(_.state.terminal) match
-      case Some(oldest) =>
-        tasks.remove(oldest.id)
-        true
-      case None => false
-
-  /** The task `id`, when it was created in `tenant`'s scope. */
-  def get(id: String, tenant: Option[TenantId]): Option[TaskRecord] = synchronized {
-    tasks.get(id).filter(_.scope.tenant == tenant)
+  /** Forgets a reserved task whose run was refused. */
+  def remove(task: TaskRecord): Unit = synchronized {
+    val _ = tasks.remove(task.id)
   }
 
-  /** A task of `context`, in `tenant`'s scope, that waits for input. */
-  def awaitingInput(context: ThreadId, tenant: Option[TenantId]): Option[TaskRecord] = synchronized {
-    tasks.valuesIterator.find(t =>
-      t.context == context && t.scope.tenant == tenant && t.state == TaskState.InputRequired
-    )
+  private def expire(task: TaskRecord): Unit =
+    if task.state == TaskState.InputRequired &&
+      task.waitingSince.exists(since => Instant.now().toEpochMilli - since.toEpochMilli > inputTimeout.toMillis)
+    then close(task, "The task waited too long for input and was canceled.")
+
+  private def close(task: TaskRecord, text: String): Unit =
+    task.state = TaskState.Canceled
+    task.pending = Vector.empty
+    task.waitingSince = None
+    task.message = Some(Wire.agentMessage(task.id, task.contextId, Vector(Wire.text(text))))
+
+  /** The task `id`, when it was created in `scope`: the same tenant and principal. */
+  def get(id: String, scope: A2aScope): Option[TaskRecord] = synchronized {
+    val found = tasks.get(id).filter(_.scope == scope)
+    found.foreach(expire)
+    found
+  }
+
+  /** Whether a task of `thread` waits for input. */
+  def awaitingInput(thread: ThreadId): Boolean = synchronized {
+    tasks.valuesIterator.exists { t =>
+      if t.thread == thread then expire(t)
+      t.thread == thread && t.state == TaskState.InputRequired
+    }
   }
 
   /**
@@ -65,12 +96,31 @@ final private[a2a] class TaskStore(maxTasks: Int):
   def release(task: TaskRecord, pending: Vector[PendingInterrupt]): Unit = synchronized {
     task.state = TaskState.InputRequired
     task.pending = pending
+    notifyAll()
   }
 
   /** A claimed task's resume has started as `run`. */
   def resumed(task: TaskRecord, run: AgentRun): Unit = synchronized {
     task.run = Some(run)
     task.message = None
+    task.waitingSince = None
+    notifyAll()
+  }
+
+  /**
+   * The task's state and run, for `CancelTask`. A task claimed for a resume is working before its run exists, so this
+   * waits out that moment, until the resume has started ([[resumed]]) or been refused ([[release]]).
+   */
+  def current(task: TaskRecord): (TaskState, Option[AgentRun]) = synchronized {
+    while task.state == TaskState.Working && task.run.isEmpty do wait()
+    (task.state, task.run)
+  }
+
+  /** Cancels a task that waits for input; `false` when it no longer does. Its thread stays suspended. */
+  def cancelWaiting(task: TaskRecord): Boolean = synchronized {
+    val waiting = task.state == TaskState.InputRequired
+    if waiting then close(task, "The task was canceled while it waited for input.")
+    waiting
   }
 
   /** Records how `run` ended, unless that was recorded already; `true` for the call that recorded it. */
@@ -89,6 +139,7 @@ final private[a2a] class TaskStore(maxTasks: Int):
       task.answer = answer
       task.message = message
       task.pending = pending
+      task.waitingSince = Option.when(state == TaskState.InputRequired)(Instant.now())
       true
   }
 
@@ -98,7 +149,7 @@ final private[a2a] class TaskStore(maxTasks: Int):
   def json(task: TaskRecord): ujson.Obj = synchronized {
     val json = ujson.Obj(
       "id"        -> task.id,
-      "contextId" -> task.context.value,
+      "contextId" -> task.contextId,
       "status"    -> Wire.status(task.state, task.message)
     )
     task.answer.foreach(text => json("artifacts") = ujson.Arr(Wire.artifact(task.id, text)))

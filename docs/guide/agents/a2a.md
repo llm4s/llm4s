@@ -50,6 +50,7 @@ def a2aServer(agent: Agent): Result[A2aServer] =
 /** What your HTTP framework gives a route to write with. */
 trait Response:
   def json(body: String): Unit         // 200, application/json
+  def noContent(): Unit                // 204, no body
   def openEvents(): Unit               // 200, text/event-stream
   def write(frame: String): Unit       // one SSE frame, flushed
 
@@ -60,6 +61,7 @@ def route(server: A2aServer, body: String, tenant: String, user: String, respons
     case A2aReply.Events(write) =>
       response.openEvents()
       write(json => response.write(A2aSse.frame(json)))
+    case A2aReply.NoReply => response.noContent() // a JSON-RPC notification: nothing ran
 ```
 
 `A2aServer` validates the card (absolute http(s) URLs, no blank field, unique skill ids). The card advertises one
@@ -67,20 +69,27 @@ interface, the card's `url` over `JSONRPC` at protocol version `1.0`, with strea
 
 **Authentication is the server's.** The adapter reads no credential. Pass the caller's tenant and principal as
 `A2aScope.Tenant` (each run gets them in its `RunConfig`, so the agent's tenant checks apply), or `A2aScope.Unscoped`
-for a single-tenant server. A task is visible only in the scope that created it.
+for a single-tenant server. A task and a context belong to the scope that created them, tenant and principal both:
+another principal of the same tenant gets `TaskNotFound` for the task, and the same `contextId` from them is a
+different thread. Every `Unscoped` request is the same caller, so use it only where each caller may see the others'
+tasks.
+
+**Cap the request body in your server.** `handle` refuses a body longer than `A2aOptions.maxRequestChars` (1,048,576
+characters) or nested deeper than 64 levels, with `InvalidRequest` and before parsing it, but by then your server has
+read it.
 
 ## How A2A maps onto an agent
 
 | A2A | LLM4S |
 |---|---|
-| context (`contextId`) | a thread (`ThreadId`); a message without one starts a new thread |
+| context (`contextId`) | a thread, `scope.threadId(contextId)`: `a2a/<contextId>`, or `a2a/<digest of tenant and principal>/<contextId>`; a message without a `contextId` starts a new one |
 | task | one turn on the thread, from the user's message to its answer, across the runs that answer its interrupts |
 | `SendMessage` | runs the turn here and answers the task when it ends or needs input |
 | `SendStreamingMessage` | the task, then the answer's text as artifact updates, then the final status |
 | `TASK_STATE_INPUT_REQUIRED` | the turn is `Suspended`: approvals, questions, breakpoints, a subagent's interrupts |
 | a message with the task's `taskId` | `Agent.resume` with the answers it carries |
-| `CancelTask` | `AgentRun.cancel`, then the turn is abandoned so the context takes its next message |
-| `GetTask` | the task as this server remembers it; the history stays in the thread |
+| `CancelTask` | `AgentRun.cancel`, then the turn is abandoned so the context takes its next message; on a task waiting for input, [see below](#answering-approvals-and-questions) |
+| `GetTask` | the task as this server remembers it; the history stays in the thread, so `historyLength` has nothing to limit |
 
 A message's text parts, and its data parts as JSON, joined by newlines, are the turn's query. File parts (`raw`,
 `url`) are refused with `ContentTypeNotSupported`.
@@ -135,19 +144,30 @@ Answer with a message on the task (its `taskId`) carrying a data part:
 | `approval` | `{"decision": "approve"}`, `{"decision": "reject", "reason": "..."}` or `{"decision": "edit", "arguments": {...}}` |
 | `question` | the value the tool's answer type reads |
 | `breakpoint` | anything: an agent's breakpoint only proceeds |
-| `delegated` (a subagent's) | the value the subagent's interrupt takes |
+| `delegated` (a subagent's) | the answer its `request.kind` takes |
+
+A subagent's interrupt names the subagent and what it waits on, described as that kind is above:
+`{"id": "...", "kind": "delegated", "agent": "researcher", "request": {"kind": "approval", "tool": "refund", ...}}`.
 
 A task that waits on a single question also takes a plain text reply as its answer. Answering some interrupts leaves
 the rest pending, and the task input-required again. A bad answer is refused (`InvalidParams`) before anything runs,
 and the task keeps waiting. See [Human Review](human-review) for where interrupts come from.
 
-A task waiting for input cannot be canceled: no call closes a suspended turn without answering it.
+`CancelTask` on a task waiting for input cancels the task, and so does waiting longer than
+`A2aOptions.inputTimeout` (a day). Either way the thread stays suspended, because only an answer continues a suspended
+turn, so that context takes no further message (`UnsupportedOperation`) and the client starts another. To decline and
+keep the conversation, answer with a rejection.
 
 ## What the server remembers
 
 Tasks are held in the `A2aServer`, up to `A2aOptions.maxTasks` (10,000): past that the oldest finished task is
-forgotten. A task working or waiting for input is never forgotten. A restart forgets the tasks; the threads, in the
-agent's checkpointer, remain.
+forgotten. A task working or waiting for input is never forgotten: when all 10,000 are, a message that would start
+another is refused (`InternalError`) until one finishes, is canceled or times out waiting for input.
+
+A restart forgets the tasks; the threads, in the agent's checkpointer, remain. A context that was at rest takes its
+next message as before. One whose turn was waiting for input or cut short takes none: its task id answers
+`TaskNotFound` and a message on the context `UnsupportedOperation`, telling the client to start a new context. A
+durable task store is a later slice.
 
 ## Not yet supported
 

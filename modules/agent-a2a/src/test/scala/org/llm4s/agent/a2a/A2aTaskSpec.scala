@@ -14,6 +14,7 @@ import org.scalatest.matchers.should.Matchers
 import upickle.default.ReadWriter
 
 import java.util.concurrent.CopyOnWriteArrayList
+import scala.concurrent.duration.DurationInt
 import scala.jdk.CollectionConverters._
 
 /** Tasks over `SendMessage`, `GetTask` and `CancelTask`: answers, input-required and resume, failures, tenancy. */
@@ -54,6 +55,8 @@ class A2aTaskSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
     t.obj.contains("history") shouldBe false
     client.sent.head.collect { case u: UserMessage => u.content } shouldBe Vector("Capital of France?")
     s.rpcCall("GetTask", ujson.Obj("id" -> t("id")))("result") shouldBe t
+    // a task carries no history, so historyLength has nothing to limit
+    s.rpcCall("GetTask", ujson.Obj("id" -> t("id"), "historyLength" -> 5))("result") shouldBe t
   }
 
   it should "continue its context's thread, and join text and data parts into the turn's query" in {
@@ -168,13 +171,14 @@ class A2aTaskSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
     state(task(answering(answers(id -> ujson.Obj("decision" -> "approve"))))) shouldBe "TASK_STATE_COMPLETED"
   }
 
-  it should "refuse a new task on its context, naming the task that waits" in {
+  it should "refuse a new task on its context, without repeating the id of the task that waits" in {
     val client = ScriptedLLMClient.of(calling(call("c1", "deploy", "prod")))
     val s      = server(approving(client))
     val p      = task(s.send(userMessage(Seq(text("deploy")))))
     val r      = s.send(userMessage(Seq(text("something else")), contextId = Some(p("contextId").str)))
     errorCode(r) shouldBe -32602
-    r("error")("message").str should include(p("id").str)
+    r("error")("message").str should include("waiting for input")
+    (r("error")("message").str should not).include(p("id").str)
   }
 
   it should "stay input-required with the rest pending when only some are answered" in {
@@ -238,12 +242,44 @@ class A2aTaskSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
     errorCode(s.rpcCall("CancelTask", ujson.Obj("id" -> done("id")))) shouldBe -32002
   }
 
-  "An input-required task" should "not be cancelable" in {
-    val s = server(approving(ScriptedLLMClient.of(calling(call("c1", "deploy", "prod")))))
-    val p = task(s.send(userMessage(Seq(text("deploy")))))
-    val r = s.rpcCall("CancelTask", ujson.Obj("id" -> p("id")))
-    errorCode(r) shouldBe -32002
-    r("error")("message").str should include("waiting for input")
+  "An input-required task" should "be canceled by CancelTask, closing its context" in {
+    ran.clear()
+    val s        = server(approving(ScriptedLLMClient.of(calling(call("c1", "deploy", "prod")))))
+    val p        = task(s.send(userMessage(Seq(text("deploy")))))
+    val canceled = s.rpcCall("CancelTask", ujson.Obj("id" -> p("id")))("result")
+
+    state(canceled) shouldBe "TASK_STATE_CANCELED"
+    canceled("status")("message")("parts")(0)("text").str should include("canceled while it waited")
+    s.rpcCall("GetTask", ujson.Obj("id" -> p("id")))("result") shouldBe canceled
+    val approve = answers(interrupts(p).head("id").str -> ujson.Obj("decision" -> "approve"))
+    errorCode(s.send(userMessage(Seq(approve), taskId = Some(p("id").str)))) shouldBe -32004
+    ran.asScala shouldBe empty
+    // the thread is still suspended, and only an answer continues a suspended turn
+    val next = s.send(userMessage(Seq(text("again")), contextId = Some(p("contextId").str)))
+    errorCode(next) shouldBe -32004
+    next("error")("message").str should include("new one")
+  }
+
+  it should "be canceled once it has waited longer than inputTimeout" in {
+    val client = ScriptedLLMClient.of(calling(call("c1", "deploy", "prod")))
+    val s      = server(approving(client), A2aOptions(inputTimeout = 1.milli))
+    val p      = task(s.send(userMessage(Seq(text("deploy")))))
+    state(p) shouldBe "TASK_STATE_INPUT_REQUIRED"
+    Thread.sleep(20)
+    val lapsed = s.rpcCall("GetTask", ujson.Obj("id" -> p("id")))("result")
+    state(lapsed) shouldBe "TASK_STATE_CANCELED"
+    lapsed("status")("message")("parts")(0)("text").str should include("waited too long")
+  }
+
+  "A context suspended before a restart" should "be refused with an error that tells the client to start another" in {
+    val agent  = approving(ScriptedLLMClient.of(calling(call("c1", "deploy", "prod"))))
+    val before = task(server(agent).send(userMessage(Seq(text("deploy")), contextId = Some("ctx-r"))))
+    val after  = server(agent)
+
+    errorCode(after.rpcCall("GetTask", ujson.Obj("id" -> before("id")))) shouldBe -32001
+    val r = after.send(userMessage(Seq(text("hello again")), contextId = Some("ctx-r")))
+    errorCode(r) shouldBe -32004
+    r("error")("message").str should include("unfinished turn")
   }
 
   "A failed run" should "fail the task, hiding the error unless exposeErrors, and leave the context usable" in {
@@ -287,20 +323,43 @@ class A2aTaskSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
     t("status")("message")("parts")(0)("text").str should include("cut off")
   }
 
-  "Tasks" should "be visible only in the scope that created them, and a tenant's context only to it" in {
-    val client = ScriptedLLMClient.of(CompletionFixture.simple("a"), CompletionFixture.simple("b"))
-    val s      = server(AgentFixture.plain(client))
-    val acme   = A2aScope.Tenant(TenantId("acme"), Principal("alice"))
-    val other  = A2aScope.Tenant(TenantId("other"), Principal("bob"))
-    val t      = task(s.send(userMessage(Seq(text("hi")), contextId = Some("shared")), acme))
+  "Tasks and contexts" should "belong to the tenant and principal that created them" in {
+    ran.clear()
+    val client = ScriptedLLMClient.of(
+      calling(call("c1", "deploy", "prod")),
+      CompletionFixture.simple("bob's"),
+      CompletionFixture.simple("shipped")
+    )
+    val s       = server(approving(client))
+    val alice   = A2aScope.Tenant(TenantId("acme"), Principal("alice"))
+    val bob     = A2aScope.Tenant(TenantId("acme"), Principal("bob"))
+    val other   = A2aScope.Tenant(TenantId("other"), Principal("alice"))
+    val waiting = task(s.send(userMessage(Seq(text("deploy")), contextId = Some("shared")), alice))
+    val id      = ujson.Obj("id" -> waiting("id"))
+    val approve = answers(interrupts(waiting).head("id").str -> ujson.Obj("decision" -> "approve"))
+    state(waiting) shouldBe "TASK_STATE_INPUT_REQUIRED"
 
-    state(s.rpcCall("GetTask", ujson.Obj("id" -> t("id")), acme)("result")) shouldBe "TASK_STATE_COMPLETED"
-    errorCode(s.rpcCall("GetTask", ujson.Obj("id" -> t("id")), other)) shouldBe -32001
-    errorCode(s.rpcCall("GetTask", ujson.Obj("id" -> t("id")))) shouldBe -32001
-    errorCode(s.rpcCall("CancelTask", ujson.Obj("id" -> t("id")), other)) shouldBe -32001
-    val refused = s.send(userMessage(Seq(text("hi")), contextId = Some("shared")), other)
-    errorCode(refused) shouldBe -32602
-    refused("error")("message").str should include("unknown contextId")
+    for scope <- Seq(bob, other, A2aScope.Unscoped) do
+      errorCode(s.rpcCall("GetTask", id, scope)) shouldBe -32001
+      errorCode(s.rpcCall("CancelTask", id, scope)) shouldBe -32001
+      errorCode(s.send(userMessage(Seq(approve), taskId = Some(waiting("id").str)), scope)) shouldBe -32001
+    ran.asScala shouldBe empty
+
+    // the same contextId from another principal is another thread: no word of Alice's task, none of her history
+    val bobs = task(s.send(userMessage(Seq(text("hi")), contextId = Some("shared")), bob))
+    answerText(bobs) shouldBe "bob's"
+    client.sent(1).collect { case u: UserMessage => u.content } shouldBe Vector("hi")
+
+    answerText(task(s.send(userMessage(Seq(approve), taskId = Some(waiting("id").str)), alice))) shouldBe "shipped"
+  }
+
+  "A context's thread" should "be named for its scope, never by the bare contextId" in {
+    val alice = A2aScope.Tenant(TenantId("acme"), Principal("alice"))
+    A2aScope.Unscoped.threadId("c1").value shouldBe "a2a/c1"
+    alice.threadId("c1").value should fullyMatch.regex("a2a/[0-9a-f]{16}/c1")
+    alice.threadId("c1") shouldBe A2aScope.Tenant(TenantId("acme"), Principal("alice")).threadId("c1")
+    alice.threadId("c1") should not be A2aScope.Tenant(TenantId("acme"), Principal("bob")).threadId("c1")
+    alice.threadId("c1") should not be A2aScope.Tenant(TenantId("other"), Principal("alice")).threadId("c1")
   }
 
   "maxTasks" should "forget the oldest finished task" in {
@@ -312,10 +371,13 @@ class A2aTaskSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
     state(s.rpcCall("GetTask", ujson.Obj("id" -> second("id")))("result")) shouldBe "TASK_STATE_COMPLETED"
   }
 
-  it should "never forget a task that waits for input" in {
+  it should "never forget a task that waits for input, and refuse a new task until one finishes" in {
     val client  = ScriptedLLMClient.of(calling(call("c1", "deploy", "prod")), CompletionFixture.simple("b"))
     val s       = server(approving(client), A2aOptions(maxTasks = 1))
     val waiting = task(s.send(userMessage(Seq(text("deploy")))))
-    task(s.send(userMessage(Seq(text("other")))))
+    errorCode(s.send(userMessage(Seq(text("other"))))) shouldBe -32603
     state(s.rpcCall("GetTask", ujson.Obj("id" -> waiting("id")))("result")) shouldBe "TASK_STATE_INPUT_REQUIRED"
+
+    s.rpcCall("CancelTask", ujson.Obj("id" -> waiting("id")))
+    answerText(task(s.send(userMessage(Seq(text("other")))))) shouldBe "b"
   }

@@ -1,8 +1,9 @@
 package org.llm4s.agent.a2a
 
 import org.llm4s.agent.Suspension
+import org.llm4s.agent.delegation.ChildInterrupt
 import org.llm4s.agent.graph.{ Breakpoint, InterruptId }
-import org.llm4s.agent.graph.toolloop.ApprovalDecision
+import org.llm4s.agent.graph.toolloop.{ ApprovalDecision, ApprovalRequest, BreakpointRequest, ToolQuestionRequest }
 
 /** What kind of answer a pending interrupt takes. */
 private[a2a] enum InterruptKind(val wire: String):
@@ -11,8 +12,16 @@ private[a2a] enum InterruptKind(val wire: String):
   case Breakpoint extends InterruptKind("breakpoint")
   case Delegated  extends InterruptKind("delegated")
 
-/** One interrupt a suspended task waits on, and how the input-required status describes it. */
-final private[a2a] case class PendingInterrupt(id: InterruptId, kind: InterruptKind, description: ujson.Obj)
+/**
+ * One interrupt a suspended task waits on, and how the input-required status describes it. `answerAs` is the kind
+ * whose answer it takes: its own, or for a subagent's interrupt the kind of the interrupt the subagent waits on.
+ */
+final private[a2a] case class PendingInterrupt(
+  id: InterruptId,
+  kind: InterruptKind,
+  description: ujson.Obj,
+  answerAs: InterruptKind
+)
 
 /**
  * A `Suspension` as A2A input: the interrupts an input-required status lists in its data part, and the answers a
@@ -22,43 +31,50 @@ private[a2a] object Interrupts:
 
   val AnswersField = "answers"
 
+  private type Fields = Seq[(String, ujson.Value)]
+
+  private def approval(r: ApprovalRequest): Fields =
+    Seq(
+      "toolCallId" -> r.call.id.asString,
+      "tool"       -> r.call.name,
+      "arguments"  -> r.call.arguments,
+      "reason"     -> r.reason
+    )
+
+  private def toolQuestion(r: ToolQuestionRequest): Fields =
+    Seq("toolCallId" -> r.call.id.asString, "tool" -> r.call.name, "question" -> r.question)
+
+  private def breakpoint(r: BreakpointRequest): Fields =
+    Seq[(String, ujson.Value)]("node" -> r.node.value, "phase" -> r.phase.toString) ++
+      r.call.toSeq.flatMap(c => Seq[(String, ujson.Value)]("toolCallId" -> c.id.asString, "tool" -> c.name))
+
+  /** What a subagent's interrupt waits on: its kind, and the fields that kind is described by. */
+  private def child(interrupt: ChildInterrupt): (InterruptKind, Fields) = interrupt match
+    case ChildInterrupt.Approval(_, r)           => InterruptKind.Approval   -> approval(r)
+    case ChildInterrupt.Question(_, r)           => InterruptKind.Question   -> toolQuestion(r)
+    case ChildInterrupt.MiddlewareQuestion(_, r) => InterruptKind.Question   -> Seq("question" -> r.question)
+    case ChildInterrupt.Breakpoint(_, r)         => InterruptKind.Breakpoint -> breakpoint(r)
+    case ChildInterrupt.Delegated(_, r)          => child(r.request)
+
   /** Every interrupt of `suspension`, in the order the agent lists them. */
   def pending(suspension: Suspension): Vector[PendingInterrupt] =
-    def entry(id: InterruptId, kind: InterruptKind, fields: (String, ujson.Value)*): PendingInterrupt =
+    def entry(id: InterruptId, kind: InterruptKind, fields: Fields, answerAs: Option[InterruptKind] = None) =
       PendingInterrupt(
         id,
         kind,
-        ujson.Obj.from(Seq("id" -> ujson.Str(id.value), "kind" -> ujson.Str(kind.wire)) ++ fields)
+        ujson.Obj.from(Seq("id" -> ujson.Str(id.value), "kind" -> ujson.Str(kind.wire)) ++ fields),
+        answerAs.getOrElse(kind)
       )
-    suspension.approvals.map { (id, r) =>
-      entry(
-        id,
-        InterruptKind.Approval,
-        "toolCallId" -> r.call.id.asString,
-        "tool"       -> r.call.name,
-        "arguments"  -> r.call.arguments,
-        "reason"     -> r.reason
-      )
-    } ++ suspension.questions.map { (id, r) =>
-      entry(
-        id,
-        InterruptKind.Question,
-        "toolCallId" -> r.call.id.asString,
-        "tool"       -> r.call.name,
-        "question"   -> r.question
-      )
-    } ++ suspension.middlewareQuestions.map { (id, r) =>
-      entry(id, InterruptKind.Question, "question" -> r.question)
-    } ++ suspension.breakpoints.map { (id, r) =>
-      val call = r.call.toSeq.flatMap(c => Seq("toolCallId" -> ujson.Str(c.id.asString), "tool" -> ujson.Str(c.name)))
-      entry(
-        id,
-        InterruptKind.Breakpoint,
-        (Seq("node" -> ujson.Str(r.node.value), "phase" -> ujson.Str(r.phase.toString)) ++ call)*
-      )
-    } ++ suspension.delegated.map { (id, r) =>
-      entry(id, InterruptKind.Delegated, "agent" -> r.child.agent.value, "request" -> upickle.default.writeJs(r))
-    }
+    suspension.approvals.map((id, r) => entry(id, InterruptKind.Approval, approval(r))) ++
+      suspension.questions.map((id, r) => entry(id, InterruptKind.Question, toolQuestion(r))) ++
+      suspension.middlewareQuestions.map((id, r) => entry(id, InterruptKind.Question, Seq("question" -> r.question))) ++
+      suspension.breakpoints.map((id, r) => entry(id, InterruptKind.Breakpoint, breakpoint(r))) ++
+      suspension.delegated.map { (id, r) =>
+        // only what a client needs to answer: the subagent's name and its interrupt, never the child run's ids
+        val (kind, fields) = child(r.request)
+        val request        = ujson.Obj.from(Seq("kind" -> ujson.Str(kind.wire)) ++ fields)
+        entry(id, InterruptKind.Delegated, Seq("agent" -> r.child.agent.value, "request" -> request), Some(kind))
+      }
 
   /** The status message's parts for a task waiting on `pending`: a line of text and the interrupts as data. */
   def parts(pending: Vector[PendingInterrupt]): Vector[ujson.Obj] =
@@ -74,7 +90,7 @@ private[a2a] object Interrupts:
    * interrupt is a question answers it with its text. An approval's answer is `{"decision": "approve"}`,
    * `{"decision": "reject", "reason": "..."}` or `{"decision": "edit", "arguments": {...}}`; a question's is its
    * value; a breakpoint's value is ignored, because an agent's breakpoint only proceeds; a delegated interrupt's is the
-   * value the child's interrupt takes.
+   * answer its `request.kind` takes.
    */
   def answers(
     pending: Vector[PendingInterrupt],
@@ -103,7 +119,7 @@ private[a2a] object Interrupts:
       case None =>
         val text = parts.flatMap(_.objOpt.flatMap(_.get("text")).flatMap(_.strOpt)).mkString("\n")
         pending match
-          case Vector(p) if p.kind == InterruptKind.Question && text.trim.nonEmpty =>
+          case Vector(p) if p.answerAs == InterruptKind.Question && text.trim.nonEmpty =>
             Right(Map(p.id -> ujson.Str(text)))
           case _ =>
             Left(
@@ -113,7 +129,7 @@ private[a2a] object Interrupts:
               )
             )
 
-  private def answer(p: PendingInterrupt, value: ujson.Value): Either[RpcError, ujson.Value] = p.kind match
+  private def answer(p: PendingInterrupt, value: ujson.Value): Either[RpcError, ujson.Value] = p.answerAs match
     case InterruptKind.Approval                           => decision(p.id, value).map(upickle.default.writeJs(_))
     case InterruptKind.Breakpoint                         => Right(Breakpoint.proceed)
     case InterruptKind.Question | InterruptKind.Delegated => Right(value)

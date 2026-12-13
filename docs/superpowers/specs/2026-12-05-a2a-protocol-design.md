@@ -98,8 +98,12 @@ every llm4s server would repeat the mapping. *A dependency on an HTTP library*: 
 
 ### 2. A context is a thread; a task is one turn
 
-**Decision.** `contextId` is the `ThreadId`. A message without one starts a new thread (a random UUID); a context id
-must match `[A-Za-z0-9._:-]{1,128}`, so it cannot name a subagent's thread (`.../~task/...`). A task is one turn on
+**Decision.** A context's `ThreadId` is `A2aScope.threadId(contextId)`: `a2a/<contextId>` when unscoped, and
+`a2a/<digest>/<contextId>` under a tenant, the digest the first 16 hex characters of the SHA-256 of the tenant id, a
+NUL and the principal. The client chooses the context id, so it is never the thread id itself: within a tenant one
+principal's context cannot name another's thread, and no context names a thread the application created outside A2A
+(review of #3554). The derivation needs no stored binding, so it holds across a restart. A message without a
+`contextId` starts a new context (a random UUID); a context id must match `[A-Za-z0-9._:-]{1,128}`. A task is one turn on
 its context: created by a message without a `taskId`, it runs until the turn completes, fails or is canceled, across
 as many runs as it takes to answer its interrupts. The task id is the adapter's own UUID, not an llm4s `RunId`,
 because a resumed task runs again under a new run id.
@@ -148,7 +152,7 @@ and a data part `{"interrupts": [...]}`, one entry per pending interrupt with `i
 | `approval` | `Suspension.approvals` | `toolCallId`, `tool`, `arguments`, `reason` | `{"decision": "approve"}`, `{"decision": "reject", "reason": "..."}` (a default reason when none), `{"decision": "edit", "arguments": {...}}`; mapped to `ApprovalDecision` |
 | `question` | `questions`, `middlewareQuestions` | `toolCallId` and `tool` for a tool's, `question` | the value, as the tool's answer type reads it |
 | `breakpoint` | `breakpoints` | `node`, `phase`, the held call's `toolCallId` and `tool` | ignored: an agent's breakpoint only proceeds |
-| `delegated` | `delegated` | `agent`, `request` (the `DelegatedRequest`) | the value the child's interrupt takes, by composite id |
+| `delegated` | `delegated` | `agent`, `request` (the child interrupt's `kind` and that kind's fields; nothing of the child run) | the answer `request.kind` takes, by composite id |
 
 A message with the task's `taskId` answers them with a data part `{"answers": {"<id>": <answer>}}`; with no such
 part, a task waiting on exactly one question takes the message's text as the answer, so a plain chat client can
@@ -184,16 +188,27 @@ caller is told it failed.
 
 **Decision.** `CancelTask` on a working task calls `AgentRun.cancel`, awaits the run, settles the task canceled and
 answers it. The task records its outcome once, whichever of the request's own thread and the cancel gets there
-first. A task that waits for input is not cancelable (`TaskNotCancelable`): no llm4s call closes a suspended turn
-(`Agent.abandon` refuses one), and rejecting every approval would decide on the user's behalf. A finished task is not
-cancelable either.
+first. A `CancelTask` that arrives while a resume is being started waits for its run, then cancels it. A finished
+task is not cancelable.
+
+A task that waits for input is canceled in the adapter only: no llm4s call closes a suspended turn (`Agent.abandon`
+refuses one), and rejecting every approval would decide on the user's behalf. So the task becomes `CANCELED`, its
+thread stays suspended, and the context takes no further message (`UnsupportedOperation`, telling the client to
+start another). A task that waits longer than `A2aOptions.inputTimeout` (a day) is canceled the same way, when it is
+next looked at. Without that a client that never answers held a task, with its tool arguments, for ever (review of
+#3554).
 
 ### 8. Errors
 
 A request that cannot be parsed or is not a single JSON-RPC 2.0 request with a string or number `id` is answered with
-the JSON-RPC error for it, under the request's id when it has one. A refused start maps to an error a client can act
+the JSON-RPC error for it, under the request's id when it has one. A request with no `id` member is a notification:
+nothing runs and `handle` returns `A2aReply.NoReply`. A body longer than `A2aOptions.maxRequestChars` (1,048,576) or
+nested deeper than 64 levels is refused before it is parsed (`InvalidRequest`): ujson reads 100,000 nested arrays
+but overflows the stack writing them back. A refused start maps to an error a client can act
 on: `TenantMismatch` is `InvalidParams` "unknown contextId" (nothing about the other tenant), `ThreadBusy` is
-`UnsupportedOperation` "busy", a `ValidationError` or `InvalidResume` is `InvalidParams` with its message; anything
+`UnsupportedOperation` "busy", a `ValidationError` or `InvalidResume` is `InvalidParams` with its message,
+`PendingInterrupts` or `IncompleteRun` (a turn the server holds no task for, after a restart or a cancel while
+waiting) is `UnsupportedOperation` telling the client to start a new context; anything
 else is `InternalError` with a generic message unless `exposeErrors`. Batches are refused (`InvalidRequest`): A2A
 defines none.
 
@@ -201,15 +216,18 @@ defines none.
 
 **Decision.** The adapter authenticates no one. Each request comes with an `A2aScope`, `Tenant(tenantId, principal)`
 or `Unscoped`, which the server derives from the request's authentication; it has no default. Each run gets a fresh
-`RunConfig` with both, so the agent's own tenant checks apply to the context, and each task remembers the tenant
-that created it: in another scope `GetTask` and `CancelTask` answer `TaskNotFound`. The card advertises no security
+`RunConfig` with both, so the agent's own tenant checks apply to the context, and each task remembers the scope
+that created it, tenant and principal: in any other `GetTask`, `CancelTask` and a message on the task answer
+`TaskNotFound`, and a context's thread is derived from the scope (section 2). `Unscoped` requests are one caller. The card advertises no security
 scheme in this slice; the server's own (bearer, mTLS) belong on the card once the card can carry them (slice A4).
 
 ### 10. What the server remembers
 
 Tasks live in the `A2aServer`, at most `A2aOptions.maxTasks` (10,000 by default): past that the oldest finished task
-is forgotten; a task that is working or waits for input never is. A restart forgets every task, while the threads
-stay in the agent's checkpointer, so a client keeps its contexts but not its task ids. A durable task store is slice
+is forgotten; a task that is working or waits for input never is, and when every task is one of those a new task is
+refused (`InternalError`) until one ends or times out (section 7). A restart forgets every task, while the threads
+stay in the agent's checkpointer: a client keeps a context that was at rest, but one whose turn was suspended or cut
+short takes no further message (section 8). A durable task store is slice
 A2's, with the queue.
 
 ## Public API (slice A1)
@@ -225,12 +243,15 @@ object A2aServer:
 enum A2aReply:
   case Single(json: String)
   case Events(write: (String => Unit) => Unit)
+  case NoReply
 
 enum A2aScope:
   case Tenant(tenantId: TenantId, principal: Principal)
   case Unscoped
+  def threadId(contextId: String): ThreadId
 
-final case class A2aOptions private (exposeErrors: Boolean, maxTasks: Int)                 // growth-prone
+final case class A2aOptions private (exposeErrors: Boolean, maxTasks: Int, inputTimeout: FiniteDuration,
+  maxRequestChars: Int)                                                                    // growth-prone
 final case class A2aAgentCard private (name: String, description: String, url: String, version: String,
   skills: Vector[A2aSkill], provider: Option[A2aProvider], documentationUrl: Option[String],
   iconUrl: Option[String]):                                                                   // growth-prone

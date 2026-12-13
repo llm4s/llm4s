@@ -4,6 +4,8 @@ import org.llm4s.agent.{ AgentFixture, CompletionFixture, ScriptedLLMClient }
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
+import scala.concurrent.duration.DurationInt
+
 class A2aAgentCardSpec extends AnyFlatSpec with Matchers:
 
   import A2aTestSupport.card
@@ -88,13 +90,22 @@ class A2aAgentCardSpec extends AnyFlatSpec with Matchers:
     (provider.organization, provider.url) shouldBe ("p", "https://p.example")
   }
 
-  "A2aServer" should "refuse an invalid card and a non-positive maxTasks" in {
+  "A2aServer" should "refuse an invalid card and an option that is not positive" in {
     val agent = AgentFixture.plain(ScriptedLLMClient.of(CompletionFixture.simple("hi")))
     A2aServer(agent, card.withUrl("relative/path")).isLeft shouldBe true
     A2aServer(agent, card, A2aOptions(maxTasks = 0)).isLeft shouldBe true
+    A2aServer(agent, card, A2aOptions(inputTimeout = 0.seconds)).isLeft shouldBe true
+    A2aServer(agent, card, A2aOptions(maxRequestChars = 0)).isLeft shouldBe true
     A2aServer(agent, card).map(_.card) shouldBe Right(card)
-    val options = A2aOptions.default.withExposeErrors(true).withMaxTasks(5)
-    (options.exposeErrors, options.maxTasks) shouldBe (true, 5)
+    val options =
+      A2aOptions.default.withExposeErrors(true).withMaxTasks(5).withInputTimeout(1.hour).withMaxRequestChars(9)
+    (
+      options.exposeErrors,
+      options.maxTasks,
+      options.inputTimeout,
+      options.maxRequestChars
+    ) shouldBe (true, 5, 1.hour, 9)
+    A2aOptions.default.inputTimeout shouldBe 24.hours
   }
 
   "A2aSse" should "frame one JSON-RPC response per event" in {

@@ -2,7 +2,7 @@ package org.llm4s.agent.a2a
 
 import org.llm4s.agent.{ Agent, AgentResult, AgentRun, AgentStatus }
 import org.llm4s.agent.events.AgentEvents
-import org.llm4s.agent.graph.{ GraphError, InterruptId, StreamEvent, ThreadId }
+import org.llm4s.agent.graph.{ GraphError, InterruptId, StreamEvent }
 import org.llm4s.annotation.Experimental
 import org.llm4s.error.{ CancelledError, LLMError, ValidationError }
 import org.llm4s.types.Result
@@ -17,30 +17,38 @@ import scala.util.Try
  *
  * The mapping (design: `docs/superpowers/specs/2026-12-05-a2a-protocol-design.md`):
  *
- *  - an A2A **context** is an llm4s thread (`contextId` is the `ThreadId`; a message without one starts a new
- *    thread), and an A2A **task** is one turn on it, from the user's message to its end: one run, or several when it
- *    waits for input and is resumed;
+ *  - an A2A **context** is an llm4s thread (its `ThreadId` is [[A2aScope.threadId]] of the `contextId`, so it belongs
+ *    to the scope that named it; a message without a `contextId` starts a new one), and an A2A **task** is one turn
+ *    on it, from the user's message to its end: one run, or several when it waits for input and is resumed;
  *  - `SendMessage` runs the turn in this process and answers the task when it ends or waits for input;
  *    `SendStreamingMessage` answers the task at once, then streams the answer's text as artifact updates and the
  *    final status;
  *  - a suspended turn (approvals, questions, breakpoints, a subagent's interrupts) is `TASK_STATE_INPUT_REQUIRED`,
  *    its interrupts listed in the status message's data part; a message with the task's id answers them
  *    ([[org.llm4s.agent.Agent.resume Agent.resume]]);
- *  - `CancelTask` cancels the running turn and abandons it, so the context takes its next message.
+ *  - `CancelTask` cancels the running turn and abandons it, so the context takes its next message. On a task that
+ *    waits for input it closes the task and leaves the thread suspended, since only an answer continues a suspended
+ *    turn: that context takes no further message. A task that waits longer than [[A2aOptions.inputTimeout]] is
+ *    canceled the same way.
  *
  * `GetTask` reads what this server remembers ([[A2aOptions.maxTasks]]); the thread itself, its history included, is
- * the agent's. `ListTasks`, `SubscribeToTask`, push notifications and the extended card are refused with the A2A error
+ * the agent's, so a task carries no history and `historyLength` has nothing to limit. Tasks are in memory: after a
+ * restart a context whose turn was suspended or cut short takes no further message, and its client starts another. `ListTasks`, `SubscribeToTask`, push notifications and the extended card are refused with the A2A error
  * for an unsupported operation. Thread-safe.
  */
 @Experimental
 final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2aOptions):
 
-  private val tasks = new TaskStore(options.maxTasks)
+  private val tasks = new TaskStore(options.maxTasks, options.inputTimeout)
 
-  /** The reply to one JSON-RPC request `body`, made in `scope`. */
+  /**
+   * The reply to one JSON-RPC request `body`, made in `scope`. A body longer than [[A2aOptions.maxRequestChars]], or
+   * whose JSON nests deeper than 64 levels, is refused unparsed (`InvalidRequest`).
+   */
   def handle(body: String, scope: A2aScope): A2aReply =
-    Request.parse(body) match
-      case Left((id, error)) => A2aReply.Single(Wire.error(id, error))
+    Request.parse(body, options.maxRequestChars) match
+      case Left(None)              => A2aReply.NoReply
+      case Left(Some((id, error))) => A2aReply.Single(Wire.error(id, error))
       case Right(request) =>
         request.method match
           case "SendMessage"          => A2aReply.Single(send(request, scope))
@@ -76,9 +84,9 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
         settle(task, run, run.await())
         val (answer, status) = tasks.read(task)(t => (t.answer, Wire.status(t.state, t.message)))
         answer.foreach(text =>
-          out.emit(Wire.result(request.id, Wire.artifactUpdate(task.id, task.context.value, text, false, true)))
+          out.emit(Wire.result(request.id, Wire.artifactUpdate(task.id, task.contextId, text, false, true)))
         )
-        out.emit(Wire.result(request.id, Wire.statusUpdate(task.id, task.context.value, status)))
+        out.emit(Wire.result(request.id, Wire.statusUpdate(task.id, task.contextId, status)))
 
   /** The task a message starts or resumes, and its run, started; `out` hears the run's text, when streaming. */
   private def begin(params: ujson.Obj, scope: A2aScope, out: Option[Out]): Either[RpcError, (TaskRecord, AgentRun)] =
@@ -108,35 +116,38 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
     scope: A2aScope,
     out: Option[Out]
   ): Either[RpcError, (TaskRecord, AgentRun)] =
-    val context = ThreadId(message.contextId.getOrElse(java.util.UUID.randomUUID().toString))
+    val contextId = message.contextId.getOrElse(java.util.UUID.randomUUID().toString)
+    val thread    = scope.threadId(contextId)
+    val task      = new TaskRecord(java.util.UUID.randomUUID().toString, contextId, thread, scope)
     if message.text.trim.isEmpty then Left(RpcError.invalidParams("the message has no text or data part"))
+    else if tasks.awaitingInput(thread) then
+      // the task's id is not repeated here: the client that started it was given it
+      Left(
+        RpcError.invalidParams(
+          s"context '$contextId' has a task waiting for input: answer it with a message carrying its taskId"
+        )
+      )
+    else if !tasks.reserve(task) then
+      Left(RpcError.internal("the server holds as many unfinished tasks as it keeps; send the message again later"))
     else
-      tasks.awaitingInput(context, scope.tenant) match
-        case Some(waiting) =>
-          Left(
-            RpcError.invalidParams(
-              s"context '${context.value}' has task '${waiting.id}' waiting for input: answer it with that taskId"
-            )
-          )
-        case None =>
-          val task   = new TaskRecord(java.util.UUID.randomUUID().toString, context, scope)
-          val config = scope.runConfig
-          val run = out match
-            case Some(o) => agent.stream(context, message.text, config)(o.listener(task))
-            case None    => agent.start(context, message.text, config)
-          run.left.map(refused(context, _)).map { r =>
-            tasks.add(task, r)
-            task -> r
-          }
+      val config = scope.runConfig
+      val run = out match
+        case Some(o) => agent.stream(thread, message.text, config)(o.listener(task))
+        case None    => agent.start(thread, message.text, config)
+      run.left.foreach(_ => tasks.remove(task))
+      run.left.map(refused(contextId, _)).map { r =>
+        tasks.started(task, r)
+        task -> r
+      }
 
   private def resume(taskId: String, message: Request.Message, scope: A2aScope, out: Option[Out]) =
     for
-      task <- tasks.get(taskId, scope.tenant).toRight(RpcError.taskNotFound(taskId))
+      task <- tasks.get(taskId, scope).toRight(RpcError.taskNotFound(taskId))
       _ <- Either.cond(
-        message.contextId.forall(_ == task.context.value),
+        message.contextId.forall(_ == task.contextId),
         (),
         RpcError.invalidParams(
-          s"task '$taskId' belongs to context '${task.context.value}', not '${message.contextId.mkString}'"
+          s"task '$taskId' belongs to context '${task.contextId}', not '${message.contextId.mkString}'"
         )
       )
       pending <- tasks.claim(task)
@@ -146,7 +157,7 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
       }
       run <- startResume(task, answers, scope, out).left.map { e =>
         tasks.release(task, pending)
-        refused(task.context, e)
+        refused(task.contextId, e)
       }
     yield
       tasks.resumed(task, run)
@@ -154,15 +165,22 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
 
   private def startResume(task: TaskRecord, answers: Map[InterruptId, ujson.Value], scope: A2aScope, out: Option[Out]) =
     out match
-      case Some(o) => agent.streamResume(task.context, answers, scope.runConfig)(o.listener(task))
-      case None    => agent.startResume(task.context, answers, scope.runConfig)
+      case Some(o) => agent.streamResume(task.thread, answers, scope.runConfig)(o.listener(task))
+      case None    => agent.startResume(task.thread, answers, scope.runConfig)
 
   /** A refused start or resume as the JSON-RPC error a client can act on, hiding internals unless `exposeErrors`. */
-  private def refused(context: ThreadId, error: LLMError): RpcError = error match
-    case _: GraphError.TenantMismatch => RpcError.invalidParams(s"unknown contextId '${context.value}'")
-    case _: GraphError.ThreadBusy     => RpcError.unsupported(s"context '${context.value}' is busy with another task")
-    case e: ValidationError           => RpcError.invalidParams(e.message)
-    case e: GraphError.InvalidResume  => RpcError.invalidParams(e.message)
+  private def refused(contextId: String, error: LLMError): RpcError = error match
+    case _: GraphError.TenantMismatch => RpcError.invalidParams(s"unknown contextId '$contextId'")
+    case _: GraphError.ThreadBusy     => RpcError.unsupported(s"context '$contextId' is busy with another task")
+    // a turn this server holds no task for: it was suspended or cut short before a restart, or its task was canceled
+    // while it waited for input. No message continues it, so the client is told to move on.
+    case _: GraphError.PendingInterrupts | _: GraphError.IncompleteRun =>
+      RpcError.unsupported(
+        s"context '$contextId' has an unfinished turn that this server can no longer continue: " +
+          "send the message without a contextId, or with a new one"
+      )
+    case e: ValidationError          => RpcError.invalidParams(e.message)
+    case e: GraphError.InvalidResume => RpcError.invalidParams(e.message)
     case e => RpcError.internal(if options.exposeErrors then e.message else "the agent could not start the task")
 
   // ---- settling a run's outcome ----
@@ -179,7 +197,7 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
     val first = tasks.settle(task, run, state, answer, message, pending)
     // a canceled or failed turn leaves its thread incomplete; abandoning it lets the context take its next message
     if first && (state == TaskState.Canceled || state == TaskState.Failed) then
-      val _ = agent.abandon(task.context, config = task.scope.runConfig)
+      val _ = agent.abandon(task.thread, config = task.scope.runConfig)
 
   private def settled(task: TaskRecord, status: AgentStatus) = status match
     case AgentStatus.Completed(answer) => (TaskState.Completed, Some(answer), None, Vector.empty)
@@ -201,12 +219,12 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
       (
         TaskState.InputRequired,
         None,
-        Some(Wire.agentMessage(task.id, task.context.value, Interrupts.parts(pending))),
+        Some(Wire.agentMessage(task.id, task.contextId, Interrupts.parts(pending))),
         pending
       )
 
   private def says(task: TaskRecord, text: String): ujson.Obj =
-    Wire.agentMessage(task.id, task.context.value, Vector(Wire.text(text)))
+    Wire.agentMessage(task.id, task.contextId, Vector(Wire.text(text)))
 
   // ---- GetTask and CancelTask ----
 
@@ -216,27 +234,20 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
   private def getTask(params: ujson.Obj, scope: A2aScope): Either[RpcError, ujson.Value] =
     for
       id   <- taskId(params)
-      task <- tasks.get(id, scope.tenant).toRight(RpcError.taskNotFound(id))
+      task <- tasks.get(id, scope).toRight(RpcError.taskNotFound(id))
     yield tasks.json(task)
 
   private def cancelTask(params: ujson.Obj, scope: A2aScope): Either[RpcError, ujson.Value] =
     for
       id   <- taskId(params)
-      task <- tasks.get(id, scope.tenant).toRight(RpcError.taskNotFound(id))
-      run <- tasks.read(task)(t => (t.state, t.run)) match
-        case (TaskState.Working, Some(run)) => Right(run)
-        case (TaskState.InputRequired, _) =>
-          Left(
-            RpcError.taskNotCancelable(
-              id,
-              "it is waiting for input, and a suspended turn is closed only by answering it"
-            )
-          )
+      task <- tasks.get(id, scope).toRight(RpcError.taskNotFound(id))
+      _ <- tasks.current(task) match
+        case (TaskState.Working, Some(run)) =>
+          run.cancel()
+          Right(settle(task, run, run.await()))
+        case (TaskState.InputRequired, _) if tasks.cancelWaiting(task) => Right(())
         case (state, _) => Left(RpcError.taskNotCancelable(id, s"it is ${state.wire}"))
-    yield
-      run.cancel()
-      settle(task, run, run.await())
-      tasks.json(task)
+    yield tasks.json(task)
 
   /** Serialises a stream's writes, holding the run's text until the task itself has been written. */
   final private class Out(write: String => Unit, id: ujson.Value):
@@ -274,7 +285,7 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
             attempt = delta.attempt
             val json = Wire.result(
               id,
-              Wire.artifactUpdate(task.id, task.context.value, delta.text, append = !replace, last = false)
+              Wire.artifactUpdate(task.id, task.contextId, delta.text, append = !replace, last = false)
             )
             if opened then send(json) else held = held :+ json
           }
@@ -286,10 +297,16 @@ object A2aServer:
   private val TextModes = Set("text/plain", "text/*", "*/*")
 
   /**
-   * A server for `agent`, refused when `card` is not valid ([[A2aAgentCard.validated]]) or `options.maxTasks` is not
-   * positive.
+   * A server for `agent`, refused when `card` is not valid ([[A2aAgentCard.validated]]) or one of `options.maxTasks`,
+   * `inputTimeout` and `maxRequestChars` is not positive.
    */
   @Experimental
   def apply(agent: Agent, card: A2aAgentCard, options: A2aOptions = A2aOptions.default): Result[A2aServer] =
-    if options.maxTasks <= 0 then Left(ValidationError("a2a.maxTasks", s"must be positive, was ${options.maxTasks}"))
-    else card.validated.map(new A2aServer(agent, _, options))
+    def positive(name: String, value: Long) =
+      Either.cond(value > 0, (), ValidationError(s"a2a.$name", s"must be positive, was $value"))
+    for
+      _     <- positive("maxTasks", options.maxTasks)
+      _     <- positive("inputTimeout", options.inputTimeout.toNanos)
+      _     <- positive("maxRequestChars", options.maxRequestChars)
+      valid <- card.validated
+    yield new A2aServer(agent, valid, options)

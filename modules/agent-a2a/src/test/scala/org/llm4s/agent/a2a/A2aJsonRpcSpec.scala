@@ -17,14 +17,47 @@ class A2aJsonRpcSpec extends AnyFlatSpec with Matchers:
     errorCode(raw("{not json")) shouldBe -32700
     raw("{not json")("id") shouldBe ujson.Null
     errorCode(raw("""[{"jsonrpc":"2.0","id":1,"method":"GetTask"}]""")) shouldBe -32600
-    errorCode(raw("""{"jsonrpc":"2.0","method":"GetTask"}""")) shouldBe -32600
+    errorCode(raw("""{"jsonrpc":"2.0","id":null,"method":"GetTask"}""")) shouldBe -32600
     errorCode(raw("""{"jsonrpc":"2.0","id":{"a":1},"method":"GetTask"}""")) shouldBe -32600
     errorCode(raw("""{"jsonrpc":"1.0","id":1,"method":"GetTask"}""")) shouldBe -32600
     errorCode(raw("""{"jsonrpc":"2.0","id":1}""")) shouldBe -32600
     errorCode(raw("""{"jsonrpc":"2.0","id":1,"method":"GetTask","params":[1]}""")) shouldBe -32602
   }
 
-  it should "echo the request's id, string or number" in {
+  "A notification, a request with no id" should "run nothing and take no reply" in {
+    val client = ScriptedLLMClient.of(CompletionFixture.simple("never"))
+    val s      = server(AgentFixture.plain(client))
+    val body =
+      ujson.Obj("jsonrpc" -> "2.0", "method" -> "SendMessage", "params" -> sendParams(userMessage(Seq(text("hi")))))
+    s.handle(ujson.write(body), A2aScope.Unscoped) shouldBe A2aReply.NoReply
+    client.sent shouldBe empty
+  }
+
+  "A request nested too deep" should "be refused unparsed, where its JSON would overflow the stack" in {
+    def nested(depth: Int) = "[" * depth + "]" * depth
+    def body(data: String) =
+      s"""{"jsonrpc":"2.0","id":1,"method":"SendMessage","params":{"message":{"role":"ROLE_USER","messageId":"m","parts":[{"data":$data}]}}}"""
+    val deep = raw(body(nested(100000)))
+    errorCode(deep) shouldBe -32600
+    deep("id") shouldBe ujson.Null
+    deep("error")("message").str should include("deeper than 64")
+    errorCode(raw(body(nested(Request.MaxDepth - 4)))) shouldBe -32600
+
+    // five levels of envelope leave 59 for the data; brackets and escaped quotes inside a string open nothing
+    state(task(raw(body(nested(Request.MaxDepth - 5))))) shouldBe "TASK_STATE_COMPLETED"
+    val quoted = ujson.write(ujson.Str("\\\"" + "[{" * 1000))
+    state(task(raw(body(quoted)))) shouldBe "TASK_STATE_COMPLETED"
+  }
+
+  "A request longer than maxRequestChars" should "be refused unparsed" in {
+    val s = server(AgentFixture.plain(ScriptedLLMClient.of()), A2aOptions(maxRequestChars = 100))
+    val r = single(s.handle(rpc("GetTask", ujson.Obj("id" -> ("x" * 100))), A2aScope.Unscoped))
+    errorCode(r) shouldBe -32600
+    r("error")("message").str should include("longer than 100 characters")
+    errorCode(single(s.handle(rpc("GetTask", ujson.Obj("id" -> "x")), A2aScope.Unscoped))) shouldBe -32001
+  }
+
+  "A request's id" should "be echoed, string or number" in {
     raw("""{"jsonrpc":"2.0","id":"abc","method":"Nope"}""")("id") shouldBe ujson.Str("abc")
     raw("""{"jsonrpc":"2.0","id":7,"method":"Nope"}""")("id") shouldBe ujson.Num(7)
     raw("""{"jsonrpc":"2.0","id":7,"method":"Nope"}""")("jsonrpc") shouldBe ujson.Str("2.0")
