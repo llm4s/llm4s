@@ -24,8 +24,8 @@ enum A2aScope:
   case Unscoped
 
   /**
-   * The thread the context `contextId` of this scope runs on: `a2a/<contextId>` when [[Unscoped]], and
-   * `a2a/<digest>/<contextId>` for a [[Tenant]], the digest being the first 16 hex characters of the SHA-256 of the
+   * The thread the context `contextId` of this scope runs on: `a2a/<contextId>` when `Unscoped`, and
+   * `a2a/<digest>/<contextId>` for a `Tenant`, the digest being the first 16 hex characters of the SHA-256 of the
    * tenant id's length, a colon, the tenant id and the principal, each UTF-16 code unit as two bytes (so no two
    * tenant and principal pairs are hashed alike, malformed strings included). A client chooses its context ids, so the thread is never the bare id: one
    * caller's context cannot name another caller's thread, or a thread the application created outside A2A.
