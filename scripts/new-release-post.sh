@@ -135,7 +135,7 @@ lines += ["## Upgrading", ""]
 if breaking:
     lines += [github_links(breaking), ""]
 lines += [
-    "Until the 1.0 binary-compatibility baseline is set, any release may break, patch releases included "
+    "A `@Stable` API of a frozen module does not break in 1.x "
     "([compatibility policy](/reference/compatibility-policy#versions)). Every change to act on is in the "
     "[migration guide](/reference/migration). Which releases get fixes, and for how long, is in the "
     "[support policy](/reference/support-policy).",
