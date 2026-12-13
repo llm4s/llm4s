@@ -74,7 +74,7 @@ floors. The benchmark workflow runs tests without coverage.
 
 The `Integration Tests` job adds the `modules/it` Docker tier's hits (#2349). Some code is reachable only against a
 real service: the pgvector, Qdrant and permission-index stores in `rag`, the Elasticsearch/OpenSearch and Redis/Valkey
-stores, `memoryPostgres`, `knowledgegraphNeo4j`, and the Postgres checkpointer and run queue in
+stores, `memoryPostgres`, `knowledgegraphNeo4j`, the PostgreSQL graph store in `knowledgegraphPostgres`, and the Postgres checkpointer and run queue in
 `agentCheckpointPostgres`. The job instruments just those modules (its test step's `COVERAGE_MODULES`), runs
 `sbt testIntegration`, writes each module's `coverageReport` with its floor switched off, and uploads each report under
 the module's own flag. Codecov merges the two uploads of a flag on a commit, so the integration hits count towards
