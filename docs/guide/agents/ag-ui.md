@@ -6,6 +6,9 @@ search_title: "AG-UI for Scala agents: CopilotKit and @ag-ui/client"
 nav_order: 17
 parent: Agents
 grand_parent: User Guide
+type: guide
+module: llm4s-agent-agui
+since: 1.1.0
 cites_open_issues: [3456, 3457, 3458]
 cites_issues: [2451]
 ---
