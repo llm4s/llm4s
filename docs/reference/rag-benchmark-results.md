@@ -3,9 +3,10 @@ layout: page
 title: RAG Benchmark Results
 description: "How the LLM4S RAG benchmarking harness works, and the retrieval and answer-quality results it produced, with the caveats on when they were measured."
 parent: Reference
-nav_order: 97.5
+nav_order: 98
 cites_closed_issues: [1718, 1725]
 cites_issues: [3017, 3018, 3019]
+type: evaluate
 ---
 
 # RAG Benchmark Results Documentation

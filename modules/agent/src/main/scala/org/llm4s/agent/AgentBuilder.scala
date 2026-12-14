@@ -33,8 +33,6 @@ import org.llm4s.trace.Tracing
 import org.llm4s.types.Result
 import upickle.default.{ ReadWriter, Reader }
 
-import java.nio.charset.StandardCharsets
-import java.security.MessageDigest
 import scala.annotation.{ tailrec, varargs }
 
 /**
@@ -886,4 +884,4 @@ object AgentBuilder:
    */
   private[agent] def fingerprint(family: Vector[AgentBuilder]): String =
     val canonical = ujson.Arr.from(family.sortBy(_.id).map(_.canonical)).render()
-    org.llm4s.util.Hex.of(MessageDigest.getInstance("SHA-256").digest(canonical.getBytes(StandardCharsets.UTF_8)))
+    org.llm4s.util.Hex.sha256(canonical)

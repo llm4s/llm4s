@@ -5,6 +5,7 @@ description: "Which LLM4S documentation pages have their Scala code blocks compi
 parent: Contribute
 nav_order: 8
 cites_closed_issues: [1477]
+type: project
 ---
 
 # Checked code blocks

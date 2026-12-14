@@ -6,6 +6,7 @@ parent: RFCs
 grand_parent: Reference
 nav_order: 8
 cites_issues: all
+type: project
 ---
 
 # RFC 0008: Generation controls and reported adjustments

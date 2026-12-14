@@ -66,6 +66,17 @@ class JedisConnectionSpec extends AnyFlatSpec with Matchers with EitherValues {
     (client.getUser, client.getPassword) shouldBe ("app", "pw-real-1")
   }
 
+  it should "round a timeout up to whole milliseconds, since Jedis reads 0 as no timeout (#3935)" in {
+    def timeouts(t: FiniteDuration) = {
+      val client = JedisConnection.clientConfig(RedisConfig(timeout = t))
+      (client.getConnectionTimeoutMillis, client.getSocketTimeoutMillis)
+    }
+    timeouts(500.micros) shouldBe ((1, 1))
+    timeouts(1500.micros) shouldBe ((2, 2))
+    timeouts(1.nanosecond) shouldBe ((1, 1))
+    timeouts(2.seconds) shouldBe ((2000, 2000))
+  }
+
   it should "keep a registered credential out of the errors it builds from exceptions (#1932)" in KnownSecrets
     .isolated {
       Secret("redis-password-0001")

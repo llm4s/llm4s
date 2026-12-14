@@ -5,6 +5,7 @@ description: "LLM4S from Java and Kotlin: llm4s-java-api, AI services, RAG, Reac
 parent: User Guide
 nav_order: 400
 has_children: true
+type: guide
 ---
 
 # Java and Kotlin

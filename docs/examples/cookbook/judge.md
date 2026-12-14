@@ -6,6 +6,7 @@ search_title: "Evaluate LLM answers with an LLM judge in Scala"
 parent: Cookbook
 grand_parent: Examples
 nav_order: 10
+type: recipe
 ---
 
 # Evaluate an answer with a judge

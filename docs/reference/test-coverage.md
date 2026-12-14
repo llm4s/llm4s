@@ -8,6 +8,7 @@ permalink: /contribute/test-coverage
 redirect_from:
   - /reference/test-coverage
   - /reference/test-coverage.html
+type: project
 ---
 
 # Test Coverage

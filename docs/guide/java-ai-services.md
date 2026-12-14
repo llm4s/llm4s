@@ -9,6 +9,8 @@ grand_parent: User Guide
 # Issues this page links, by how it cites them; scripts/check-cited-issues.sh fails when one of them closes.
 cites_open_issues: [1474]
 cites_closed_issues: [2277]
+type: guide
+module: llm4s-java-api
 ---
 
 # AI services from Java

@@ -5,6 +5,7 @@ description: "A first LLM4S call from the build tool you use: Scala CLI, Maven, 
 parent: Getting Started
 nav_order: 6
 has_children: true
+type: start
 ---
 
 # Build tools

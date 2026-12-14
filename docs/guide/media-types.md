@@ -5,6 +5,8 @@ description: "llm4s-media: the MediaType, MediaCategory and MediaSource vocabula
 parent: Calling Models
 grand_parent: User Guide
 nav_order: 109
+type: guide
+module: llm4s-media
 ---
 
 # Media types
@@ -108,4 +110,4 @@ in `llm4s-core` check a source when they build a part from it, and return a `Res
   to the document extractor.
 
 These types replaced three overlapping image-format enumerations that `llm4s-core` used to carry; the
-[migration guide](../reference/migration#slice-3-llm4s-media) has the mapping.
+[migration guide](https://github.com/llm4s/llm4s/blob/v1.1.0/docs/reference/migration.md#slice-3-llm4s-media) has the mapping.

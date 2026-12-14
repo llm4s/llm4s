@@ -5,6 +5,8 @@ description: "Run an LLM4S vector store well: resources, batch operations, error
 nav_order: 10
 parent: Vector Store
 grand_parent: RAG and Data
+type: guide
+module: llm4s-rag
 ---
 
 # Vector Store Best Practices

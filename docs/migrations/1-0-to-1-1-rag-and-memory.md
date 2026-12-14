@@ -6,6 +6,8 @@ search_title: "Upgrade LLM4S RAG and memory from 1.0 to 1.1"
 parent: Migrations
 nav_order: 2
 cites_issues: all
+type: upgrade
+since: 1.1.0
 ---
 
 # Upgrading from 1.0 to 1.1: RAG and memory
@@ -37,6 +39,7 @@ These are the notes for upgrading from 1.0.x to 1.1.0 in `llm4s-rag`, the vector
   - [Loaders: sync skips unchanged objects, file ids are normalised, and hidden directories are skipped](#loaders-sync-skips-unchanged-objects-file-ids-are-normalised-and-hidden-directories-are-skipped-3027-3023)
   - [`llm4s-rag-testkit`, a new module](#llm4s-rag-testkit-a-new-module-3000)
   - [A directory that cannot be listed fails `sync`, and robots.txt follows RFC 9309](#a-directory-that-cannot-be-listed-fails-sync-and-robotstxt-follows-rfc-9309-2998-2999)
+  - [`RAG.clear` resets the registry, reranked search honours `topK`, and a shared document follows its latest source](#ragclear-resets-the-registry-reranked-search-honours-topk-and-a-shared-document-follows-its-latest-source-3914-3919-3920)
 - [Knowledge graphs](#group-knowledge-graphs)
   - [GraphRAG is refused in every mode on a `RAG` with a `SearchIndex`](#graphrag-is-refused-in-every-mode-on-a-rag-with-a-searchindex-2964)
   - [GraphRAG summarises in parallel, resumes, and reuses unchanged summaries](#graphrag-summarises-in-parallel-resumes-and-reuses-unchanged-summaries-2981)
@@ -455,6 +458,21 @@ Issues: [#2998](https://github.com/llm4s/llm4s/issues/2998), [#2999](https://git
 A `sync` over a tree holding a directory the process cannot read now fails until the directory is readable or the
 loader's root leaves it out. A crawl of a site whose robots.txt is failing now loads nothing from it; turn
 `respectRobotsTxt` off only for a site you are allowed to crawl regardless.
+
+### `RAG.clear` resets the registry, reranked search honours `topK`, and a shared document follows its latest source {#ragclear-resets-the-registry-reranked-search-honours-topk-and-a-shared-document-follows-its-latest-source-3914-3919-3920}
+
+Issues: [#3914](https://github.com/llm4s/llm4s/issues/3914), [#3919](https://github.com/llm4s/llm4s/issues/3919), [#3920](https://github.com/llm4s/llm4s/issues/3920).
+
+`llm4s-rag` is Beta. No signature changes; three behaviours do:
+
+| Before (1.0.0) | After |
+|---|---|
+| `RAG.clear()` cleared the stores and left the document registry, so the next `sync` found every document unchanged and indexed nothing | It clears the registry first, as `refresh` does: the next `sync` indexes every document again. This includes a registry given to `RAGConfig.withDocumentRegistry`, for every source |
+| `HybridSearcher.searchWithReranking` and `AsyncHybridSearcher.searchWithReranking` fetched `rerankTopK` candidates whatever `topK` was, so a `topK` above `rerankTopK` (50 by default) returned at most `rerankTopK` results | With a reranker they fetch the larger of the two, and send the reranker that many documents; without one they fetch `topK` |
+| A document two sources listed stayed with the source that first indexed it while it was unchanged, so that source's `sync` deleted it once it left that source's listing | It moves to the source whose `sync` or `syncAsync` listed it last, as documented, and only that source's sync deletes it. The move is one registry write, with no read of the document |
+
+A registry shared by several pipelines is emptied by any one pipeline's `clear()`: clear only the pipeline whose
+index the registry describes.
 
 ## Knowledge graphs {#group-knowledge-graphs}
 

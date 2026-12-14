@@ -6,6 +6,8 @@ search_title: "Expose tapir endpoints as LLM agent tools"
 parent: Tools and MCP
 nav_order: 3
 grand_parent: User Guide
+type: guide
+module: llm4s-tapir
 ---
 
 # Tapir endpoints as tools

@@ -7,6 +7,8 @@ parent: Java and Kotlin
 nav_order: 411
 grand_parent: User Guide
 cites_open_issues: [1463]
+type: guide
+module: llm4s-java-api
 ---
 
 # Using LLM4S with Helidon

@@ -6,6 +6,8 @@ search_title: "OpenSearch vector store for Scala RAG"
 nav_order: 4
 parent: Vector Store
 grand_parent: RAG and Data
+type: guide
+module: llm4s-vectorstore-elasticsearch
 ---
 
 # OpenSearch

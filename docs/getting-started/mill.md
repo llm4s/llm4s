@@ -6,6 +6,7 @@ search_title: "Call an LLM from Mill with LLM4S in Scala 3"
 parent: Build Tools
 nav_order: 4
 grand_parent: Getting Started
+type: start
 ---
 
 # Mill Quick Start

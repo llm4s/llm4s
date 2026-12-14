@@ -5,6 +5,7 @@ description: "Every published LLM4S artifact: its stability tier, what it is for
 search_title: "LLM4S modules: every artifact, its tier and how to add it"
 parent: Reference
 nav_order: 3
+type: reference
 ---
 
 # Modules

@@ -2,8 +2,9 @@
 layout: page
 title: Contribute
 description: "How to contribute to LLM4S: find an issue by label, set up the build, follow the coding rules and get a pull request reviewed and merged."
-nav_order: 9
+nav_order: 14
 has_children: true
+type: project
 ---
 
 # Contribute to LLM4S

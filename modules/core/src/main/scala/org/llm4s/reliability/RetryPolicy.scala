@@ -32,6 +32,13 @@ sealed trait RetryPolicy {
    * [[RetryPolicy.custom custom]] policy may decide differently.
    */
   def isRetryable(error: LLMError): Boolean = error.isRetryable
+
+  /**
+   * The longest delay a server may ask for (`error.retryAfter`) that [[ReliableClient]] still waits: past it the
+   * call ends with the error, unslept, so one `Retry-After` header cannot park a thread for hours. `None` for a
+   * policy that does not take the server's delay (`noRetry`, `custom`).
+   */
+  private[llm4s] def maxServerDelay: Option[FiniteDuration] = None
 }
 
 object RetryPolicy {
@@ -40,6 +47,10 @@ object RetryPolicy {
    * How long a backoff policy waits after a [[org.llm4s.error.RateLimitError]] whose provider gave no
    * `Retry-After`: the library's own guess, longer than the first steps of a backoff because a rate-limit window
    * rarely reopens within a second or two. A delay the provider did give (`error.retryAfter`) is used as it is.
+   *
+   * [[ReliableClient]] does not wait for a provider's delay longer than two minutes, or than the policy's own
+   * longest delay (an exponential backoff's `maxDelay`, a linear backoff's `baseDelay * maxAttempts`, a fixed
+   * delay's `delay`) when that is longer: it returns the error, still carrying its `retryAfter`.
    */
   val DefaultRateLimitDelay: FiniteDuration = 30.seconds
 
@@ -53,6 +64,16 @@ object RetryPolicy {
       case _: RateLimitError => Some(DefaultRateLimitDelay)
       case _                 => None
     })
+
+  /**
+   * The least a backoff policy's [[RetryPolicy.maxServerDelay]] can be: providers' rate-limit windows are a minute
+   * long and they commonly send `Retry-After: 60`, which must stay a wait and a retry, not a failed call.
+   */
+  private[llm4s] val MinServerDelayBound: FiniteDuration = 2.minutes
+
+  /** A backoff policy's [[RetryPolicy.maxServerDelay]]: its own longest delay, or [[MinServerDelayBound]] if longer. */
+  private[reliability] def serverDelayBound(longestOwnDelay: FiniteDuration): Option[FiniteDuration] =
+    Some(longestOwnDelay.max(MinServerDelayBound))
 
   /**
    * Exponential backoff: 2^n * baseDelay.
@@ -119,6 +140,8 @@ private class ExponentialBackoff(
       if (exponentialNanos >= maxDelay.toNanos) maxDelay
       else FiniteDuration(exponentialNanos.toLong, NANOSECONDS).toCoarsest
     }
+
+  override private[llm4s] def maxServerDelay: Option[FiniteDuration] = RetryPolicy.serverDelayBound(maxDelay)
 }
 
 /**
@@ -131,6 +154,9 @@ private class LinearBackoff(
 
   override def delayFor(attemptNumber: Int, error: LLMError): FiniteDuration =
     RetryPolicy.serverDelay(error).getOrElse(baseDelay * attemptNumber)
+
+  override private[llm4s] def maxServerDelay: Option[FiniteDuration] =
+    RetryPolicy.serverDelayBound(baseDelay * math.max(maxAttempts, 1))
 }
 
 /**
@@ -143,6 +169,8 @@ private class FixedDelay(
 
   override def delayFor(attemptNumber: Int, error: LLMError): FiniteDuration =
     RetryPolicy.serverDelay(error).getOrElse(delay)
+
+  override private[llm4s] def maxServerDelay: Option[FiniteDuration] = RetryPolicy.serverDelayBound(delay)
 }
 
 /**

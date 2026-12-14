@@ -5,6 +5,7 @@ nav_order: 2
 has_children: true
 description: "The guide's index page: Liquid, a Scaladoc include, the lead paragraph and the table of contents."
 search_title: "The LLM4S user guide"
+since: 0.5.0
 ---
 
 # User Guide

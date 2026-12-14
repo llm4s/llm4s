@@ -43,7 +43,6 @@ bom_dir, published_list = sys.argv[1], sys.argv[2]
 CORE_REQUIRED = [
     "com.lihaoyi:ujson",
     "com.lihaoyi:upickle",
-    "org.typelevel:cats-core",
     "org.slf4j:slf4j-api",
     "com.typesafe:config",
     "com.knuddels:jtokkit",

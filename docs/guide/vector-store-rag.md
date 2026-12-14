@@ -5,6 +5,8 @@ description: "Back the LLM4S RAG pipeline with any VectorStore and KeywordIndex,
 nav_order: 6
 parent: Vector Store
 grand_parent: RAG and Data
+type: guide
+module: llm4s-rag
 ---
 
 # Vector Stores in the RAG Pipeline

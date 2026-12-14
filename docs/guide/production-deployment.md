@@ -7,6 +7,7 @@ parent: Production
 grand_parent: User Guide
 redirect_from:
   - /PRODUCTION_DEPLOYMENT
+type: guide
 ---
 
 # Production Deployment Guide

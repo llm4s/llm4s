@@ -6,11 +6,11 @@
 {%- if include.part == "index" -%}
 | Category | Samples |
 |---|---|
-{% for c in site.data.samples.categories %}| [{{ c.name }}](#{{ c.anchor }}) | {{ c.count }} |
+{% for c in site.data.samples.categories %}| [{{ c.name }}](#{{ c.anchor }}) | {{ c.samples | size }} |
 {% endfor %}
 {%- else -%}
 <div id="llm4s-sample-filter" class="llm4s-sample-filter" hidden>
-<label for="llm4s-sample-filter-text">Filter the {{ site.data.samples.count }} samples by name, topic or module</label>
+<label for="llm4s-sample-filter-text">{%- assign total = 0 -%}{%- for c in site.data.samples.categories -%}{%- assign total = total | plus: c.samples.size -%}{%- endfor %}Filter the {{ total }} samples by name, topic or module</label>
 <input type="search" id="llm4s-sample-filter-text" placeholder="for example agent, rag or llm4s-zio" autocomplete="off">
 <label for="llm4s-sample-filter-needs">Needs</label>
 <select id="llm4s-sample-filter-needs">

@@ -9,6 +9,7 @@ grand_parent: User Guide
 # Issues this page links, by how it cites them. scripts/check-cited-issues.sh (weekly, and on docs pull requests)
 # fails when a cites_open_issues issue is closed, a cites_closed_issues issue is open, or a linked issue is in neither.
 cites_closed_issues: [1467, 1472, 1473, 1475, 1484, 1485, 1486]
+type: evaluate
 ---
 
 # Comparing LLM4S with other JVM libraries
