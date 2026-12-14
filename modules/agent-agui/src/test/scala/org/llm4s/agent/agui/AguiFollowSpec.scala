@@ -304,6 +304,15 @@ class AguiFollowSpec
     }
   }
 
+  it should "follow a second turn on a thread whose event log was compacted" in {
+    val instances = new Instances(identity, () => new ByToolResults(), startWorker = true)
+    val first     = instances.submit("f-compacted", "one")
+    instances.follow(first).last shouldBe a[RunFinished]
+    instances.store.compactEvents(ThreadId("f-compacted"), Long.MaxValue).value
+    val second = instances.submit("f-compacted", "two")
+    instances.follow(second).last shouldBe a[RunFinished]
+  }
+
   "AguiFollow.status" should "end each way an entry closes with one terminal event, as decision 6 maps it" in {
     import AguiFixtures.checkpoint
     val thread  = AguiFixtures.Thread
