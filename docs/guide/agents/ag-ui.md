@@ -204,7 +204,15 @@ gets depends on what was pruned:
 - **The entry's own terminal event**: a timed-out run, known only from that event, is reported as `llm4s:failed`
   rather than `llm4s:timed_out`.
 
-Unlike `GET /runs/{entryId}/events`, `follow` takes no start position: it always starts at the entry's beginning or
+A suspended entry whose thread a later turn has since resumed, with nothing pruned, ends `RUN_ERROR`
+`llm4s:superseded` (`a later turn answered some or all of its interrupts`), and the run did not fail. Follow the later
+turn for what happened next. A state update that keeps the interrupts does not count: they are still offered. If the
+thread cannot be read to check, the entry ends `llm4s:failed`.
+
+A partial resume by a non-AG-UI caller (`Agent.resume` answering some of the interrupts) reads as superseded, though
+the rest are still pending. AG-UI's own resume refuses partial answers.
+
+Unlike `GET /runs/{entryId}/events`, `follow` takes no start position: it always starts at the thread's beginning or
 the floor, whichever is later.
 
 Streaming text across instances needs a relay of live events, which is

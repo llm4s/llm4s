@@ -79,8 +79,12 @@ object AguiRun:
    * behind the thread's replay floor (`Checkpointer.prune`, `compactEvents`) are skipped, with no event in their place:
    * following goes on from the floor, and the closing events, which come from the entry, are unchanged. If the entry's
    * closing checkpoint was pruned too, a completed entry ends `RUN_FINISHED` with no `result` and no
-   * `MESSAGES_SNAPSHOT` (the answer cannot be read), and a suspended one `RUN_ERROR` `llm4s:history_pruned`. As
-   * with [[stream]], the server checks that the caller owns the entry's thread within the tenant before calling this.
+   * `MESSAGES_SNAPSHOT` (the answer cannot be read), and a suspended one `RUN_ERROR` `llm4s:history_pruned`. A
+   * suspended entry whose thread a later turn resumed, with its closing checkpoint kept, ends `RUN_ERROR`
+   * `llm4s:superseded`: a later turn answered some or all of its interrupts, and the run did not fail. A later
+   * checkpoint that kept them (a state update) still offers them. Real failures, and a store error while
+   * checking, are `RUN_ERROR` `llm4s:failed`. As with [[stream]], the server checks that the caller owns the entry's
+   * thread within the tenant before calling this.
    */
   def follow(
     agent: Agent,
