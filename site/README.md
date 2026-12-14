@@ -21,7 +21,7 @@ them; today:
 
 | Version | Ref | Folder | Kind |
 |---|---|---|---|
-| 1.1 (latest) | `docs-1.1-preview` (`v1.1.0` from the release) | `/1.1/` | Starlight |
+| 1.1 (latest) | `v1.1.0` | `/1.1/` | Starlight |
 | next | `main` | `/next/` | Starlight |
 | 1.0 | `v1.0.0` | `/1.0/` | Jekyll, frozen: the 1.0 site as it was built, marked `noindex` |
 
@@ -87,8 +87,7 @@ page map's `ia.json` and the `project.yml` that the checks read.
 
 ### At a release
 
-- **1.1:** set the `1.1` version's `ref` to `v1.1.0`, then delete the `docs-1.1-preview` tag.
-- **Later releases:** add the new version (`ref: vX.Y.0`, `latest: true`) and remove `latest` from the previous one.
+Add the new version (`ref: vX.Y.0`, `latest: true`) and remove `latest` from the previous one.
 
 ## Cutover checklist
 

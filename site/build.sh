@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Converts docs/ at one git ref and builds it as one version of the docs site (#3781, part of #3770).
 #
-#   site/build.sh <ref> <base>        e.g. site/build.sh docs-1.1-preview /1.1/    site/build.sh origin/main /next/
+#   site/build.sh <ref> <base>        e.g. site/build.sh v1.1.0 /1.1/    site/build.sh origin/main /next/
 #
 # The ref's docs/ is read with `git archive`, so no copy of docs/ is ever written into the repository; `.` reads the
 # working tree's docs/ instead (local editing). The converter writes the content collection (src/content/docs, git
@@ -85,7 +85,7 @@ fi
 
 # Edit links ("Edit page" -> github.com/llm4s/llm4s/edit/main/docs/<file>) only in the build of main: the ref is `main`
 # or `origin/main`, or its commit is origin/main's (CI's push to main builds HEAD). Any other ref (a tag such as
-# docs-1.1-preview or v1.1.0, a pull request's merge commit, `.`) gets none: its pages may differ from main's sources.
+# v1.1.0, a pull request's merge commit, `.`) gets none: its pages may differ from main's sources.
 EDIT_LINKS=no
 if [ "$REF" = "main" ] || [ "$REF" = "origin/main" ]; then
   EDIT_LINKS=yes
