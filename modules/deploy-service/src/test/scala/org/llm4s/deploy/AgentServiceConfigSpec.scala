@@ -74,6 +74,15 @@ class AgentServiceConfigSpec extends AnyFlatSpec with Matchers {
       .getOrElse(fail("accepted a zero events wait")) should include("was 0")
   }
 
+  it should "report the value of a zero AG-UI keep-alive" in {
+    AgentServiceConfig
+      .load(source("agui.keepAlive = 0 seconds"))
+      .left
+      .map(_.message)
+      .left
+      .getOrElse(fail("accepted a zero keep-alive")) should include("was 0")
+  }
+
   // ---- the AG-UI settings (#2451, slice U4) ----
 
   it should "read the approval switch and the AG-UI keep-alive, both optional" in {

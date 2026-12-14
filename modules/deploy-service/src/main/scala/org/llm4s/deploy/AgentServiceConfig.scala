@@ -150,7 +150,8 @@ object AgentServiceConfig:
         keepAlive <-
           if !c.hasPath("agui.keepAlive") then Right(15.seconds)
           else duration("agui.keepAlive")
-        _ <- Either.cond(keepAlive > Duration.Zero, (), invalid(s"$Path.agui.keepAlive", "must be positive"))
+        _ <- Either
+          .cond(keepAlive > Duration.Zero, (), invalid(s"$Path.agui.keepAlive", s"must be positive, was $keepAlive"))
         _ <- belowWriteTimeout("agui.keepAlive", keepAlive)
       yield AgentServiceConfig(agentId, model, delay, wait, pageSize, metrics, webhook, schedule, approval, keepAlive)
     }
