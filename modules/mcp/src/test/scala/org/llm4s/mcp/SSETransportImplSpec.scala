@@ -1,5 +1,6 @@
 package org.llm4s.mcp
 
+import org.llm4s.error.CancelledError
 import org.llm4s.llmconnect.auth.ApiKeyProvider
 import org.llm4s.toolapi.{ Schema, ToolBuilder }
 import org.llm4s.types.ProviderModelTypes.ApiKey
@@ -261,5 +262,18 @@ class SSETransportImplSpec extends AnyFlatSpec with Matchers with EitherValues {
     SSETransportImpl.resolveEndpoint(url, "https://127.0.0.1:8080/x").isLeft shouldBe true
     SSETransportImpl.resolveEndpoint("https://h.example/sse", "https://h.example:443/m") shouldBe
       Right("https://h.example:443/m")
+  }
+
+  it should "close on an interrupted thread without throwing, and keep the interrupt" in withServer(
+    new LegacySseServer()
+  ) { server =>
+    val transport = transportFor(server)
+    transport.sendRequest(request("tools/list")).isRight shouldBe true
+
+    Thread.currentThread().interrupt()
+    val closed      = CancelledError.catchInterrupt(transport.close())
+    val interrupted = Thread.interrupted()
+    closed shouldBe Right(())
+    interrupted shouldBe true
   }
 }

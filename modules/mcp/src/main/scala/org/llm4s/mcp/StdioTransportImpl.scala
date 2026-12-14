@@ -388,10 +388,8 @@ class StdioTransportImpl(
 
   // Waits up to `millis` for `thread` to end, keeping an interrupt of this thread set
   private def joinQuietly(thread: Thread, millis: Long): Unit =
-    Try(thread.join(millis)).failed.foreach {
-      case _: InterruptedException => Thread.currentThread().interrupt()
-      case _                       => ()
-    }
+    // not Try, which rethrows InterruptedException
+    CancelledError.catchInterrupt(thread.join(millis)).left.foreach(_ => Thread.currentThread().interrupt())
 
   /**
    * The running process for `message`, started if there is none or the last one has exited; serialised, so two calls

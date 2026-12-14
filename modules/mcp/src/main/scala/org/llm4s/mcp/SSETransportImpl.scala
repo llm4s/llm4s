@@ -95,10 +95,8 @@ class SSETransportImpl(
     def close(): Unit = {
       closing = true
       body.close()
-      Try(reader.join(1000)).failed.foreach {
-        case _: InterruptedException => Thread.currentThread().interrupt()
-        case _                       => ()
-      }
+      // not Try, which rethrows InterruptedException: closing goes on, and the interrupt is kept
+      CancelledError.catchInterrupt(reader.join(1000)).left.foreach(_ => Thread.currentThread().interrupt())
       end("Transport closing")
     }
 
