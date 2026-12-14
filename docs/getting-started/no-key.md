@@ -6,6 +6,7 @@ search_title: "Try LLM4S with no API key: Jlama, Ollama, Codespaces, REPL"
 parent: Getting Started
 nav_order: 4
 has_children: true
+type: start
 ---
 
 # Try it with no API key

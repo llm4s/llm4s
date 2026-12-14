@@ -6,6 +6,7 @@ search_title: "Run LLM4S in Jupyter notebooks with the Almond Scala kernel"
 parent: Frameworks and Runtimes
 nav_order: 506
 grand_parent: User Guide
+type: guide
 ---
 
 # Jupyter Notebooks

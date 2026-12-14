@@ -6,6 +6,7 @@ search_title: "Enrich a Kafka topic with an LLM in Scala"
 parent: RAG and Data
 nav_order: 312
 grand_parent: User Guide
+type: guide
 ---
 
 # Enrich a Kafka topic with an LLM

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Converts docs/ at one git ref and builds it as one version of the docs site (#3781, part of #3770).
 #
-#   site/build.sh <ref> <base>        e.g. site/build.sh docs-1.1-preview /1.1/    site/build.sh origin/main /next/
+#   site/build.sh <ref> <base>        e.g. site/build.sh v1.1.0 /1.1/    site/build.sh origin/main /next/
 #
 # The ref's docs/ is read with `git archive`, so no copy of docs/ is ever written into the repository; `.` reads the
 # working tree's docs/ instead (local editing). The converter writes the content collection (src/content/docs, git
@@ -81,11 +81,13 @@ else
   git -C "$ROOT" archive "$REF" docs | tar -x -C "$WORK"
   SRC="$WORK/docs"
   LABEL="$REF ($(git -C "$ROOT" rev-parse --short "$REF^{commit}"))"
+  # The home page's GitHub numbers are the day's, not the ref's (pages.yml refreshes them before the build).
+  if [ -n "${SITE_STATS:-}" ] && [ -f "$SITE_STATS" ]; then cp "$SITE_STATS" "$SRC/_data/stats.yml"; fi
 fi
 
 # Edit links ("Edit page" -> github.com/llm4s/llm4s/edit/main/docs/<file>) only in the build of main: the ref is `main`
 # or `origin/main`, or its commit is origin/main's (CI's push to main builds HEAD). Any other ref (a tag such as
-# docs-1.1-preview or v1.1.0, a pull request's merge commit, `.`) gets none: its pages may differ from main's sources.
+# v1.1.0, a pull request's merge commit, `.`) gets none: its pages may differ from main's sources.
 EDIT_LINKS=no
 if [ "$REF" = "main" ] || [ "$REF" = "origin/main" ]; then
   EDIT_LINKS=yes
@@ -102,7 +104,13 @@ t1=$(ms)
 
 mkdir -p "$REPORTS"
 convert_status=0
-node convert/src/cli.ts --src "$SRC" --base "$BASE" --ref "$LABEL" --report-dir "$REPORTS" --edit-links "$EDIT_LINKS" || convert_status=$?
+# The release this version documents, for the "New in" labels of pages whose `since` is newer (#3779): a release tag's
+# own version (v1.1.0), since a tag's committed _data/project.yml may still name the release before it; for any other
+# ref the converter reads latest_release from that project.yml.
+RELEASE_ARGS=()
+if [[ "$REF" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then RELEASE_ARGS=(--release "${BASH_REMATCH[1]}"); fi
+node convert/src/cli.ts --src "$SRC" --base "$BASE" --ref "$LABEL" --report-dir "$REPORTS" --edit-links "$EDIT_LINKS" \
+  ${RELEASE_ARGS[@]+"${RELEASE_ARGS[@]}"} || convert_status=$?
 t2=$(ms)
 if [ "$convert_status" -ne 0 ]; then
   echo "build.sh: conversion of $LABEL failed; see ${REPORTS}conversion-report.md" >&2

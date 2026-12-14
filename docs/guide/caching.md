@@ -6,6 +6,7 @@ search_title: "Cache LLM responses and embeddings in Scala"
 parent: Calling Models
 nav_order: 112
 grand_parent: User Guide
+type: guide
 ---
 
 # Caching Responses and Embeddings
@@ -231,9 +232,9 @@ On each `complete(conversation, options)`:
 
 ### What is, and is not, compared
 
-Only user and system messages are embedded. Assistant messages are left out, so two conversations that differ only in their assistant turns look identical to the cache.
+Only user and system messages are embedded, so the cache answers **first turns**: a conversation of system and user messages only.
 
-A conversation with a **tool turn** (an assistant message with tool calls, or a tool message) **bypasses the cache**: it is neither looked up nor stored, and its text never reaches the embedding provider. Otherwise every step of a tool loop, whose user and system text does not change, would be served the first step's tool-call completion. A conversation with an image or a document bypasses it too, since the prompt is embedded as text.
+A conversation with an **assistant or tool message bypasses the cache**: it is neither looked up nor stored, and its text never reaches the embedding provider. Otherwise two conversations that differ only in what the model said earlier (`pick a number` / `7` / `double it` and the same with `3`) would share one answer, and every step of a tool loop, whose user and system text does not change, would be served the first step's tool-call completion. The later turns of a multi-turn conversation therefore always reach the model. A conversation with an image or a document bypasses it too, since the prompt is embedded as text.
 
 ### Choosing the threshold
 

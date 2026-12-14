@@ -2,7 +2,7 @@ package org.llm4s.agent.guardrails.rag
 
 import org.llm4s.annotation.Experimental
 import org.llm4s.agent.graph.middleware.ModelContext
-import org.llm4s.agent.guardrails.GuardrailAction
+import org.llm4s.agent.guardrails.{ GuardrailAction, JudgeFence }
 import org.llm4s.error.ValidationError
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model._
@@ -39,7 +39,7 @@ final private[guardrails] case class GroundingResult(
  * 1. Each claim in the response is checked against the retrieved chunks
  * 2. Claims are classified as: supported, not supported, or contradicted
  * 3. An overall grounding score is computed
- * 4. Response passes if score >= threshold
+ * 4. Response passes if score >= threshold; in strict mode it must also have no ungrounded claim
  *
  * **Scoring:**
  * - 1.0: All claims are fully supported by the context
@@ -65,7 +65,8 @@ final private[guardrails] case class GroundingResult(
  * @param llmClient The LLM client for evaluation
  * @param threshold Minimum grounding score to pass (default: 0.7)
  * @param onFail Action to take when grounding fails (default: Block)
- * @param strictMode If true, ANY ungrounded claim fails. If false, uses score threshold.
+ * @param strictMode If true, the score must reach the threshold and ANY ungrounded claim fails, and a judge's
+ *   reply that names neither a claim nor NONE is unreadable. If false, uses the score threshold alone.
  */
 @Experimental
 class GroundingGuardrail(
@@ -168,8 +169,9 @@ class GroundingGuardrail(
    * Evaluate the grounding of a response against context.
    */
   private def evaluateGrounding(output: String, context: RAGContext, client: LLMClient): Result[GroundingResult] = {
-    val systemPrompt = buildSystemPrompt()
-    val userPrompt   = buildUserPrompt(output, context)
+    val fence        = JudgeFence.around(output +: context.query +: context.retrievedChunks)
+    val systemPrompt = buildSystemPrompt() + "\n\n" + fence.notice
+    val userPrompt   = buildUserPrompt(output, context, fence)
 
     val conversation = Conversation(
       Seq(
@@ -210,22 +212,21 @@ class GroundingGuardrail(
       |- Stylistic differences
       |- Paraphrasing that preserves meaning""".stripMargin
 
-  private def buildUserPrompt(output: String, context: RAGContext): String = {
+  private def buildUserPrompt(output: String, context: RAGContext, fence: JudgeFence): String = {
     val chunksFormatted = context.retrievedChunks.zipWithIndex
       .map { case (chunk, i) =>
-        s"[Chunk ${i + 1}]\n$chunk"
+        s"[Chunk ${i + 1}]\n${fence.wrap(chunk)}"
       }
       .mkString("\n\n")
 
-    s"""Original Query: ${context.query}
+    s"""Original Query:
+       |${fence.wrap(context.query)}
        |
        |Retrieved Context:
        |$chunksFormatted
        |
        |Response to evaluate:
-       |\"\"\"
-       |$output
-       |\"\"\"
+       |${fence.wrap(output)}
        |
        |Evaluate if this response is grounded in the provided context.""".stripMargin
   }
@@ -240,14 +241,17 @@ class GroundingGuardrail(
       line.stripPrefix("GROUNDED:").trim.toUpperCase(Locale.ROOT).startsWith("YES")
     }
 
-    val ungroundedClaims = lines
-      .find(_.startsWith("UNGROUNDED_CLAIMS:"))
-      .map { line =>
-        val claims = line.stripPrefix("UNGROUNDED_CLAIMS:").trim
-        if (claims.toUpperCase(Locale.ROOT) == "NONE" || claims.isEmpty) Seq.empty
-        else claims.split(",").map(_.trim).filter(_.nonEmpty).toSeq
-      }
-      .getOrElse(Seq.empty)
+    // The claims on the UNGROUNDED_CLAIMS line, and those written as a list on the lines after it. `claimsRead` is
+    // whether the reply said either way: NONE, or at least one claim.
+    val claimsAt = lines.indexWhere(_.startsWith("UNGROUNDED_CLAIMS:"))
+    val inline   = if (claimsAt < 0) "" else lines(claimsAt).stripPrefix("UNGROUNDED_CLAIMS:").trim
+    val saysNone = inline.toUpperCase(Locale.ROOT) == "NONE"
+    val listed =
+      if (claimsAt < 0) Seq.empty
+      else lines.drop(claimsAt + 1).map(GroundingGuardrail.listItem).takeWhile(_.isDefined).flatten.filter(_.nonEmpty)
+    val ungroundedClaims =
+      (if (saysNone) Seq.empty else inline.split(",").map(_.trim).filter(_.nonEmpty).toSeq) ++ listed
+    val claimsRead = saysNone || ungroundedClaims.nonEmpty
 
     val explanation = lines
       .find(_.startsWith("EXPLANATION:"))
@@ -258,11 +262,19 @@ class GroundingGuardrail(
     // readable SCORE and GROUNDED line is a Left, never a pass.
     JudgeScores.required(lines, "SCORE:", "grounding_parse", response).flatMap { score =>
       groundedOpt match {
+        // Strict mode passes nothing on a reply cut off before its claims, or written without them
+        case Some(_) if strictMode && !claimsRead =>
+          Left(
+            ValidationError.invalid(
+              "grounding_parse",
+              "Could not parse grounding evaluation from LLM response (strict mode needs an UNGROUNDED_CLAIMS " +
+                s"line that says NONE or lists the claims): ${Redaction.safeBody(response, 200)}"
+            )
+          )
         case Some(grounded) =>
-          // In strict mode, ANY ungrounded claim means failure
+          // The score must reach the threshold in either mode; strict mode also fails on ANY ungrounded claim
           val finalGrounded =
-            if (strictMode) grounded && ungroundedClaims.isEmpty
-            else JudgeScores.reaches(score, threshold)
+            JudgeScores.reaches(score, threshold) && (!strictMode || (grounded && ungroundedClaims.isEmpty))
           Right(
             GroundingResult(
               score = score,
@@ -286,6 +298,11 @@ class GroundingGuardrail(
 
 @Experimental
 object GroundingGuardrail {
+
+  private val ListItem = """^(?:[-*\u2022]|\d+[.)])\s*(.*)$""".r
+
+  /** The text of a list's line (`- claim`, `* claim`, a bullet, `1. claim` or `1) claim`), or `None` for any other. */
+  private def listItem(line: String): Option[String] = ListItem.findFirstMatchIn(line).map(_.group(1).trim)
 
   /**
    * Create a grounding guardrail with default settings.
@@ -313,7 +330,7 @@ object GroundingGuardrail {
     new GroundingGuardrail(llmClient, threshold = threshold, onFail = onFail)
 
   /**
-   * Preset: Strict mode - any ungrounded claim fails.
+   * Preset: Strict mode - any ungrounded claim fails, and so does a score below 0.9.
    *
    * Use for high-stakes applications where accuracy is critical.
    */

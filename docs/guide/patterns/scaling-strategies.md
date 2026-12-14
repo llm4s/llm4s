@@ -6,6 +6,7 @@ search_title: "Scale LLM applications: caching, rate limits, batching"
 parent: Production
 grand_parent: User Guide
 nav_order: 4
+type: guide
 ---
 
 # Scaling Strategies

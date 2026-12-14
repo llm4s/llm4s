@@ -1,7 +1,7 @@
 package org.llm4s.agent.guardrails.builtin
 
 import org.llm4s.annotation.Stable
-import org.llm4s.agent.guardrails.{ InputGuardrail, OutputGuardrail }
+import org.llm4s.agent.guardrails.{ InputGuardrail, OutputGuardrail, SerializedFormCheck }
 import org.llm4s.error.ValidationError
 import org.llm4s.types.Result
 
@@ -15,7 +15,10 @@ import org.llm4s.types.Result
  * @param max Maximum length (inclusive)
  */
 @Stable
-final class LengthCheck private (min: Int, max: Int) extends InputGuardrail with OutputGuardrail {
+final class LengthCheck private (min: Int, max: Int)
+    extends InputGuardrail
+    with OutputGuardrail
+    with SerializedFormCheck {
   require(min >= 0, "Minimum length must be non-negative")
   require(max >= min, "Maximum length must be >= minimum length")
 

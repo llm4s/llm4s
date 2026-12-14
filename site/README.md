@@ -8,7 +8,7 @@ in `convert/`. Content is written in `docs/` only; nothing here is a copy of it.
 |---|---|
 | `build.sh <ref> <base>` | builds `docs/` at one git ref as one version, into `out/site<base>` |
 | `versions.yml` | the versions: each one's ref, folder and kind; `preview` |
-| `versions/` | `versions.yml` parsed, `/versions.json`, the merge into the Pages artifact, the frozen Jekyll build |
+| `versions/` | `versions.yml` parsed, `/versions.json`, the merge into the Pages artifact, the site's root, the frozen Jekyll build |
 | `convert/` | the converter: `docs/` (Jekyll, kramdown, Liquid) to Starlight content |
 | `ia/` | the tabs and the page map (`ia/page-map.json`) |
 | `landing/` | the home, landing and community pages |
@@ -21,11 +21,17 @@ them; today:
 
 | Version | Ref | Folder | Kind |
 |---|---|---|---|
-| 1.1 (latest) | `docs-1.1-preview` (`v1.1.0` from the release) | `/1.1/` | Starlight |
+| 1.1 (latest) | `docs-1.1.0` (`v1.1.0` plus docs fixes) | `/1.1/` | Starlight |
 | next | `main` | `/next/` | Starlight |
 | 1.0 | `v1.0.0` | `/1.0/` | Jekyll, frozen: the 1.0 site as it was built, marked `noindex` |
 
 The Scaladoc is not built per version: every version links the live site's `/scaladoc/`.
+
+A page whose `since:` front matter is newer than the release a version documents gets a "New in X.Y" badge under its
+heading and beside its sidebar entry (#3779). That release is the tag's own for a release tag (`v1.1.0`, which
+build.sh passes as `--release`), and otherwise `latest_release` in the ref's `docs/_data/project.yml`: so `/next/` and
+the `/1.1/` preview label what 1.0.0 does not have. The front-matter contract (`type`, `module`, `since`) is in
+CONTRIBUTING.md and checked by `scripts/check-doc-front-matter.sh`.
 
 ```bash
 cd site
@@ -40,11 +46,17 @@ python3 -m http.server -d out/site 4321              # any static server rooted 
 
 ### Where it deploys
 
-`.github/workflows/pages.yml` builds the live Jekyll site into `docs/_site`, checks it, then adds the versions
-(`/1.1/`, `/next/`, `/1.0/`) and `/versions.json` to it before the upload. Nothing at the root changes: `/`,
-`robots.txt`, the sitemaps and `llms*.txt` stay the live site's. A version that fails to build is left out with a
-warning and never blocks the live deploy; the merge refuses, copying nothing, if the live site already has one of
-those paths or `/_assets/`.
+`.github/workflows/pages.yml` assembles the whole of llm4s.org in `site/out/root` and deploys it: the Scaladoc
+(`/scaladoc/`, from the checkout), every version of `versions.yml` under its folder with `/versions.json`,
+`llms.txt` and its siblings for the latest version, and the root (`node versions/cli.ts root`, `versions/root.ts`):
+`/` and every unversioned URL the Jekyll site served redirect into the latest version (into `next` for a page the
+latest release does not have), with `404.html`, `robots.txt`, a `sitemap.xml` index of the latest version's sitemaps
+and the Scaladoc's, and the news feeds. A Starlight version that fails to build, a failed check of the latest
+version, a redirect to a missing page or a miss of the search gate fails the deploy; a frozen Jekyll version that
+fails is left out with a warning. `docs-site.yml` runs the merge and the root on every pull request.
+
+Only `next` is `noindex`, with the frozen versions. The latest version is frozen at its release tag: a docs fix on
+`main` shows in `/next/` until the next release, or until the version's `ref` is pointed at a newer tag.
 
 The versions share one asset pool, `/_assets/` (`versions/assets.ts`): the merge moves each version's images, fonts
 and PDFs to `/_assets/<first 16 hex of the SHA-256>.<ext>`, one file for identical bytes in any version, and rewrites
@@ -57,7 +69,6 @@ site at 1 GB. The merge plans all of it before writing anything, and fails, list
 point at a missing file. `.github/workflows/docs-site.yml` builds every Starlight version on each pull request (`next` from the
 pull request's own `docs/`, its page map strict), so a version that no longer builds fails there first.
 
-While `preview: true`, every Starlight page is `noindex` and carries a banner linking the live docs.
 
 ### Checks
 
@@ -78,61 +89,20 @@ gate as well.
 The search gate runs on `/next/`. `docs-site.yml` runs the 9 guide queries, because it builds no Scaladoc.
 `pages.yml` runs all 20 queries on the deployed `/next/`, which merges in a Pagefind index of the Scaladoc's types
 (`search/scaladoc-index.ts`, served at `/scaladoc/pagefind/`, used by a build only when `DOCS_SCALADOC_SEARCH` names
-it). That run only warns until the cutover. The source checks of `scripts/check-docs.sh` read `docs/` itself, so they
+it), and a miss fails the deploy. The source checks of `scripts/check-docs.sh` read `docs/` itself, so they
 already cover both sites and are not ported.
 
 Each build also writes `out/reports<base>`. It holds `path-map.json`, which maps each source `.md` file to its live
-URL, its URL in this version and its `redirect_from` URLs; the cutover's move script reads it. It also holds the
+URL, its URL in this version and its `redirect_from` URLs; the root's redirects and `llms.txt` read it. It also holds the
 page map's `ia.json` and the `project.yml` that the checks read.
 
 ### At a release
 
-- **1.1:** set the `1.1` version's `ref` to `v1.1.0`, then delete the `docs-1.1-preview` tag.
-- **Later releases:** add the new version (`ref: vX.Y.0`, `latest: true`) and remove `latest` from the previous one.
+Add the new version (`ref: vX.Y.0`, `latest: true`) and remove `latest` from the previous one.
 
-## Cutover checklist
+## The cutover
 
-The cutover (#3785) makes the new site the live one, in one pull request just after a release tag. What flips:
-
-1. **The root page:** `/` sends readers to the latest version (`/1.1/`, or whichever is `latest: true`).
-2. **`robots.txt`:** the new site's, at the root, written by the deploy instead of `docs/robots.txt`.
-3. **The sitemap:** a root sitemap index listing the latest version's sitemap (and the Scaladoc's), replacing
-   jekyll-sitemap's `sitemap.xml`.
-4. **Unversioned URLs:** redirects from every live URL with no version (`/guide/agents/`) to the same page under the
-   latest version, from the page map and the file moves.
-5. **`llms.txt` / `llms-full.txt` / `llm4s-rules.md`:** `scripts/generate-llms-txt.py` writes the latest version's
-   URLs (`/1.1/...`), not the unversioned ones.
-6. **`preview: false`** in `versions.yml`: the latest version loses its banner and `noindex` (`next` keeps both).
-7. **Remove Jekyll:** the Jekyll build, its checks and its Ruby setup leave `pages.yml`; `docs/_config.yml`,
-   `_layouts`, `_includes`, `_sass`, `_plugins` and the Gemfile go. The frozen Jekyll versions stay, built from their
-   tags (they need `docs/`'s Gemfile from that tag, or a pinned one, once main has none).
-
-8. **The checks become the live ones:** in `pages.yml`, the search gate (all 20 queries) stops being
-   `continue-on-error` and fails the deploy, and `checks/run.sh` runs on the latest version before the upload. The
-   `--starlight` modes become the scripts' default, and the Jekyll modes go with Jekyll. The root `robots.txt` and the
-   root sitemap index (items 2 and 3) get their own check, which `check-site-sitemaps.sh`'s Jekyll mode does today.
-   The Starlight mode checks only each version's sitemap.
-
-**What must be repointed when files move.** Snippet compilation and the specs keep reading `docs/` until the move.
-The move script maps each old path to its new one with `out/reports/<latest>/path-map.json` (#3784), and then
-rewrites:
-
-- **`DocSnippets` pages:** `project/DocSnippets.scala`, `pages` (95 paths, relative to `docs/`), and the root those
-  paths are resolved from in `build.sbt` (`DocSnippets.generate` and `DocSnippets.report`, in the `samples` project).
-- **`skip.txt` page names:** `modules/samples/src/test/docs-snippets/skip.txt`, first column (67 pages). The block
-  hashes do not change when a file moves, but `sbt docSnippetsReport` must show no stale entry afterwards.
-- **GuideMirror sources:** the root marker in `modules/core/src/test/scala/org/llm4s/testutil/GuideMirror.scala`
-  (it walks up to the folder that holds `docs/guide` and `build.sbt`), and the page path each user passes to
-  `GuideMirror`. Find the 15 users with `grep -rl GuideMirror --include=*.scala modules`.
-- **Specs that read `docs/`:** every suite tagged `org.llm4s.tags.DocsSpec` (`scripts/check-docs-tests.sh` lists
-  them, and fails an untagged one), plus the other test sources that name a `"docs/...` path (69 files, found with
-  `grep -rln '"docs/' --include=*.scala modules project`). `docsTestProjects` in `build.sbt` lists their modules.
-- **`ci-graph.json` READS:** none name `docs/` today. `.github/ci-graph.json` holds the sbt project graph only, and
-  `generateCiGraph` must still produce the same file after the move.
-- **`scripts/ci-changes.sh` READS and path lists:** the `'^docs/'` entries in `NONCODE` and `DOCS`, and the
-  `CONSUMER_PATHS` pages `^docs/guide/(quarkus|micronaut|helidon|jakarta-ee|spring-boot|spring-ai)\.md$`,
-  `^docs/getting-started/maven\.md$` and `^docs/reference/doctor\.md$`. Run `scripts/test-ci-changes.sh` afterwards.
-- **Scripts that read `docs/`:** `scripts/check-docs.sh` and the scripts it runs, `scripts/build-llms-txt.sh`,
-  `scripts/check-llms-txt.sh`, and `site/build.sh` and the converter (`$SRC` is `docs/`).
-
-Also decided at the cutover: whether the Scaladoc is built per version (a build-time and artifact-size cost).
+The cutover (#3785) made this site the live one. Source files did not move: a page's URL already follows its path
+under `docs/` (plus the version), so the snippet build, `skip.txt` and the specs keep their paths. Still Jekyll's:
+`docs/_config.yml`, `_layouts`, `_includes`, `_sass`, `_plugins` and the Gemfile, which the frozen 1.0 build and the
+converter's includes read, and the Jekyll modes of the site check scripts. The Scaladoc is not built per version.

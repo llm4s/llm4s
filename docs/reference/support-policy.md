@@ -5,6 +5,7 @@ description: "Which LLM4S releases get fixes, the supported platforms, release c
 search_title: "LLM4S support policy and supported versions"
 parent: Reference
 nav_order: 26
+type: reference
 ---
 
 # Support Policy

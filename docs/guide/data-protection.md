@@ -10,6 +10,7 @@ cites_closed_issues: [1965]
 redirect_from:
   - /guide/patterns/security-best-practices
   - /guide/patterns/security-best-practices.html
+type: guide
 ---
 
 # Security and Data Protection

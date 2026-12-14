@@ -2,7 +2,7 @@ package org.llm4s.agent.service
 
 import com.typesafe.config.ConfigFactory
 import org.llm4s.agent.graph.TenantId
-import org.llm4s.error.ConfigurationError
+import org.llm4s.error.{ ConfigurationError, ValidationError }
 import org.llm4s.security.Secret
 import org.llm4s.testutil.TestTimeLimit
 import org.scalatest.{ EitherValues, OptionValues }
@@ -78,6 +78,48 @@ class WebhookEndpointSpec extends AnyFlatSpec with TestTimeLimit with Matchers w
     (printed should not).include("capability")
     (printed should not).include("abc")
     printed should include("hooks.example.com")
+  }
+
+  "withSecrets" should "finish a rotation by dropping the old secret, keeping the URL and the flag (#3893)" in {
+    val url     = "https://hooks.example.com/llm4s/orders"
+    val newer   = Secret(OtherText)
+    val both    = WebhookEndpoint.of(url, secret).value.withSecret(newer).value
+    val rotated = both.withSecrets(Vector(newer)).value
+    rotated.secrets shouldBe Vector(newer)
+    rotated.url.toString shouldBe url
+    rotated.allowPrivateAddresses shouldBe false
+    rotated.toString should include("1 secret(s)")
+    (rotated.toString should not).include(OtherText.stripPrefix("whsec_"))
+  }
+
+  it should "refuse no secret, and name a malformed one by its position without echoing it (#3893)" in {
+    val endpoint = WebhookEndpoint.of("https://hooks.example.com/x", secret).value
+    val none     = endpoint.withSecrets(Vector.empty).left.value
+    none shouldBe a[ValidationError]
+    none.message should include("at least one secret")
+
+    val short = Secret("whsec_" + Base64.getEncoder.encodeToString("short-secret".getBytes(StandardCharsets.UTF_8)))
+    val bad   = endpoint.withSecrets(Vector(secret, short)).left.value
+    bad shouldBe a[ValidationError]
+    bad.message should include("secret 2")
+    (bad.message should not).include(short.reveal.stripPrefix("whsec_"))
+  }
+
+  "withAllowPrivateAddresses" should "switch the flag on an https endpoint, and change nothing else (#3893)" in {
+    val endpoint = WebhookEndpoint.of("https://hooks.example.com/x", Vector(secret, Secret(OtherText)), false).value
+    val allowed  = endpoint.withAllowPrivateAddresses(true).value
+    allowed.allowPrivateAddresses shouldBe true
+    (allowed.url, allowed.secrets) shouldBe ((endpoint.url, endpoint.secrets))
+    allowed.toString should include("allowPrivateAddresses = true")
+    allowed.withAllowPrivateAddresses(false).value shouldBe endpoint
+  }
+
+  it should "refuse to stop allowing private addresses on an http endpoint, which would then skip the check (#3893)" in {
+    val internal = WebhookEndpoint.of("http://receiver.internal:8080/x", secret, allowPrivateAddresses = true).value
+    val error    = internal.withAllowPrivateAddresses(false).left.value
+    error shouldBe a[ValidationError]
+    error.message should include("https")
+    (error.message should not).include("receiver.internal")
   }
 
   "WebhookEndpoints.of" should "answer the same endpoints for every tenant, and None for a name it does not know" in {

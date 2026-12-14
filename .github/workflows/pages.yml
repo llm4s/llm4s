@@ -16,7 +16,7 @@ on:
       - 'modules/*/src/**'
       - 'modules/workspace/*/src/**'
       - '.github/workflows/pages.yml'
-      # The new site's preview (#3783): its code and site/versions.yml, so flipping a version or `preview` deploys.
+      # The site's code and site/versions.yml (#3783), so adding or repointing a version deploys.
       - 'site/**'
 
   # Daily, so the GitHub numbers on the home page (scripts/update-site-stats.sh) are never more than a day old.
@@ -45,7 +45,7 @@ on:
         type: string
       dry_run:
         description: >-
-          Build only: run every build step (tag validation, checkout, version, Scaladoc, Jekyll, the Pages artifact)
+          Build only: run every build step (tag validation, checkout, Scaladoc, every version, the checks, the Pages artifact)
           and skip the deploy. Required on any branch other than `main`, which the `github-pages` environment would
           reject; on `main` it checks the release path without touching llm4s.org.
         required: false
@@ -65,6 +65,9 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      # The Pages artifact: the Scaladoc, the versions, llms.txt and the root's files are assembled here.
+      SITE_ROOT: ${{ github.workspace }}/site/out/root
     permissions:
       contents: read
       pages: read  # actions/configure-pages reads the site configuration
@@ -103,6 +106,16 @@ jobs:
           ref: ${{ inputs.ref != '' && format('refs/tags/{0}', inputs.ref) || github.ref }}
           fetch-depth: 0  # needed for `git describe` to see release tags
 
+      # The site is the versions of site/versions.yml, each built from its own git ref by this checkout's site/ code
+      # (#3770). A release tag from before the cutover (#3785) has no such code: its docs are a version, built from main.
+      - name: Check the ref has the versioned site
+        run: |
+          if [ ! -f site/versions/root.ts ]; then
+            echo "::error::This ref predates the versioned docs site (#3785). Its docs are built as a version, from main: see site/versions.yml."
+            exit 1
+          fi
+
+      # Ruby and docs/Gemfile's bundle are for the frozen Jekyll versions only (1.0).
       - name: Setup Ruby
         uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         with:
@@ -152,45 +165,6 @@ jobs:
         id: pages
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
 
-      - name: Extract version from sbt
-        id: version
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          # Working version of this commit. On an untagged main, sbt-dynver returns
-          # something like 0.4.0+3-abc1234-SNAPSHOT, which is NOT resolvable from
-          # Maven Central. It is fine to display, but must never appear in an
-          # install snippet.
-          # `print` indents the value with a tab and may end with a terminal escape: keep the trimmed version line.
-          VERSION=$(sbt -batch -no-colors -error 'print version' | sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' | grep -E '^[[:space:]]*[0-9]+\.[0-9]+\.[0-9]+' | tail -1 | tr -d '[:space:]')
-
-          # Latest published release, from the GitHub Releases API. Install snippets use
-          # this, and it is deliberately NOT `git describe`: a tag exists from the moment
-          # it is pushed, whereas a Release is created only after `sbt ci-release` has
-          # actually published (see release.yml). `git describe` also answers "newest tag
-          # reachable from this ref", which silently gives the wrong answer when a newer
-          # release is still publishing, or when a release was cut from a branch other
-          # than the one being built.
-          LATEST=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name 2>/dev/null | sed 's/^v//')
-          if [ -z "$LATEST" ]; then
-            echo "::error::No published GitHub Release found; cannot determine the published version."
-            exit 1
-          fi
-
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
-          echo "latest_release=$LATEST" >> $GITHUB_OUTPUT
-          echo "Build version: $VERSION / latest release: $LATEST"
-
-          sed -i "s/^version:.*/version: \"$VERSION\"/" docs/_data/project.yml
-          sed -i "s/^latest_release:.*/latest_release: \"$LATEST\"/" docs/_data/project.yml
-          # sbt-dynver reads a modified tracked file as a dirty tree, and a dirty tag is a snapshot: the Scaladoc built
-          # below would then link its sources at `main`, not at the tag, and check-scaladoc-crosslinks.sh would
-          # fail the deploy of a release (as it did for v0.7.0). Hide this one edit from git.
-          git update-index --assume-unchanged docs/_data/project.yml
-
-          echo "Updated docs/_data/project.yml:"
-          cat docs/_data/project.yml
-
       - name: Generate Scaladoc
         run: |
           set -euo pipefail
@@ -200,7 +174,7 @@ jobs:
           # moved rag, knowledgegraph, memory, memory-postgres and mcp out of it, and a
           # core-only build silently dropped their API pages. See the `docs` project in
           # build.sbt for what it spans and how to keep it current.
-          # Anything listed here makes the build a snapshot (see the version step above).
+          # Anything listed here makes the build a snapshot.
           git status --short
           sbt "docs/doc"
 
@@ -233,196 +207,112 @@ jobs:
             exit 1
           fi
 
-          mkdir -p docs/scaladoc
-          cp -r "$SCALADOC_DIR"/* docs/scaladoc/
+          mkdir -p "$SITE_ROOT/scaladoc"
+          cp -r "$SCALADOC_DIR"/* "$SITE_ROOT/scaladoc/"
           echo "Scaladoc copied successfully"
 
       # The Scaladoc's source links point at the release tag being deployed (`main` for a snapshot), it links JDK and
-      # Scala library types, and every `{% include api.html t="..." %}` in the guides has its page (#2291). A release
-      # tag from before the scripts skips the step.
+      # Scala library types, and every `{% include api.html t="..." %}` in the guides has its page (#2291).
       - name: Check the Scaladoc's cross-links and the guides' API links
         run: |
-          if [ -f scripts/check-scaladoc-crosslinks.sh ]; then
-            REV=$(git describe --tags --exact-match --match 'v[0-9]*' 2>/dev/null || echo main)
-            scripts/check-scaladoc-crosslinks.sh docs/scaladoc "$REV"
-            scripts/check-api-links.sh docs/scaladoc
-          else
-            echo "::notice::This ref predates scripts/check-scaladoc-crosslinks.sh: the cross-links are not checked."
-          fi
+          REV=$(git describe --tags --exact-match --match 'v[0-9]*' 2>/dev/null || echo main)
+          scripts/check-scaladoc-crosslinks.sh "$SITE_ROOT/scaladoc" "$REV"
+          scripts/check-api-links.sh "$SITE_ROOT/scaladoc"
+
+      # The Scaladoc gets a sitemap of its own (#2318), which the root's sitemap.xml lists (site/versions/root.ts).
+      - name: Generate the Scaladoc's sitemap
+        run: scripts/generate-scaladoc-sitemap.sh "$SITE_ROOT"
 
       # The stars, forks, contributors, merged pull requests and releases in docs/_data/stats.yml, from the GitHub API on
-      # the day of the build. A failed call keeps the committed numbers. A release tag from before the script skips it.
+      # the day of the build. A failed call keeps the committed numbers. Each version is built from its git ref, so the
+      # build step below hands this file to site/build.sh (SITE_STATS) in place of the ref's.
       - name: Refresh the GitHub numbers on the home page
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          if [ -f scripts/update-site-stats.sh ]; then
-            scripts/update-site-stats.sh "$GITHUB_REPOSITORY"
-          else
-            echo "::notice::This ref predates scripts/update-site-stats.sh: the committed numbers are used."
-          fi
+        run: scripts/update-site-stats.sh "$GITHUB_REPOSITORY"
 
-      # llms.txt, llms-full.txt and llm4s-rules.md are generated from the pages, never kept by hand (#2287). They are
-      # built for the latest release, and again under /llms/<major.minor>/ for it and the previous minor. The build
-      # fails when a file is missing, llms.txt links a page that does not exist, or a Scala block of a page that is
-      # not compile-checked lacks its marker. A release tag from before the script existed skips the step.
-      - name: Build llms.txt and llms-full.txt
-        env:
-          LATEST_RELEASE: ${{ steps.version.outputs.latest_release }}
-        run: |
-          if [ -f scripts/build-llms-txt.sh ]; then
-            scripts/build-llms-txt.sh "$LATEST_RELEASE"
-          else
-            echo "::notice::This ref predates scripts/build-llms-txt.sh: the site is built without llms.txt."
-          fi
-
-      - name: Build Jekyll site
-        working-directory: docs
-        run: |
-          bundle install
-          bundle exec jekyll build --baseurl "${{ steps.pages.outputs.base_path }}"
-        env:
-          JEKYLL_ENV: production
-
-      # One search over guides and API (#2291): the Scaladoc's types join the index just-the-docs's search box loads, so
-      # a type name finds its API page next to the guide pages. The 20 queries in scripts/search-queries.tsv then run
-      # against it the way the search box runs them, and the deploy fails if one misses its expected page in the top 3.
-      # A release tag from before the scripts skips the step.
-      - name: Build and check the unified search index
-        run: |
-          if [ -f scripts/add-scaladoc-to-search.py ]; then
-            python3 scripts/add-scaladoc-to-search.py docs/_site
-            node scripts/check-site-search.cjs docs/_site
-          else
-            echo "::notice::This ref predates scripts/add-scaladoc-to-search.py: the search covers the guides only."
-          fi
-
-      # The <title>, og:title and description the pages are really served with: each page has its own, none is only
-      # `Home`, and none is the site-wide description (#2314).
-      - name: Check the pages' titles and descriptions
-        run: scripts/check-doc-seo.sh --site docs/_site
-
-      # Every page's share card (og:image with its alt text, twitter:image, a large twitter:card, a valid
-      # twitter:creator) and its JSON-LD: valid JSON with an @type, the home page's SoftwareSourceCode version equal to
-      # the latest release written into project.yml above, an Organization on /foundation/ (#2316).
-      - name: Check the pages' share cards and structured data
-        run: scripts/check-site-share-cards.sh docs/_site
-
-      # sitemap.xml (jekyll-sitemap) lists the guide pages only; the Scaladoc, copied in above, gets its own file (#2318).
-      # The check fails the deploy if sitemap.xml lists a /scaladoc/ URL, a PDF or too many URLs, or robots.txt omits one.
-      - name: Generate and check the sitemaps
-        run: |
-          scripts/generate-scaladoc-sitemap.sh docs/_site
-          scripts/check-site-sitemaps.sh docs/_site
-
-      # The new docs site's preview (#3783, part of #3770), added beside the live site, which it does not change: the
-      # Starlight versions of site/versions.yml under /<version>/ (/1.1/, /next/), the frozen Jekyll 1.0 under /1.0/,
-      # and /versions.json for the version menu. Nothing at the root (/, robots.txt, the sitemaps, llms*.txt) is
-      # touched: that is the cutover (#3785, site/README.md). These steps come after every check of the live site
-      # above, which reads docs/_site whole.
-      #
-      # The preview never stops the live deploy: from here to the upload, every step is continue-on-error, setup
-      # included. Each version builds independently and is recorded in site/out/built/ only when it succeeds; the merge
-      # copies just those and writes /versions.json listing just those, so the menu never offers a version that is not
-      # deployed. Each version's images, fonts and PDFs go to one shared pool, /_assets/<sha-256 prefix>.<ext>, and its
-      # references are rewritten to it, so identical files are deployed once for every version and a frozen Jekyll
-      # build keeps only the image_assets/ files it links (site/versions/assets.ts): a release adds its pages, not
-      # another copy of the photos (the first preview deploy, with a copy per version, doubled the artifact to 740 MB
-      # and timed out the Pages deploy). It refuses, writing nothing, when the live site already has /<version>/,
-      # /_assets/ or /versions.json, or when a reference would point at a missing file. A failure is reported as a
-      # warning (each pull request already builds every Starlight version, in docs-site.yml). A ref from before
-      # site/versions.yml skips it all.
-      - name: Setup Node for the docs site preview
-        id: preview_node
-        if: hashFiles('site/versions.yml') != ''
-        continue-on-error: true
+      - name: Setup Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
           cache-dependency-path: site/package-lock.json
 
-      - name: Install the preview's dependencies
-        id: preview_setup
-        if: steps.preview_node.outcome == 'success'
-        continue-on-error: true
+      - name: Install the site's dependencies
         working-directory: site
         run: npm ci --no-audit --no-fund
 
-      # The Scaladoc's types in the preview's search (#3784): a Pagefind index of them beside the Scaladoc, at
-      # /scaladoc/pagefind/, which each Starlight version merges into its own search when DOCS_SCALADOC_SEARCH names it.
-      # The same types the live site's search adds (scripts/add-scaladoc-to-search.py --records). A few seconds.
-      - name: Index the Scaladoc for the preview's search
-        id: preview_scaladoc_index
-        if: steps.preview_setup.outcome == 'success'
-        continue-on-error: true
+      # The Scaladoc's types in the site's search (#3784): a Pagefind index of them beside the Scaladoc, at
+      # /scaladoc/pagefind/, which each Starlight version merges into its own search.
+      - name: Index the Scaladoc for the site's search
         working-directory: site
-        run: node search/scaladoc-index.ts --scaladoc ../docs/_site/scaladoc
+        run: node search/scaladoc-index.ts --scaladoc "$SITE_ROOT/scaladoc"
 
-      - name: Build the preview's Starlight versions
-        id: preview_starlight
-        if: steps.preview_setup.outcome == 'success'
-        continue-on-error: true
+      # Every Starlight version of site/versions.yml, each from its own git ref (the latest release's tag, main as
+      # /next/). One that fails to build fails the deploy: the latest version is the site.
+      - name: Build the Starlight versions
         working-directory: site
         env:
-          # Only when the index exists: a version merging a missing index would have no working search.
-          DOCS_SCALADOC_SEARCH: ${{ steps.preview_scaladoc_index.outcome == 'success' && '/scaladoc/pagefind/' || '' }}
+          DOCS_SCALADOC_SEARCH: /scaladoc/pagefind/
+          SITE_STATS: ${{ github.workspace }}/docs/_data/stats.yml
         run: node versions/cli.ts build --kind starlight
 
-      # The Jekyll site at the frozen version's tag (v1.0.0), built with this checkout's bundle (docs/Gemfile), and
-      # marked noindex. Independent of the Starlight builds.
-      - name: Build the preview's frozen Jekyll versions
-        id: preview_frozen
-        if: steps.preview_setup.outcome == 'success'
+      # Titles and descriptions, share cards, the version's sitemap, the theme's links and the navigation (#3784), on the
+      # version readers land on.
+      - name: Check the latest version
+        working-directory: site
+        run: checks/run.sh "$(node versions/cli.ts list --latest yes | cut -f3)"
+
+      # The Jekyll site at each frozen version's tag (v1.0.0), built with this checkout's bundle (docs/Gemfile), and
+      # marked noindex. A frozen version that fails to build is left out of the site and the version menu, with a
+      # warning: an old version never stops the deploy of the latest.
+      - name: Build the frozen Jekyll versions
+        id: frozen
         continue-on-error: true
         working-directory: site
         run: node versions/cli.ts build --kind jekyll --bundle-dir ../docs
 
-      - name: Add the built versions to the site
-        id: preview_merge
-        if: steps.preview_setup.outcome == 'success'
-        continue-on-error: true
+      - name: Report a frozen version left out
+        if: steps.frozen.outcome != 'success'
+        run: echo "::warning::A frozen Jekyll version failed to build and is left out of this deploy (see the step before this one)."
+
+      # Each version under /<version>/, its images, fonts and PDFs in one shared pool, /_assets/<sha-256 prefix>.<ext>
+      # (site/versions/assets.ts), and /versions.json for the version menu, listing the versions deployed.
+      - name: Add the versions to the site
         working-directory: site
-        run: node versions/cli.ts merge --into ../docs/_site --built yes
+        run: node versions/cli.ts merge --into "$SITE_ROOT" --built yes
 
-      # The search gate on the deployed /next/ (#3784): every query of scripts/search-queries.tsv, the 11 Scaladoc ones
-      # included (docs-site.yml runs the guide ones on each pull request), typed into the search box in headless Chrome,
-      # each expected page in the top 3. About 40 seconds. Like every preview step it never stops the live deploy: a miss
-      # is a warning until the cutover (#3785) makes this site the live one and the gate blocking (site/README.md).
-      - name: Search gate of the preview (next, every query)
-        id: preview_search
-        if: steps.preview_merge.outcome == 'success' && steps.preview_scaladoc_index.outcome == 'success'
-        continue-on-error: true
+      # llms.txt, llms-full.txt and llm4s-rules.md are generated from the pages, never kept by hand (#2287): from the
+      # latest version's docs/ at its ref, linking its pages, and again under /llms/<major.minor>/ for it and the
+      # previous minor. The build fails when a file is missing, llms.txt links a page that does not exist, or a Scala
+      # block of a page that is not compile-checked lacks its marker.
+      - name: Build llms.txt and llms-full.txt
+        run: |
+          IFS=$'\t' read -r VERSION REF BASE < <(cd site && node versions/cli.ts list --latest yes)
+          git show "$REF:project/DocSnippets.scala" > "$RUNNER_TEMP/DocSnippets.scala"
+          RELEASE="${REF#docs-}"  # a docs-only tag (docs-1.1.0) names its release as a release tag (v1.1.0) does
+          scripts/build-llms-txt.sh "${RELEASE#v}" "$SITE_ROOT" "site/.work/$VERSION/docs" "$RUNNER_TEMP/DocSnippets.scala" \
+            "site/out/reports/$VERSION/path-map.json"
+
+      # What is served outside the versions (site/versions/root.ts): / and every unversioned URL the Jekyll site served
+      # redirect into the latest version, with 404.html, robots.txt, the sitemap index and the news feeds. It fails
+      # when a redirect's target is not in the site.
+      - name: Write the site's root
+        run: |
+          cp docs/CNAME "$SITE_ROOT/CNAME"
+          cd site && node versions/cli.ts root --into "$SITE_ROOT"
+
+      # The search gate (#3784): every query of scripts/search-queries.tsv, the Scaladoc ones included (docs-site.yml
+      # runs the guide ones on each pull request), typed into the search box of /next/ in headless Chrome, each expected
+      # page in the top 3. /next/ because the queries follow main's pages. About 40 seconds.
+      - name: Search gate (next, every query)
         working-directory: site
-        run: node checks/search.ts --root ../docs/_site --base /next/
-
-      - name: Report a preview search miss
-        if: steps.preview_search.outcome == 'failure'
-        continue-on-error: true
-        run: |
-          echo "::warning::The docs site preview's search misses a query of scripts/search-queries.tsv on /next/ (see the search gate step). It does not block this deploy before the cutover (#3785)."
-
-      - name: Report a preview left out
-        if: >-
-          hashFiles('site/versions.yml') != '' && (steps.preview_node.outcome != 'success'
-          || steps.preview_setup.outcome != 'success' || steps.preview_starlight.outcome != 'success'
-          || steps.preview_frozen.outcome != 'success' || steps.preview_merge.outcome != 'success'
-          || steps.preview_scaladoc_index.outcome != 'success')
-        continue-on-error: true
-        env:
-          NODE: ${{ steps.preview_node.outcome }}
-          SETUP: ${{ steps.preview_setup.outcome }}
-          INDEX: ${{ steps.preview_scaladoc_index.outcome }}
-          STARLIGHT: ${{ steps.preview_starlight.outcome }}
-          FROZEN: ${{ steps.preview_frozen.outcome }}
-          MERGE: ${{ steps.preview_merge.outcome }}
-        run: |
-          echo "::warning::The docs site preview is incomplete (setup-node: $NODE, npm ci: $SETUP, Scaladoc search index: $INDEX, Starlight builds: $STARLIGHT, frozen builds: $FROZEN, merge: $MERGE); the live site deploys with only the versions that built, or none, and without the Scaladoc in their search if its index failed. See the steps' logs."
+        run: node checks/search.ts --root "$SITE_ROOT" --base /next/
 
       - name: Upload artifact
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
-          path: docs/_site
+          path: ${{ env.SITE_ROOT }}
 
   deploy:
     # A push has no inputs, so `inputs.dry_run` is empty there and the deploy runs.

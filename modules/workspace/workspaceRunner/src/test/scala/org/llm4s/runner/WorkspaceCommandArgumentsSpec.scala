@@ -116,6 +116,9 @@ class WorkspaceCommandArgumentsSpec extends AnyFlatSpec with Matchers {
     runs(ws, "uniq a.txt").stdout shouldBe "b\na\nc\n"
     runs(ws, "uniq -c a.txt").stdout should include("2 a")
     runs(ws, "uniq -s 0 a.txt").stdout shouldBe "b\na\nc\n"
+    runs(ws, "uniq --skip-chars 0 a.txt").stdout shouldBe "b\na\nc\n"
+    runs(ws, "uniq --count a.txt").stdout should include("2 a")
+    runs(ws, "find . -links 1 -name a.txt").stdout should include("a.txt")
     runs(ws, "diff a.txt b.txt").stdout shouldBe ""
     runs(ws, "ls sub").stdout should include("Main.scala")
     runs(ws, "ls -R .").stdout should include("Main.scala")
@@ -919,6 +922,30 @@ class WorkspaceCommandArgumentsSpec extends AnyFlatSpec with Matchers {
     refuses(ws, "git branch --merged HEAD evil", ArgumentNotAllowed)
     refuses(ws, "git branch --format x evil", ArgumentNotAllowed)
   }
+
+  it should "not read a --list or -l that another option takes as its value as git branch's listing mode" in
+    inWorkspace { fx =>
+      gitRepo(fx)
+      val ws = fx.interface(ReadOnly)
+      Seq(
+        "git branch --format --list evil",
+        "git branch --sort -l evil",
+        "git branch --sort -al evil",
+        "git branch --contains --list evil",
+        "git branch --points-at -l evil",
+        "git branch --format --list --sort -l evil",
+        "git branch -- --list evil",
+        "git branch -- -l evil",
+        "git branch evil -- --list"
+      ).foreach(refuses(ws, _, ArgumentNotAllowed))
+      Files.exists(fx.root.resolve(".git/refs/heads/evil")) shouldBe false
+      runs(ws, "git branch --sort=refname --list 'ma*'")
+      runs(ws, "git branch --format=x --list 'ma*'")
+      runs(ws, "git branch --sort refname --list 'ma*'")
+      runs(ws, "git branch 'ma*' --list")
+      runs(ws, "git branch -al 'ma*'")
+      runs(ws, "git branch --list -- 'ma*'")
+    }
 
   // ---------------------------------------------------------------------------------------------------------------
   // Refused environment
@@ -1759,6 +1786,11 @@ object WorkspaceCommandArgumentsSpec {
     "find . -follow -name a.txt",
     "find -L . -name a.txt",
     "find -HL . -name a.txt",
+    // BSD find's `-f path` in the cluster: `-L` is already set when `-f` takes the rest, or the next argument
+    "find -Lf . . -name a.txt",
+    "find -Lf. . -name a.txt",
+    "find -sLf . -- -name a.txt",
+    "find -Lq . -name a.txt",
     "find . -name x -- -delete",
     // git: a subcommand that is not a read, a global option, an option that writes a file or runs a program
     "git clean -n",
@@ -1838,6 +1870,8 @@ object WorkspaceCommandArgumentsSpec {
     "uniq -f 1 a.txt out.txt",
     "uniq -f1 a.txt out.txt",
     "uniq --skip-fields 1 a.txt out.txt",
+    // `--c` is `--count` to BSD uniq, not an abbreviation of `--check-chars` that takes `a.txt` as its value
+    "uniq --c a.txt out.txt",
     "uniq -- a.txt out.txt",
     "uniq - out.txt",
     // wc: reads the names of the files to count from a file

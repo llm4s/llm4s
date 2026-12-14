@@ -3,8 +3,9 @@ layout: page
 title: Examples
 description: "Every runnable LLM4S sample in Scala and Java, by topic: what it shows, what it needs to run, the modules it uses and its run command."
 search_title: "LLM4S examples: runnable Scala samples"
-nav_order: 4
+nav_order: 7
 has_children: true
+type: reference
 ---
 
 # Example Gallery

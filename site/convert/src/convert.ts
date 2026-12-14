@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { stringify as stringifyYaml } from 'yaml';
 import type { FrontMatter, JekyllSite, SourcePage } from './jekyll.ts';
-import { readSite } from './jekyll.ts';
+import { readData, readSite } from './jekyll.ts';
 import { convertKramdown } from './kramdown.ts';
 import { createLiquid, renderLiquid } from './liquid.ts';
 import type { LiquidSite } from './liquid.ts';
@@ -54,6 +54,11 @@ export interface ConvertOptions {
   now?: Date;
   /** Give each page an edit link to its docs/ source on main: only for the build of main (build.sh decides). */
   editLinks?: boolean;
+  /**
+   * The release this version documents, `X.Y.Z`: a page whose `since` is newer gets a "New in" label (#3779). build.sh
+   * passes it for a release tag (`v1.1.0`); otherwise it is `latest_release` in the ref's `_data/project.yml`.
+   */
+  release?: string;
 }
 
 export interface ConvertResult {
@@ -87,6 +92,8 @@ export interface PageContext {
   links: LinkContext;
   base: string;
   editLinks?: boolean;
+  /** The release this version documents (ConvertOptions.release), or null when it is not known. */
+  release?: string | null;
 }
 
 /** The Starlight slug of a page: its Jekyll URL without the `.html`, `/index` or slashes, so every URL is kept. */
@@ -277,6 +284,31 @@ function postMeta(page: SourcePage): { date: string; tags: string[] } {
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
+const VERSION = /^(\d+)\.(\d+)\.(\d+)$/;
+
+/**
+ * The "New in" label of a page (#3779): its `since` front matter (`X.Y.Z`, the release that first shipped what the page
+ * documents) when that is newer than the release this version documents; otherwise null. No `since`, a malformed one
+ * (scripts/check-doc-front-matter.sh fails it in Quick Checks) or an unknown release gives no label.
+ */
+export function newInLabel(since: unknown, release: string | null | undefined): string | null {
+  const s = VERSION.exec(typeof since === 'string' ? since.trim() : '');
+  const r = VERSION.exec(typeof release === 'string' ? release.trim() : '');
+  if (!s || !r) return null;
+  for (let i = 1; i <= 3; i++) {
+    const d = Number(s[i]) - Number(r[i]);
+    if (d > 0) return s[3] === '0' ? `New in ${s[1]}.${s[2]}` : `New in ${s[0]}`;
+    if (d < 0) return null;
+  }
+  return null;
+}
+
+/** The release a version documents when build.sh names none: `latest_release` of the ref's `_data/project.yml`. */
+export function releaseOfSite(site: JekyllSite): string | null {
+  const project = readData(site.root).project as Record<string, unknown> | undefined;
+  return project?.latest_release !== undefined ? String(project.latest_release) : null;
+}
+
 /** Converts one page; the text is the whole output file. */
 export function convertPage(ctx: PageContext, page: SourcePage): { text: string; title: string; report: PageReport } {
   const report: PageReport = { source: page.rel, url: newUrlOf(ctx.base, page), status: 'converted', errors: [], warnings: [] };
@@ -305,11 +337,16 @@ export function convertPage(ctx: PageContext, page: SourcePage): { text: string;
   }
   const { head, errors: headErrors } = headEntries(ctx.site, page, ctx);
   report.errors.push(...headErrors);
+  const newIn = newInLabel(page.frontMatter.since, ctx.release);
+  const sidebar = sidebarFrontMatter(page);
+  if (newIn) sidebar.badge = { text: newIn, variant: 'tip' };
   const fm: Record<string, unknown> = {
     title,
     description: typeof page.frontMatter.description === 'string' ? page.frontMatter.description : undefined,
     slug: slugField(page),
-    sidebar: sidebarFrontMatter(page),
+    sidebar,
+    // Drawn under the heading by src/components/PageTitle.astro.
+    newIn: newIn ?? undefined,
     head: head.length ? head : undefined,
     pagefind: page.frontMatter.search_exclude === true ? false : undefined,
     // Only the build of main links to the source: an older version's page may no longer exist there, or say otherwise.
@@ -469,7 +506,14 @@ export function convertSite(opts: ConvertOptions): ConvertResult {
   const liquid = createLiquid(site, opts.now);
   const usedAssets = new Set<string>();
   const links: LinkContext = { site, base: opts.base, newUrl: (p) => newUrlOf(opts.base, p), usedAssets };
-  const ctx: PageContext = { site, liquid, links, base: opts.base, editLinks: opts.editLinks ?? false };
+  const ctx: PageContext = {
+    site,
+    liquid,
+    links,
+    base: opts.base,
+    editLinks: opts.editLinks ?? false,
+    release: opts.release ?? releaseOfSite(site),
+  };
   const manifest = new Map(opts.manifest.map((e) => [e.page, e]));
   const siteWarnings: string[] = [];
   const siteErrors: string[] = [];

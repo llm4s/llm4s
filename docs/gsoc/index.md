@@ -1,10 +1,11 @@
 ---
 layout: default
 title: Google Summer of Code
-nav_order: 10
+nav_order: 15
 has_children: true
 permalink: /gsoc/
 description: "LLM4S in Google Summer of Code: the years it took part, the project ideas, and resources for students who want to apply."
+type: community
 ---
 
 # Google Summer of Code (GSoC)

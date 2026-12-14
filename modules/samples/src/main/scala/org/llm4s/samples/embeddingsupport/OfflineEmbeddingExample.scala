@@ -14,7 +14,7 @@ import java.util.Locale
 /**
  * Embeds five short documents and a query, then ranks the documents by cosine similarity to the query.
  *
- * The embedding model is [[BagOfWordsEmbeddings]], the cookbook's stand-in: it needs no API key and no network, and
+ * The embedding model is `BagOfWordsEmbeddings`, the cookbook's stand-in: it needs no API key and no network, and
  * the same text always gives the same vector, so the output is the same on every run.
  *
  * {{{

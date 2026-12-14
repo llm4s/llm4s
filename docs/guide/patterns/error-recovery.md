@@ -6,6 +6,7 @@ search_title: "LLM error recovery: retries, fallback, circuit breaker"
 parent: Production
 grand_parent: User Guide
 nav_order: 5
+type: guide
 ---
 
 # Error Recovery

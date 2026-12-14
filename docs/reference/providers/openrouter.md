@@ -6,6 +6,8 @@ search_title: "OpenRouter provider reference (LLM4S)"
 parent: Providers
 grand_parent: Reference
 nav_order: 9
+type: reference
+module: llm4s-openai-compatible
 ---
 
 # OpenRouter

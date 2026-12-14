@@ -5,6 +5,7 @@ description: "Move to LLM4S from LangChain4j, Spring AI, sttp-ai, openai-scala-c
 parent: User Guide
 nav_order: 600
 has_children: true
+type: guide
 ---
 
 # Coming from another library

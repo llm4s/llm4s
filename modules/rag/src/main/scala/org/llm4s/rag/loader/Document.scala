@@ -2,8 +2,6 @@ package org.llm4s.rag.loader
 
 import org.llm4s.chunking.{ ChunkerFactory, ChunkingConfig }
 
-import java.security.MessageDigest
-
 /**
  * A document ready for RAG ingestion.
  *
@@ -124,11 +122,7 @@ object DocumentVersion {
    * Compute version from content.
    */
   def fromContent(content: String, timestamp: Option[Long] = None): DocumentVersion = {
-    val hash = MessageDigest
-      .getInstance("SHA-256")
-      .digest(content.getBytes("UTF-8"))
-      .map("%02x".format(_))
-      .mkString
+    val hash = org.llm4s.util.Hex.sha256(content)
 
     DocumentVersion(contentHash = hash, timestamp = timestamp)
   }

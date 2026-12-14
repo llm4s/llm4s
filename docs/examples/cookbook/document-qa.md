@@ -6,6 +6,7 @@ search_title: "Keyword-search document Q&A (BM25) in Scala"
 parent: Cookbook
 grand_parent: Examples
 nav_order: 11
+type: recipe
 ---
 
 # Answer questions with keyword search

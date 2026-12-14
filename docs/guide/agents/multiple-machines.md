@@ -7,6 +7,8 @@ nav_order: 12
 parent: Agents
 grand_parent: User Guide
 cites_open_issues: [2446, 2447, 3712]
+type: guide
+module: llm4s-agent
 ---
 
 # Running agents on several machines
