@@ -285,7 +285,7 @@ object SummaryCompressor:
       (Option(a.content).filter(_.nonEmpty).toVector ++ calls).mkString("assistant: ", " ", "")
     case t: ToolMessage => s"tool result for ${t.toolCallId}: ${withMedia(t.parts)}"
     case u: UserMessage => s"user: ${withMedia(u.parts)}"
-    case other          => s"${other.role.toString.toLowerCase}: ${other.content}"
+    case other          => s"${other.role.toString.toLowerCase(java.util.Locale.ROOT)}: ${other.content}"
 
   /** `message` with each media part named by its kind in its text: what a digest can record of it. */
   private def textOnly(message: Message): Message = message match

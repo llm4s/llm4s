@@ -231,7 +231,10 @@ class SSETransportImpl(
             )
           )
         }
-      case Right(response) if !response.header("content-type").exists(_.toLowerCase.contains("text/event-stream")) =>
+      case Right(response)
+          if !response
+            .header("content-type")
+            .exists(_.toLowerCase(java.util.Locale.ROOT).contains("text/event-stream")) =>
         Try(response.body.close())
         Left(
           SimpleError(
@@ -445,8 +448,12 @@ private[mcp] object SSETransportImpl {
     Try(URI.create(url).resolve(data.trim)).toEither.left
       .map(_ => "the endpoint event is not a URL")
       .flatMap { target =>
-        val base           = URI.create(url)
-        def origin(u: URI) = (Option(u.getScheme).map(_.toLowerCase), Option(u.getHost).map(_.toLowerCase), port(u))
+        val base = URI.create(url)
+        def origin(u: URI) = (
+          Option(u.getScheme).map(_.toLowerCase(java.util.Locale.ROOT)),
+          Option(u.getHost).map(_.toLowerCase(java.util.Locale.ROOT)),
+          port(u)
+        )
         if (origin(target) == origin(base)) Right(target.toString)
         else Left(s"the endpoint event names another origin than ${HttpFailures.safeEndpoint(url)}; refused")
       }

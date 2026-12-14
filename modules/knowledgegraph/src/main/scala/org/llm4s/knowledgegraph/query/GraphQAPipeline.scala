@@ -416,7 +416,7 @@ private[query] object GraphQAPipeline {
   /** The nodes read per page while resolving mentions to nodes. */
   val EntityScanPageSize: Int = 1000
 
-  def normalize(s: String): String = s.trim.toLowerCase.replaceAll("\\s+", " ")
+  def normalize(s: String): String = s.trim.toLowerCase(java.util.Locale.ROOT).replaceAll("\\s+", " ")
 
   private val NameKeys = Set("name", "title")
 
@@ -424,8 +424,10 @@ private[query] object GraphQAPipeline {
     s"(^|[^\\p{L}\\p{N}])${java.util.regex.Pattern.quote(phrase)}([^\\p{L}\\p{N}]|$$)".r.findFirstIn(text).isDefined
 
   def matchScore(node: Node, mention: String): Option[Double] = {
-    val strings = node.properties.toSeq.collect { case (k, ujson.Str(v)) => k.toLowerCase -> normalize(v) }
-    val names   = strings.collect { case (k, v) if NameKeys.contains(k) => v }
+    val strings = node.properties.toSeq.collect { case (k, ujson.Str(v)) =>
+      k.toLowerCase(java.util.Locale.ROOT) -> normalize(v)
+    }
+    val names = strings.collect { case (k, v) if NameKeys.contains(k) => v }
     if (names.contains(mention)) Some(1.0)
     else if (strings.exists(_._2 == mention)) Some(0.8)
     else if (names.exists(n => wholeWords(n, mention))) Some(0.7)

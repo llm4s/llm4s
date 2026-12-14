@@ -143,8 +143,9 @@ class StreamableHTTPTransportImpl(
       }
     } else {
       // Determine response type based on content-type header
-      val contentType = response.headers.get("content-type").flatMap(_.headOption).map(_.toLowerCase)
-      val isSSE       = contentType.exists(_.contains("text/event-stream"))
+      val contentType =
+        response.headers.get("content-type").flatMap(_.headOption).map(_.toLowerCase(java.util.Locale.ROOT))
+      val isSSE = contentType.exists(_.contains("text/event-stream"))
 
       val jsonResponseResult = if (isSSE) {
         // Server chose to respond with SSE stream
