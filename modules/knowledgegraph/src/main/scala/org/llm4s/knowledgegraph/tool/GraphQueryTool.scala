@@ -1,6 +1,7 @@
 package org.llm4s.knowledgegraph.tool
 
 import org.llm4s.error.ValidationError
+import org.llm4s.knowledgegraph.TextCut
 import org.llm4s.knowledgegraph.query.{ GraphQAConfig, GraphQAPipeline, GraphQAResult }
 import org.llm4s.knowledgegraph.storage.GraphStore
 import org.llm4s.llmconnect.LLMClient
@@ -152,5 +153,9 @@ object GraphQueryTool {
     )
 
   private def cut(s: String, max: Int): String =
-    if (s.length <= max) s else s.take(max) + s"... [${s.length - max} more chars]"
+    if (s.length <= max) s
+    else {
+      val kept = TextCut.prefix(s, max)
+      kept + s"... [${s.length - kept.length} more chars]"
+    }
 }
