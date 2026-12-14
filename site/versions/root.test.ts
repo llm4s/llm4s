@@ -82,7 +82,8 @@ test('the root: redirects, the latest 404, robots.txt, a sitemap index, the feed
   assert.deepEqual(locs, ['https://llm4s.org/1.1/sitemap-0.xml', 'https://llm4s.org/scaladoc-sitemap.xml']);
   const feed = read('feed.xml');
   assert.match(feed, /<title>One &amp; two<\/title><link href="https:\/\/llm4s\.org\/1\.1\/news\/2026\/11\/25\/one\/"/);
-  assert.match(feed, /<id>https:\/\/llm4s\.org\/news\/2026\/11\/25\/one\/<\/id>/);
+  assert.match(feed, /<id>https:\/\/llm4s\.org\/news\/2026\/11\/25\/one<\/id>/);
+  assert.match(feed, /<author><name>LLM4S Foundation<\/name><\/author>/);
   assert.ok(fs.existsSync(path.join(root, 'feed/by_tag/release.xml')));
   assert.equal(read('image_assets/social/default.png'), 'png');
   assert.ok(!fs.existsSync(path.join(root, 'image_assets/deck.pptx')));

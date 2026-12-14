@@ -64,7 +64,7 @@ interface Post {
   date: Date;
   tags: string[];
   url: string;
-  /** The post's address before the cutover: its feed id stays that, so readers do not see every post again. */
+  /** The post's id in jekyll-feed's feed, its old address without the trailing slash: kept, so readers do not see every post again. */
   id: string;
 }
 
@@ -80,7 +80,7 @@ export function readPosts(docs: string, map: PathMap): Post[] {
     const date = new Date(String(meta.date ?? named?.[1] ?? ''));
     if (Number.isNaN(date.getTime())) throw new Error(`${page.source}: no date`);
     const tags = Array.isArray(meta.tags) ? meta.tags.map(String) : [];
-    posts.push({ title: String(meta.title ?? ''), description: String(meta.description ?? ''), date, tags, url: page.url, id: page.liveUrl });
+    posts.push({ title: String(meta.title ?? ''), description: String(meta.description ?? ''), date, tags, url: page.url, id: page.liveUrl.replace(/\/$/, '') });
   }
   return posts.sort((a, b) => b.date.getTime() - a.date.getTime());
 }
@@ -97,7 +97,7 @@ export function atomFeed(site: string, self: string, title: string, posts: Post[
   return (
     `<?xml version="1.0" encoding="utf-8"?>\n<feed xmlns="http://www.w3.org/2005/Atom"><title>${esc(title)}</title>` +
     `<link href="${esc(site + self)}" rel="self" type="application/atom+xml"/><link href="${esc(site)}/" rel="alternate" type="text/html"/>` +
-    `<id>${esc(site + self)}</id><updated>${updated}</updated>\n${entries.join('\n')}\n</feed>\n`
+    `<id>${esc(site + self)}</id><updated>${updated}</updated><author><name>LLM4S Foundation</name></author>\n${entries.join('\n')}\n</feed>\n`
   );
 }
 
