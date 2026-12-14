@@ -661,7 +661,9 @@ Where the sections above are silent, or this slice changed them, slice (c) chose
   score has `details` `{"order": "output_first" | "baseline_first", "winner": "output" | "baseline" | "tie"}` and no
   pass flag. A graded scale of fewer than 2 points is an error on every case, with no call. The question, reference
   and answers are fenced in tags (`<question>`, `<reference_answer>`, `<answer>`, `<answer_a>`, `<answer_b>`) that the
-  instructions call data; a case with no reference shows none. The prompt text is not pinned: the fingerprint's
+  instructions call data; a case with no reference shows none. Any of those tags inside the text, in any case and with
+  whitespace around its `/`, is neutralised by a zero-width space after the `<`, so an output cannot close its block
+  and address the judge (#3960); text without one is sent as it is. The prompt text is not pinned: the fingerprint's
   version (`graded-1`, `pairwise-1`) changes when it does.
 - **Judge names and hashes.** Graded is `judge.<rubric>`, pairwise `pairwise.<rubric>`, so both fit in one run.
   `rubricHash` is the sha-256 of the canonical `{"criteria", "name", "scale"}`, a scale written `"pass_fail"` or
