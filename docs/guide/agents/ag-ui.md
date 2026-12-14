@@ -204,7 +204,12 @@ gets depends on what was pruned:
 - **The entry's own terminal event**: a timed-out run, known only from that event, is reported as `llm4s:failed`
   rather than `llm4s:timed_out`.
 
-Unlike `GET /runs/{entryId}/events`, `follow` takes no start position: it always starts at the entry's beginning or
+A suspended entry whose thread a later turn has since resumed, with nothing pruned, ends `RUN_ERROR`
+`llm4s:superseded` (`the run's suspension was answered by a later turn`): its interrupts are answered already, and the
+run did not fail. Follow the later turn for what happened next. If the thread cannot be read to check, the entry ends
+`llm4s:failed`.
+
+Unlike `GET /runs/{entryId}/events`, `follow` takes no start position: it always starts at the thread's beginning or
 the floor, whichever is later.
 
 Streaming text across instances needs a relay of live events, which is

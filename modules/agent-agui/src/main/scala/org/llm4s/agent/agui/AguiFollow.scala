@@ -99,26 +99,35 @@ final private[agui] class AguiFollow(
         send(mapper.failed(AguiMapper.HistoryPrunedMessage, AguiMapper.Codes.HistoryPruned))
       case _ => finish(closed, terminal, closing)
 
-  /** The closing from the entry's outcome, its last attempt's terminal event and its closing checkpoint, if read. */
+  /**
+   * The closing from the entry's outcome, its last attempt's terminal event and its closing checkpoint, if read. A
+   * suspended entry whose interrupts a later turn answered ([[AguiFollow.superseded]]) ends `RUN_ERROR`
+   * `llm4s:superseded`, with no snapshot; a store error while reading the thread to check is `llm4s:failed`.
+   */
   private def finish(closed: QueueEntry, terminal: Option[RunEvent], closing: Option[Checkpoint]): Unit =
     // its interrupts only while the thread still waits at that checkpoint: once it was resumed, what is pending (if
     // anything) belongs to another turn
     def suspended(c: Checkpoint): Result[AgentStatus] =
-      val still = agent.runtime.history(threadId, limit = 1, config = config).map(_.headOption.map(_.id))
-      if !still.contains(Some(c.id)) then Left(ProcessingError("queued run", "the thread has moved on"))
-      else
-        agent
-          .pending(threadId, config)
-          .flatMap(_.map(AgentStatus.Suspended(_)).toRight(ProcessingError("queued run", "no pending interrupt")))
-    val status = AguiFollow.status(threadId, terminal, closed.outcome, closing, suspended)
-    // with no closing checkpoint a result's own messages are none here: an empty snapshot would clear the client's
-    // list, so such a result is an error, which sends no snapshot
-    val result = status.flatMap { s =>
-      closing
-        .map(c => AgentResult(threadId, RunId(c.runId), agent.id, s, Vector.empty, UsageSummary(), UsageSummary()))
-        .toRight(ProcessingError("queued run", "the closing checkpoint could not be read"))
-    }
-    send(mapper.finished(result, closing))
+      agent.runtime.history(threadId, limit = 1, config = config).map(_.headOption).flatMap {
+        case Some(latest) if latest.id == c.id =>
+          agent
+            .pending(threadId, config)
+            .flatMap(_.map(AgentStatus.Suspended(_)).toRight(ProcessingError("queued run", "no pending interrupt")))
+        case Some(latest) if AguiFollow.superseded(c, latest) => Left(AguiFollow.Superseded(threadId.value))
+        case _ => Left(ProcessingError("queued run", "the thread has moved on"))
+      }
+    AguiFollow.status(threadId, terminal, closed.outcome, closing, suspended) match
+      case Left(_: AguiFollow.Superseded) =>
+        send(mapper.failed(AguiMapper.SupersededMessage, AguiMapper.Codes.Superseded))
+      case status =>
+        // with no closing checkpoint a result's own messages are none here: an empty snapshot would clear the
+        // client's list, so such a result is an error, which sends no snapshot
+        val result = status.flatMap { s =>
+          closing
+            .map(c => AgentResult(threadId, RunId(c.runId), agent.id, s, Vector.empty, UsageSummary(), UsageSummary()))
+            .toRight(ProcessingError("queued run", "the closing checkpoint could not be read"))
+        }
+        send(mapper.finished(result, closing))
 
   /**
    * The entry's closing checkpoint: the one its `Done` outcome names (`GraphError.CheckpointNotFound` once pruned),
@@ -194,6 +203,20 @@ private[agui] object AguiFollow:
     submitter.entry(tenant, entryId).map { entry =>
       new AguiFollow(agent, submitter, entry, scope, options, pageSize, pageWait, emit).run()
     }
+
+  /**
+   * Whether a later turn answered the suspension `closing` records, `latest` being the thread's latest checkpoint:
+   * `latest` is another checkpoint and no longer holds the same parked continuations. A later checkpoint that still
+   * holds them (a state update keeps the status and what is parked) answered nothing. Only a suspended `closing` is
+   * asked about.
+   */
+  def superseded(closing: Checkpoint, latest: Checkpoint): Boolean =
+    latest.id != closing.id &&
+      !(latest.status == CheckpointStatus.Suspended && latest.snapshot.parked == closing.snapshot.parked)
+
+  /** A followed suspended entry's interrupts were answered by a later turn: not a failure, [[superseded]]. */
+  final case class Superseded(threadId: String) extends LLMError:
+    override val message: String = s"A later turn on thread '$threadId' answered the run's suspension"
 
   /**
    * How a followed entry ended (design, decision 6), from the last attempt's own terminal record, the entry's outcome
