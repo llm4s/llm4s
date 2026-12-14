@@ -126,6 +126,7 @@ object SamplesCatalogue {
     "SqliteRestartRecoveryExample"             -> "sqlite-restart-recovery",
     "OfflineRecoverExample"                    -> "offline-recover",
     "OfflineRunQueueExample"                   -> "offline-run-queue",
+    "BreakpointOfflineExample"                 -> "offline-breakpoints",
     "WeatherToolExample"                       -> "weather",
     "MultiToolExample"                         -> "multi-tool",
     "TypedCalculatorExample"                   -> "typed-calculator",
