@@ -18,7 +18,7 @@ final private[runner] case class RunningCommand(
   commandId: String,
   process: Process,
   cancelled: AtomicBoolean,
-  startTimeMs: Long,
+  startNanos: Long, // System.nanoTime when it started
   completionSent: AtomicBoolean,
   // the descendants a kill found (they may outlive the parent): the entry is tracked, and holds its permit, until
   // every one of them has exited too
@@ -157,7 +157,7 @@ final private[runner] class ProcessRegistry(
               commandId,
               process,
               new AtomicBoolean(false),
-              System.currentTimeMillis(),
+              System.nanoTime(),
               new AtomicBoolean(false),
               cgroup = cgroup
             )

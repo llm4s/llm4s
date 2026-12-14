@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.{ Files, Path }
 import java.util.Comparator
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicLong
 import scala.concurrent.duration._
 import scala.concurrent.{ Await, ExecutionContext, Promise }
 import scala.jdk.CollectionConverters._
@@ -349,6 +350,25 @@ class WebSocketCommandExecutorSpec extends AnyFlatSpec with TestTimeLimit with M
     // and says why: exit -1 alone does not
     channel.responses.head.stderr should include("timed out after 1s")
     elapsed should be < 15.seconds
+  }
+
+  it should "time a command out by its monotonic clock, whatever the wall clock does" in {
+    assume(!isWindowsHost, "POSIX tail")
+    val ahead   = new AtomicLong(0L)
+    val channel = new FakeChannel
+    val executor =
+      new WebSocketCommandExecutor(interfaceFor(Permissive), 1024L * 1024L, () => System.nanoTime() + ahead.get())
+    val cmd = command("tail -f notes.txt", timeout = Some(60.seconds))
+    executor.execute(cmd, channel.owner, channel.send)
+    val deadline = System.nanoTime() + 30.seconds.toNanos
+    while (!executor.registry.tracked(channel.owner, cmd.commandId) && System.nanoTime() < deadline) Thread.sleep(20)
+
+    // two minutes pass on the runner's clock and none on the wall clock: the timeout and the duration follow the former
+    ahead.set(2.minutes.toNanos)
+    val done = Await.result(channel.completed.future, 30.seconds)
+    done.exitCode shouldBe -1
+    channel.responses.head.stderr should include("timed out after 60s")
+    done.duration should be >= 2.minutes
   }
 
   it should "cancel a running command and acknowledge it as exit 143" in {
