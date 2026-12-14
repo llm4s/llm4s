@@ -591,21 +591,25 @@ private[eval] object Runner {
       }
     })
     val ended = Try(work.get(options.caseTimeout.toNanos, TimeUnit.NANOSECONDS))
-    val timedOut = ended match {
+    // At the timeout the output is read before the work is interrupted, so a target that returns once interrupted
+    // cannot land its output between the interrupt and the read: what a timed-out repeat has is what it had by then.
+    val atTimeout = ended match {
       case Failure(_: TimeoutException) =>
         state.cancelled.set(true)
+        val snapshot = state.output.get
         work.cancel(true)
-        true
-      case _ => false
+        Some(snapshot)
+      case _ => None
     }
-    val timeout = s"timed out after ${options.caseTimeout}"
+    val timedOut = atTimeout.isDefined
+    val timeout  = s"timed out after ${options.caseTimeout}"
     // A fatal error (one `Try` does not catch) ended the work early; say so rather than "timed out".
     val crashed = ended match {
       case Failure(e: ExecutionException) => Some(s"the case failed: ${describe(Option(e.getCause).getOrElse(e))}")
       case _                              => None
     }
 
-    val output = state.output.get
+    val output = atTimeout.getOrElse(state.output.get)
     // An output upickle cannot write is the case's error, as a failed target is.
     val written = output.flatMap(_.toOption).map(o => writeOutput(o.value))
     val error = output match {
