@@ -325,6 +325,20 @@ class WebCrawlerLoaderSpec extends AnyFlatSpec with Matchers with BeforeAndAfter
     }
   }
 
+  it should "crawl a page whose Content-Type has no media type, as one with an empty Content-Type (#3936)" in {
+    withServer(
+      "/semi"  -> Reply(200, "<html><body>semi</body></html>", Map("Content-Type" -> ";")),
+      "/empty" -> Reply(200, "<html><body>empty</body></html>", Map("Content-Type" -> "")),
+      "/json"  -> Reply(200, "{}", Map("Content-Type" -> "application/json; charset=utf-8"))
+    ) { site =>
+      val config              = noDelay.withRobotsTxt(false).withUrlPolicy(loopbackPolicy)
+      def first(path: String) = WebCrawlerLoader(Seq(s"${site.baseUrl}$path"), config).load().next()
+      first("/semi") shouldBe a[LoadResult.Success]
+      first("/empty") shouldBe a[LoadResult.Success]
+      first("/json") shouldBe a[LoadResult.Skipped]
+    }
+  }
+
   it should "carry the policy through withUrlPolicy" in {
     WebCrawlerLoader("https://example.com").withUrlPolicy(loopbackPolicy).config.urlPolicy shouldBe loopbackPolicy
   }
