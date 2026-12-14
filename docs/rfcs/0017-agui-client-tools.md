@@ -1,6 +1,6 @@
 ---
 layout: page
-title: "RFC 0014: Client tools in llm4s-agent"
+title: "RFC 0017: Client tools in llm4s-agent"
 description: "RunConfig.clientTools, AgentBuilder.withClientTools and Suspension.clientCalls in the frozen llm4s-agent, for AG-UI frontend tools that suspend."
 parent: RFCs
 grand_parent: Reference
@@ -10,7 +10,7 @@ type: project
 module: llm4s-agent
 ---
 
-# RFC 0014: Client tools in `llm4s-agent`
+# RFC 0017: Client tools in `llm4s-agent`
 
 - **Status:** Proposed
 - **Author(s):** @Somay-kousis
