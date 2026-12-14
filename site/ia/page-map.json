@@ -202,6 +202,7 @@
   ["Reference", "Look-up", "reference/postgres-memory-store.md", "keep", ""],
   ["Reference", "Look-up", "reference/dependency-conflicts.md", "keep", ""],
   ["Upgrading", "", "migrations/index.md", "rewrite", "'Which page do I need?' by from-version"],
+  ["Upgrading", "", "migrations/1-1-to-1-2.md", "new", "The next release's upgrade page"],
   ["Upgrading", "", "migrations/1-0-to-1-1.md", "new", "First per-release page, grouped by what you use"],
   ["Upgrading", "", "migrations/0-7-0-to-1-0.md", "keep", "Per-release upgrade page"],
   ["Upgrading", "", "migrations/1-0-to-1-1-rag-and-memory.md", "keep", "Per-release upgrade page"],
