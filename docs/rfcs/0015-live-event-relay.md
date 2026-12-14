@@ -15,7 +15,7 @@ module: llm4s-agent
 - **Status:** Proposed
 - **Author(s):** @Somay-kousis
 - **Tracking issue:** [#3458](https://github.com/llm4s/llm4s/issues/3458)
-- **Pull request:** this RFC's pull request; the design is [#3534](https://github.com/llm4s/llm4s/pull/3534),
+- **Pull request:** to be filled in when opened; the design is [#3534](https://github.com/llm4s/llm4s/pull/3534),
   [`docs/superpowers/specs/2026-12-03-live-event-relay-design.md`][design]
 
 ## Summary
@@ -28,7 +28,8 @@ module, `@Experimental` included):
 
 1. **A new SPI in `llm4s-agent`**: `LiveRelay`, with its data types `RelayFrame`, `RelayBody`, `RelayRoute`,
    `RelayOrigin`, `RelaySettings` and `RelaySubscription`, and the in-process `InMemoryLiveRelay` (slice R1).
-2. **A changed public constructor**: `GraphRuntime` gains a last, defaulted `relay` parameter (slice R1).
+2. **A changed public constructor**: `GraphRuntime` gains a last, defaulted `relay` parameter, and
+   `RuntimeConfigLoader` a `runtime(checkpointer, relay)` overload (slice R1).
 3. **A new public member**: a `ReadWriter[LiveEvent]` (slice R1), since a frame carries live events.
 4. **Documented behaviour of existing types**: what `StreamEvent.LiveGap` counts for a relayed run, and the weaker
    upper bound a relayed live event has against durable events.
@@ -96,9 +97,16 @@ multiplexes. `PostgresLiveRelay` listens on one channel and drops frames whose r
 them; a transport with per-topic channels (a service mesh, a bring-your-own broker) can subscribe per thread.
 
 The implementer's contract, which `LiveRelayContract` in `llm4s-agent-testkit` will check (slice R1): `publish` returns
-without waiting on the network; a frame published is delivered to every live subscription of its route at most once,
-in no promised order across publishers; `onFrame` is never called after `cancel` returns; a failure is a drop, never an
-exception into the caller.
+without waiting on the network; a frame published is delivered to every live subscription of its route at most once;
+**frames of one publisher arrive in the order it published them**, with none promised across publishers; `onFrame` is
+never called after `cancel` returns; a failure is a drop, never an exception into the caller.
+
+The order rule is required, not a nicety: a receiver refuses a frame whose `relaySeq` is not above the last it saw for
+the claim (section 7, "Replay"), so a transport that reorders one publisher's frames would turn text into a `LiveGap`.
+A transport that cannot keep the order reorders before calling `onFrame` or does not implement `LiveRelay`.
+`InMemoryLiveRelay` delivers in publish order; `PostgresLiveRelay` sends one publisher's frames on one autocommit
+connection, which PostgreSQL delivers in commit order (section 8). `LiveRelayContract` publishes a run of frames from
+one publisher and checks they arrive in order.
 
 ### 2. Frames
 
@@ -107,12 +115,23 @@ exception into the caller.
 @Experimental opaque type RelayRoute = String
 @Experimental object RelayRoute:
   def of(threadId: ThreadId): RelayRoute
+  def parse(hex: String): Result[RelayRoute]           // a transport reading a route off the wire: 16 hex digits
+  extension (route: RelayRoute) def value: String
+  given ReadWriter[RelayRoute]                         // a JSON string
 
 // a runtime's random id, drawn when it is built; a runtime drops its own frames
 @Experimental opaque type RelayOrigin = String
+@Experimental object RelayOrigin:
+  def random(): RelayOrigin                            // 128 random bits, hex
+  def parse(value: String): Result[RelayOrigin]
+  extension (origin: RelayOrigin) def value: String
+  given ReadWriter[RelayOrigin]
 
 // what a transport carries: a route in plain and an envelope, a RelayBody as JSON, sealed whole under R2
 @Experimental final case class RelayFrame private (route: RelayRoute, envelope: ujson.Value)     // growth-prone
+@Experimental object RelayFrame:
+  def apply(route: RelayRoute, envelope: ujson.Value): RelayFrame
+  given ReadWriter[RelayFrame]
 
 @Experimental final case class RelayBody private (
   threadId: ThreadId,
@@ -126,6 +145,10 @@ exception into the caller.
   last: Boolean,            // the frame closed at the run's terminal hand-over
   events: Vector[LiveEvent]
 )                                                                                                  // growth-prone
+@Experimental object RelayBody:
+  def apply(threadId: ThreadId, tenantId: Option[TenantId], token: FencingToken, origin: RelayOrigin, relaySeq: Long,
+            sentAt: Instant, afterSeq: Long, firstIndex: Long, last: Boolean, events: Vector[LiveEvent]): RelayBody
+  given ReadWriter[RelayBody]                          // needs ReadWriter[LiveEvent], section 4
 
 @Experimental final case class RelaySettings private (
   maxFrameBytes: Int,               // 4 KiB
@@ -140,8 +163,11 @@ exception into the caller.
 ```
 
 All three case classes follow RFC 0002 (a private constructor, a companion `apply`, `with*` setters, no public
-`copy`), and RFC 0003 for times. `RelayFrame` and `RelayBody` get public `apply`s and `ReadWriter`s so a transport in
-another module can build, carry and read them. `RelaySettings` follows `WatchPolicy`
+`copy`), and RFC 0003 for times. `RelayFrame` and `RelayBody` get public `apply`s and `ReadWriter`s, and
+`RelayRoute` and `RelayOrigin` a `parse`, a `value` and a `ReadWriter`, so a transport in another module can build,
+carry and read a frame: `PostgresLiveRelay` writes the route into its part header and parses it back. `ThreadId`,
+`TenantId` and `FencingToken` already have codecs. `RelayOrigin.random` is for a transport's tests and for
+`GraphRuntime`, which draws one per runtime. `RelaySettings` follows `WatchPolicy`
 (`WatchPolicy.scala:53-62`): `apply` throws `IllegalArgumentException` for a value out of range, `of` returns a
 `Result`, and `default` holds the values above. The `of` form is this RFC's addition to the [design], for settings read
 from untrusted configuration.
@@ -174,10 +200,18 @@ A runtime with a relay other than `LiveRelay.none` publishes the live events its
 
 **A relay needs the store watch.** A receiver holds each relayed frame until it has delivered the durable events up to
 the frame's `afterSeq`, and only the store watch brings another runtime's commits in steady state. So building a
-`GraphRuntime` with a relay other than `LiveRelay.none` and `WatchPolicy.disabled` throws `IllegalArgumentException`
-naming both settings, as `WatchPolicy.apply` does for a bad interval (`WatchPolicy.scala:53-57`). The check is per
-runtime because the watch is fixed per runtime, and fails at startup rather than on every relayed subscription. This
-is the rule the review of #3534 asked for.
+`GraphRuntime` with a relay other than `LiveRelay.none` and a watch that is not enabled (`!watch.enabled`, which
+`WatchPolicy.disabled` is one case of: `WatchPolicy(enabled = false, ...)` is another) throws
+`IllegalArgumentException` naming both settings, as `WatchPolicy.apply` does for a bad interval
+(`WatchPolicy.scala:53-57`). The check is per runtime because the watch is fixed per runtime, and fails at startup
+rather than on every relayed subscription. This is the rule the review of #3534 asked for.
+
+**Configured runtimes.** `RuntimeConfigLoader.runtime(checkpointer)` (`RuntimeConfigLoader.scala:43-50`,
+`@Experimental`, returns `Result`) builds its runtime from `llm4s.agent.runtime`'s claims and watch, with no relay. R1
+adds an overload, `runtime(checkpointer: Checkpointer, relay: LiveRelay): Result[GraphRuntime]`, which returns a
+`Left(ConfigurationError)` naming `llm4s.agent.runtime.watch.enabled` when the configured watch is off and the relay
+is not `LiveRelay.none`, instead of throwing. The relay itself stays a value, not a config key: it holds connections
+and keys.
 
 `Agent` needs no change: `AgentBuilder.withRuntime` (`@Experimental`) already takes the runtime, so an application
 passes `new GraphRuntime(store, relay = relay)` to it.
@@ -217,12 +251,42 @@ committed after it" (`GraphRuntime.scala:379-381`). A relayed event keeps the fi
 - **The terminal event waits, bounded.** A subscription that has accepted a frame of a claim holds that run's terminal
   durable event until the claim's `last` frame is delivered, at most `RelaySettings.holdFor`. Past that the terminal
   event is delivered.
+- **Nothing of a claim after its terminal event.** Once a subscription has delivered a claim's terminal durable event
+  (`RunCompleted`, `RunSuspended`, `RunFailed`, `RunCancelled`, `RunTimedOut`), every later frame of that claim is
+  dropped and counted (`reason="hold_expired"`), whatever its `afterSeq` or `last`, and with no `LiveGap` after it.
+  Without this rule the weaker upper bound reaches past the run's end: a short run's only frame, closed `last = true`
+  at the terminal hand-over and sent from the outbound thread, can lose the race to the terminal commit's `NOTIFY`
+  (`PostgresCheckpointer.scala:306`); the subscription has then accepted no frame of the claim, so nothing holds the
+  terminal event, and the frame (token at the bar, `afterSeq` delivered) would be shown after `RunCompleted`. The
+  same holds for a frame that is not `last` and arrives after `holdFor` expired. The AG-UI mapper ignores events after
+  its end (`AguiMapper.scala:33-34`), but a plain `subscribe` and the fs2, ZIO and Pekko streams built on it would show
+  them. The subscription keeps the ended claims' tokens beside its bar, for as long as the subscription lives. The
+  cost: such a run's text is lost to that subscriber, counted, and the answer is in the result and the closing
+  checkpoint. Holding every terminal event for `holdFor` in case a frame comes would delay every run's end on a
+  runtime with a relay, including runs whose runtime publishes nothing.
 - **The claim bar.** Each subscription keeps the highest `FencingToken` among the durable events it has delivered,
   raised only by durable events, never by a frame, and drops a relayed event whose token is below it when offered.
+  A subscription whose replay delivered nothing (one made at the tip, `afterSeq` at the thread's last event) seeds
+  its bar by reading the thread's last event once, on its dispatcher thread (one `eventsAfter` call), so it does not
+  start with no bar and accept a lost claim's frames until the next commit. The bar lives on the subscription and
+  ends with it; a runtime restart starts every subscription from its replay again.
   This is the cross-runtime form of the `current()` check `EventHub.live` makes in process (`EventHub.scala:535-539`):
   today only a run's own observer filters by claim (`superseded`, `EventHub.scala:695`; `offerLive`, `:933-946`), and
-  a thread-scoped `subscribe` (`GraphRuntime.scala:457`) has no filter. A worker that lost its lease cannot stream
+  a thread-scoped `subscribe` (`GraphRuntime.scala:400`, which reaches the hub at `:457`) has no filter. A worker that lost its lease cannot stream
   into the next run, and a forged frame with a huge token cannot silence the thread.
+
+R1 adds these tests to the [design]'s R1 list, for rules this RFC adds or restores:
+
+- A run whose only frame is `last = true` and reaches the receiver after its `RunCompleted` (the frame withheld until
+  the terminal event is delivered): the subscriber sees no live event after `RunCompleted`, and
+  `llm4s.relay.dropped{reason="hold_expired"}` counts the frame's events. The same with a frame that is not `last`,
+  released after `holdFor` expired.
+- A subscription made at the tip, whose replay delivers nothing, with a lost claim's frame (token below the thread's
+  last event's) arriving before any commit: refused as superseded, from the seeded bar.
+- `LiveRelayContract`: frames of one publisher arrive in publish order, for `InMemoryLiveRelay` and every transport
+  that runs the contract.
+- `RuntimeConfigLoader.runtime(checkpointer, relay)` with `watch.enabled = false` configured: a `Left` naming the key,
+  no exception; with `LiveRelay.none`, the runtime as today.
 
 Slice R1 changes these docs, with the code that makes them true:
 
@@ -249,9 +313,11 @@ rule at every hop:
   `firstIndex > accounted` is preceded by `LiveGap(firstIndex - accounted)`, an event count as `LiveGap` defines it.
   `LiveGap` carries an `Int` and `firstIndex` is a `Long`, so a gap is capped at `Int.MaxValue`. Events of a frame
   refused as superseded are accounted with no `LiveGap`, so a lost claim's events never show as a gap in the new run.
-- **Trailing loss.** A `last` frame that never arrives leaves the events after the last frame received uncounted; one
-  that arrives after `holdFor` is dropped and counted (`reason="hold_expired"`), with no `LiveGap` after a terminal
-  event. The final answer is in the `AgentResult` and the closing checkpoint.
+- **Trailing loss.** A `last` frame that never arrives leaves the events after the last frame received uncounted.
+  Any frame of a claim, `last` or not, that arrives after the subscription delivered the claim's terminal event (held
+  until `holdFor` expired, or never held because no frame of the claim had been accepted) is dropped and counted
+  (`reason="hold_expired"`), with no `LiveGap` after a terminal event (section 5). The final answer is in the
+  `AgentResult` and the closing checkpoint.
 - **Relay down.** Subscriptions keep their durable events from the watch; the next frame after reconnecting shows the
   gap. Nothing falls back to polling for content, since nothing is stored.
 
@@ -270,7 +336,7 @@ Not a `LiveGap(0)` on reconnect: `0` already means a nested child's events were 
   `EncryptionKeySource.key(keyId)` (`EncryptionKeySource.scala:31`) for `maxAge`; nothing is stored, so nothing is
   rewrapped.
 - **Tenancy.** A relayed event reaches only subscriptions to its thread, each tenant-checked at subscribe and screened
-  on every durable event as today (`GraphRuntime.scala:384-398`); a frame whose `tenantId` is not the subscription's
+  on every durable event as today (`GraphRuntime.scala:387-398`); a frame whose `tenantId` is not the subscription's
   is dropped and counted (`reason="tenant"`).
 - **Replay.** A frame whose `relaySeq` is not above the last seen for its claim is refused; one with `sentAt` more than
   `maxAge` from the receiver's clock is refused, so hosts need clocks within `maxAge` (NTP). Inside `maxAge`, a sealed
@@ -351,7 +417,8 @@ Slice R3 checks the queue facts again against the server version its `modules/it
 
 - **Modules and tiers:** `llm4s-agent` (Frozen): new `@Experimental` types (`LiveRelay`, `RelaySubscription`,
   `RelayFrame`, `RelayBody`, `RelayRoute`, `RelayOrigin`, `RelaySettings`, `InMemoryLiveRelay`,
-  `EncryptingLiveRelay`), a new parameter and constructor on `GraphRuntime` (`@Experimental`), and a new given on
+  `EncryptingLiveRelay`), a new parameter and constructor on `GraphRuntime` (`@Experimental`), a new `runtime`
+  overload on `RuntimeConfigLoader` (`@Experimental`), and a new given on
   `LiveEvent`'s `@Experimental` companion. No `@Stable` type changes, and no `@Stable` member names a new type, so
   `stabilityTierCheck`'s rule for Stable signatures is not engaged. `llm4s-agent-checkpoint-postgres` (Beta): new types.
   `llm4s-agent-testkit`: `LiveRelayContract`. `llm4s-core`: no change.
@@ -363,11 +430,13 @@ Slice R3 checks the queue facts again against the server version its `modules/it
   built.
 - **Source:** additive. A positional four-argument call resolves to the new overload, since Scala prefers an
   alternative that needs no default argument; the one-to-three-argument calls and named arguments are unchanged.
-  Only the primary constructor has defaults, as Scala requires. R1's compile of the existing call sites (about 40 test
-  files and the deploy service) confirms it.
+  Only the primary constructor has defaults, as Scala requires. R1's compile of the existing call sites (`new
+  GraphRuntime(` in about 50 test files and 9 main sources across `llm4s-agent`, `llm4s-java-api`,
+  `llm4s-agent-testkit` and the samples; the deploy service's main sources construct none) confirms it.
 - **Behaviour:** none with `LiveRelay.none`; the streaming suites must pass unchanged. With a relay: another runtime's
   live events arrive, a mid-run join gets a `LiveGap`, relayed events have the weaker upper bound, and a run's terminal
-  event can wait up to `holdFor`. A runtime built with a relay and `WatchPolicy.disabled` throws at construction.
+  event can wait up to `holdFor`. A runtime built with a relay and a watch that is not enabled throws at
+  construction (`RuntimeConfigLoader`'s new overload returns a `Left` instead).
 - **Wire formats:** none persisted. The relay envelope crosses instances but is never stored; it is Experimental and
   may change in a minor release. No checkpoint, event log, schema or config key changes.
 
