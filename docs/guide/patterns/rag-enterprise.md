@@ -6,6 +6,8 @@ search_title: "Enterprise RAG patterns for Scala LLM applications"
 parent: RAG and Data
 grand_parent: User Guide
 nav_order: 309
+type: guide
+module: llm4s-rag
 ---
 
 # RAG for Enterprise

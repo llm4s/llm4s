@@ -6,6 +6,8 @@ search_title: "LLM4S configuration and API key guides"
 parent: User Guide
 nav_order: 80
 has_children: true
+type: guide
+module: llm4s-core
 ---
 
 # Configuration and Credentials

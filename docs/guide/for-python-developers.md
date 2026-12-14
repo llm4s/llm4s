@@ -6,6 +6,7 @@ search_title: "From Python LangChain and OpenAI SDK to Scala 3 with LLM4S"
 parent: Coming from Another Library
 nav_order: 604
 grand_parent: User Guide
+type: guide
 ---
 
 # Coming from Python

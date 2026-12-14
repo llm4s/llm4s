@@ -7,6 +7,7 @@ parent: RAG and Data
 nav_order: 310
 grand_parent: User Guide
 cites_closed_issues: [1354]
+type: guide
 ---
 
 # Using LLM4S from Spark and Databricks

@@ -6,6 +6,7 @@ search_title: "Upgrade LLM4S providers and config to 0.7.0"
 parent: Migrations
 nav_order: 31
 cites_issues: all
+type: upgrade
 ---
 
 # Upgrading from 0.6.0 to 0.7.0: providers and configuration

@@ -7,6 +7,8 @@ parent: Tools and MCP
 nav_order: 1
 grand_parent: User Guide
 cites_closed_issues: [1723, 1734, 1766, 1807]
+type: guide
+module: llm4s-agent-tools
 ---
 
 # Built-in Tools

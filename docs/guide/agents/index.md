@@ -6,6 +6,8 @@ search_title: "Build AI agents in Scala with LLM4S"
 nav_order: 200
 parent: User Guide
 has_children: true
+type: guide
+module: llm4s-agent
 ---
 
 # Agent Framework

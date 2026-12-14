@@ -7,6 +7,8 @@ parent: RAG and Data
 nav_order: 307
 grand_parent: User Guide
 cites_issues: [3018]
+type: guide
+module: llm4s-rag
 ---
 
 # RAG Evaluation & Benchmarking

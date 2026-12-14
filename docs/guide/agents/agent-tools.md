@@ -8,6 +8,8 @@ parent: Agents
 grand_parent: User Guide
 cites_closed_issues: [1750]
 cites_issues: [2454]
+type: guide
+module: llm4s-agent
 ---
 
 # Agent Tools

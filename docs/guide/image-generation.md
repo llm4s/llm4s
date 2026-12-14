@@ -6,6 +6,8 @@ search_title: "Generate images in Scala with LLM4S"
 parent: Media, Speech and Decisions
 nav_order: 1
 grand_parent: User Guide
+type: guide
+module: llm4s-image
 ---
 
 # Image Generation with LLM4S

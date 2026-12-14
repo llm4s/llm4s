@@ -8,6 +8,7 @@ permalink: /contribute/testing-guide
 redirect_from:
   - /reference/testing-guide
   - /reference/testing-guide.html
+type: project
 ---
 
 # Contributor Testing Guide

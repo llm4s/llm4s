@@ -7,6 +7,8 @@ nav_order: 2
 parent: Agents
 grand_parent: User Guide
 cites_closed_issues: [1579, 1594]
+type: guide
+module: [llm4s-agent-memory, llm4s-memory, llm4s-memory-testkit]
 ---
 
 # Memory System

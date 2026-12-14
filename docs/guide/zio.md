@@ -6,6 +6,8 @@ search_title: "LLM4S with ZIO: LLM calls and agents as effects"
 parent: Frameworks and Runtimes
 nav_order: 503
 grand_parent: User Guide
+type: guide
+module: llm4s-zio
 ---
 
 # ZIO Integration

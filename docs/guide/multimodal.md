@@ -6,6 +6,8 @@ search_title: "Send images and documents to LLMs in Scala"
 parent: Calling Models
 nav_order: 108
 grand_parent: User Guide
+type: guide
+module: llm4s-core
 ---
 
 # Multimodal content: images, documents and audio

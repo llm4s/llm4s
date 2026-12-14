@@ -6,6 +6,8 @@ search_title: "OpenAI-compatible endpoints in LLM4S: recipes"
 parent: Providers
 grand_parent: Reference
 nav_order: 15
+type: reference
+module: llm4s-openai-compatible
 ---
 
 # OpenAI-compatible endpoints

@@ -102,7 +102,13 @@ t1=$(ms)
 
 mkdir -p "$REPORTS"
 convert_status=0
-node convert/src/cli.ts --src "$SRC" --base "$BASE" --ref "$LABEL" --report-dir "$REPORTS" --edit-links "$EDIT_LINKS" || convert_status=$?
+# The release this version documents, for the "New in" labels of pages whose `since` is newer (#3779): a release tag's
+# own version (v1.1.0), since a tag's committed _data/project.yml may still name the release before it; for any other
+# ref the converter reads latest_release from that project.yml.
+RELEASE_ARGS=()
+if [[ "$REF" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then RELEASE_ARGS=(--release "${BASH_REMATCH[1]}"); fi
+node convert/src/cli.ts --src "$SRC" --base "$BASE" --ref "$LABEL" --report-dir "$REPORTS" --edit-links "$EDIT_LINKS" \
+  ${RELEASE_ARGS[@]+"${RELEASE_ARGS[@]}"} || convert_status=$?
 t2=$(ms)
 if [ "$convert_status" -ne 0 ]; then
   echo "build.sh: conversion of $LABEL failed; see ${REPORTS}conversion-report.md" >&2

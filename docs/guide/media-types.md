@@ -5,6 +5,8 @@ description: "llm4s-media: the MediaType, MediaCategory and MediaSource vocabula
 parent: Calling Models
 grand_parent: User Guide
 nav_order: 109
+type: guide
+module: llm4s-media
 ---
 
 # Media types

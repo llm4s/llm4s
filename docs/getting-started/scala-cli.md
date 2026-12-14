@@ -6,6 +6,7 @@ search_title: "Call an LLM from Scala CLI with LLM4S"
 parent: Build Tools
 nav_order: 1
 grand_parent: Getting Started
+type: start
 ---
 
 # Scala CLI Quick Start

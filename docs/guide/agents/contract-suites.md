@@ -5,6 +5,8 @@ description: "Test your own Checkpointer, RunQueue, LongTermStore or FileBackend
 nav_order: 2
 parent: Testing and Evaluation
 grand_parent: User Guide
+type: guide
+module: llm4s-agent-testkit
 ---
 
 # Store contract suites

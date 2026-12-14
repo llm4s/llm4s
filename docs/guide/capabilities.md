@@ -6,6 +6,8 @@ search_title: "Capability-typed LLM clients in Scala 3"
 parent: Calling Models
 nav_order: 110
 grand_parent: User Guide
+type: guide
+module: llm4s-capabilities
 ---
 
 # Capability-Typed Clients

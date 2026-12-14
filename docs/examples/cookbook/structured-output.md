@@ -6,6 +6,7 @@ search_title: "Classify text into an enum with an LLM in Scala"
 parent: Cookbook
 grand_parent: Examples
 nav_order: 1
+type: recipe
 ---
 
 # Classify text into an enum

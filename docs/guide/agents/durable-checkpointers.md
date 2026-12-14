@@ -7,6 +7,8 @@ nav_order: 11
 parent: Agents
 grand_parent: User Guide
 has_children: true
+type: guide
+module: [llm4s-agent-checkpoint-postgres, llm4s-agent-checkpoint-sqlite]
 ---
 
 # Durable Checkpointers

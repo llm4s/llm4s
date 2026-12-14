@@ -220,6 +220,14 @@ jobs:
       - name: Check docs nav_order is unique within each parent
         run: scripts/check-doc-nav-order.sh
 
+      # Every docs page declares its `type` (and, where it has them, `module` and `since`), every published module has a
+      # page, nav_order is an integer, and the new site's limits hold: pages of at most 800 lines and sidebar groups of
+      # at most 12 pages, past which only the pages and groups on the two shrink-only lists may go (#3779).
+      - name: Check the docs front matter and structure
+        run: |
+          scripts/test-check-doc-front-matter.sh
+          scripts/check-doc-front-matter.sh
+
       # docs/reference/configuration-keys.md is generated from every module's reference.conf (#3774) and records the
       # hash of each file it read and of its own text. Fails, with no sbt, when a reference.conf changed, appeared or
       # went away since, or the page was edited by hand. "Check the generated configuration keys page is up to date"

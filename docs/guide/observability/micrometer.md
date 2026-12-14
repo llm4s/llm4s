@@ -6,6 +6,8 @@ search_title: "LLM metrics with Micrometer in Scala and Java"
 parent: Monitoring
 grand_parent: Production
 nav_order: 4
+type: guide
+module: llm4s-observability-micrometer
 ---
 
 # Micrometer metrics

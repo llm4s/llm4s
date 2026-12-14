@@ -6,6 +6,7 @@ search_title: "Run local LLMs from Scala with Ollama and LLM4S"
 parent: Try It With No API Key
 nav_order: 2
 grand_parent: Getting Started
+type: start
 ---
 
 # Ollama Quick Start Guide

@@ -7,6 +7,8 @@ parent: Providers
 grand_parent: Reference
 nav_order: 4
 cites_closed_issues: [1215]
+type: reference
+module: llm4s-gemini
 ---
 
 # Google Vertex AI

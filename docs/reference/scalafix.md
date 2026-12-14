@@ -7,6 +7,8 @@ nav_order: 4
 cites_open_issues: [2330]
 cites_closed_issues: [2778, 2807, 2810, 2815, 2916]
 cites_issues: [2804, 2805, 2809]
+type: upgrade
+module: llm4s-scalafix
 ---
 
 # Scalafix: Configuration Boundary Enforcement
