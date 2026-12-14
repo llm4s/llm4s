@@ -248,12 +248,13 @@ dispatch the workflow on `main`:
 gh workflow run pages.yml --ref main -f ref=v0.5.0   # the ref must be a release tag, vX.Y.Z or vX.Y.Z-RC1
 ```
 
-That redeploys the site from that tag's content, so use the **latest** release's tag unless you mean to roll the site
-back. The tag must exist, and `latest_release` in the install snippets always comes from the newest published GitHub
-Release, whichever tag is built.
+That redeploys the Scaladoc and the site's code from that tag, so use the **latest** release's tag unless you mean to
+roll the site back. The docs themselves are versions, each built from the ref `site/versions.yml` names: after a
+minor release, add its version there (`ref: vX.Y.0`, `latest: true`, and drop `latest` from the one before); after a
+patch release, point the version's `ref` at the new tag. The push to `main` deploys it.
 
 To check the path **without deploying**, add `dry_run=true`. The run does every build step (tag validation, checkout of
-the tag, version extraction, the aggregate Scaladoc and its package check, Jekyll, the Pages artifact) and skips the
+the tag, the aggregate Scaladoc and its package check, every version of the docs site, the Pages artifact) and skips the
 deploy job, so llm4s.org is untouched. It runs in a concurrency group of its own, so it never displaces a real deploy
 waiting in the `pages` group, and it works on any branch, so a change to `pages.yml` can be tried before it merges:
 
