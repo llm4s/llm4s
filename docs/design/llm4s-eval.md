@@ -1131,8 +1131,11 @@ run with repeats fills the per-repeat shape slice (b) put in format 1, and `Eval
   scores and the prompt hash, and only then interrupts the work; the case scorers' timeout copies their scores first
   too. Before, a target or scorer that returned as soon as it was interrupted could land its result between the
   interrupt and the read, so the same timeout was recorded differently from run to run. `TimeoutOrderSpec` pins the
-  three paths with a gate that holds the runner inside the interrupt until the worker is done. A late judge score may
-  still reach the score cache; it is a real score.
+  three paths with a gate that holds the runner inside the interrupt until the worker is done. A score that arrives
+  after the repeat was cancelled is not written to the score cache: the key has no repeat, so with repeats and one
+  output a later repeat would read it, and whether it did would depend on timing (`TimeoutOrderSpec` pins this). One
+  paid score is lost, the honest cost. The flag is checked at write time, so a score finished in the instant between
+  the check and the timeout can still be cached; it was computed before the deadline.
 - **`ConsoleReport`** says `<n> repeats` in its first line when there is more than one, names the repeat of a problem
   that differs between repeats (`<id> <metric> repeat <r>: ...`), and lists once, with `(every repeat)`, one that every
   repeat shares, such as a case scorer's.
