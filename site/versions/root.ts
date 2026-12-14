@@ -8,13 +8,16 @@
 //   /404.html               the latest version's
 //   /robots.txt, /sitemap.xml   the sitemap index lists the latest version's sitemaps and the Scaladoc's
 //   /feed.xml, /feed/by_tag/<tag>.xml   the Atom feeds jekyll-feed wrote, from the latest version's posts
+//   /image_assets/, /images/   the latest version's files that a page names, at the addresses Jekyll served them
 //
 // GitHub Pages has no server redirects, so a redirect is a page: a canonical link and an immediate refresh, which
 // search engines read as a permanent redirect, and a script that keeps the fragment.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { realResolve, safeWrite } from '../convert/src/safe-fs.ts';
+import { POOL } from './assets.ts';
 import type { Versions } from './versions.ts';
 
 export interface PathMap {
@@ -142,6 +145,26 @@ export function writeRoot(v: Versions, into: string, maps: PathMap[], docs: stri
       `</sitemapindex>\n`,
   );
   write('robots.txt', `User-agent: *\nAllow: /\n\nSitemap: ${v.site}/sitemap.xml\n`);
+
+  // The files Jekyll served at their docs/ path that a page of the site links or embeds (the logo and share card the
+  // press page hands out, slides, photos): Pages cannot redirect a file, so each stays at its old address too. Those
+  // are the files the merge pooled, /_assets/<first 16 hex of the SHA-256>.<ext>; a file no page names (the talks'
+  // .pptx sources) is not copied, which keeps the artifact some 140 MB smaller.
+  const poolDir = path.join(root, POOL);
+  const pooled = new Set(fs.existsSync(poolDir) ? fs.readdirSync(poolDir).map((f) => f.split('.')[0]) : []);
+  for (const dir of ['image_assets', 'images']) {
+    const from = path.join(docs, dir);
+    if (!fs.existsSync(from)) continue;
+    for (const e of fs.readdirSync(from, { recursive: true, withFileTypes: true })) {
+      if (!e.isFile()) continue;
+      const file = path.join(e.parentPath, e.name);
+      const rel = path.relative(docs, file).split(path.sep).join('/');
+      const hash = crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex').slice(0, 16);
+      if (!pooled.has(hash) || fs.lstatSync(path.join(root, rel), { throwIfNoEntry: false })) continue;
+      const err = safeWrite(root, rel, { from: file });
+      if (err) problems.push(err);
+    }
+  }
 
   const posts = readPosts(docs, maps[0]);
   write('feed.xml', atomFeed(v.site, '/feed.xml', 'LLM4S', posts));

@@ -1,6 +1,7 @@
 // The site's root at the cutover (#3785): redirects from the unversioned URLs, robots.txt, the sitemap index, the feeds.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { tempDir } from '../convert/test/helpers.ts';
@@ -46,6 +47,10 @@ function site(): { root: string; docs: string } {
   const docs = path.join(tempDir(), 'docs');
   fs.mkdirSync(path.join(docs, '_posts'), { recursive: true });
   fs.writeFileSync(path.join(docs, '_posts', '2026-11-25-one.md'), '---\ntitle: "One & two"\ndescription: d\ntags: [release]\ndate: 2026-11-25 09:00:00 +0000\n---\nbody\n');
+  fs.mkdirSync(path.join(docs, 'image_assets', 'social'), { recursive: true });
+  fs.writeFileSync(path.join(docs, 'image_assets', 'social', 'default.png'), 'png');
+  fs.writeFileSync(path.join(docs, 'image_assets', 'deck.pptx'), 'no page names this');
+  put(`_assets/${crypto.createHash('sha256').update('png').digest('hex').slice(0, 16)}.png`, 'png');
   return { root, docs };
 }
 
@@ -63,7 +68,7 @@ test('the latest version wins a redirect; next takes only the pages the latest d
   assert.equal(r.get('guide/new.html'), '/next/guide/new/');
 });
 
-test('the root: redirects, the latest 404, robots.txt, a sitemap index and the feeds; nothing the site has is replaced', () => {
+test('the root: redirects, the latest 404, robots.txt, a sitemap index, the feeds and the old asset addresses; nothing the site has is replaced', () => {
   const { root, docs } = site();
   assert.deepEqual(writeRoot(V, root, [LATEST, NEXT], docs), []);
   const read = (rel: string): string => fs.readFileSync(path.join(root, rel), 'utf8');
@@ -79,6 +84,8 @@ test('the root: redirects, the latest 404, robots.txt, a sitemap index and the f
   assert.match(feed, /<title>One &amp; two<\/title><link href="https:\/\/llm4s\.org\/1\.1\/news\/2026\/11\/25\/one\/"/);
   assert.match(feed, /<id>https:\/\/llm4s\.org\/news\/2026\/11\/25\/one\/<\/id>/);
   assert.ok(fs.existsSync(path.join(root, 'feed/by_tag/release.xml')));
+  assert.equal(read('image_assets/social/default.png'), 'png');
+  assert.ok(!fs.existsSync(path.join(root, 'image_assets/deck.pptx')));
 });
 
 test('a redirect to a page the site does not have is a problem', () => {
