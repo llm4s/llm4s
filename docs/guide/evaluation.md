@@ -6,7 +6,7 @@ search_title: "Evaluate LLM prompts in Scala with llm4s-eval"
 parent: Testing and Evaluation
 nav_order: 3
 grand_parent: User Guide
-cites_issues: [3431]
+cites_issues: [428, 3431]
 type: guide
 module: llm4s-eval
 since: 1.1.0
@@ -445,10 +445,11 @@ Open both cassette clients before either sends, as here. The cassette reaches pr
 | Option | Default | What it does |
 |---|---|---|
 | `concurrency` | 4 | Cases run at once |
-| `caseTimeout` | 2 minutes | One case's target and scorers together; past it the case is recorded as timed out and its thread interrupted (code that ignores interrupts keeps running) |
-| `maxCalls` | none | No new case starts once this many calls are recorded |
-| `maxCost` | none | No new case starts once this cost in USD is reached |
-| `seed` | 0 | Each case's seed (`CaseContext.seed`) is drawn from it and the case's id |
+| `caseTimeout` | 2 minutes | One repeat of a case, its target and scorers together; past it the case is recorded as timed out and its thread interrupted (code that ignores interrupts keeps running) |
+| `repeats` | 1 | How many times each case runs, up to 100 ([below](#repeats-and-self-consistency)) |
+| `maxCalls` | none | No new case or repeat starts once this many calls are recorded |
+| `maxCost` | none | No new case or repeat starts once this cost in USD is reached |
+| `seed` | 0 | Each repeat's seed (`CaseContext.seed`) is drawn from it, the case's id and the repeat |
 | `outputCache` | none | A directory that keeps answers and judge scores for the next run |
 | `cacheOpaqueTargets` | false | Also cache targets whose prompt llm4s cannot see, such as `Target.fn` |
 | `meter` | none | The run meter the limits read |
@@ -462,6 +463,83 @@ The limits count what a **run meter** sees. Create one `Meter`, wrap every clien
 the limits read only what the targets record per case. A failed call counts as a call. A call with no price
 (`Completion.estimatedCost` empty) cannot be checked against `maxCost`, so the first one ends a `maxCost` run
 `Partial("cost unknown")`: use `maxCalls` for a model llm4s has no price for.
+
+## Repeats and self-consistency
+
+A model can answer the same question differently from one run to the next. `EvalOptions().withRepeats(n)` runs each
+case `n` times, one repeat after another, so a run shows how stable each answer is, and the means and intervals rest
+on more than one sample per case:
+
+```scala
+import org.llm4s.eval.{ Eval, EvalOptions, Scorers, SelfConsistency }
+
+val stable = Eval.run(
+  capitals,
+  target,
+  Seq(Scorers.exactMatch[String], SelfConsistency.jaccard[String, String](passAt = Some(0.6))),
+  EvalOptions().withRepeats(5)
+)
+```
+
+- **Each repeat is its own run of the target**, with its own `CaseContext.repeat` (from 0) and seed. `caseTimeout`
+  bounds one repeat, not the whole case, and `maxCalls` and `maxCost` are checked before every repeat: a case a limit
+  stops part way is listed as `not run`, with no outputs, never as a case with fewer repeats. Repeats count from 0, as
+  `CaseContext.repeat` does.
+- **The record lists outputs and scores per repeat.** A metric's mean is over every repeat, and a case passes a
+  pass/fail metric only if every repeat passed, so the pass rate is over cases. A repeat a scorer erred on makes the
+  case an error for that metric: out of its pass rate and its `n`.
+- **A case keeps its outputs only when every repeat gave one.** If a repeat fails or times out, the case is recorded
+  with that repeat's error (`repeat 2: ...`), no later repeat runs, and the case counts as missing for every metric.
+  The record names only that first failed repeat: the later ones never ran, so whether they would have failed too is
+  not known.
+- **The output cache keeps each repeat apart**: for a target it caches, going from 3 repeats to 5 runs only repeats 3
+  and 4. Judge scores are cached by output, so with a cache, repeats that gave the same answer share one graded judge
+  call (a pairwise judge draws its order from each repeat's seed, so it shares only when the order matches too).
+- `EvalRun.baselineOutput`, the baseline a pairwise judge reads, picks repeat 0.
+
+**Self-consistency** ([#428](https://github.com/llm4s/llm4s/issues/428)) scores how alike a case's repeats are, a
+first warning of an answer the model is making up. Each case gets one score, the mean over every pair of its outputs,
+written into each repeat's slot; with `passAt`, a case at or above it passes as consistent:
+
+- `SelfConsistency.jaccard(passAt)`, named `consistency.jaccard`: the words both outputs use over the words either
+  uses, lowercased, each word counted once. Free and deterministic. An answer that adds a claim to another scores
+  lower, which a plain overlap of the shorter answer would miss. Words come from the JDK's word `BreakIterator`, so a
+  word keeps its accents, vowel signs and an inner apostrophe, hyphen, point or comma (`it's`, `x-ray`, `3,000`), and
+  punctuation is no word, nor is a number character that is not a decimal digit (`〇`, `½`, `Ⅻ`). Thai is split into
+  words by the JDK's dictionary; Chinese and Japanese, which the iterator leaves one clause to a token, are compared
+  character by character. Other scripts written without spaces (Lao, Khmer, Burmese) are compared by whole clauses, so
+  use the embedding variant for them.
+- `SelfConsistency.embedding(provider, model, passAt)`, named `consistency.embedding.` and the model's name: the cosine
+  of the outputs' embeddings, mapped to [0, 1] as `EmbeddingSimilarity` does. One embedding call per case; pass
+  `Eval.meter(provider, meter)` for the limits to count it. A failed call, a vector of zeros or a component that is
+  not finite is an error; any other vector is scored by its direction, however large or small its components.
+
+With `repeats = 1` either is an error on every case ("needs repeats >= 2"), never a score of 1. A case where any
+repeat failed is left out of the self-consistency mean, as of every mean: it has no outputs, and shows under
+`missing`. So a model that sometimes fails outright does not lower the consistency score; read `missing` beside it. A scorer of your own
+that reads all of a case's outputs implements `CaseScorer` and its `scoreCase(example, outputs, context)`. Give a case
+scorer to `Eval.run` as it is or through `on`: a wrapper that is not a `CaseScorer`, such as `Trajectory.onAnswer`,
+hands it one output at a time, so it errs on every repeat. For an agent's answers, use
+`SelfConsistency.jaccard[String, String]().on[AgentOutcome](_.answer.getOrElse(""))`, beside
+`Trajectory.status(OutcomeStatus.Completed)`. That view reads a turn that did not complete as an empty answer, so two
+unfinished repeats score 1.0 as consistent: the status metric is what fails them, so keep it in the run and read the
+two together. (Turning an unfinished turn into an error needs an `onAnswer` that stays a `CaseScorer`, which llm4s-eval
+does not have yet.)
+
+Baselines keep their rule with repeats: a judge that erred on one repeat of one case keeps the run from being a
+baseline, and counts that case as bad in the check. With more repeats a flaky judge does this more often; run again
+with an `outputCache`, which asks only for what erred, or allow it with `Threshold.MaxErrors`.
+
+## Tracing
+
+Pass a `Tracing` to `Eval.run` and the run shows in the console, Langfuse or OpenTelemetry like any other llm4s work:
+a `CustomEvent` named `llm4s.eval.case` for each case once it is recorded (its repeats, outputs, cache hits, error,
+and per metric the mean, errors and pass), and one named `llm4s.eval.run` at the end (dataset, outcome, totals and
+each metric's summary). The events carry no output text; a case's error is sent as given, and a target's error can
+quote what the model said. A tracing that returns a `Left` or throws an exception is logged and never fails the run.
+Case events are sent as each case finishes, so a run that ends in a `Left` (an output writer's fatal error, an
+interrupt) has sent the events of the cases it finished and no `llm4s.eval.run` event. The
+calls a target or judge makes are traced by their client, as `TracingLLMClient` does today.
 
 ## The run record
 
