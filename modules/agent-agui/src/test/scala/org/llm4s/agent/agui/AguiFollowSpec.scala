@@ -374,6 +374,55 @@ class AguiFollowSpec
     customs(followed) should be < all
   }
 
+  it should "end a completed entry whose closing checkpoint was pruned with RUN_FINISHED, no result, no snapshot" in {
+    val instances = new Instances(identity, () => new ByToolResults(), startWorker = true)
+    val first     = instances.submit("f-pruned-done", "one")
+    instances.follow(first).last shouldBe a[RunFinished]
+    val second = instances.submit("f-pruned-done", "two")
+    instances.follow(second).last shouldBe a[RunFinished]
+    instances.store.prune(ThreadId("f-pruned-done"), RetentionPolicy.keepAll.withMaxCheckpoints(1)).value
+    val closing = instances.submitter.entry(None, first).value.outcome match {
+      case Some(EntryOutcome.Done(Some(id), _)) => id
+      case other                                => fail(s"expected a Done entry naming its checkpoint, got $other")
+    }
+    instances.follower.runtime.checkpoint(ThreadId("f-pruned-done"), closing).left.value shouldBe
+      a[GraphError.CheckpointNotFound]
+
+    // the queue says the run completed: never RUN_ERROR, and no snapshot, which with nothing to show would clear the
+    // client's list; the answer cannot be read, so no result rather than a guess
+    instances.follow(first) shouldBe Vector(
+      RunStarted("f-pruned-done", first.value.toString, None),
+      RunFinished("f-pruned-done", first.value.toString, None, AguiOutcome.Success, Vector.empty)
+    )
+  }
+
+  it should "end a suspended entry whose closing checkpoint was pruned with RUN_ERROR llm4s:history_pruned" in {
+    val instances = new Instances(
+      _.withToolSet(SpecTools.set(deploy(new CopyOnWriteArrayList[String]())))
+        .withMiddleware(new ApprovalMiddleware(_ => Some("review"))),
+      () => new ByToolResults(calling(call("c1", "deploy", "prod")), calling(call("c2", "deploy", "again"))),
+      startWorker = true
+    )
+    val entry = instances.submit("f-pruned-suspended", "deploy prod")
+    val c1 = instances.follow(entry).last.asInstanceOf[RunFinished].outcome.asInstanceOf[AguiOutcome.Interrupt]
+    // the thread is resumed, so its first checkpoint is no longer the latest, and a retention policy prunes it
+    val resume = AguiRunSpec.resuming(
+      "f-pruned-suspended",
+      AguiRunSpec.answer(c1.interrupts.head.id, AguiRunSpec.resolved(ujson.Obj("approved" -> true)))
+    )
+    val seen = new Seen
+    AguiRun.stream(instances.follower, AguiInput.parse(resume).value, AguiScope.Unscoped)(seen.emit)
+    seen.all.last shouldBe a[RunFinished]
+    instances.store.prune(ThreadId("f-pruned-suspended"), RetentionPolicy.keepAll.withMaxCheckpoints(1)).value
+    instances.submitter.entry(None, entry).value.outcome shouldBe a[Some[?]]
+
+    // the interrupt cannot be offered without its checkpoint, and the run did not fail: a code that says so
+    val again = instances.follow(entry)
+    again.map(_.eventType) shouldBe Vector("RUN_STARTED", "RUN_ERROR")
+    again.last shouldBe RunError("the run's history was pruned", Some("llm4s:history_pruned"))
+    (again.mkString should not).include("c2")
+  }
+
   it should "end with RUN_ERROR, not loop, when the store reports a floor at or below where following stands" in {
     val instances = new Instances(identity, () => new ByToolResults(), startWorker = true)
     val entry     = instances.submit("f-no-progress", "go")
