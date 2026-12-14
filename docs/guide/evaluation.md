@@ -504,7 +504,8 @@ written into each repeat's slot; with `passAt`, a case at or above it passes as 
 - `SelfConsistency.jaccard(passAt)`, named `consistency.jaccard`: the words both outputs use over the words either
   uses, lowercased, each word counted once. Free and deterministic. An answer that adds a claim to another scores
   lower, which a plain overlap of the shorter answer would miss. Words come from the JDK's word `BreakIterator`, so a
-  word keeps its accents, vowel signs and an inner apostrophe (`it's`), and punctuation is no word. Thai is split into
+  word keeps its accents, vowel signs and an inner apostrophe, hyphen, point or comma (`it's`, `x-ray`, `3,000`), and
+  punctuation is no word, nor is a number character that is not a decimal digit (`〇`, `½`, `Ⅻ`). Thai is split into
   words by the JDK's dictionary; Chinese and Japanese, which the iterator leaves one clause to a token, are compared
   character by character. Other scripts written without spaces (Lao, Khmer, Burmese) are compared by whole clauses, so
   use the embedding variant for them.

@@ -1076,10 +1076,11 @@ run with repeats fills the per-repeat shape slice (b) put in format 1, and `Eval
   `org.llm4s.eval.agent`). Case scores are never cached: their key would need every repeat's output.
 - **`SelfConsistency.jaccard`** (#428's string metric) is the mean pairwise Jaccard similarity of the outputs' word sets
   (each word once; two outputs with no word are alike). Words are the tokens of the JDK's word `BreakIterator` that hold
-  a letter or a digit, after NFC and lowercasing, so a word keeps its accents, vowel signs and an inner apostrophe or
-  point. Checked on the JDK rather than assumed (gate review): the root locale's iterator leaves Chinese, Japanese kana
-  runs and Thai one clause to a token. The Thai instance splits Thai by the JDK's dictionary and other scripts as the
-  root one does, so it is the one used; a run of Han, hiragana or katakana is then split into its characters, as is usual
+  a letter or a decimal digit, after NFC and lowercasing, so a word keeps its accents, vowel signs and an inner
+  apostrophe, hyphen, point or comma (`x-ray`, `3,000`), and a number character that is not a decimal digit (`〇`, `½`,
+  `Ⅻ`) is no word. Checked on the JDK rather than assumed (gate review): the root locale's iterator leaves Chinese, Japanese kana
+  runs and Thai one clause to a token. The Thai instance splits Thai by the JDK's dictionary, so it is the one used (it can
+  split other scripts differently, as `東京タワー`, with no effect on a score, since those are split into characters next); a run of Han, hiragana or katakana is then split into its characters, as is usual
   for Chinese and Japanese. Lao, Khmer and Burmese are left as clauses (the guide says to use the embedding variant). Jaccard rather than token
   overlap: an answer that repeats another and adds a claim overlaps it fully, so overlap would call the pair consistent,
   while Jaccard counts the added words against it, and an added claim is what the check is for. `details` are
@@ -1089,7 +1090,8 @@ run with repeats fills the per-repeat shape slice (b) put in format 1, and `Eval
   mapped to [0, 1] as `EmbeddingSimilarity` maps one, from one call per case recorded in the case meter (the run meter
   sees it through `Eval.meter(provider, meter)`). It takes an `EmbeddingProvider`, which an `EmbeddingClient` is, so
   the run meter's wrapper needs no `ModelRegistryService`. A failed call, a provider that throws, another number of
-  vectors, unequal lengths, a vector of zeros, a non-finite component and a non-finite cosine are errors (#3017).
+  vectors, unequal lengths, a vector of zeros and a non-finite component are errors (#3017); after the scaling below a
+  cosine is always finite, and its check stays only as a defence.
   `details` `{"cosine", "min", "pairs"}`; named `consistency.embedding.<model>`, `Embedding`, its version pinning model,
   dimensions and `passAt`. Each vector is divided by its largest absolute component before the cosine, which keeps its
   direction, so a finite vector never overflows or underflows: [1e155, 1e155] and [1, 1] score 1, where the plain

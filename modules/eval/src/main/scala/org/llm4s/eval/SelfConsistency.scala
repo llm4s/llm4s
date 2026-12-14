@@ -31,9 +31,9 @@ object SelfConsistency {
    * without are not (0). Deterministic and free.
    *
    * Words are found after NFC and lowercasing by the JDK's word `java.text.BreakIterator` (its Thai instance, which
-   * splits Thai by the JDK's dictionary and other scripts as the root locale does), keeping the tokens that hold a letter
-   * or a digit: a word keeps its accents and vowel signs and an inner apostrophe or point (`it's`, `3.5`), and
-   * punctuation is no word. Chinese and Japanese, written without spaces, come out of the iterator one clause to a
+   * splits Thai by the JDK's dictionary), keeping the tokens that hold a letter or a decimal digit: a word keeps its
+   * accents and vowel signs and an inner apostrophe, hyphen, point or comma (`it's`, `x-ray`, `3.5`, `3,000`), and
+   * punctuation is no word, nor is a number character that is not a decimal digit (`〇`, `½`, `Ⅻ`). Chinese and Japanese, written without spaces, come out of the iterator one clause to a
    * token, so a run of Han, hiragana or katakana is split into its characters. Other scripts written without spaces
    * (Lao, Khmer, Burmese) are not split and score by whole clauses.
    *
@@ -55,9 +55,8 @@ object SelfConsistency {
    *
    * A failed call, a provider that throws, a reply with another number of vectors, vectors of different lengths, a
    * vector of zeros, or a component that is not finite is an error, not a score (#3017). Every finite vector is scored by
-   * its direction: each is divided by its largest component first, so a large or a tiny one neither overflows nor
-   * underflows. A
-   * cosine a rounding error puts past 1 or -1 is read as 1 or -1. Named `consistency.embedding.<model name>`, with
+   * its direction: each is divided by its largest absolute component first, so a large or a tiny one neither overflows
+   * nor underflows. A cosine a rounding error puts past 1 or -1 is read as 1 or -1. Named `consistency.embedding.<model name>`, with
    * `details` `{"cosine", "min", "pairs"}`: the mean cosine, the least, and the number of pairs. Its version pins the
    * model, its dimensions and `passAt`.
    *
@@ -136,9 +135,10 @@ object SelfConsistency {
 
     /**
      * The text's words: NFC and lowercased, split by the JDK's word `BreakIterator`, keeping the tokens with a letter or
-     * a digit. The iterator keeps a word's marks (an accent, a vowel sign) and an inner apostrophe or point (`it's`,
-     * `3.5`). Its Thai instance splits Thai by the JDK's dictionary, and splits other scripts as the root locale's does;
-     * a run of Han, hiragana or katakana it keeps whole is split into its characters.
+     * a decimal digit (so `〇`, `½` and `Ⅻ` are no words). The iterator keeps a word's marks (an accent, a vowel sign)
+     * and an inner apostrophe, hyphen, point or comma (`it's`, `x-ray`, `3.5`, `3,000`). Its Thai instance splits Thai by
+     * the JDK's dictionary; it may split other scripts differently from the root locale's (`東京タワー`), which the
+     * character split below makes no difference to. A run of Han, hiragana or katakana is split into its characters.
      */
     def words(text: String): Set[String] = {
       val normal = Normalizer.normalize(text, Normalizer.Form.NFC).toLowerCase(Locale.ROOT)
@@ -242,6 +242,7 @@ object SelfConsistency {
         val dot   = x.lazyZip(y).map(_ * _).sum
         val norms = math.sqrt(x.map(c => c * c).sum) * math.sqrt(y.map(c => c * c).sum)
         val c     = dot / norms
+        // defensive: scaled finite vectors always give a finite cosine
         if (c.isNaN || c.isInfinite) Left(ProcessingError("embedding", "the cosine is not a finite number"))
         else Right(math.max(-1.0, math.min(1.0, c)))
       case _ => Left(ProcessingError("embedding", "an embedding is all zeros, so has no direction"))

@@ -121,8 +121,9 @@ class SelfConsistencySpec extends AnyFlatSpec with Matchers with EitherValues {
     jaccard().scoreCase(example, Vector("我喜欢猫和狗", "我喜欢猫和鱼"), context).value.value shouldBe (5.0 / 7.0 +- 1e-12)
     // {ね, こ, が, す, き, で} and {ね, こ, が, き, ら, い, で, す}: 6 shared of 8
     jaccard().scoreCase(example, Vector("ねこがすきです", "ねこがきらいです"), context).value.value shouldBe (0.75 +- 1e-12)
-    // katakana and kanji mixed with kana
-    jaccard().scoreCase(example, Vector("ネコとイヌ", "ネコとイヌ"), context).value.value shouldBe 1.0
+    // kanji, katakana (with the long-vowel mark ー) and hiragana mixed: {東, 京, タ, ワ, ー, 行, く} shared, へ and に
+    // not: 7 of 9
+    jaccard().scoreCase(example, Vector("東京タワーへ行く", "東京タワーに行く"), context).value.value shouldBe (7.0 / 9.0 +- 1e-12)
   }
 
   it should "split Thai, written without spaces, into words" in {
@@ -133,10 +134,14 @@ class SelfConsistencySpec extends AnyFlatSpec with Matchers with EitherValues {
       .value shouldBe (4.0 / 6.0 +- 1e-12)
   }
 
-  it should "keep a word's apostrophe and a number's point, and leave punctuation out" in {
+  it should "keep a word's inner apostrophe, hyphen and point, and leave punctuation out" in {
     // "it's" is one word, not "it" and "s"; "3.5" one number; "." no word
     jaccard().scoreCase(example, Vector("it's 3.5.", "it's 3.5"), context).value.value shouldBe 1.0
     jaccard().scoreCase(example, Vector("it's", "it s"), context).value.value shouldBe 0.0
+    // an inner hyphen keeps a word whole too
+    jaccard().scoreCase(example, Vector("x-ray", "x ray"), context).value.value shouldBe 0.0
+    // number characters that are not decimal digits are no words, so neither output has one
+    jaccard().scoreCase(example, Vector("〇 ½ Ⅻ", ""), context).value.value shouldBe 1.0
   }
 
   it should "score two empty outputs as the same, and an empty and a non-empty one as different" in {
