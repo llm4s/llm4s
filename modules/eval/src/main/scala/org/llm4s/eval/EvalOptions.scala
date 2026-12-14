@@ -13,7 +13,8 @@ import scala.concurrent.duration._
  *                    interrupted and recorded with an error. A [[CaseScorer]] (`SelfConsistency`) runs after the
  *                    repeats, with this time for the case's case scorers together
  * @param maxCalls    no new case or repeat starts once this many calls (chat and embedding, failed ones included) are
- *                    recorded; repeats in flight finish, so a run can overshoot by up to `concurrency` repeats' calls
+ *                    recorded; repeats in flight finish, and so do their cases' case scorers, so a run can overshoot
+ *                    by up to `concurrency` repeats' calls and their case scorers' calls
  * @param maxCost     no new case or repeat starts once this cost in USD is reached, or once an unpriced call is recorded (its cost
  *                    is unknown, so the limit cannot be checked: use `maxCalls` for a model with no price)
  * @param seed        the run's seed; each repeat's seed is drawn from it, the case's id and the repeat

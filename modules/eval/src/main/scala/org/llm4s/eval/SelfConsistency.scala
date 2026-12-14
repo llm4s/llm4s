@@ -8,6 +8,7 @@ import org.llm4s.llmconnect.model.EmbeddingRequest
 import org.llm4s.llmconnect.provider.EmbeddingProvider
 import org.llm4s.types.Result
 
+import java.text.Normalizer
 import java.util.Locale
 import scala.util.Try
 
@@ -26,7 +27,7 @@ object SelfConsistency {
 
   /**
    * The mean, over every pair of a case's outputs, of the Jaccard similarity of their word sets: the words both use over
-   * the words either uses. Words are the runs of letters and digits, lowercased, each counted once; two outputs with no
+   * the words either uses. Words are the runs of letters, marks and digits, after NFC and lowercasing, each counted once; two outputs with no
    * word are alike (1), and one with words and one without are not (0). Deterministic and free.
    *
    * Jaccard rather than token overlap (the share of the shorter answer's words the longer one has): an answer that
@@ -74,7 +75,9 @@ object SelfConsistency {
         Left(
           ValidationError(
             "repeats",
-            s"self-consistency needs repeats >= 2 to compare outputs, but the case has $outputs; set EvalOptions.repeats"
+            s"self-consistency needs repeats >= 2 to compare outputs, but it was given $outputs; set EvalOptions.repeats, " +
+              "and pass the scorer to Eval.run as it is or through `on`: a wrapper that is not a CaseScorer (such as " +
+              "Trajectory.onAnswer) hands it one output at a time"
           )
         )
       case None => Right(())
@@ -112,10 +115,16 @@ object SelfConsistency {
   }
 
   private object Jaccard {
-    private val Separator = "[^\\p{L}\\p{N}]+".r
+    // a mark (an accent, a vowel sign) belongs to its word, so a script that writes vowels as marks keeps whole words
+    private val Separator = "[^\\p{L}\\p{M}\\p{N}]+".r
 
+    /** The text's words: NFC first, so a composed and a decomposed accent read as one word. */
     def words(text: String): Set[String] =
-      Separator.split(text.toLowerCase(Locale.ROOT)).iterator.filter(_.nonEmpty).toSet
+      Separator
+        .split(Normalizer.normalize(text, Normalizer.Form.NFC).toLowerCase(Locale.ROOT))
+        .iterator
+        .filter(_.nonEmpty)
+        .toSet
   }
 
   final private class Embedding[I, R](

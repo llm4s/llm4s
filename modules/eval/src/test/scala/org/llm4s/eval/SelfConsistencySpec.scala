@@ -105,6 +105,12 @@ class SelfConsistencySpec extends AnyFlatSpec with Matchers with EitherValues {
     jaccard().scoreCase(example, Vector("a a b", "a b"), context).value.value shouldBe 1.0
   }
 
+  it should "keep a word with combining marks whole, and read its composed and decomposed forms as one word" in {
+    // "café" composed (U+00E9) and decomposed (e + U+0301); Hindi "नमस्ते" carries vowel signs and a virama
+    jaccard().scoreCase(example, Vector("caf\u00e9 ok", "cafe\u0301 ok"), context).value.value shouldBe 1.0
+    jaccard().scoreCase(example, Vector("नमस्ते", "नमस्ते दुनिया"), context).value.value shouldBe 0.5
+  }
+
   it should "score two empty outputs as the same, and an empty and a non-empty one as different" in {
     jaccard().scoreCase(example, Vector("", " ."), context).value.value shouldBe 1.0
     jaccard().scoreCase(example, Vector("", "word"), context).value.value shouldBe 0.0

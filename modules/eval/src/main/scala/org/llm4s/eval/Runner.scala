@@ -212,7 +212,7 @@ private[eval] object Runner {
               submitted += supervisors.submit(new Callable[Ran[O]] {
                 // The slot is released even when a fatal error (which `Try` does not catch, and which a target's output
                 // writer can throw) ends the case, or the next `acquire` would wait forever.
-                // scalafix:off DisableSyntax.NoKeywordFinally, DisableSyntax.NoKeywordCatch
+                // scalafix:off DisableSyntax.NoKeywordTry, DisableSyntax.NoKeywordFinally, DisableSyntax.NoKeywordCatch
                 def call(): Ran[O] =
                   try {
                     val ran = runCase(
@@ -234,7 +234,7 @@ private[eval] object Runner {
                       fatal.compareAndSet(None, Some(e))
                       throw e
                   } finally slots.release()
-                // scalafix:on DisableSyntax.NoKeywordFinally, DisableSyntax.NoKeywordCatch
+                // scalafix:on DisableSyntax.NoKeywordTry, DisableSyntax.NoKeywordFinally, DisableSyntax.NoKeywordCatch
               })
               next += 1
           }
@@ -274,8 +274,9 @@ private[eval] object Runner {
   }
 
   /**
-   * Sends `data` to `tracing` as a `CustomEvent`. A tracing that fails or throws never fails the run, as with an agent
-   * run's tracing (`AgentTracing`): the failure is logged. An interrupt is not caught.
+   * Sends `data` to `tracing` as a `CustomEvent`. A tracing that returns a `Left` or throws an exception never fails the
+   * run, as with an agent run's tracing (`AgentTracing`): the failure is logged. A fatal error (`Try` does not catch
+   * one) and an interrupt are not caught.
    */
   private def trace(tracing: Tracing, name: String, data: ujson.Value): Unit =
     Try(tracing.traceEvent(TraceEvent.CustomEvent(name, data))).toEither
@@ -285,7 +286,10 @@ private[eval] object Runner {
 
   private def nullable(d: Option[Double]): ujson.Value = d.fold[ujson.Value](ujson.Null)(ujson.Num(_))
 
-  /** A case's event: counts and per-metric scores, never the outputs (they may hold what a trace must not carry). */
+  /**
+   * A case's event: counts, per-metric scores and the case's error message as given, never the outputs (they may hold
+   * what a trace must not carry). An error is sent as llm4s sends an agent run's: a target's error may quote content.
+   */
   private def caseEvent(c: CaseResult, repeats: Int): ujson.Value =
     ujson.Obj(
       "exampleId" -> c.exampleId.value,
@@ -420,7 +424,7 @@ private[eval] object Runner {
       limit match {
         case Some(reason) =>
           stop(reason)
-          failure = Some(s"not run: $reason (stopped before repeat $r of $repeats)")
+          failure = Some(s"not run: $reason (stopped before repeat $r, counting from 0)")
         case None =>
           val one = runRepeat(
             example,
