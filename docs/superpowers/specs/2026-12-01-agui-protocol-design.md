@@ -487,7 +487,10 @@ dependency*: the three operations needed fit in about 100 lines, and the module 
   terminal event comes from the entry's outcome and closing checkpoint: a cancelled or interrupted entry is
   `cancelled`, a timed-out run `llm4s:timed_out`, a guardrail block `llm4s:blocked`, other failures `llm4s:failed`,
   and a `Done` entry the status its checkpoint records, or its pending interrupts. The run belongs to the queue: a
-  client that leaves stops the following, never the run. `RUN_FINISHED` has no `usage`.
+  client that leaves stops the following, never the run. `RUN_FINISHED` has no `usage`. A `Done` entry whose closing
+  checkpoint was pruned ends without it: completed, `RUN_FINISHED` `success` with no `result` and no
+  `MESSAGES_SNAPSHOT` (an empty one would clear the client's list); suspended, `RUN_ERROR` `llm4s:history_pruned`,
+  since its interrupts cannot be offered and the run did not fail.
 
 **Reasoning.** The content rule is about what is stored; an AG-UI response is a live channel to the caller who asked,
 under the run's tenant, which is what live events already are. Nothing in the mapping needs the log to hold more.

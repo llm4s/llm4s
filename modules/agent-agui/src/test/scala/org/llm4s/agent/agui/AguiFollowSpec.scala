@@ -424,6 +424,27 @@ class AguiFollowSpec
     (again.mkString should not).include("c2")
   }
 
+  it should "end a completed entry whose closing checkpoint cannot be read, though it is there, with RUN_ERROR" in {
+    val instances = new Instances(identity, () => new ByToolResults(), startWorker = true)
+    val entry     = instances.submit("f-unreadable", "one")
+    instances.submitter.await(None, entry, 10.seconds).value.isOpen shouldBe false
+    val closing = instances.submitter.entry(None, entry).value.outcome match {
+      case Some(EntryOutcome.Done(Some(id), Some(CheckpointStatus.Completed))) => id
+      case other => fail(s"expected a completed entry naming its checkpoint, got $other")
+    }
+    // a follower whose store fails to read that checkpoint: not pruned, so not reported as a completed run
+    val failing  = new FailingRead(instances.store, closing)
+    val follower = built(Agent.builder("assistant", new ByToolResults()).withRuntime(new GraphRuntime(failing)))
+    val seen     = new Seen
+    AguiRun
+      .follow(follower, instances.submitter, entry, AguiScope.Unscoped, pageSize = 2, pageWait = 200.millis)(seen.emit)
+      .value
+    failing.reads should be >= 1
+    val events = checked(seen.all)
+    events.exists(_.isInstanceOf[RunFinished]) shouldBe false
+    events.last shouldBe RunError(AguiMapper.FailedMessage, Some(AguiMapper.Codes.Failed))
+  }
+
   it should "end with RUN_ERROR, not loop, when the store reports a floor at or below where following stands" in {
     val instances = new Instances(identity, () => new ByToolResults(), startWorker = true)
     val entry     = instances.submit("f-no-progress", "go")
@@ -437,6 +458,17 @@ class AguiFollowSpec
     floored.reads shouldBe 1
     checked(seen.all).map(_.eventType) shouldBe Vector("RUN_STARTED", "RUN_ERROR")
     seen.all.last shouldBe RunError(AguiMapper.FailedMessage, Some(AguiMapper.Codes.Failed))
+  }
+
+  /** A store that fails every read of checkpoint `failing` with `StoreUnavailable`, as a store that is down would. */
+  final private class FailingRead(underlying: InMemoryCheckpointer, failing: String) extends Checkpointer {
+    export underlying.{ checkpoint as _, * }
+    @volatile var reads: Int = 0
+    def checkpoint(threadId: ThreadId, checkpointId: String): Result[Option[Checkpoint]] =
+      if checkpointId == failing then {
+        reads += 1
+        Left(GraphError.StoreUnavailable("test", "checkpoint", "the store is down"))
+      } else underlying.checkpoint(threadId, checkpointId)
   }
 
   /**
