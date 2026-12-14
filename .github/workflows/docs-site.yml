@@ -106,6 +106,14 @@ jobs:
       - name: Search gate (next, guide queries)
         run: node checks/search.ts --root out/site --base /next/ --scope guides
 
+      # The deploy's last steps (pages.yml) on a scratch folder: the versions merged into one site, then its root
+      # (site/versions/root.ts), which fails when an unversioned URL would redirect to a page no version has.
+      - name: Merge the versions and write the site's root
+        run: |
+          mkdir -p "$RUNNER_TEMP/root"
+          node versions/cli.ts merge --into "$RUNNER_TEMP/root" --built yes
+          node versions/cli.ts root --into "$RUNNER_TEMP/root"
+
       - name: Conversion reports
         if: always()
         run: |
