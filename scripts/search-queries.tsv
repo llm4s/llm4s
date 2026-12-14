@@ -18,7 +18,7 @@ VectorStore	/scaladoc/org/llm4s/vectorstore/VectorStore.html
 GuardrailMiddleware	/scaladoc/org/llm4s/agent/graph/middleware/GuardrailMiddleware.html
 stream tokens	/examples/cookbook/streaming
 api key	/guide/secrets
-tool calling	/examples/cookbook/tool-calling
+tool calling	/guide/agents/agent-tools
 postgres vector store	/guide/vector-store
 structured output	/guide/structured-output
 guardrails	/guide/agents/guardrails
