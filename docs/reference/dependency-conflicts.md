@@ -56,7 +56,7 @@ together, as a project that declares those dependencies gets them:
   0.5.x the provider modules are optional dependencies of `llm4s-java-api` and `llm4s-spring-boot-starter`
   ([#1496](https://github.com/llm4s/llm4s/issues/1496)): the facade brings core and the agent, and you declare the
   provider modules you call, so `llm4s-java-api` with `llm4s-ollama` is the last row of the table. See the
-  [migration note](migration#llm4s-java-api-and-the-spring-boot-starter-no-longer-bring-the-provider-modules-1496).
+  [migration note](https://github.com/llm4s/llm4s/blob/v1.1.0/docs/reference/migration.md#llm4s-java-api-and-the-spring-boot-starter-no-longer-bring-the-provider-modules-1496).
 - **Only two providers bring an SDK.** Ollama, Gemini and the OpenAI-compatible providers add one small jar to core;
   OpenAI and Anthropic add their SDK and, with it, OkHttp, Jackson and the Kotlin standard library (see
   [OkHttp and Kotlin standard library](#okhttp-and-kotlin-standard-library)).
