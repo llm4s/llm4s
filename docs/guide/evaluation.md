@@ -483,7 +483,8 @@ val stable = Eval.run(
 
 - **Each repeat is its own run of the target**, with its own `CaseContext.repeat` (from 0) and seed. `caseTimeout`
   bounds one repeat, not the whole case, and `maxCalls` and `maxCost` are checked before every repeat: a case a limit
-  stops part way is listed as `not run`, with no outputs, never as a case with fewer repeats.
+  stops part way is listed as `not run`, with no outputs, never as a case with fewer repeats. Repeats count from 0, as
+  `CaseContext.repeat` does.
 - **The record lists outputs and scores per repeat.** A metric's mean is over every repeat, and a case passes a
   pass/fail metric only if every repeat passed, so the pass rate is over cases. A repeat a scorer erred on makes the
   case an error for that metric: out of its pass rate and its `n`.
@@ -499,14 +500,18 @@ first warning of an answer the model is making up. Each case gets one score, the
 written into each repeat's slot; with `passAt`, a case at or above it passes as consistent:
 
 - `SelfConsistency.jaccard(passAt)`, named `consistency.jaccard`: the words both outputs use over the words either
-  uses, lowercased, each word counted once. Free and deterministic. An answer that adds a claim to another scores
+  uses, lowercased, each word counted once, accents and vowel signs kept in their word. Free and deterministic. An answer that adds a claim to another scores
   lower, which a plain overlap of the shorter answer would miss.
 - `SelfConsistency.embedding(provider, model, passAt)`, named `consistency.embedding.` and the model's name: the cosine
   of the outputs' embeddings, mapped to [0, 1] as `EmbeddingSimilarity` does. One embedding call per case; pass
   `Eval.meter(provider, meter)` for the limits to count it. A failed call or a vector that is not finite is an error.
 
 With `repeats = 1` either is an error on every case ("needs repeats >= 2"), never a score of 1. A scorer of your own
-that reads all of a case's outputs implements `CaseScorer` and its `scoreCase(example, outputs, context)`.
+that reads all of a case's outputs implements `CaseScorer` and its `scoreCase(example, outputs, context)`. Give a case
+scorer to `Eval.run` as it is or through `on`: a wrapper that is not a `CaseScorer`, such as `Trajectory.onAnswer`,
+hands it one output at a time, so it errs on every repeat. For an agent's answers, use
+`SelfConsistency.jaccard[String, String]().on[AgentOutcome](_.answer.getOrElse(""))`, beside
+`Trajectory.status(OutcomeStatus.Completed)`: a turn that did not complete reads there as an empty answer.
 
 Baselines keep their rule with repeats: a judge that erred on one repeat of one case keeps the run from being a
 baseline, and counts that case as bad in the check. With more repeats a flaky judge does this more often; run again
@@ -517,7 +522,8 @@ with an `outputCache`, which asks only for what erred, or allow it with `Thresho
 Pass a `Tracing` to `Eval.run` and the run shows in the console, Langfuse or OpenTelemetry like any other llm4s work:
 a `CustomEvent` named `llm4s.eval.case` for each case once it is recorded (its repeats, outputs, cache hits, error,
 and per metric the mean, errors and pass), and one named `llm4s.eval.run` at the end (dataset, outcome, totals and
-each metric's summary). The events carry no output text. A tracing that fails is logged and never fails the run. The
+each metric's summary). The events carry no output text; a case's error is sent as given, and a target's error can
+quote what the model said. A tracing that returns a `Left` or throws an exception is logged and never fails the run. The
 calls a target or judge makes are traced by their client, as `TracingLLMClient` does today.
 
 ## The run record

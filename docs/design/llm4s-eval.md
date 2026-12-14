@@ -1053,9 +1053,11 @@ run with repeats fills the per-repeat shape slice (b) put in format 1, and `Eval
   need a longer timeout. The design's "target and scorers for one case" reads as one repeat of a case. A case's case
   scorers (below) run after the repeats, together bounded by one more `caseTimeout`.
 - **Limits are checked before each repeat** as well as before each case. A limit reached between two repeats of a case
-  stops that case, lists it `not run: <reason> (stopped before repeat <r> of <n>)` with no output, starts no other case,
-  and ends the run `Partial(<reason>)`: never a case with fewer repeats. A run can overshoot by up to `concurrency`
-  repeats' calls. An interrupt of the run is checked between repeats too.
+  stops that case, lists it `not run: <reason> (stopped before repeat <r>, counting from 0)` with no output, starts no
+  other case, and ends the run `Partial(<reason>)`: never a case with fewer repeats. A run can overshoot by up to
+  `concurrency` repeats' calls, plus the case scorers of the cases in flight (one embedding call each for
+  `SelfConsistency.embedding`), which run without a further limit check. An interrupt of the run is checked between
+  repeats too. Repeats count from 0 in errors and reports, as `CaseContext.repeat` does.
 - **Judge cache.** Slice (c)'s score key has no repeat, so with an `outputCache`, repeats that gave the same output
   share one graded judge score (one call, not one per repeat). A pairwise score also keys on its display order, so
   repeats share it only when their seeds drew the same order. Without a cache each repeat is judged.
@@ -1066,10 +1068,13 @@ run with repeats fills the per-repeat shape slice (b) put in format 1, and `Eval
   the context of repeat 0, and writes the one result into every repeat's slot (the decision of 2026-12-14): the mean
   over repeats is the mean over cases, the every-repeat pass rule is the case's pass, the bootstrap is unchanged, and an
   error is one error per case. `score` on one output is `scoreCase` on one output. `on` and `named` return a
-  `CaseScorer`, so a view is still scored once per case. Case scores are never cached: their key would need every
-  repeat's output.
+  `CaseScorer`, so a view is still scored once per case. A wrapper that is not a `CaseScorer` hands it one output at a
+  time, so it errs on every repeat: `Trajectory.onAnswer(SelfConsistency.jaccard())` does, and the error says so; for
+  an agent, use `on` (an `onAnswer` that keeps a case scorer is a possible follow-up). Case scores are never cached:
+  their key would need every repeat's output.
 - **`SelfConsistency.jaccard`** (#428's string metric) is the mean pairwise Jaccard similarity of the outputs' word sets
-  (runs of letters and digits, lowercased, each word once; two outputs with no word are alike). Jaccard rather than token
+  (runs of letters, combining marks and digits, after NFC and lowercasing, each word once, so an accent or a vowel sign
+  stays in its word; two outputs with no word are alike). Jaccard rather than token
   overlap: an answer that repeats another and adds a claim overlaps it fully, so overlap would call the pair consistent,
   while Jaccard counts the added words against it, and an added claim is what the check is for. `details` are
   `{"min", "pairs"}`. Named `consistency.jaccard`, `Deterministic`, version `1-` and the first 8 hex digits of the
@@ -1080,7 +1085,8 @@ run with repeats fills the per-repeat shape slice (b) put in format 1, and `Eval
   the run meter's wrapper needs no `ModelRegistryService`. A failed call, a provider that throws, another number of
   vectors, unequal lengths, a vector of zeros, a non-finite component and a non-finite cosine are errors (#3017).
   `details` `{"cosine", "min", "pairs"}`; named `consistency.embedding.<model>`, `Embedding`, its version pinning model,
-  dimensions and `passAt`.
+  dimensions and `passAt`. Components near the edge of a `Double` (about 1e200, whose squares overflow) give an error,
+  not a score.
 - **Fewer than two outputs is an error**, `needs repeats >= 2`, on every case, never a score: one answer is consistent
   with nothing. A `passAt` outside [0, 1] is an error on every case, as slice (c) treats a parameter a scorer cannot
   use. A case with a missing repeat is not scored at all (it keeps no output, above), so it is never compared over fewer
@@ -1102,8 +1108,11 @@ run with repeats fills the per-repeat shape slice (b) put in format 1, and `Eval
   `"llm4s.eval.run"` with the dataset's name and version, `cases`, `repeats`, `outcome`, `cacheHits`, `calls`,
   `embeddingCalls`, `totalCost` and per metric `{"n", "errors", "missing", "mean", "passRate"}`. No event carries an
   output or an input: a record may hold personal data (the baseline note above), and a tracing backend sends its
-  events to a third party. A tracing that returns a `Left` or throws is logged at WARN and never fails the run, as
-  `AgentTracing` treats an agent run's tracing; an interrupt is not caught. No `TraceEvent` case is added.
+  events to a third party. The case's error message is sent as given, as an agent run's `RunFailed` is, so a target
+  error that quotes content carries it. A tracing that returns a `Left` or throws an exception is logged at WARN and
+  never fails the run, as `AgentTracing` treats an agent run's tracing (both use `Try`); a fatal error, such as a
+  `NoClassDefFoundError` from a backend missing a dependency, and an interrupt are not caught. No `TraceEvent` case is
+  added.
 - **`ConsoleReport`** says `<n> repeats` in its first line when there is more than one, names the repeat of a problem
   that differs between repeats (`<id> <metric> repeat <r>: ...`), and lists once, with `(every repeat)`, one that every
   repeat shares, such as a case scorer's.
