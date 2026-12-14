@@ -133,7 +133,7 @@ quarter ([Support Policy](../reference/support-policy#release-cadence)).
       project it generates. Fix the template before the tag if it does not.
 - [ ] Check that every mechanical rename since the previous release has a Scalafix rule
       ([Scalafix](../reference/scalafix#migration-rules)) or is listed in the Migration Guide's
-      [changes no rule automates](../reference/migration#changes-since-051-that-no-rule-automates).
+      [changes no rule automates](https://github.com/llm4s/llm4s/blob/v1.1.0/docs/reference/migration.md#changes-since-051-that-no-rule-automates).
 - [ ] Confirm that the month's Sonatype window has room for the release before tagging: `sbt listPublishedArtifacts`
       lists what a release uploads, and the bundle is checked against `CentralBundle.MaxFiles`
       ([What is published to Maven Central](#what-is-published-to-maven-central)).
