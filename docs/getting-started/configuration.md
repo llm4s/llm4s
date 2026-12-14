@@ -890,7 +890,7 @@ ollama pull nomic-embed-text
 `EMBEDDING_MODEL` is the only selector. The older `EMBEDDING_PROVIDER` variable (`llm4s.embeddings.provider`)
 was removed in 0.7.0: a configuration that still sets `llm4s.embeddings.provider` and no model fails to load,
 asking for `EMBEDDING_MODEL=provider/model` (see the
-[migration note](../reference/migration#the-legacy-embedding-provider-selector-is-removed)).
+[migration note](https://github.com/llm4s/llm4s/blob/v1.1.0/docs/reference/migration.md#the-legacy-embedding-provider-selector-is-removed)).
 
 ### Using Embeddings in Code
 
