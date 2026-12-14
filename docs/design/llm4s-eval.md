@@ -1070,11 +1070,17 @@ run with repeats fills the per-repeat shape slice (b) put in format 1, and `Eval
   error is one error per case. `score` on one output is `scoreCase` on one output. `on` and `named` return a
   `CaseScorer`, so a view is still scored once per case. A wrapper that is not a `CaseScorer` hands it one output at a
   time, so it errs on every repeat: `Trajectory.onAnswer(SelfConsistency.jaccard())` does, and the error says so; for
-  an agent, use `on` (an `onAnswer` that keeps a case scorer is a possible follow-up). Case scores are never cached:
-  their key would need every repeat's output.
+  an agent, use `on`, which reads an unfinished turn as an empty answer, so two unfinished repeats score 1.0. Chosen:
+  say so in the guide and pair the view with `Trajectory.status(Completed)`, which fails those turns, rather than add
+  an `onAnswer` that stays a `CaseScorer` and makes an unfinished turn an error (a possible follow-up; it touches
+  `org.llm4s.eval.agent`). Case scores are never cached: their key would need every repeat's output.
 - **`SelfConsistency.jaccard`** (#428's string metric) is the mean pairwise Jaccard similarity of the outputs' word sets
-  (runs of letters, combining marks and digits, after NFC and lowercasing, each word once, so an accent or a vowel sign
-  stays in its word; two outputs with no word are alike). Jaccard rather than token
+  (each word once; two outputs with no word are alike). Words are the tokens of the JDK's word `BreakIterator` that hold
+  a letter or a digit, after NFC and lowercasing, so a word keeps its accents, vowel signs and an inner apostrophe or
+  point. Checked on the JDK rather than assumed (gate review): the root locale's iterator leaves Chinese, Japanese kana
+  runs and Thai one clause to a token. The Thai instance splits Thai by the JDK's dictionary and other scripts as the
+  root one does, so it is the one used; a run of Han, hiragana or katakana is then split into its characters, as is usual
+  for Chinese and Japanese. Lao, Khmer and Burmese are left as clauses (the guide says to use the embedding variant). Jaccard rather than token
   overlap: an answer that repeats another and adds a claim overlaps it fully, so overlap would call the pair consistent,
   while Jaccard counts the added words against it, and an added claim is what the check is for. `details` are
   `{"min", "pairs"}`. Named `consistency.jaccard`, `Deterministic`, version `1-` and the first 8 hex digits of the
@@ -1085,8 +1091,9 @@ run with repeats fills the per-repeat shape slice (b) put in format 1, and `Eval
   the run meter's wrapper needs no `ModelRegistryService`. A failed call, a provider that throws, another number of
   vectors, unequal lengths, a vector of zeros, a non-finite component and a non-finite cosine are errors (#3017).
   `details` `{"cosine", "min", "pairs"}`; named `consistency.embedding.<model>`, `Embedding`, its version pinning model,
-  dimensions and `passAt`. Components near the edge of a `Double` (about 1e200, whose squares overflow) give an error,
-  not a score.
+  dimensions and `passAt`. Each vector is divided by its largest absolute component before the cosine, which keeps its
+  direction, so a finite vector never overflows or underflows: [1e155, 1e155] and [1, 1] score 1, where the plain
+  formula's norm product is past a `Double` and gave cosine 0 (gate review). A vector of zeros stays an error.
 - **Fewer than two outputs is an error**, `needs repeats >= 2`, on every case, never a score: one answer is consistent
   with nothing. A `passAt` outside [0, 1] is an error on every case, as slice (c) treats a parameter a scorer cannot
   use. A case with a missing repeat is not scored at all (it keeps no output, above), so it is never compared over fewer
@@ -1101,6 +1108,9 @@ run with repeats fills the per-repeat shape slice (b) put in format 1, and `Eval
   deterministic one's; with `repeats = 1` it errs on every case, and a metric scored on no case is a baseline problem.
 - **`NoNewFailures` and pass rates with repeats** need no change: a case passed in the baseline when every repeat passed,
   and fails now when every repeat was scored and one failed; a case that errs now is left to the errors rule.
+- **A case with a failed repeat is out of every mean**, self-consistency's included: it has no outputs and counts under
+  `missing`, so a model that sometimes fails outright does not lower its consistency score, and the record names only
+  the first failed repeat, since later ones do not run. The guide says to read `missing` beside the score.
 - **Tracing.** One `CustomEvent("llm4s.eval.case", ...)` per case of the record, not per repeat: the case is the unit of
   the record, of the limits' stop and of the case scorers, and a per-repeat event would multiply a long run's events by
   `repeats`. It is sent once the case is recorded (a case a limit left out, at the end), with `exampleId`, `repeats`,
@@ -1111,8 +1121,9 @@ run with repeats fills the per-repeat shape slice (b) put in format 1, and `Eval
   events to a third party. The case's error message is sent as given, as an agent run's `RunFailed` is, so a target
   error that quotes content carries it. A tracing that returns a `Left` or throws an exception is logged at WARN and
   never fails the run, as `AgentTracing` treats an agent run's tracing (both use `Try`); a fatal error, such as a
-  `NoClassDefFoundError` from a backend missing a dependency, and an interrupt are not caught. No `TraceEvent` case is
-  added.
+  `NoClassDefFoundError` from a backend missing a dependency, and an interrupt are not caught. Case events go out as
+  each case finishes, so a run that ends in a `Left` has sent its finished cases' events and no run event. No
+  `TraceEvent` case is added.
 - **`ConsoleReport`** says `<n> repeats` in its first line when there is more than one, names the repeat of a problem
   that differs between repeats (`<id> <metric> repeat <r>: ...`), and lists once, with `(every repeat)`, one that every
   repeat shares, such as a case scorer's.
