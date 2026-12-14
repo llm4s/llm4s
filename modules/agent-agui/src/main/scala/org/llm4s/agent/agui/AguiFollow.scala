@@ -77,9 +77,30 @@ final private[agui] class AguiFollow(
   private def state(checkpointId: String): Vector[AguiEvent] =
     agent.runtime.checkpoint(threadId, checkpointId, config).toOption.fold(Vector.empty[AguiEvent])(mapper.stateDelta)
 
-  /** The closing: the entry's closing checkpoint and result, as [[AguiMapper.finished]] maps them. */
+  /**
+   * The closing: the entry's closing checkpoint and result, as [[AguiMapper.finished]] maps them. A `Done` entry whose
+   * closing checkpoint was pruned (a retention policy) did not fail, and is not reported failed: completed, it ends
+   * `RUN_FINISHED` with no result and no snapshot ([[AguiMapper.completedUnread]]); suspended, its interrupts cannot
+   * be offered, and it ends `RUN_ERROR` `llm4s:history_pruned`. A failed entry with no closing checkpoint, or one whose
+   * checkpoint cannot be read for another reason, is `RUN_ERROR` `llm4s:failed` as before.
+   */
   private def close(closed: QueueEntry, terminal: Option[RunEvent]): Unit =
-    val closing = closingOf(closed)
+    val read    = closingOf(closed)
+    val closing = read.toOption.flatten
+    val pruned  = read.left.toOption.exists(_.isInstanceOf[GraphError.CheckpointNotFound])
+    // a cancel or a timeout the last attempt's own terminal event records is told as `status` tells it, pruned or not
+    val stopped = terminal.exists {
+      case RunEvent.RunCancelled(_) | RunEvent.RunTimedOut(_) => true
+      case _                                                  => false
+    }
+    (closed.outcome, pruned && !stopped) match
+      case (Some(EntryOutcome.Done(_, Some(CheckpointStatus.Completed))), true) => send(mapper.completedUnread())
+      case (Some(EntryOutcome.Done(_, Some(CheckpointStatus.Suspended))), true) =>
+        send(mapper.failed(AguiMapper.HistoryPrunedMessage, AguiMapper.Codes.HistoryPruned))
+      case _ => finish(closed, terminal, closing)
+
+  /** The closing from the entry's outcome, its last attempt's terminal event and its closing checkpoint, if read. */
+  private def finish(closed: QueueEntry, terminal: Option[RunEvent], closing: Option[Checkpoint]): Unit =
     // its interrupts only while the thread still waits at that checkpoint: once it was resumed, what is pending (if
     // anything) belongs to another turn
     def suspended(c: Checkpoint): Result[AgentStatus] =
@@ -99,17 +120,18 @@ final private[agui] class AguiFollow(
     }
     send(mapper.finished(result, closing))
 
-  /** The entry's closing checkpoint: the one its `Done` outcome names, else the thread's latest if one of its runs wrote it. */
-  private def closingOf(closed: QueueEntry): Option[Checkpoint] =
+  /**
+   * The entry's closing checkpoint: the one its `Done` outcome names (`GraphError.CheckpointNotFound` once pruned),
+   * else the thread's latest if one of its runs wrote it.
+   */
+  private def closingOf(closed: QueueEntry): Result[Option[Checkpoint]] =
     closed.outcome match
-      case Some(EntryOutcome.Done(Some(id), _)) => agent.runtime.checkpoint(threadId, id, config).toOption
+      case Some(EntryOutcome.Done(Some(id), _)) => agent.runtime.checkpoint(threadId, id, config).map(Some(_))
       case _ =>
         val runs = closed.runIds.map(_.value)
         agent.runtime
           .history(threadId, limit = 1, config = config)
-          .toOption
-          .flatMap(_.headOption)
-          .filter(c => runs(c.runId))
+          .map(_.headOption.filter(c => runs(c.runId)))
 
   private def commits(record: EventRecord): Boolean =
     record.checkpointId.isDefined && (record.event match

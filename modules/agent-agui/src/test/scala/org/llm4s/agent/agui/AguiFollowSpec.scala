@@ -404,7 +404,7 @@ class AguiFollowSpec
       startWorker = true
     )
     val entry = instances.submit("f-pruned-suspended", "deploy prod")
-    val c1 = instances.follow(entry).last.asInstanceOf[RunFinished].outcome.asInstanceOf[AguiOutcome.Interrupt]
+    val c1    = instances.follow(entry).last.asInstanceOf[RunFinished].outcome.asInstanceOf[AguiOutcome.Interrupt]
     // the thread is resumed, so its first checkpoint is no longer the latest, and a retention policy prunes it
     val resume = AguiRunSpec.resuming(
       "f-pruned-suspended",
@@ -420,6 +420,7 @@ class AguiFollowSpec
     val again = instances.follow(entry)
     again.map(_.eventType) shouldBe Vector("RUN_STARTED", "RUN_ERROR")
     again.last shouldBe RunError("the run's history was pruned", Some("llm4s:history_pruned"))
+    AguiMapper.Codes.HistoryPruned shouldBe "llm4s:history_pruned"
     (again.mkString should not).include("c2")
   }
 

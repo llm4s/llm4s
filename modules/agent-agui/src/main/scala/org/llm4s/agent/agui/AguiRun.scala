@@ -77,7 +77,9 @@ object AguiRun:
    * nothing emitted, when the entry cannot be read for `scope`'s tenant (unknown, reclaimed, or another tenant's).
    * Each read waits up to `pageWait` for a commit and returns at most `pageSize` events (`RunSubmitter.follow`). Events
    * behind the thread's replay floor (`Checkpointer.prune`, `compactEvents`) are skipped, with no event in their place:
-   * following goes on from the floor, and the closing events, which come from the entry, are unchanged. As
+   * following goes on from the floor, and the closing events, which come from the entry, are unchanged. If the entry's
+   * closing checkpoint was pruned too, a completed entry ends `RUN_FINISHED` with no `result` and no
+   * `MESSAGES_SNAPSHOT` (the answer cannot be read), and a suspended one `RUN_ERROR` `llm4s:history_pruned`. As
    * with [[stream]], the server checks that the caller owns the entry's thread within the tenant before calling this.
    */
   def follow(

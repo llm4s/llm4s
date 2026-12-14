@@ -187,12 +187,22 @@ queue: a client that leaves stops the following, never the run. `runId` in its e
 entry is unknown or another tenant's, and nothing was written.
 
 A thread's event log can lose its start: `Checkpointer.prune` under a `RetentionPolicy`, or `compactEvents`, raises
-its replay floor. `follow` then goes on from the floor, before the client connects or while it follows. The skipped
-events send nothing, not even a gap marker, so a client sees fewer `CUSTOM` and state events. The closing
-`MESSAGES_SNAPSHOT` and the terminal event come from the entry's outcome and closing checkpoint, so they are the same.
-One exception: if the entry's own terminal event was pruned too, a timed-out run, known only from that event, is
-reported as `llm4s:failed` rather than `llm4s:timed_out`. Unlike `GET /runs/{entryId}/events`, `follow` takes no start
-position: it always starts at the entry's beginning or the floor, whichever is later.
+its replay floor. `follow` then goes on from the floor, before the client connects or while it follows. What a client
+gets depends on what was pruned:
+
+- **Events only** (the entry's closing checkpoint is kept): the skipped events send nothing, not even a gap
+  marker, so the client sees fewer `CUSTOM` and state events. The closing `MESSAGES_SNAPSHOT` and the terminal event
+  come from the entry's outcome and closing checkpoint, so they are what the whole log would give.
+- **The closing checkpoint too** (a newer turn kept the thread going and `maxCheckpoints` or `maxAge` removed it): a
+  completed entry ends `RUN_FINISHED` `success` with no `result` and no `MESSAGES_SNAPSHOT`, because the answer can
+  no longer be read and an empty snapshot would clear the client's list. A suspended entry ends `RUN_ERROR`
+  `llm4s:history_pruned` (`the run's history was pruned`): its interrupts cannot be offered without the checkpoint,
+  and the run did not fail. A failed entry is `RUN_ERROR` as it would be anyway.
+- **The entry's own terminal event**: a timed-out run, known only from that event, is reported as `llm4s:failed`
+  rather than `llm4s:timed_out`.
+
+Unlike `GET /runs/{entryId}/events`, `follow` takes no start position: it always starts at the entry's beginning or
+the floor, whichever is later.
 
 Streaming text across instances needs a relay of live events, which is
 [#3458](https://github.com/llm4s/llm4s/issues/3458).
