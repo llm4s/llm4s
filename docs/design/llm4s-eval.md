@@ -964,7 +964,10 @@ Where the sections above are silent, or this slice changed them, slice (f) chose
   `unspecified`. A RAGAS metric does not expose its client's model, and `Regression` reads "judge" from the
   fingerprint alone: without a record it treated the metric's errors as a deterministic scorer's, so a baseline
   written during a judge outage passed (review of this slice, reproduced with a judge failing on one case). Without
-  the model, only a change of judge goes unseen.
+  the model, only a change of judge goes unseen. The hash covers the class, name and required inputs only, not a
+  metric's prompt or parameters, so the `1-` prefix is bumped when a built-in metric's prompt or parameters change
+  (`Faithfulness`'s batch size, `AnswerRelevancy`'s question count): an old baseline is then incomparable rather than
+  silently compared.
 - **A RAGAS result is a score only when the metric read one verdict on every unit it covers** (three review rounds of
   this slice). Round 1 counted units per metric and round 2 matched rows to units by text; both missed or over-reached,
   and round 2's text identity was stricter than the metrics, which read row `i` as unit `i` and keep a row's echoed
@@ -983,9 +986,12 @@ Where the sections above are silent, or this slice changed them, slice (f) chose
   counterpart (`"false"`, `"no"`, `"n"`, `"0"`), or the number 1 or 0 (`JudgeValues.verdict`). The metrics read
   anything else, a missing verdict or `"partially"` included, as false and score it 0 (a row that is no object is
   read the same way by ContextPrecision, and fails the whole reply's parse in Faithfulness and ContextRecall); their
-  own scoring is unchanged, so `RAGASEvaluator` users see no difference, and only the scorer refuses. Each parser
+  own scoring is unchanged, so `RAGASEvaluator` users see the same scores, and only the scorer refuses. Each parser
   reports, as additive detail keys, what the scorer needs (`claims`, `facts`, `judgedIndices`,
-  `readableVerdicts`, `requestedQuestions`, `embeddingDimensions`); no RAGAS type or signature
+  `readableVerdicts`, `requestedQuestions`, `embeddingDimensions`), after the keys the metric had, which iterate as
+  before (`JudgeValues.withCoverage`): a plain `Map` of five or more keys iterates in hash order, which changed the
+  three details `RAGASLangfuseObserver` puts in a score's comment (review of #3899), and `RAGASLangfuseObserverSpec`
+  pins each metric's comment to the one its pre-slice details gave. No RAGAS type or signature
   changed, and the metrics' own specs pass unchanged. A unit that repeats (an answer that states a claim twice) is two
   units. A covered fact's source, when it reads as a whole number, must name a context: the prompt numbers them from 1
   and asks for "context number or null", so 0 is refused. A source that does not read as a whole number
