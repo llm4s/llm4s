@@ -198,7 +198,7 @@ private[evaluation] object JudgeValues {
   /** `true`, `"true"`, `"yes"` or `1` is true; anything else false. */
   def bool(value: ujson.Value): Boolean = value match {
     case ujson.Bool(b) => b
-    case ujson.Str(s)  => Set("true", "yes", "y", "1").contains(s.trim.toLowerCase)
+    case ujson.Str(s)  => Set("true", "yes", "y", "1").contains(s.trim.toLowerCase(java.util.Locale.ROOT))
     case ujson.Num(n)  => n == 1.0
     case _             => false
   }

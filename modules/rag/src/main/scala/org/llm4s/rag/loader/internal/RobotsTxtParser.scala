@@ -239,8 +239,8 @@ object RobotsTxtParser {
   private def parseUrl(url: String): Option[ParsedUrl] =
     Try {
       val uri    = new URI(url)
-      val scheme = Option(uri.getScheme).getOrElse("https").toLowerCase
-      val host   = Option(uri.getHost).map(_.toLowerCase).getOrElse("")
+      val scheme = Option(uri.getScheme).getOrElse("https").toLowerCase(java.util.Locale.ROOT)
+      val host   = Option(uri.getHost).map(_.toLowerCase(java.util.Locale.ROOT)).getOrElse("")
       ParsedUrl(scheme, host, uri.getPort, pathAndQuery(uri))
     }.toOption.filter(_.host.nonEmpty)
 
@@ -277,7 +277,7 @@ object RobotsTxtParser {
       if (trimmed.nonEmpty) {
         val parts = trimmed.split(":", 2).map(_.trim)
         if (parts.length == 2) {
-          val directive = parts(0).toLowerCase
+          val directive = parts(0).toLowerCase(java.util.Locale.ROOT)
           val value     = parts(1)
 
           directive match {
@@ -321,10 +321,10 @@ object RobotsTxtParser {
    * prefix of it, else the `*` groups.
    */
   private def selectRules(groups: Seq[RobotsGroup], targetUserAgent: String): RobotsTxt = {
-    val targetLower = targetUserAgent.toLowerCase
+    val targetLower = targetUserAgent.toLowerCase(java.util.Locale.ROOT)
 
     def score(group: RobotsGroup): Option[Int] = group.userAgents.flatMap { ua =>
-      val uaLower = ua.toLowerCase
+      val uaLower = ua.toLowerCase(java.util.Locale.ROOT)
       if (uaLower == "*") Some(0)
       else if (targetLower.startsWith(uaLower)) Some(uaLower.length)
       else None
