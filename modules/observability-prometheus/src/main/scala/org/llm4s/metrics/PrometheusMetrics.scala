@@ -5,6 +5,7 @@ import io.prometheus.metrics.model.registry.PrometheusRegistry
 import org.slf4j.LoggerFactory
 
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import scala.concurrent.duration.FiniteDuration
 import scala.util.{ Failure, Success, Try }
 
@@ -30,6 +31,10 @@ import scala.util.{ Failure, Success, Try }
  * `<name>_seconds` with the metric's buckets, a gauge under its name. Label values are bounded as
  * [[MetricsCollector.increment]] describes.
  *
+ * `provider` and `model` come from the caller, so they are capped as `MicrometerMetrics` caps them: after 64 distinct
+ * providers or 256 distinct models on one collector, further values are recorded as `other` (logged once at WARN), so
+ * arbitrary model strings cannot grow the series without limit. A null or blank value is recorded as `unknown`.
+ *
  * All operations are wrapped in try-catch to ensure metric failures
  * never propagate to callers. This implementation is thread-safe.
  *
@@ -51,7 +56,16 @@ final class PrometheusMetrics(
   private[llm4s] val registry: PrometheusRegistry
 ) extends MetricsCollector {
 
+  import PrometheusMetrics.*
+
   private val logger = LoggerFactory.getLogger(getClass)
+
+  // Caps on the distinct provider and model label values this collector creates series for; see `BoundedLabels`.
+  private val providers = new BoundedLabels("provider", MaxProviderValues)
+  private val models    = new BoundedLabels("model", MaxModelValues)
+
+  private def providerLabel(value: String): String = providers.admit(label(value))
+  private def modelLabel(value: String): String    = models.admit(label(value))
 
   // Request counter with labels
   private val requestsTotal = Counter
@@ -121,13 +135,15 @@ final class PrometheusMetrics(
         case Outcome.Success          => "success"
         case Outcome.Error(errorKind) => s"error_${errorKindToLabel(errorKind)}"
       }
+      val providerValue = providerLabel(provider)
+      val modelValue    = modelLabel(model)
 
-      requestsTotal.labelValues(provider, model, status).inc()
-      requestDuration.labelValues(provider, model).observe(duration.toMillis / 1000.0)
+      requestsTotal.labelValues(providerValue, modelValue, status).inc()
+      requestDuration.labelValues(providerValue, modelValue).observe(duration.toMillis / 1000.0)
 
       outcome match {
         case Outcome.Error(errorKind) =>
-          errorsTotal.labelValues(provider, errorKindToLabel(errorKind)).inc()
+          errorsTotal.labelValues(providerValue, errorKindToLabel(errorKind)).inc()
         case _ => // No additional action for success
       }
     }.recover { case e: Exception =>
@@ -156,7 +172,7 @@ final class PrometheusMetrics(
     if (count < 0) ()
     else
       Try {
-        tokensTotal.labelValues(provider, model, tokenType).inc(count.toDouble)
+        tokensTotal.labelValues(providerLabel(provider), modelLabel(model), tokenType).inc(count.toDouble)
       }.recover { case e: Exception =>
         logger.warn(s"Failed to record token metrics: ${e.getMessage}")
       }: Unit
@@ -178,7 +194,7 @@ final class PrometheusMetrics(
     if (costUsd.isNaN || costUsd.isInfinite || costUsd < 0) ()
     else
       Try {
-        costUsdTotal.labelValues(provider, model).inc(costUsd)
+        costUsdTotal.labelValues(providerLabel(provider), modelLabel(model)).inc(costUsd)
       }.recover { case e: Exception =>
         logger.warn(s"Failed to record cost metrics: ${e.getMessage}")
       }: Unit
@@ -267,6 +283,43 @@ final class PrometheusMetrics(
 }
 
 object PrometheusMetrics {
+
+  // Generous enough for every provider llm4s ships and any realistic model roster, small enough that a caller
+  // passing unbounded strings (a per-request model id, a prompt by mistake) cannot grow the registry without limit.
+  // The same limits as `MicrometerMetrics`, so the two backends agree.
+  private[metrics] val MaxProviderValues = 64
+  private[metrics] val MaxModelValues    = 256
+
+  /** A label value: the text itself, or `unknown` when it is null or blank. */
+  private def label(value: String): String =
+    if (value == null || value.isBlank) MetricLabels.Unknown else value
+
+  /**
+   * The distinct values one label has taken on this collector. The first `limit` values are recorded as given; any
+   * further value is recorded as `other`, and the first such value is logged once at WARN. A value already admitted
+   * stays admitted, so a busy set of models keeps its own series. Thread-safe.
+   */
+  final private class BoundedLabels(tag: String, limit: Int) {
+    private val seen   = ConcurrentHashMap.newKeySet[String]()
+    private val warned = new AtomicBoolean(false)
+
+    def admit(value: String): String =
+      if (seen.contains(value)) value
+      else
+        synchronized {
+          if (seen.contains(value) || (seen.size < limit && seen.add(value))) value
+          else {
+            if (warned.compareAndSet(false, true))
+              LoggerFactory
+                .getLogger(classOf[PrometheusMetrics])
+                .warn(
+                  s"More than $limit distinct '$tag' label values; further values are recorded as " +
+                    s"'${MetricLabels.Other}'. Pass bounded provider and model names to the client."
+                )
+            MetricLabels.Other
+          }
+        }
+  }
 
   /**
    * Create a new PrometheusMetrics instance with a fresh registry.
