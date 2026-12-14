@@ -21,7 +21,7 @@ them; today:
 
 | Version | Ref | Folder | Kind |
 |---|---|---|---|
-| 1.1 (latest) | `v1.1.0` | `/1.1/` | Starlight |
+| 1.1 (latest) | `docs-1.1.0` (`v1.1.0` plus docs fixes) | `/1.1/` | Starlight |
 | next | `main` | `/next/` | Starlight |
 | 1.0 | `v1.0.0` | `/1.0/` | Jekyll, frozen: the 1.0 site as it was built, marked `noindex` |
 

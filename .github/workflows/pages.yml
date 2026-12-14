@@ -290,7 +290,8 @@ jobs:
         run: |
           IFS=$'\t' read -r VERSION REF BASE < <(cd site && node versions/cli.ts list --latest yes)
           git show "$REF:project/DocSnippets.scala" > "$RUNNER_TEMP/DocSnippets.scala"
-          scripts/build-llms-txt.sh "${REF#v}" "$SITE_ROOT" "site/.work/$VERSION/docs" "$RUNNER_TEMP/DocSnippets.scala" \
+          RELEASE="${REF#docs-}"  # a docs-only tag (docs-1.1.0) names its release as a release tag (v1.1.0) does
+          scripts/build-llms-txt.sh "${RELEASE#v}" "$SITE_ROOT" "site/.work/$VERSION/docs" "$RUNNER_TEMP/DocSnippets.scala" \
             "site/out/reports/$VERSION/path-map.json"
 
       # What is served outside the versions (site/versions/root.ts): / and every unversioned URL the Jekyll site served

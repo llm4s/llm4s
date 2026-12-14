@@ -10,6 +10,8 @@
 # The order is the menu's. node versions/cli.ts writes /versions.json from this file (versions/versions.ts).
 #
 # At a release N: add N (ref vN.0.0, latest: true) and drop `latest` from the previous one.
+# A docs fix for a released version is a docs-only tag, docs-<release> (docs-1.1.0: v1.1.0 plus the fix, with
+# docs/_data/project.yml naming the release), never a tag starting with v: release.yml publishes those.
 
 # preview: true made every Starlight version noindex, with a banner, while the site was a preview beside the Jekyll site
 # (before the cutover, #3785). Now only `next` is noindex.
@@ -21,7 +23,7 @@ site: https://llm4s.org
 versions:
   - version: '1.1'
     label: 1.1 (latest)
-    ref: v1.1.0
+    ref: docs-1.1.0
     base: /1.1/
     kind: starlight
     latest: true
