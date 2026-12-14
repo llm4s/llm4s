@@ -85,6 +85,18 @@ class RetryScheduleSpec extends AnyFlatSpec with Matchers {
     (System.nanoTime() - started) / 1000000L should be < 5000L
   }
 
+  it should "return a retry-after longer than two minutes at once, with the error that carries it" in {
+    val parked  = RateLimitError(ProviderId("test"), 24.hours)
+    val busy    = ServiceError(503, ProviderId("test"), "busy").withRetryAfter(121.seconds)
+    val started = System.nanoTime()
+    for (error <- Seq(parked, busy)) {
+      val script = new Script[String](Left(error), Right("never"))
+      RetrySchedule.retry(quick(3))(script()) shouldBe Left(error)
+      script.count shouldBe 1
+    }
+    (System.nanoTime() - started) / 1000000L should be < 5000L
+  }
+
   "RetrySchedule.config" should "drive Ox's retryEither with the library's retry rule" in {
     val retried = new Script[Int](Left(unavailable), Right(1))
     retryEither(RetrySchedule.config[Int](quick(3)))(retried()) shouldBe Right(1)

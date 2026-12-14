@@ -47,16 +47,23 @@ object RetrySchedule {
    *
    * The wait before a retry is the schedule's delay, or longer when the provider asked for longer: an
    * error waits at least its `retryAfter`, and a `RateLimitError` without one at least
-   * `RetryPolicy.DefaultRateLimitDelay`, as core's `RetryPolicy` does. Built on Ox's `retryEither`;
-   * an interrupt during a wait propagates as `InterruptedException`, so an enclosing scope can end.
+   * `RetryPolicy.DefaultRateLimitDelay`, as core's `RetryPolicy` does. A `retryAfter` longer than two minutes
+   * is not waited: the error is returned at once, still carrying it, as `ReliableClient` does. Built on Ox's
+   * `retryEither`; an interrupt during a wait propagates as `InterruptedException`, so an enclosing scope can end.
    */
   def retry[A](schedule: Schedule = default)(operation: => Result[A]): Result[A] = {
     // The earliest System.nanoTime at which the next attempt may start; Long.MinValue when the provider set none.
     val notBefore = new AtomicLong(Long.MinValue)
-    val retried = config[A](schedule).afterAttempt { (_, outcome) =>
-      val hinted = outcome.left.toOption.filter(_.isRetryable).flatMap(RetryPolicy.serverDelay)
-      notBefore.set(hinted.fold(Long.MinValue)(d => System.nanoTime() + d.toNanos))
-    }
+    val retried = config[A](schedule)
+      .resultPolicy(
+        ResultPolicy.retryWhen[LLMError, A](e =>
+          e.isRetryable && !e.retryAfter.exists(_ > RetryPolicy.MinServerDelayBound)
+        )
+      )
+      .afterAttempt { (_, outcome) =>
+        val hinted = outcome.left.toOption.filter(_.isRetryable).flatMap(RetryPolicy.serverDelay)
+        notBefore.set(hinted.fold(Long.MinValue)(d => System.nanoTime() + d.toNanos))
+      }
     retryEither(retried) {
       val deadline = notBefore.get()
       if (deadline != Long.MinValue) {
