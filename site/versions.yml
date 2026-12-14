@@ -9,8 +9,7 @@
 # ref (a tag, or a branch, read as origin/<branch>), base, kind, and latest: true on exactly one.
 # The order is the menu's. node versions/cli.ts writes /versions.json from this file (versions/versions.ts).
 #
-# At the 1.1 release: point 1.1's ref at v1.1.0 (one line), then delete the docs-1.1-preview tag.
-# At a later release N: add N (ref vN.0.0, latest: true) and drop `latest` from the previous one.
+# At a release N: add N (ref vN.0.0, latest: true) and drop `latest` from the previous one.
 
 # preview: true made every Starlight version noindex, with a banner, while the site was a preview beside the Jekyll site
 # (before the cutover, #3785). Now only `next` is noindex.
@@ -22,7 +21,7 @@ site: https://llm4s.org
 versions:
   - version: '1.1'
     label: 1.1 (latest)
-    ref: docs-1.1-preview # at the 1.1 release: v1.1.0
+    ref: v1.1.0
     base: /1.1/
     kind: starlight
     latest: true
