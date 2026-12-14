@@ -240,7 +240,7 @@ class AguiFollowSpec
     val again = instances.follow(entry)
     again.last shouldBe RunError(AguiMapper.SupersededMessage, Some(AguiMapper.Codes.Superseded))
 
-    // the entry's own interrupt still pending is one of its own (F3's guard keeps it), the answered one is not
+    // the entry's own interrupt still pending is one of its own (`AguiFollow.own` keeps it), the answered one is not
     val closing = instances.follower.runtime.checkpoint(thread, closingOf(instances, entry)).value
     AguiFollow.own(pending, closing).value.approvals.map(_._1.value) shouldBe Vector(left)
   }
