@@ -12,9 +12,9 @@
 # At the 1.1 release: point 1.1's ref at v1.1.0 (one line), then delete the docs-1.1-preview tag.
 # At a later release N: add N (ref vN.0.0, latest: true) and drop `latest` from the previous one.
 
-# preview: true while the new site is a preview beside the live Jekyll site at /: every Starlight version is noindex and
-# carries a banner saying so. The cutover (#3785, site/README.md) sets it to false.
-preview: true
+# preview: true made every Starlight version noindex, with a banner, while the site was a preview beside the Jekyll site
+# (before the cutover, #3785). Now only `next` is noindex.
+preview: false
 
 # The address the site is served at; a frozen build's menu entry is absolute: site + base.
 site: https://llm4s.org

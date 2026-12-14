@@ -81,6 +81,8 @@ else
   git -C "$ROOT" archive "$REF" docs | tar -x -C "$WORK"
   SRC="$WORK/docs"
   LABEL="$REF ($(git -C "$ROOT" rev-parse --short "$REF^{commit}"))"
+  # The home page's GitHub numbers are the day's, not the ref's (pages.yml refreshes them before the build).
+  if [ -n "${SITE_STATS:-}" ] && [ -f "$SITE_STATS" ]; then cp "$SITE_STATS" "$SRC/_data/stats.yml"; fi
 fi
 
 # Edit links ("Edit page" -> github.com/llm4s/llm4s/edit/main/docs/<file>) only in the build of main: the ref is `main`
