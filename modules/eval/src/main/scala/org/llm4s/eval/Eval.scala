@@ -34,8 +34,10 @@ object Eval {
    * one is its error. A [[CaseScorer]] scores each case once, across its repeats.
    *
    * Each case is traced as a `TraceEvent.CustomEvent` named `llm4s.eval.case` once it is recorded, whatever its repeats,
-   * and the run as `llm4s.eval.run` at the end: counts, scores and totals, never an output. A tracing that fails or
-   * throws is logged and never fails the run.
+   * and the run as `llm4s.eval.run` at the end: counts, scores and totals, never an output. A tracing that returns a
+   * `Left` or throws an exception is logged and never fails the run. Case events go out as each case finishes, so a run
+   * that ends in a `Left` (an output writer's fatal error, an interrupt) has sent its finished cases' events and no run
+   * event.
    *
    * @param dataset the cases; `Writer[I]` and `Writer[R]` compute its [[DatasetVersion]]
    * @param target  what runs on each case; `ReadWriter[O]` writes its output to the record

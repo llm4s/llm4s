@@ -72,7 +72,11 @@ class SelfConsistencySpec extends AnyFlatSpec with Matchers with EitherValues {
       "three" -> Seq(1.0, 0.0, 0.0),
       "nan"   -> Seq(Double.NaN, 1.0),
       "inf"   -> Seq(Double.PositiveInfinity, 1.0),
-      "big"   -> Seq(1e200, 1e200)
+      "big"   -> Seq(1e200, 1e200),
+      "huge"  -> Seq(1e155, 1e155),
+      "-huge" -> Seq(-1e155, -1e155),
+      "one"   -> Seq(1.0, 1.0),
+      "tiny"  -> Seq(1e-170, 1e-170)
     )
   )
 
@@ -109,6 +113,30 @@ class SelfConsistencySpec extends AnyFlatSpec with Matchers with EitherValues {
     // "café" composed (U+00E9) and decomposed (e + U+0301); Hindi "नमस्ते" carries vowel signs and a virama
     jaccard().scoreCase(example, Vector("caf\u00e9 ok", "cafe\u0301 ok"), context).value.value shouldBe 1.0
     jaccard().scoreCase(example, Vector("नमस्ते", "नमस्ते दुनिया"), context).value.value shouldBe 0.5
+  }
+
+  it should "split Chinese and Japanese, written without spaces, into characters" in {
+    // the JDK's word BreakIterator keeps a run of Han or of kana whole (one token per clause), so each such run is
+    // split into its characters: {我, 喜, 欢, 猫, 和} shared of 7
+    jaccard().scoreCase(example, Vector("我喜欢猫和狗", "我喜欢猫和鱼"), context).value.value shouldBe (5.0 / 7.0 +- 1e-12)
+    // {ね, こ, が, す, き, で} and {ね, こ, が, き, ら, い, で, す}: 6 shared of 8
+    jaccard().scoreCase(example, Vector("ねこがすきです", "ねこがきらいです"), context).value.value shouldBe (0.75 +- 1e-12)
+    // katakana and kanji mixed with kana
+    jaccard().scoreCase(example, Vector("ネコとイヌ", "ネコとイヌ"), context).value.value shouldBe 1.0
+  }
+
+  it should "split Thai, written without spaces, into words" in {
+    // the JDK's Thai word dictionary: ฉัน ชอบ แมว และ shared, หมา and ปลา not: 4 of 6
+    jaccard()
+      .scoreCase(example, Vector("ฉันชอบแมวและหมา", "ฉันชอบแมวและปลา"), context)
+      .value
+      .value shouldBe (4.0 / 6.0 +- 1e-12)
+  }
+
+  it should "keep a word's apostrophe and a number's point, and leave punctuation out" in {
+    // "it's" is one word, not "it" and "s"; "3.5" one number; "." no word
+    jaccard().scoreCase(example, Vector("it's 3.5.", "it's 3.5"), context).value.value shouldBe 1.0
+    jaccard().scoreCase(example, Vector("it's", "it s"), context).value.value shouldBe 0.0
   }
 
   it should "score two empty outputs as the same, and an empty and a non-empty one as different" in {
@@ -193,8 +221,18 @@ class SelfConsistencySpec extends AnyFlatSpec with Matchers with EitherValues {
     embedding(table).scoreCase(example, Vector("x", "zero"), context).left.value.message should include("zeros")
     embedding(table).scoreCase(example, Vector("x", "nan"), context).left.value.message should include("finite")
     embedding(table).scoreCase(example, Vector("x", "inf"), context).left.value.message should include("finite")
-    // finite components whose squares overflow: the cosine is not a number, so an error, not a score
-    embedding(table).scoreCase(example, Vector("big", "big"), context).left.value.message should include("finite")
+  }
+
+  it should "score finite vectors whose squares overflow or underflow by their direction" in {
+    // the dot product of [1e155, 1e155] and [1, 1] is finite while the product of their norms overflows; scaled by the
+    // largest component first, every finite vector has a cosine, so none of these is an error or a wrong score
+    embedding(table).scoreCase(example, Vector("huge", "one"), context).value.value shouldBe (1.0 +- 1e-12)
+    embedding(table).scoreCase(example, Vector("big", "big"), context).value.value shouldBe (1.0 +- 1e-12)
+    embedding(table).scoreCase(example, Vector("tiny", "tiny"), context).value.value shouldBe (1.0 +- 1e-12)
+    embedding(table).scoreCase(example, Vector("huge", "-huge"), context).value.value shouldBe (0.0 +- 1e-12)
+    embedding(table).scoreCase(example, Vector("one", "-huge"), context).value.value shouldBe (0.0 +- 1e-12)
+    // a vector of zeros still has no direction
+    embedding(table).scoreCase(example, Vector("tiny", "zero"), context).left.value.message should include("zeros")
   }
 
   it should "be an error with fewer than two outputs, with no call" in {

@@ -8,7 +8,7 @@ import org.llm4s.llmconnect.model.EmbeddingRequest
 import org.llm4s.llmconnect.provider.EmbeddingProvider
 import org.llm4s.types.Result
 
-import java.text.Normalizer
+import java.text.{ BreakIterator, Normalizer }
 import java.util.Locale
 import scala.util.Try
 
@@ -27,8 +27,15 @@ object SelfConsistency {
 
   /**
    * The mean, over every pair of a case's outputs, of the Jaccard similarity of their word sets: the words both use over
-   * the words either uses. Words are the runs of letters, marks and digits, after NFC and lowercasing, each counted once; two outputs with no
-   * word are alike (1), and one with words and one without are not (0). Deterministic and free.
+   * the words either uses, each word counted once; two outputs with no word are alike (1), and one with words and one
+   * without are not (0). Deterministic and free.
+   *
+   * Words are found after NFC and lowercasing by the JDK's word `java.text.BreakIterator` (its Thai instance, which
+   * splits Thai by the JDK's dictionary and other scripts as the root locale does), keeping the tokens that hold a letter
+   * or a digit: a word keeps its accents and vowel signs and an inner apostrophe or point (`it's`, `3.5`), and
+   * punctuation is no word. Chinese and Japanese, written without spaces, come out of the iterator one clause to a
+   * token, so a run of Han, hiragana or katakana is split into its characters. Other scripts written without spaces
+   * (Lao, Khmer, Burmese) are not split and score by whole clauses.
    *
    * Jaccard rather than token overlap (the share of the shorter answer's words the longer one has): an answer that
    * repeats another and adds a claim overlaps it fully, so overlap would call it consistent, while Jaccard counts the
@@ -47,7 +54,9 @@ object SelfConsistency {
    * recorded in the case meter; to meter it in the run meter too, pass `Eval.meter(provider, meter)`.
    *
    * A failed call, a provider that throws, a reply with another number of vectors, vectors of different lengths, a
-   * vector of zeros, a component that is not finite, or a cosine that is not, is an error, not a score (#3017). A
+   * vector of zeros, or a component that is not finite is an error, not a score (#3017). Every finite vector is scored by
+   * its direction: each is divided by its largest component first, so a large or a tiny one neither overflows nor
+   * underflows. A
    * cosine a rounding error puts past 1 or -1 is read as 1 or -1. Named `consistency.embedding.<model name>`, with
    * `details` `{"cosine", "min", "pairs"}`: the mean cosine, the least, and the number of pairs. Its version pins the
    * model, its dimensions and `passAt`.
@@ -115,16 +124,49 @@ object SelfConsistency {
   }
 
   private object Jaccard {
-    // a mark (an accent, a vowel sign) belongs to its word, so a script that writes vowels as marks keeps whole words
-    private val Separator = "[^\\p{L}\\p{M}\\p{N}]+".r
 
-    /** The text's words: NFC first, so a composed and a decomposed accent read as one word. */
-    def words(text: String): Set[String] =
-      Separator
-        .split(Normalizer.normalize(text, Normalizer.Form.NFC).toLowerCase(Locale.ROOT))
-        .iterator
-        .filter(_.nonEmpty)
+    /**
+     * Scripts written without spaces whose runs the JDK's word iterator keeps whole, one token per clause: each of their
+     * characters is a token, as is usual for Chinese and Japanese.
+     */
+    private val ByCharacter: Set[Character.UnicodeScript] =
+      Set(Character.UnicodeScript.HAN, Character.UnicodeScript.HIRAGANA, Character.UnicodeScript.KATAKANA)
+
+    private def byCharacter(cp: Int): Boolean = ByCharacter.contains(Character.UnicodeScript.of(cp))
+
+    /**
+     * The text's words: NFC and lowercased, split by the JDK's word `BreakIterator`, keeping the tokens with a letter or
+     * a digit. The iterator keeps a word's marks (an accent, a vowel sign) and an inner apostrophe or point (`it's`,
+     * `3.5`). Its Thai instance splits Thai by the JDK's dictionary, and splits other scripts as the root locale's does;
+     * a run of Han, hiragana or katakana it keeps whole is split into its characters.
+     */
+    def words(text: String): Set[String] = {
+      val normal = Normalizer.normalize(text, Normalizer.Form.NFC).toLowerCase(Locale.ROOT)
+      val it     = BreakIterator.getWordInstance(Locale.forLanguageTag("th"))
+      it.setText(normal)
+      val tokens = Vector.newBuilder[String]
+      var start  = it.first()
+      var end    = it.next()
+      while (end != BreakIterator.DONE) {
+        tokens += normal.substring(start, end)
+        start = end
+        end = it.next()
+      }
+      tokens
+        .result()
+        .filter(_.codePoints().anyMatch(cp => Character.isLetterOrDigit(cp)))
+        .flatMap { token =>
+          if (token.codePoints().anyMatch(cp => byCharacter(cp)))
+            token
+              .codePoints()
+              .toArray
+              .toVector
+              .filter(cp => Character.isLetterOrDigit(cp))
+              .map(cp => new String(Character.toChars(cp)))
+          else Vector(token)
+        }
         .toSet
+    }
   }
 
   final private class Embedding[I, R](
@@ -185,14 +227,24 @@ object SelfConsistency {
       } yield score
   }
 
+  /**
+   * The cosine of two finite vectors of one length. Each is first divided by its largest absolute component, which
+   * leaves its direction, so no finite vector overflows or underflows on the way: [1e155, 1e155] and [1, 1] have cosine
+   * 1 even though the product of their norms is past a `Double`. A vector of zeros has no direction and is an error.
+   */
   private def cosineOf(a: Seq[Double], b: Seq[Double]): Result[Double] = {
-    val dot   = a.lazyZip(b).map(_ * _).sum
-    val norms = math.sqrt(a.map(x => x * x).sum) * math.sqrt(b.map(x => x * x).sum)
-    if (norms == 0.0) Left(ProcessingError("embedding", "an embedding is all zeros, so has no direction"))
-    else {
-      val c = dot / norms
-      if (c.isNaN || c.isInfinite) Left(ProcessingError("embedding", "the cosine is not a finite number"))
-      else Right(math.max(-1.0, math.min(1.0, c)))
+    def scaled(v: Seq[Double]): Option[Seq[Double]] = {
+      val largest = v.map(math.abs).maxOption.getOrElse(0.0)
+      if (largest == 0.0) None else Some(v.map(_ / largest))
+    }
+    (scaled(a), scaled(b)) match {
+      case (Some(x), Some(y)) =>
+        val dot   = x.lazyZip(y).map(_ * _).sum
+        val norms = math.sqrt(x.map(c => c * c).sum) * math.sqrt(y.map(c => c * c).sum)
+        val c     = dot / norms
+        if (c.isNaN || c.isInfinite) Left(ProcessingError("embedding", "the cosine is not a finite number"))
+        else Right(math.max(-1.0, math.min(1.0, c)))
+      case _ => Left(ProcessingError("embedding", "an embedding is all zeros, so has no direction"))
     }
   }
 }
