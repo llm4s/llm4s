@@ -117,6 +117,20 @@ class MCPServerOriginSpec extends AnyFunSpec with Matchers with BeforeAndAfterAl
       post(lp, "Host: localhost", "Content-Type: application/json; charset=utf-8") shouldBe 200
       post(lp, "Host: localhost", "Content-Type: Application/JSON") shouldBe 200
     }
+
+    it("refuses a Content-Type with no media type with 415, not 500 (#3937)") {
+      post(lp, "Host: localhost", "Content-Type: ;") shouldBe 415
+      post(lp, "Host: localhost", "Content-Type: ;;") shouldBe 415
+      messages(lp, "Host: localhost", "Content-Type: ;") shouldBe 415
+    }
+
+    it("reads only the media type before any parameters as JSON (#3937)") {
+      Seq(";", ";;", " ; charset=utf-8", "", "text/plain", "application/json-seq", null).foreach { ct =>
+        withClue(s"Content-Type '$ct': ")(MCPServer.isJson(ct) shouldBe false)
+      }
+      Seq("application/json", " Application/JSON ", "application/json;charset=utf-8", "application/json; a=b; c=d")
+        .foreach(ct => withClue(s"Content-Type '$ct': ")(MCPServer.isJson(ct) shouldBe true))
+    }
   }
 
   describe("a server with allowedHosts and allowedOrigins") {
