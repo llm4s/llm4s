@@ -755,7 +755,7 @@ Where the sections above are silent, or this slice changed them, slice (d) chose
   `EvalSuite` and any threshold list does not pass when the current run compares fewer cases or metrics than the
   baseline holds, or when either side scored nothing, except as a `MaxErrors(metric, extra)` explicitly allows up to
   `extra` cases. **Cost**: a case a judge always errs on (too long for its context, say) blocks an update until the
-  case or the judge is fixed; with `repeats > 1` (slice g), one erring repeat is enough, so revisit there. An embedding
+  case or the judge is fixed; with `repeats > 1`, one erring repeat is enough (slice (g) kept this; see "Choices made in slice (g)"). An embedding
   scorer's errors are excused like a deterministic one's, since its fingerprint names no judge; an embedding outage at
   update time is therefore not caught (open). A case only the current run has is in no comparison and left out of
   every mean, so a judge error on one, or no output for one (the target failed or timed out), fails the check
@@ -1024,3 +1024,86 @@ Where the sections above are silent, or this slice changed them, slice (f) chose
   using the two keys it writes, and two samples with one id (a repeated question with no `id`). The dataset's id is
   its name; its own metadata (`generateFromDocuments`' `failedDocuments`, #3020, among it) is its description, as
   canonical JSON with sorted keys, read back exactly by `RagDataset.datasetMetadata`.
+
+## Choices made in slice (g)
+
+Where the sections above are silent, or this slice changed them, slice (g) chose as follows. Record format 1 is frozen
+(llm4s-eval shipped in 1.1.0, #3900), so nothing here changes what `EvalRun.write` writes or `EvalRun.read` accepts: a
+run with repeats fills the per-repeat shape slice (b) put in format 1, and `EvalRunRepeatsGoldenSpec` pins one
+(`run-format-1-repeats.json`) that the 1.1.0 reader reads.
+
+- **`EvalOptions.repeats`**, default 1, from 1 to `EvalOptions.MaxRepeats` (100), anything else a `Left` before any
+  call. The bound refuses a typo: each repeat is a full run of the target over the dataset, and self-consistency
+  compares every pair. The field is last in the constructor, and the 1.1.0 `apply` stays as an overload, so code
+  compiled against 1.1.0 links.
+- **Repeats run one after another, in their case's slot**: concurrency stays the number of cases at once. A case's
+  record is unchanged in shape: `outputs`, `cached`, each scorer's `scores` and `CaseCost.latencies` hold one entry per
+  repeat, in repeat order; `header.repeats` is the option; `cacheHits` counts outputs read from the cache (with one
+  repeat, the cases that hit, as before).
+- **Seeds.** Repeat 0's seed is slice (b)'s case seed (the first 8 bytes of the sha-256 of `"<run seed>\u0000<example
+  id>"`), so a run with one repeat is unchanged; repeat `r > 0`'s is the first 8 bytes of the sha-256 of `"<run
+  seed>\u0000<example id>\u0000<r>"`. A pairwise judge draws its display order from each repeat's seed.
+- **A case keeps its outputs only when every repeat produced one.** Format 1 has no place for a repeat without an
+  output (`outputs` is a plain array, and `null` can be an output), so a case whose repeat fails or times out before its
+  output is recorded with no output, that repeat's error (`repeat <r>: <error>`; with one repeat the error is as
+  before), and no later repeat runs, since its result could not be kept. It is `missing` for every metric, which
+  `Regression` already treats as bad. The repeats that did run are in the output cache, so a rerun with one asks only
+  for the rest.
+- **`caseTimeout` bounds one repeat** (its target and its scorers), not the whole case, so raising `repeats` does not
+  need a longer timeout. The design's "target and scorers for one case" reads as one repeat of a case. A case's case
+  scorers (below) run after the repeats, together bounded by one more `caseTimeout`.
+- **Limits are checked before each repeat** as well as before each case. A limit reached between two repeats of a case
+  stops that case, lists it `not run: <reason> (stopped before repeat <r> of <n>)` with no output, starts no other case,
+  and ends the run `Partial(<reason>)`: never a case with fewer repeats. A run can overshoot by up to `concurrency`
+  repeats' calls. An interrupt of the run is checked between repeats too.
+- **Judge cache.** Slice (c)'s score key has no repeat, so with an `outputCache`, repeats that gave the same output
+  share one graded judge score (one call, not one per repeat). A pairwise score also keys on its display order, so
+  repeats share it only when their seeds drew the same order. Without a cache each repeat is judged.
+- **`CaseScorer`**, an additive `@Experimental` trait extending `Scorer`, for a check that reads a case's outputs
+  together. `Scorer` scores one output and cannot see the others, so self-consistency could not be a plain scorer;
+  extending `Scorer` keeps `Eval.run`'s signature (`Seq[Scorer[I, R, O]]`) and the scorer rules (name, fingerprint,
+  kind). `Eval.run` calls `scoreCase(example, outputs, context)` once per case with every repeat's output in order and
+  the context of repeat 0, and writes the one result into every repeat's slot (the decision of 2026-12-14): the mean
+  over repeats is the mean over cases, the every-repeat pass rule is the case's pass, the bootstrap is unchanged, and an
+  error is one error per case. `score` on one output is `scoreCase` on one output. `on` and `named` return a
+  `CaseScorer`, so a view is still scored once per case. Case scores are never cached: their key would need every
+  repeat's output.
+- **`SelfConsistency.jaccard`** (#428's string metric) is the mean pairwise Jaccard similarity of the outputs' word sets
+  (runs of letters and digits, lowercased, each word once; two outputs with no word are alike). Jaccard rather than token
+  overlap: an answer that repeats another and adds a claim overlaps it fully, so overlap would call the pair consistent,
+  while Jaccard counts the added words against it, and an added claim is what the check is for. `details` are
+  `{"min", "pairs"}`. Named `consistency.jaccard`, `Deterministic`, version `1-` and the first 8 hex digits of the
+  sha-256 of the canonical `{"metric": "jaccard", "passAt"}`.
+- **`SelfConsistency.embedding(provider, model, passAt)`** is the mean pairwise cosine of the outputs' embeddings,
+  mapped to [0, 1] as `EmbeddingSimilarity` maps one, from one call per case recorded in the case meter (the run meter
+  sees it through `Eval.meter(provider, meter)`). It takes an `EmbeddingProvider`, which an `EmbeddingClient` is, so
+  the run meter's wrapper needs no `ModelRegistryService`. A failed call, a provider that throws, another number of
+  vectors, unequal lengths, a vector of zeros, a non-finite component and a non-finite cosine are errors (#3017).
+  `details` `{"cosine", "min", "pairs"}`; named `consistency.embedding.<model>`, `Embedding`, its version pinning model,
+  dimensions and `passAt`.
+- **Fewer than two outputs is an error**, `needs repeats >= 2`, on every case, never a score: one answer is consistent
+  with nothing. A `passAt` outside [0, 1] is an error on every case, as slice (c) treats a parameter a scorer cannot
+  use. A case with a missing repeat is not scored at all (it keeps no output, above), so it is never compared over fewer
+  outputs.
+- **The errors rule with repeats (slice (d)'s note, revisited): kept.** A case is bad on a metric when any repeat erred,
+  so one erring judge repeat keeps a run from being a baseline and counts its case in the check. Excusing a repeat
+  error would leave that repeat out of the mean, which is the gaming route the rule closes (a judge that errs on
+  exactly the bad answers). The cost grows with repeats: the chance a flaky judge blocks an update is about `repeats`
+  times one repeat's. The remedies are a rerun with an `outputCache` (it re-asks only the scores that erred, since
+  errors are not cached) or `MaxErrors(metric, extra)`. `RepeatsRegressionSpec` pins it through `Regression.check`,
+  `baselineProblems` and `EvalSuite`. A self-consistency scorer names no judge, so its errors are excused like a
+  deterministic one's; with `repeats = 1` it errs on every case, and a metric scored on no case is a baseline problem.
+- **`NoNewFailures` and pass rates with repeats** need no change: a case passed in the baseline when every repeat passed,
+  and fails now when every repeat was scored and one failed; a case that errs now is left to the errors rule.
+- **Tracing.** One `CustomEvent("llm4s.eval.case", ...)` per case of the record, not per repeat: the case is the unit of
+  the record, of the limits' stop and of the case scorers, and a per-repeat event would multiply a long run's events by
+  `repeats`. It is sent once the case is recorded (a case a limit left out, at the end), with `exampleId`, `repeats`,
+  the number of `outputs` and `cached`, `error`, and per metric `{"errors", "mean", "passed"}`. Then one
+  `"llm4s.eval.run"` with the dataset's name and version, `cases`, `repeats`, `outcome`, `cacheHits`, `calls`,
+  `embeddingCalls`, `totalCost` and per metric `{"n", "errors", "missing", "mean", "passRate"}`. No event carries an
+  output or an input: a record may hold personal data (the baseline note above), and a tracing backend sends its
+  events to a third party. A tracing that returns a `Left` or throws is logged at WARN and never fails the run, as
+  `AgentTracing` treats an agent run's tracing; an interrupt is not caught. No `TraceEvent` case is added.
+- **`ConsoleReport`** says `<n> repeats` in its first line when there is more than one, names the repeat of a problem
+  that differs between repeats (`<id> <metric> repeat <r>: ...`), and lists once, with `(every repeat)`, one that every
+  repeat shares, such as a case scorer's.
