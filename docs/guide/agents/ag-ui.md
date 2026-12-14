@@ -101,7 +101,9 @@ Some more server duties:
 - **Give writes a timeout.** `emit` must not block forever; a client that stops reading should make a write fail.
 - **Find a client that left during a long tool call.** No event is due while a tool runs, so a dead connection is
   found only at the next write. Write an SSE comment (`: keep-alive`) on a timer and interrupt the request's thread when
-  one fails: `AguiRun` then cancels the run as for a failed write.
+  one fails: `AguiRun` then cancels the run as for a failed write. The same holds for `AguiRun.follow`: while an
+  entry waits in the queue nothing is written, so without a keep-alive a client that left is never noticed until the
+  entry runs. There an interrupt stops only the following, not the run.
 - **Error messages stay on the server.** A failed run is `RUN_ERROR` `llm4s:failed` with the fixed text `the run
   failed`, because a stored error can quote content. `AguiOptions.withExposeErrors(true)` sends the real message.
 - **Image, audio and document URLs** in a user message are passed to the provider as they are. A server that cannot
@@ -152,6 +154,11 @@ input does: `Refuse` (the default) answers `RUN_ERROR` `llm4s:incomplete_run`, s
 before its answer passed the output guardrails is recovered first instead, so the guardrails run again. While a run
 still holds the thread the input is `llm4s:thread_busy`, and the client tries again.
 
+`Abandon` on threads a run queue also runs has a cost. If a worker dies mid-run and an AG-UI input arrives after its
+claim lapses but before another worker takes the entry, that run is abandoned, and the entry closes
+`Failed(Abandoned)` where the queue would have recovered it (`Agent.abandon`'s Scaladoc). Use `Refuse` there if that
+matters to you.
+
 ## Follow a queued run
 
 A run submitted to the run queue ([Running agents on several machines](multiple-machines)) executes on whichever
@@ -177,8 +184,18 @@ def followQueued(
 It reads the stored events, so it has no text, reasoning or tool-call events: `RUN_STARTED`, `CUSTOM` and state
 events, then the closing `MESSAGES_SNAPSHOT`, which has the answer, and the terminal event. The run belongs to the
 queue: a client that leaves stops the following, never the run. `runId` in its events is the entry id. `Left` means the
-entry is unknown or another tenant's, and nothing was written. Streaming text across instances needs a relay of live
-events, which is [#3458](https://github.com/llm4s/llm4s/issues/3458).
+entry is unknown or another tenant's, and nothing was written.
+
+A thread's event log can lose its start: `Checkpointer.prune` under a `RetentionPolicy`, or `compactEvents`, raises
+its replay floor. `follow` then goes on from the floor, before the client connects or while it follows. The skipped
+events send nothing, not even a gap marker, so a client sees fewer `CUSTOM` and state events. The closing
+`MESSAGES_SNAPSHOT` and the terminal event come from the entry's outcome and closing checkpoint, so they are the same.
+One exception: if the entry's own terminal event was pruned too, a timed-out run, known only from that event, is
+reported as `llm4s:failed` rather than `llm4s:timed_out`. Unlike `GET /runs/{entryId}/events`, `follow` takes no start
+position: it always starts at the entry's beginning or the floor, whichever is later.
+
+Streaming text across instances needs a relay of live events, which is
+[#3458](https://github.com/llm4s/llm4s/issues/3458).
 
 ## Try it: the example service
 

@@ -78,7 +78,10 @@ final case class AgentServiceConfig(
   approval: Boolean = false,
   aguiKeepAlive: FiniteDuration = 15.seconds
 ):
-  // built in code too, not only by `load`: no event stream may stay silent long enough for the write timeout
+  // built in code too, not only by `load`: no event stream may stay silent long enough for the write timeout.
+  // A thrown `require`, not a `Result`, deliberately: this is an unpublished example, `load` already returns these
+  // as a `ConfigurationError`, and a value built in code past that check is a programming error the service must
+  // not start with, since its first quiet stream would be cut off
   require(
     AgentServiceConfig.withinWriteTimeout(eventsWait),
     s"eventsWait must be at most ${AgentServiceConfig.MaxSilence}, was $eventsWait"
