@@ -24,7 +24,8 @@ question carries that schema, rendered, and the AG-UI adapter sends it as the `i
 `responseSchema`, so a front end can build a form for the answer instead of a free-text box. A tool that declares
 none behaves, and stores, exactly as today.
 
-This needs an RFC on two counts from the [RFC process](https://github.com/llm4s/llm4s/blob/main/docs/rfcs/README.md#when-an-rfc-is-required):
+This needs an RFC on two counts from the
+[RFC process](https://github.com/llm4s/llm4s/blob/main/docs/rfcs/README.md#when-an-rfc-is-required):
 
 1. **A change to a Frozen module's public API.** `ToolQuestion`, `ToolQuestionRequest` and `AgentTool.Asking` are
    `@Experimental` types in the frozen `llm4s-agent`. The review of the AG-UI design ruled that this rule covers
@@ -50,7 +51,8 @@ that does not decode. Approvals already send a schema (`AguiInterrupt.approvalSc
 
 ### `ToolQuestion` (llm4s-agent, `@Experimental`)
 
-`ToolQuestion` becomes a growth-prone type ([RFC 0002](https://github.com/llm4s/llm4s/blob/main/docs/rfcs/README.md#index)): a private constructor, the existing
+`ToolQuestion` becomes a growth-prone type ([RFC 0002](https://github.com/llm4s/llm4s/blob/main/docs/rfcs/README.md#index)): a private
+constructor, the existing
 two-argument `apply` kept, a new `apply` and `with*` setters.
 
 ```scala
@@ -121,6 +123,7 @@ final case class ToolQuestionRequest private (
 ) derives ReadWriter:
   def withAnswerSchema(schema: ujson.Obj): ToolQuestionRequest
   def withAnswerSchema(schema: Option[ujson.Obj]): ToolQuestionRequest
+  // the seven existing setters (`withApproved`, `withPhase`, ...) call the eight-argument apply, passing answerSchema
 
 object ToolQuestionRequest:
   def apply(                            // new: every default, so Scala generates no apply of its own
@@ -129,9 +132,9 @@ object ToolQuestionRequest:
     question: ujson.Value,
     idempotencyKey: IdempotencyKey,
     approved: Boolean = false,
-    answered: Vector[GivenAnswer] = Vector.empty,
-    phase: Option[IdempotencyKey] = None,
-    answerSchema: Option[ujson.Obj] = None
+    answered: Vector[GivenAnswer] = (Vector.empty: Vector[GivenAnswer]),
+    phase: Option[IdempotencyKey] = (None: Option[IdempotencyKey]),
+    answerSchema: Option[ujson.Obj] = (None: Option[ujson.Obj])
   ): ToolQuestionRequest
   def apply(                            // today's seven-argument apply, kept without defaults; forwards with None
     assistantMessageId: String,
@@ -147,14 +150,27 @@ object ToolQuestionRequest:
 The defaults move to the new `apply`: two overloads with defaults do not compile, and with the constructor default
 alone Scala 3 generates a private eight-argument `apply` with defaults beside today's, which fails the same way.
 Calls that compile today still do (`ToolQuestionRequest(m, call, q, key)`, with `approved` positionally, or with
-`phase = ...` named), the seven-argument JVM signature stays, and the JSON is byte-identical.
+`phase = ...` named), and the JSON is byte-identical.
+
+Two details keep it binary compatible and keep the schema through a copy:
+
+- **Typed defaults.** With `apply` overloaded, Scala 3 types a default's getter (`apply$default$N`) from the default
+  expression, not the parameter: a bare `None` gives `public scala.None$ apply$default$7()` where 1.1 has
+  `public scala.Option apply$default$7()`, so a caller compiled against 1.1 that relies on the defaults
+  (`ToolQuestionRequest(m, call, q, key)`) fails with `NoSuchMethodError`. Each default is ascribed its parameter's
+  type, as above, so every getter keeps 1.1's signature.
+- **The setters.** The seven `with*` setters (`ToolLoop.scala:181-194`) call the seven-argument `apply` today. With the
+  new pair that resolves to the forwarder, which passes `None`, so `request.withAnswerSchema(s).withApproved(true)`
+  would drop the schema. They move to the eight-argument call and pass `answerSchema` through.
 
 When a tool asks, the loop renders `declared.answerSchema` with `toJsonSchema(strict = false)`, as
 `AgentToolSpec.argumentSchema` renders a tool's arguments (only required properties are required), and stores it with
-the question. Every `SchemaDefinition` case renders a JSON object today (`RawJsonSchema` holds a `ujson.Obj`); should a
-render ever be another JSON value, the loop stores `None` rather than fail the call, and the AG-UI interrupt sends no
-`responseSchema`, as for a tool that declares none. Rendering when the tool asks, rather than looking the tool up when the interrupt is mapped, is what lets
-every reader see it:
+the question. Every `SchemaDefinition` case renders a JSON object today (`RawJsonSchema` holds a `ujson.Obj`);
+should a render ever be another JSON value, the loop stores `None` rather than fail the call, and the AG-UI interrupt
+sends no `responseSchema`, as for a tool that declares none.
+
+Rendering when the tool asks, rather than looking the tool up when the interrupt is mapped, is what lets every reader
+see it:
 
 - `Agent.pending` and a reloaded client build the `Suspension` from the checkpoint, after the run that asked is gone.
 - A tool set can change between the question and a reload; the stored schema is the one the tool asked with.
@@ -177,16 +193,19 @@ type of `llm4s-agent-agui` changes. The design's interrupts table (decision 4) i
 - AG-UI: the `input_required` interrupt carries `responseSchema` exactly when the tool declared one (also for a
   delegated question), and an existing tool's interrupt is unchanged.
 - `AgentTool.Asking` subclassed as today compiles and declares no schema.
+- Each of the seven existing `with*` setters keeps the schema (`withAnswerSchema(s).withApproved(true)` still has `s`).
+- A call relying on `apply`'s defaults, compiled against 1.1, still links: the `apply$default$N` getters keep their
+  1.1 signatures (checked with `javap`, or by MiMa if the type were not excluded).
 
 ## Alternatives
 
 - **A field with a default on the public constructor** (`answerSchema: Option[...] = None`, no private constructor).
   Fewer source breaks today (`new ToolQuestion` and `copy` keep working), but the next field (a schema of the question,
-  say) breaks them again. The house rule for a type that may grow is the private constructor ([RFC 0002](https://github.com/llm4s/llm4s/blob/main/docs/rfcs/README.md#index)),
-  and `ToolQuestion` has no public way in other than its companion: the only setters of `AgentToolSpec.question` are
+  say) breaks them again. The house rule for a type that may grow is the private constructor
+  ([RFC 0002](https://github.com/llm4s/llm4s/blob/main/docs/rfcs/README.md#index)), and `ToolQuestion` has no public way in other than its companion: the only setters of `AgentToolSpec.question` are
   private.
 - **Look the schema up when mapping**, from the agent's tools by `call.name`. No stored change, and reachable today:
-  `Agent.loop` is public (`Agent.scala:73`) and `ToolLoop.toolOf` is `private[agent]` (`ToolLoop.scala:543`), so
+  `Agent.loop` is public (`Agent.scala:73`) and `ToolLoop.toolOf` is `private[agent]` (`ToolLoop.scala:544`), so
   `org.llm4s.agent.agui` can call it. Rejected on other grounds: a delegated question's tool is the child agent's,
   which the parent's loop does not hold; a tool set changed between the question and a reload would describe an answer
   the tool no longer takes; and a `private[agent]` member is not guarded by MiMa, so the AG-UI module would break
@@ -207,7 +226,10 @@ type of `llm4s-agent-agui` changes. The design's interrupts table (decision 4) i
   `ToolQuestionRequest`, `AgentTool.Asking`) and `llm4s-agent-agui` (Experimental; private code only). No tier moves.
 - **Binary:** `mimaReportBinaryIssues` excludes `@Experimental` types (`mimaExcludeAnnotations`, `build.sbt:213`), so
   it flags nothing and needs no filter. Even so, a tool compiled against 1.1 still links: `Asking`'s auxiliary
-  constructor has today's JVM signature, `(AgentToolSpec, ReadWriter, ReadWriter)`. `ToolQuestion`'s public
+  constructor has today's JVM signature, `(AgentToolSpec, ReadWriter, ReadWriter)`, and a call of
+  `ToolQuestionRequest.apply` compiled against 1.1 still links: the seven-argument `apply` stays, and its default
+  getters keep their 1.1 types because each default is ascribed (`(None: Option[IdempotencyKey])`; a bare `None` would
+  type `apply$default$7` as `None$`). `ToolQuestion`'s public
   constructor and `copy` become private, a binary break of an `@Experimental` type.
 - **Source:** `ToolQuestion(q, a)` and `extends AgentTool.Asking[A, Q, Ans](spec)` compile as today. `new
   ToolQuestion(q, a)`, `toolQuestion.copy(...)`, and a positional pattern on `ToolQuestion` (two binders) or on
