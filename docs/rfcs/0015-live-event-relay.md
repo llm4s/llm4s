@@ -28,9 +28,9 @@ module, `@Experimental` included):
 
 1. **A new SPI in `llm4s-agent`**: `LiveRelay`, with its data types `RelayFrame`, `RelayBody`, `RelayRoute`,
    `RelayOrigin`, `RelaySettings` and `RelaySubscription`, and the in-process `InMemoryLiveRelay` (slice R1).
-2. **A changed public constructor**: `GraphRuntime` gains a last, defaulted `relay` parameter, and
-   `RuntimeConfigLoader` a `runtime(checkpointer, relay)` overload (slice R1).
-3. **A new public member**: a `ReadWriter[LiveEvent]` (slice R1), since a frame carries live events.
+2. **A changed public constructor**: `GraphRuntime` gains a last, defaulted `relay` parameter (slice R1).
+3. **New public members**: a `ReadWriter[LiveEvent]`, since a frame carries live events, and a
+   `RuntimeConfigLoader.runtime(checkpointer, relay)` overload (slice R1).
 4. **Documented behaviour of existing types**: what `StreamEvent.LiveGap` counts for a relayed run, and the weaker
    upper bound a relayed live event has against durable events.
 
@@ -254,13 +254,16 @@ committed after it" (`GraphRuntime.scala:379-381`). A relayed event keeps the fi
 - **Nothing of a claim after its terminal event.** Once a subscription has delivered a claim's terminal durable event
   (`RunCompleted`, `RunSuspended`, `RunFailed`, `RunCancelled`, `RunTimedOut`), every later frame of that claim is
   dropped and counted (`reason="hold_expired"`), whatever its `afterSeq` or `last`, and with no `LiveGap` after it.
+  "Later" means taken off the subscription's inbox after the terminal event was delivered, whenever it arrived.
   Without this rule the weaker upper bound reaches past the run's end: a short run's only frame, closed `last = true`
   at the terminal hand-over and sent from the outbound thread, can lose the race to the terminal commit's `NOTIFY`
   (`PostgresCheckpointer.scala:306`); the subscription has then accepted no frame of the claim, so nothing holds the
   terminal event, and the frame (token at the bar, `afterSeq` delivered) would be shown after `RunCompleted`. The
   same holds for a frame that is not `last` and arrives after `holdFor` expired. The AG-UI mapper ignores events after
   its end (`AguiMapper.scala:33-34`), but a plain `subscribe` and the fs2, ZIO and Pekko streams built on it would show
-  them. The subscription keeps the ended claims' tokens beside its bar, for as long as the subscription lives. The
+  them. The subscription keeps the ended claims beside its bar, for as long as it lives: one subscription follows one
+  thread, so the set is per thread, keyed by the claim's token (thread and token, since a token is unique only within
+  its thread). The
   cost: such a run's text is lost to that subscriber, counted, and the answer is in the result and the closing
   checkpoint. Holding every terminal event for `holdFor` in case a frame comes would delay every run's end on a
   runtime with a relay, including runs whose runtime publishes nothing.
@@ -268,12 +271,14 @@ committed after it" (`GraphRuntime.scala:379-381`). A relayed event keeps the fi
   raised only by durable events, never by a frame, and drops a relayed event whose token is below it when offered.
   A subscription whose replay delivered nothing (one made at the tip, `afterSeq` at the thread's last event) seeds
   its bar by reading the thread's last event once, on its dispatcher thread (one `eventsAfter` call), so it does not
-  start with no bar and accept a lost claim's frames until the next commit. The bar lives on the subscription and
+  start with no bar and accept a lost claim's frames until the next commit. If the event it reads is a terminal event,
+  its claim is recorded as ended too, so a subscription made just after a run ended drops that run's pending `last`
+  frame instead of showing live text with no terminal event after it. The bar lives on the subscription and
   ends with it; a runtime restart starts every subscription from its replay again.
   This is the cross-runtime form of the `current()` check `EventHub.live` makes in process (`EventHub.scala:535-539`):
   today only a run's own observer filters by claim (`superseded`, `EventHub.scala:695`; `offerLive`, `:933-946`), and
-  a thread-scoped `subscribe` (`GraphRuntime.scala:400`, which reaches the hub at `:457`) has no filter. A worker that lost its lease cannot stream
-  into the next run, and a forged frame with a huge token cannot silence the thread.
+  a thread-scoped `subscribe` (`GraphRuntime.scala:400`, which reaches the hub at `:457`) has no filter. A worker
+  that lost its lease cannot stream into the next run, and a forged frame with a huge token cannot silence the thread.
 
 R1 adds these tests to the [design]'s R1 list, for rules this RFC adds or restores:
 
@@ -282,7 +287,9 @@ R1 adds these tests to the [design]'s R1 list, for rules this RFC adds or restor
   `llm4s.relay.dropped{reason="hold_expired"}` counts the frame's events. The same with a frame that is not `last`,
   released after `holdFor` expired.
 - A subscription made at the tip, whose replay delivers nothing, with a lost claim's frame (token below the thread's
-  last event's) arriving before any commit: refused as superseded, from the seeded bar.
+  last event's) arriving before any commit: refused as superseded, from the seeded bar. And one made at the tip just
+  after a run ended (`afterSeq` at its `RunCompleted`), then that run's withheld `last` frame released: dropped as
+  `hold_expired`, no live event delivered.
 - `LiveRelayContract`: frames of one publisher arrive in publish order, for `InMemoryLiveRelay` and every transport
   that runs the contract.
 - `RuntimeConfigLoader.runtime(checkpointer, relay)` with `watch.enabled = false` configured: a `Left` naming the key,
