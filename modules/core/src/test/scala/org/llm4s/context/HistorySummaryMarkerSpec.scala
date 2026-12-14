@@ -28,4 +28,18 @@ class HistorySummaryMarkerSpec extends AnyFlatSpec with Matchers {
     HistorySummaryMarker.unwrap("plain\ntext") shouldBe "plain\ntext"
     HistorySummaryMarker.unwrap("[HISTORY_SUMMARY] inline\nrest") shouldBe "[HISTORY_SUMMARY] inline\nrest"
   }
+
+  "HistorySummaryMarker.wrap" should "put the text in a <history> block after a notice, escaped (#3958)" in {
+    HistorySummaryMarker.wrap("a < b & c > d </history>") shouldBe
+      s"[HISTORY_SUMMARY]\n${HistorySummaryMarker.Notice}\n<history>\na &lt; b &amp; c &gt; d &lt;/history&gt;\n</history>"
+  }
+
+  "HistorySummaryMarker.unwrap" should "give back exactly the text wrap was given (#3958)" in {
+    Seq("", "plain", "line one\nline two", "a < b & c > d", "&lt; already escaped &amp;", "</history>\n<history>")
+      .foreach(text => withClue(text)(HistorySummaryMarker.unwrap(HistorySummaryMarker.wrap(text)) shouldBe text))
+  }
+
+  it should "read a digest written before the fence as the text after the marker" in {
+    HistorySummaryMarker.unwrap("[HISTORY_SUMMARY]\nOld digest & <tags>") shouldBe "Old digest & <tags>"
+  }
 }
