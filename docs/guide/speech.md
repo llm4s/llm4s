@@ -6,6 +6,8 @@ search_title: "Speech-to-text and text-to-speech in Scala with LLM4S"
 parent: Media, Speech and Decisions
 nav_order: 3
 grand_parent: User Guide
+type: guide
+module: llm4s-speech
 ---
 
 # LLM4S Speech Module

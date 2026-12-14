@@ -6,6 +6,8 @@ search_title: "Prometheus metrics for LLM calls in Scala"
 nav_order: 3
 parent: Monitoring
 grand_parent: Production
+type: guide
+module: llm4s-observability-prometheus
 ---
 
 # Metrics

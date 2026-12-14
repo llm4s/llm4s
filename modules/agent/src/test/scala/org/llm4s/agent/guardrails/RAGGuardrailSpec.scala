@@ -346,6 +346,41 @@ class RAGGuardrailSpec extends AnyFlatSpec with Matchers {
     result shouldBe Right("Response")
   }
 
+  private def strictOn(reply: String): Result[String] =
+    GroundingGuardrail
+      .strict(new MockGroundingLLMClient(reply))
+      .validateWithContext("Response", RAGContext("Test", Seq("Context")))
+
+  it should "fail in strict mode when the score is below the threshold, whatever else the judge says" in {
+    val reply =
+      """SCORE: 0.2
+        |GROUNDED: YES
+        |UNGROUNDED_CLAIMS: NONE
+        |EXPLANATION: Fine.""".stripMargin
+    strictOn(reply).swap.toOption.get.formatted should include("not sufficiently grounded")
+    // 0.85 passes balanced (0.7) but not strict (0.9)
+    strictOn(reply.replace("0.2", "0.85")).isLeft shouldBe true
+  }
+
+  it should "refuse, in strict mode, a reply that does not say whether there are ungrounded claims" in {
+    val missing   = "SCORE: 0.95\nGROUNDED: YES\nEXPLANATION: Fine."
+    val truncated = "SCORE: 0.95\nGROUNDED: YES\nUNGROUNDED_CLAIMS:"
+    for reply <- Seq(missing, truncated) do
+      withClue(reply)(strictOn(reply).swap.toOption.get.formatted should include("UNGROUNDED_CLAIMS"))
+    // outside strict mode the claims only fill the message, so the line stays optional
+    GroundingGuardrail
+      .balanced(new MockGroundingLLMClient(missing))
+      .validateWithContext("Response", RAGContext("Test", Seq("Context"))) shouldBe Right("Response")
+  }
+
+  it should "read ungrounded claims written as a list on the following lines" in {
+    for bullets <- Seq("- The moon is cheese\n- Mars is blue", "* The moon is cheese", "1. The moon is cheese") do
+      val reply  = s"SCORE: 0.95\nGROUNDED: YES\nUNGROUNDED_CLAIMS:\n$bullets\nEXPLANATION: Mostly fine."
+      val result = strictOn(reply)
+      withClue(reply)(result.swap.toOption.get.formatted should include("The moon is cheese"))
+    strictOn("SCORE: 0.95\nGROUNDED: YES\nUNGROUNDED_CLAIMS: NONE\n- The moon is cheese").isLeft shouldBe true
+  }
+
   // ==========================================================================
   // GroundingGuardrail Presets
   // ==========================================================================

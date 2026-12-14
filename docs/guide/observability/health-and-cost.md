@@ -6,6 +6,8 @@ search_title: "Health, reliability and cost of LLM apps in Scala"
 nav_order: 8
 parent: Monitoring
 grand_parent: Production
+type: guide
+module: llm4s-observability
 ---
 
 # Health, Reliability and Cost

@@ -6,6 +6,8 @@ search_title: "Agent handoffs in Scala: delegate to specialist agents"
 nav_order: 6
 parent: Agents
 grand_parent: User Guide
+type: guide
+module: llm4s-agent
 ---
 
 # Agent Handoffs

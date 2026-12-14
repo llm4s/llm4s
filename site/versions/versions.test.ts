@@ -27,7 +27,7 @@ function invalid(text: string, ...messages: RegExp[]): void {
   );
 }
 
-test('the repository site/versions.yml parses: one latest Starlight version, next from main, preview on', () => {
+test('the repository site/versions.yml parses: one latest Starlight version, next from main', () => {
   const v = readVersions(path.join(SITE, 'versions.yml'));
   assert.equal(v.versions.filter((x) => x.latest).length, 1);
   assert.equal(v.versions.find((x) => x.version === 'next')?.ref, 'main');

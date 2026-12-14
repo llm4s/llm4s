@@ -6,6 +6,7 @@ parent: RFCs
 grand_parent: Reference
 nav_order: 9
 cites_issues: all
+type: project
 ---
 
 # RFC 0009: The model call contract
@@ -484,7 +485,7 @@ This RFC's own PR also adds its row to `docs/rfcs/README.md`.
    that ends so is refused `TaskRefusal.Truncated`; and Java and Kotlin read `AgentStatusKind.TRUNCATED` with
    `JAgentStatus.partialAnswer()`. The `AgentStatusGainsTruncated` Scalafix rule reports a `match` on `AgentStatus`
    with no catch-all
-   ([migration](../reference/migration#a-cut-off-answer-ends-truncated-not-completed-2613)).
+   ([migration](https://github.com/llm4s/llm4s/blob/v1.1.0/docs/reference/migration.md#a-cut-off-answer-ends-truncated-not-completed-2613)).
 7. **Content filter: decided.** #2664 made it a `Left(ContentFilteredError)` for Gemini and Vertex AI, whether or not
    text came first, and neutral for `ReliableClient`'s breaker. This RFC takes that rule for every provider, so
    `FinishReason` has no `ContentFilter` case.

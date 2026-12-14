@@ -2,7 +2,7 @@ package org.llm4s.knowledgegraph.graphrag
 
 import org.llm4s.error.{ ConfigurationError, ProcessingError, ValidationError }
 import org.llm4s.knowledgegraph.storage.GraphStore
-import org.llm4s.knowledgegraph.{ Edge, Graph, Node, PromptFence }
+import org.llm4s.knowledgegraph.{ Edge, Graph, Node, PromptFence, TextCut }
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model.{ CompletionOptions, Conversation, SystemMessage, UserMessage }
 import org.llm4s.rag.BoundedParallel
@@ -10,9 +10,6 @@ import org.llm4s.types.Result
 import org.llm4s.vectorstore.HybridSearchResult
 import org.slf4j.{ Logger, LoggerFactory }
 
-import java.nio.charset.StandardCharsets
-import java.security.MessageDigest
-import java.util.HexFormat
 import java.util.concurrent.atomic.AtomicBoolean
 import scala.collection.concurrent.TrieMap
 import scala.collection.mutable
@@ -622,7 +619,7 @@ private[graphrag] object GraphRAG {
       .sorted
       .map { case (source, relationship, target, properties) => ujson.Arr(source, relationship, target, properties) }
     val content = ujson.Arr(SummaryKeyVersion, ujson.Arr.from(nodes), ujson.Arr.from(edges)).render()
-    HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(content.getBytes(StandardCharsets.UTF_8)))
+    org.llm4s.util.Hex.sha256(content)
   }
 
   /** `value` with the keys of every object in it sorted. */
@@ -1219,6 +1216,7 @@ private[graphrag] object GraphRAG {
       .sortBy(e => math.max(depths.getOrElse(e.source, 0), depths.getOrElse(e.target, 0)))
       .take(MaxPromptEdges)
 
-  private def truncate(s: String, max: Int): String =
-    if (s.length <= max) s else s.take(max) + "..."
+  /** `s` cut to `max` characters, marked with `...`, never between the halves of a surrogate pair (#3909). */
+  private[graphrag] def truncate(s: String, max: Int): String =
+    if (s.length <= max) s else TextCut.prefix(s, max) + "..."
 }

@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { convertSite, editUrlOf, safeDest, safeWrite, isSafeBase, needsComponents, placeholderPage, redirectFile, redirectFromOf, redirectsOf, slugField, slugOf } from '../src/convert.ts';
+import { convertSite, editUrlOf, safeDest, safeWrite, isSafeBase, needsComponents, newInLabel, placeholderPage, redirectFile, redirectFromOf, redirectsOf, releaseOfSite, slugField, slugOf } from '../src/convert.ts';
 import type { SourcePage } from '../src/jekyll.ts';
 import { readSite, splitFrontMatter } from '../src/jekyll.ts';
 import { readManifest } from '../src/manifest.ts';
@@ -252,4 +252,44 @@ test('a Markdown include converts; an HTML include beside it still needs compone
   assert.equal(withBody('{% include modules-table.md area="Core" %}'), null);
   assert.equal(withBody('{%- include tables/x.md -%}'), null);
   assert.equal(withBody('{% include modules-table.md area="Core" %} {% include hero.html %}'), 'uses the HTML include(s) hero.html');
+});
+
+test('a page whose since is newer than the release gets a "New in" label, in its heading and the sidebar (#3779)', () => {
+  const { out } = convertFixture();
+  const memory = fs.readFileSync(path.join(out, 'content', 'guide', 'agents', 'memory.md'), 'utf8');
+  assert.match(memory, /^newIn: New in 1\.1$/m);
+  assert.match(memory, /badge:\n\s+text: New in 1\.1\n\s+variant: tip/);
+  const guide = fs.readFileSync(path.join(out, 'content', 'guide', 'index.md'), 'utf8');
+  assert.doesNotMatch(guide, /newIn|badge/);
+});
+
+test('newInLabel compares since with the release: newer only, X.Y for a .0 release, nothing when either is malformed', () => {
+  assert.equal(newInLabel('1.1.0', '1.0.0'), 'New in 1.1');
+  assert.equal(newInLabel('1.0.1', '1.0.0'), 'New in 1.0.1');
+  assert.equal(newInLabel('2.0.0', '1.9.3'), 'New in 2.0');
+  assert.equal(newInLabel('1.1.0', '1.1.0'), null);
+  assert.equal(newInLabel('1.0.0', '1.1.0'), null);
+  assert.equal(newInLabel('0.10.0', '0.9.0'), 'New in 0.10');
+  assert.equal(newInLabel(undefined, '1.0.0'), null);
+  assert.equal(newInLabel(1.1, '1.0.0'), null);
+  assert.equal(newInLabel('1.1', '1.0.0'), null);
+  assert.equal(newInLabel('1.1.0', null), null);
+});
+
+test('the release a version documents: a release tag names it, otherwise latest_release of the ref (#3779)', () => {
+  const out = tempDir();
+  const opts = {
+    root: out,
+    src: path.join(SITE, 'docs'),
+    out: path.join(out, 'content'),
+    publicDir: path.join(out, 'public'),
+    dataDir: path.join(out, 'generated'),
+    base: '/next/',
+    manifest: readManifest(path.join(SITE, 'manifest.yml')),
+    now: new Date('2026-12-01T00:00:00Z'),
+    release: '1.1.0',
+  };
+  convertSite(opts);
+  assert.doesNotMatch(fs.readFileSync(path.join(out, 'content', 'guide', 'agents', 'memory.md'), 'utf8'), /newIn/);
+  assert.equal(releaseOfSite(readSite(path.join(SITE, 'docs'))), '1.0.0');
 });

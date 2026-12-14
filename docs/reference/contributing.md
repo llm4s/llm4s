@@ -10,6 +10,7 @@ redirect_from:
   - /reference/contributing.html
   - /reference/contribution-guidelines
   - /reference/contribution-guidelines.html
+type: project
 ---
 
 # Contributing to LLM4S

@@ -6,6 +6,8 @@ search_title: "Perplexity provider reference (LLM4S)"
 parent: Providers
 grand_parent: Reference
 nav_order: 14
+type: reference
+module: llm4s-perplexity
 ---
 
 # Perplexity

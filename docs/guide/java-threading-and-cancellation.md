@@ -6,6 +6,8 @@ parent: Java and Kotlin
 nav_order: 405
 grand_parent: User Guide
 cites_closed_issues: [1330]
+type: guide
+module: llm4s-java-api
 ---
 
 # Java Threading and Cancellation

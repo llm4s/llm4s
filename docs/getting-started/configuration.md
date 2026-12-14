@@ -6,6 +6,8 @@ search_title: "Configure LLM4S providers and API keys in Scala"
 parent: Getting Started
 nav_order: 7
 cites_closed_issues: [903, 2265, 2273, 2341, 2948]
+type: guide
+module: llm4s-core
 ---
 
 # Configuration Guide
@@ -890,7 +892,7 @@ ollama pull nomic-embed-text
 `EMBEDDING_MODEL` is the only selector. The older `EMBEDDING_PROVIDER` variable (`llm4s.embeddings.provider`)
 was removed in 0.7.0: a configuration that still sets `llm4s.embeddings.provider` and no model fails to load,
 asking for `EMBEDDING_MODEL=provider/model` (see the
-[migration note](../reference/migration#the-legacy-embedding-provider-selector-is-removed)).
+[migration note](https://github.com/llm4s/llm4s/blob/v1.1.0/docs/reference/migration.md#the-legacy-embedding-provider-selector-is-removed)).
 
 ### Using Embeddings in Code
 

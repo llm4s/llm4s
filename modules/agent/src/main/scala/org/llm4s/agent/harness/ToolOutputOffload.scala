@@ -244,12 +244,7 @@ object ToolOutputOffload:
   private[harness] def segmentOf(key: String): String =
     if key.matches("[A-Za-z0-9_-]{1,64}") then key else sha256(key)
 
-  private def sha256(s: String): String =
-    java.security.MessageDigest
-      .getInstance("SHA-256")
-      .digest(s.getBytes(java.nio.charset.StandardCharsets.UTF_8))
-      .map(b => f"${b & 0xff}%02x")
-      .mkString
+  private def sha256(s: String): String = org.llm4s.util.Hex.sha256(s)
 
   /**
    * The first `n` lines of `s` as `Text.lines` splits it (on `\n`, a trailing `\r` dropped, no empty line after a

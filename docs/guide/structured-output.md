@@ -6,6 +6,8 @@ search_title: "Structured output from LLMs in Scala with LLM4S"
 parent: Calling Models
 nav_order: 106
 grand_parent: User Guide
+type: guide
+module: llm4s-core
 ---
 
 # Structured Output with completeStructured

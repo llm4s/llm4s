@@ -5,6 +5,7 @@ description: "Point LLM4S at a model: one named section in application.conf, llm
 search_title: "Configure an LLM provider in LLM4S: the short version"
 parent: Getting Started
 nav_order: 3
+type: start
 ---
 
 # Configure a provider

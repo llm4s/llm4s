@@ -204,7 +204,8 @@ final class HybridSearcher private (
    * @param queryEmbedding Query embedding for vector search
    * @param queryText Query text for keyword search and reranking
    * @param topK Maximum final results to return
-   * @param rerankTopK Number of candidates to retrieve for reranking (default: 50)
+   * @param rerankTopK Number of candidates to retrieve for reranking (default: 50); `topK` when that is larger, and
+   *                   unused without a reranker
    * @param strategy Fusion strategy (default: RRF)
    * @param filter Optional metadata filter
    * @param reranker Optional reranker (None = skip reranking)
@@ -231,8 +232,14 @@ final class HybridSearcher private (
     reranker: Option[Reranker] = None
   ): Result[Seq[HybridSearchResult]] =
     for {
-      // Get more candidates for reranking
-      candidates <- search(queryEmbedding, queryText, rerankTopK, strategy, filter)
+      // More candidates for a reranker to choose from, and never fewer than topK (#3919)
+      candidates <- search(
+        queryEmbedding,
+        queryText,
+        HybridSearcher.candidateCount(topK, rerankTopK, reranker),
+        strategy,
+        filter
+      )
 
       // Apply reranking if provided
       reranked <- reranker match {
@@ -318,6 +325,10 @@ final class HybridSearcher private (
 }
 
 object HybridSearcher {
+
+  /** How many candidates `searchWithReranking` fetches: a reranker's pool, but never fewer than `topK` (#3919). */
+  private[vectorstore] def candidateCount(topK: Int, rerankTopK: Int, reranker: Option[Reranker]): Int =
+    if (reranker.isDefined) math.max(rerankTopK, topK) else topK
 
   /**
    * Create a hybrid searcher from existing stores.

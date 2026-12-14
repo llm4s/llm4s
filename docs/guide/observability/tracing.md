@@ -6,6 +6,8 @@ search_title: "LLM tracing in Scala: Langfuse and OpenTelemetry"
 nav_order: 1
 parent: Monitoring
 grand_parent: Production
+type: guide
+module: llm4s-observability-otel
 ---
 
 # Tracing Backends

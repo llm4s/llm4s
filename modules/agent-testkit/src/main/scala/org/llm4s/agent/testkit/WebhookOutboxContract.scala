@@ -161,6 +161,19 @@ trait WebhookOutboxContract extends AnyFlatSpecLike with Matchers with EitherVal
     data("closedAtSeq").num shouldBe entry.closedAtSeq.value.toDouble
   }
 
+  it should "keep a payload whose text is not ASCII, or holds an unpaired surrogate, as the close built it" in {
+    val c = Case()
+    Vector("na\u00efve \u2013 \u65e5\u672c\u8a9e \uD83D\uDE00", "cut short \uD83D").foreach { text =>
+      // an unvalidated cancel note or error message: the close, and with it the queue, must not fail on it (#3917)
+      val entry = c.closed(outcome = EntryOutcome.Failed(FailureReason.RunFailed(text)))
+      val built = WebhookPayload.of(c.deliveryOf(entry).id, entry)
+      built("data")("outcome") shouldBe EntryOutcome.toJson(EntryOutcome.Failed(FailureReason.RunFailed(text)))
+      c.deliveryOf(entry).payload shouldBe built
+      // the body a dispatcher signs and sends is rendered from the payload read back, whatever the store's escaping
+      ujson.write(c.takeOne(entry).delivery.payload) shouldBe ujson.write(built)
+    }
+  }
+
   it should "lease a due delivery to one holder with a fresh token, counting the attempt before anything is sent" in {
     val c      = Case()
     val entry  = c.closed()

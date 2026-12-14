@@ -5,6 +5,7 @@ description: "Short definitions of the terms used in LLM4S, such as Agent and Ha
 search_title: "LLM4S glossary: terms and types"
 parent: Reference
 nav_order: 22
+type: reference
 ---
 
 # Glossary

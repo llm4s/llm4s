@@ -3,6 +3,8 @@ package org.llm4s.vectorstore
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 import org.scalatest.BeforeAndAfterEach
+import org.llm4s.reranker.{ RerankRequest, RerankResponse, RerankResult, Reranker }
+import org.llm4s.types.Result
 
 /**
  * Tests for HybridSearcher combining vector and keyword search.
@@ -201,6 +203,31 @@ class HybridSearcherSpec extends AnyWordSpec with Matchers with BeforeAndAfterEa
 
       // Should return empty or very low scoring results
       results.fold(e => fail(s"Failed: ${e.formatted}"), _ => ())
+    }
+
+    "searchWithReranking returns topK results when topK is above rerankTopK" in {
+      val queryEmbedding = Array(0.85f, 0.15f, 0.0f)
+      val keepOrder = new Reranker {
+        override def rerank(request: RerankRequest): Result[RerankResponse] =
+          Right(
+            RerankResponse(
+              request.documents.zipWithIndex
+                .map { case (doc, idx) => RerankResult(index = idx, score = 1.0 - (idx * 0.1), document = doc) }
+                .take(request.topK.getOrElse(request.documents.size))
+            )
+          )
+      }
+
+      Seq(None, Some(keepOrder)).foreach { reranker =>
+        val result = searcher.searchWithReranking(
+          queryEmbedding,
+          "Scala programming",
+          topK = 3,
+          rerankTopK = 1,
+          reranker = reranker
+        )
+        result.map(_.size) shouldBe Right(3)
+      }
     }
 
     "use default strategy when none specified" in {

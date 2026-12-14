@@ -7,6 +7,7 @@ description: "Each OpenSSF Best Practices passing criterion, marked Met, Unmet o
 search_title: "LLM4S and the OpenSSF Best Practices passing criteria"
 cites_open_issues: [2307]
 cites_closed_issues: [1408, 1465]
+type: evaluate
 ---
 
 # OpenSSF Best Practices: passing-level evidence

@@ -7,6 +7,8 @@ nav_order: 4
 parent: Durable Checkpointers
 grand_parent: Agents
 cites_closed_issues: [1739]
+type: guide
+module: llm4s-agent
 ---
 
 # Checkpoint History and Retention

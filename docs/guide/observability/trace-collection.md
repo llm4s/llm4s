@@ -6,6 +6,8 @@ search_title: "In-process LLM trace collection in Scala"
 nav_order: 2
 parent: Monitoring
 grand_parent: Production
+type: guide
+module: llm4s-observability
 ---
 
 # In-Process Trace Collection

@@ -8,6 +8,7 @@ nav_order: 550
 has_children: true
 redirect_from:
   - /guide/patterns/
+type: guide
 ---
 
 # Production

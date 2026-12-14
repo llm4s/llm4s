@@ -5,8 +5,7 @@ import org.llm4s.error.ValidationError
 import org.llm4s.types.Result
 import upickle.default.ReadWriter
 
-import java.nio.charset.StandardCharsets
-import java.security.{ MessageDigest, SecureRandom }
+import java.security.SecureRandom
 import java.util.Locale
 
 /**
@@ -83,7 +82,7 @@ object TraceContext:
     def ids(length: Int): String =
       val bytes = new Array[Byte](length / 2)
       entropy.nextBytes(bytes)
-      nonZero(lowerHex.formatHex(bytes), length)
+      nonZero(org.llm4s.util.Hex.of(bytes), length)
     new TraceContext(ids(32), ids(16), sampled = true)
 
   /**
@@ -105,11 +104,7 @@ object TraceContext:
       _ != '0'
     ))
 
-  // lower case, like the per-byte `%02x` it replaced, without a String.format per byte (#2633)
-  private val lowerHex = java.util.HexFormat.of()
-
-  private def digest(text: String): String =
-    lowerHex.formatHex(MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8)))
+  private def digest(text: String): String = org.llm4s.util.Hex.sha256(text)
 
   // an all-zero id is invalid; a digest or random draw that produces one (2^-64 at worst) is moved off it
   private def nonZero(id: String, length: Int): String =

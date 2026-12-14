@@ -10,6 +10,8 @@ has_children: true
 redirect_from:
   - /guide/patterns/production-monitoring
   - /guide/patterns/production-monitoring.html
+type: guide
+module: [llm4s-observability, llm4s-observability-otel, llm4s-observability-prometheus]
 ---
 
 # Monitoring LLM4S Applications
