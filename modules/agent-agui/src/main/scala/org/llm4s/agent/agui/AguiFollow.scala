@@ -55,6 +55,10 @@ final private[agui] class AguiFollow(
           // the caller wants out (its thread was interrupted): following stops, the run goes on
           send(mapper.failed("following the run stopped; the run goes on", AguiMapper.Codes.Failed))
           Thread.currentThread().interrupt()
+        // the log was pruned or compacted past `after`: follow on from its floor. The events skipped are not sent; the
+        // closing snapshot and terminal event come from the entry's outcome and closing checkpoint, not from them. A
+        // floor at or below `after` would make no progress, and is an error like any other
+        case Left(GraphError.ReplayUnavailable(_, earliest)) if earliest - 1 > after => follow(earliest - 1, terminals)
         case Left(error) => send(mapper.failed(messageOf(error), AguiMapper.Codes.Failed))
         case Right(page) =>
           val events = page.events

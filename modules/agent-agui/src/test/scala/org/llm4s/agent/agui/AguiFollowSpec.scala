@@ -313,6 +313,97 @@ class AguiFollowSpec
     instances.follow(second).last shouldBe a[RunFinished]
   }
 
+  /** A closed entry that called a tool, and its thread's whole log. */
+  private def closed(thread: String): (Instances, EntryId, Vector[EventRecord]) = {
+    val instances = streamingTool(calling(call("c1", "deploy", "a")), CompletionFixture.simple("Deployed it"))
+    val entry     = instances.submit(thread, "deploy a")
+    instances.submitter.await(None, entry, 10.seconds).value.isOpen shouldBe false
+    (instances, entry, instances.store.eventsAfter(ThreadId(thread), 0L, 1000).value)
+  }
+  // the skipped events send nothing; the snapshot and the terminal event are the entry's, as with the whole log
+  private def endedAsItDid(events: Vector[AguiEvent], entry: EntryId): Unit = {
+    contentTypes(events) shouldBe empty
+    texts(events).map(_._1) shouldBe Vector("user", "assistant", "tool", "assistant")
+    (texts(events).head, texts(events).last) shouldBe (("user" -> "deploy a"), ("assistant" -> "Deployed it"))
+    events.init.last shouldBe a[MessagesSnapshot]
+    events.last match {
+      case RunFinished(_, run, result, AguiOutcome.Success, _) =>
+        (run, result) shouldBe ((entry.value.toString, Some(ujson.Str("Deployed it"))))
+      case other => fail(s"expected RUN_FINISHED, got $other")
+    }
+  }
+  private def customs(events: Vector[AguiEvent]): Int = events.count(_.isInstanceOf[Custom])
+
+  /** How many CUSTOM events following a closed entry over its whole log gives. */
+  private def customsOfWholeLog(): Int = {
+    val (whole, wholeEntry, _) = closed("f-floor-whole")
+    customs(whole.follow(wholeEntry))
+  }
+
+  it should "end an entry whose own early events were pruned before the client connected as it ended" in {
+    val all = customsOfWholeLog()
+    // before the client connects: a retention policy keeps the last two events, the entry's terminal among them
+    val (before, beforeEntry, log) = closed("f-floor-before")
+    log.size should be > 4
+    before.store.prune(ThreadId("f-floor-before"), RetentionPolicy.keepAll.withMaxEvents(2)).value
+    before.store.eventsAfter(ThreadId("f-floor-before"), 0L, 10).left.value shouldBe a[GraphError.ReplayUnavailable]
+    val pruned = before.follow(beforeEntry)
+    endedAsItDid(pruned, beforeEntry)
+    customs(pruned) should be < all
+  }
+
+  it should "end an entry whose own early events are compacted away while it is followed as it ended" in {
+    val all = customsOfWholeLog()
+    // while it follows: after the first event is written, the log is compacted up to the entry's last two events
+    val (during, duringEntry, events) = closed("f-floor-during")
+    val seen                          = new Seen
+    var compacted                     = false
+    AguiRun
+      .follow(during.follower, during.submitter, duringEntry, AguiScope.Unscoped, pageSize = 2, pageWait = 200.millis) {
+        event =>
+          seen.emit(event)
+          if !compacted && event.isInstanceOf[Custom] then {
+            compacted = true
+            during.store.compactEvents(ThreadId("f-floor-during"), events(events.size - 2).seq).value
+          }
+      }
+      .value
+    compacted shouldBe true
+    val followed = checked(seen.all)
+    endedAsItDid(followed, duringEntry)
+    customs(followed) should be < all
+  }
+
+  it should "end with RUN_ERROR, not loop, when the store reports a floor at or below where following stands" in {
+    val instances = new Instances(identity, () => new ByToolResults(), startWorker = true)
+    val entry     = instances.submit("f-no-progress", "go")
+    instances.submitter.await(None, entry, 10.seconds).value.isOpen shouldBe false
+    val floored   = new FlooredAtNext(instances.store)
+    val submitter = new RunSubmitter(instances.store.runQueue, floored, queueSettings)
+    val seen      = new Seen
+    AguiRun
+      .follow(instances.follower, submitter, entry, AguiScope.Unscoped, pageSize = 2, pageWait = 200.millis)(seen.emit)
+      .value
+    floored.reads shouldBe 1
+    checked(seen.all).map(_.eventType) shouldBe Vector("RUN_STARTED", "RUN_ERROR")
+    seen.all.last shouldBe RunError(AguiMapper.FailedMessage, Some(AguiMapper.Codes.Failed))
+  }
+
+  /**
+   * A store whose first reads of the log report a replay floor of `after + 1`, which no store reports (its floor is
+   * above `after + 1` when it refuses): following from that floor would read from `after` again. After that, the store's
+   * own answer, so a follower that kept retrying would end, and pass, rather than hang.
+   */
+  final private class FlooredAtNext(underlying: InMemoryCheckpointer) extends Checkpointer {
+    export underlying.{ eventsAfter as _, * }
+    @volatile var reads: Int = 0
+    def eventsAfter(threadId: ThreadId, afterSeq: Long, limit: Int): Result[Vector[EventRecord]] = {
+      reads += 1
+      if reads <= 20 then Left(GraphError.ReplayUnavailable(threadId.value, afterSeq + 1))
+      else underlying.eventsAfter(threadId, afterSeq, limit)
+    }
+  }
+
   "AguiFollow.status" should "end each way an entry closes with one terminal event, as decision 6 maps it" in {
     import AguiFixtures.checkpoint
     val thread  = AguiFixtures.Thread

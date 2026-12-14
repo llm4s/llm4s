@@ -75,7 +75,9 @@ object AguiRun:
    *
    * The run belongs to the queue: a failing `emit` or an interrupt stops the following, never the run. `Left`, with
    * nothing emitted, when the entry cannot be read for `scope`'s tenant (unknown, reclaimed, or another tenant's).
-   * Each read waits up to `pageWait` for a commit and returns at most `pageSize` events (`RunSubmitter.follow`). As
+   * Each read waits up to `pageWait` for a commit and returns at most `pageSize` events (`RunSubmitter.follow`). Events
+   * behind the thread's replay floor (`Checkpointer.prune`, `compactEvents`) are skipped, with no event in their place:
+   * following goes on from the floor, and the closing events, which come from the entry, are unchanged. As
    * with [[stream]], the server checks that the caller owns the entry's thread within the tenant before calling this.
    */
   def follow(
