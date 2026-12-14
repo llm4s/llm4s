@@ -1418,21 +1418,21 @@ class AguiRunSpec
 
   it should "keep the state sent when the run's earlier checkpoints are pruned under a lagging client" in {
     // nothing is retracted: the thread suspends on its held answer, and the states before it can no longer be read
-    val agent = reviewed(calling(call("c1", "deploy", "a")), CompletionFixture.simple(Secret))
-    val id    = ThreadId("t-pruned")
-    val first = new AtomicBoolean(true)
-    val seen  = new Seen
-    def ended = agent.runtime.history(id, limit = 1).value.exists(_.status == CheckpointStatus.Suspended)
-    AguiRun.stream(
+    val agent  = reviewed(calling(call("c1", "deploy", "a")), CompletionFixture.simple(Secret))
+    val id     = ThreadId("t-pruned")
+    val first  = new AtomicBoolean(true)
+    val seen   = new Seen
+    val queued = new CountDownLatch(1)
+    AguiRun.probed(
       agent,
       AguiInput.parse(input(id.value)).value,
       AguiScope.Unscoped,
-      AguiOptions.default.withStateView(Counting)
+      AguiOptions.default.withStateView(Counting),
+      RunConfig(),
+      AguiRun.Probe(onTerminalQueued = () => queued.countDown())
     ) { e =>
       if e.isInstanceOf[StateSnapshot] && first.getAndSet(false) then
-        val until = System.nanoTime() + 20.seconds.toNanos
-        while !ended && System.nanoTime() < until do Thread.sleep(20)
-        Thread.sleep(300)
+        queued.await(20, TimeUnit.SECONDS) shouldBe true
         agent.runtime.prune(id, RetentionPolicy(maxCheckpoints = Some(1))).value
       seen.emit(e)
     }
@@ -1946,8 +1946,8 @@ class AguiRunSpec
     )
 
   /**
-   * One request with a state view. With `lag` its writer is held at the first frame until the run has ended and the
-   * request has had time to queue its closing events, so every state mark waits behind that frame.
+   * One request with a state view. With `lag` its writer is held at the first frame until the request has queued its
+   * terminal event (the probe's `onTerminalQueued`), so every state mark waits behind that frame.
    */
   private def paced(
     agent: Agent,
@@ -1958,26 +1958,13 @@ class AguiRunSpec
     onStateRead: String => Unit = _ => (),
     answering: Set[String] = Set.empty
   ): Vector[AguiEvent] =
-    val ended = new CountDownLatch(1)
-    val first = new AtomicBoolean(true)
-    val seen  = new Seen
-    val probe = AguiRun.Probe(
-      onListen = {
-        case StreamEvent.Durable(r) =>
-          r.event match
-            case RunEvent.RunCompleted | RunEvent.RunSuspended(_) |
-                RunEvent.RunFailed(_) | RunEvent.RunCancelled(_) | RunEvent.RunTimedOut(_) =>
-              ended.countDown()
-            case _ => ()
-        case _ => ()
-      },
-      onStateRead = onStateRead
-    )
+    val queued  = new CountDownLatch(1)
+    val first   = new AtomicBoolean(true)
+    val seen    = new Seen
+    val probe   = AguiRun.Probe(onStateRead = onStateRead, onTerminalQueued = () => queued.countDown())
     val options = AguiOptions.default.withStateView(view)
     AguiRun.probed(agent, AguiInput.parse(json).value, AguiScope.Unscoped, options, config, probe) { e =>
-      if lag && first.getAndSet(false) then
-        ended.await(20, TimeUnit.SECONDS) shouldBe true
-        Thread.sleep(500)
+      if lag && first.getAndSet(false) then queued.await(20, TimeUnit.SECONDS) shouldBe true
       seen.emit(e)
     }
     checked(seen.all, answering)

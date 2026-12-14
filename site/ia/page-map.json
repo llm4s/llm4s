@@ -78,6 +78,7 @@
   ["Guides", "Tools and MCP", "guide/custom-tools.md", "move", ""],
   ["Guides", "Tools and MCP", "guide/tapir-tools.md", "move", ""],
   ["Guides", "Tools and MCP", "guide/mcp.md", "move", ""],
+  ["Guides", "Tools and MCP", "guide/agents/ag-ui.md", "new", "AG-UI front ends (#2451): a protocol beside MCP; Agents is at its ceiling"],
   ["Guides", "RAG and data", "guide/rag.md", "keep", "Group index"],
   ["Guides", "RAG and data", "guide/embeddings.md", "keep", ""],
   ["Guides", "RAG and data", "guide/vector-store.md", "split", "Common API here; one short page per backend"],
