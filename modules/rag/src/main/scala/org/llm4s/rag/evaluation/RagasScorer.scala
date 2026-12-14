@@ -59,8 +59,9 @@ import org.llm4s.types.Result
  *
  * '''Names.''' `ragas.` and the metric's name, lowercased, every character outside `[a-z0-9_.-]` replaced by `_`
  * (`ragas.faithfulness`). The fingerprint's version is `1-` and the first 8 hex digits of the sha-256 of the metric's
- * class, name and required inputs, so another metric under a colliding name is a new fingerprint. Scores are not kept
- * in the output cache.
+ * class, name and required inputs, so another metric under a colliding name is a new fingerprint. A metric of your own
+ * defined as an anonymous class has a generated class name, which can change between compilations and make a
+ * baseline incomparable: define it as a named class. Scores are not kept in the output cache.
  */
 @Experimental
 object RagasScorer {

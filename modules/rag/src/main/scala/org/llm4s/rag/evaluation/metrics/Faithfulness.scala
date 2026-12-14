@@ -84,13 +84,15 @@ class Faithfulness(
     } yield MetricResult(
       metricName = name,
       score = score,
-      details = Map(
-        "totalClaims"        -> claims.size,
-        "supportedClaims"    -> verified.count(_.supported),
-        "unsupportedClaims"  -> verified.filterNot(_.supported).map(_.claim),
-        "unverifiedClaims"   -> unverified,
-        "partial"            -> (unverified > 0),
-        "claimVerifications" -> verified,
+      details = JudgeValues.withCoverage(
+        Map(
+          "totalClaims"        -> claims.size,
+          "supportedClaims"    -> verified.count(_.supported),
+          "unsupportedClaims"  -> verified.filterNot(_.supported).map(_.claim),
+          "unverifiedClaims"   -> unverified,
+          "partial"            -> (unverified > 0),
+          "claimVerifications" -> verified
+        ),
         // what a reader needs to check that every claim got one verdict (#3431 slice f): the claims, in order, and per
         // row read whether its `supported` was a verdict at all (a missing or unreadable one is scored as not supported)
         "claims"           -> claims,

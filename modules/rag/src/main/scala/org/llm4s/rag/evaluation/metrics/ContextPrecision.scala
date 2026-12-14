@@ -75,10 +75,12 @@ class ContextPrecision(llmClient: LLMClient) extends RAGASMetric {
         } yield MetricResult(
           metricName = name,
           score = math.max(0.0, math.min(1.0, score)),
-          details = Map(
-            "relevancePerPosition" -> relevanceScores,
-            "relevantCount"        -> relevanceScores.count(_ == 1.0),
-            "totalContexts"        -> relevanceScores.size,
+          details = JudgeValues.withCoverage(
+            Map(
+              "relevancePerPosition" -> relevanceScores,
+              "relevantCount"        -> relevanceScores.count(_ == 1.0),
+              "totalContexts"        -> relevanceScores.size
+            ),
             // the context indices the judge's reply gave, in its order, as read (a missing one falls back to not
             // relevant above), so a reader can check each context was judged once (#3431 slice f)
             "judgedIndices" -> judgedIndices,

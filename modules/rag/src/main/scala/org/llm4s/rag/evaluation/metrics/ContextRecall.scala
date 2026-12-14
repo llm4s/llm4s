@@ -79,11 +79,13 @@ class ContextRecall(llmClient: LLMClient) extends RAGASMetric {
         } yield MetricResult(
           metricName = name,
           score = math.max(0.0, math.min(1.0, score)),
-          details = Map(
-            "totalFacts"       -> gtFacts.size,
-            "coveredFacts"     -> coveredCount,
-            "missingFacts"     -> attributions.filterNot(_.covered).map(_.fact),
-            "factAttributions" -> attributions,
+          details = JudgeValues.withCoverage(
+            Map(
+              "totalFacts"       -> gtFacts.size,
+              "coveredFacts"     -> coveredCount,
+              "missingFacts"     -> attributions.filterNot(_.covered).map(_.fact),
+              "factAttributions" -> attributions
+            ),
             // what a reader needs to check that every fact got one verdict (#3431 slice f): the facts, in order, and per
             // row read whether its `covered` was a verdict at all (a missing or unreadable one is scored as not covered)
             "facts"            -> gtFacts,

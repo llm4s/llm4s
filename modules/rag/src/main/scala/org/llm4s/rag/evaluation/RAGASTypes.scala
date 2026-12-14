@@ -231,6 +231,14 @@ private[evaluation] object JudgeValues {
     case _                              => None
   }
 
+  /**
+   * A metric's details: `before`, the map it built before #3431 slice (f), iterated as that map iterates, then the
+   * keys slice (f) added for `RagasScorer`. A reader of the first details (the Langfuse score comment, `take(3)`) sees
+   * what it saw before, whatever the added keys do to the size of a plain `Map`.
+   */
+  def withCoverage(before: Map[String, Any], coverage: (String, Any)*): Map[String, Any] =
+    scala.collection.immutable.ListMap.from(before) ++ coverage
+
   /** A whole number written as a number or a numeric string. */
   def int(value: ujson.Value): Option[Int] = value match {
     case ujson.Num(n) if n.isWhole => Some(n.toInt)
