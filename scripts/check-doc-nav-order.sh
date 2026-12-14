@@ -20,7 +20,7 @@ python3 - <<'PYEOF'
 import re, sys, pathlib
 from collections import defaultdict
 
-SKIP_DIRS = ("docs/_site/", "docs/vendor/")
+SKIP_DIRS = ("docs/vendor/",)
 KEY = re.compile(r'^(title|parent|grand_parent|nav_order)\s*:\s*(.*?)\s*$')
 
 def front_matter(text):

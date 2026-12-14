@@ -111,10 +111,6 @@ cd "$REPO_ROOT"
 for check in "${checks[@]}"; do
   script="${check%% *}"
   read -r -a args <<< "${check#"$script"}"
-  if [ "$script" = "test-check-site-search.sh" ] && ! command -v npm > /dev/null; then
-    skipped+=("$script (needs npm)")
-    continue
-  fi
   echo "==> scripts/$check"
   if ! scripts/"$script" ${args[@]+"${args[@]}"}; then
     failed+=("$check")

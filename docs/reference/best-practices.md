@@ -149,7 +149,7 @@ Met, but worth fixing before a reviewer reads them:
 - **State the initial-response target.** `vulnerability_report_response` asks for a first response within 14 days;
   SECURITY.md promises none. Stating "within 14 days" makes the answer something a reviewer can check.
 - **The Scorecard *Vulnerabilities* check** also counts advisories in two lock files that are not published:
-  `docs/Gemfile.lock` and `modules/it/mcp-reference-server/package-lock.json` ([Security Reference](security#8-supply-chain-of-the-build-openssf-scorecard)).
+  `site/frozen/Gemfile.lock` and `modules/it/mcp-reference-server/package-lock.json` ([Security Reference](security#8-supply-chain-of-the-build-openssf-scorecard)).
 
 Maintainer actions to get the badge:
 

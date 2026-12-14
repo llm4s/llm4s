@@ -244,15 +244,15 @@ jobs:
           scripts/test-check-support-table.sh
           scripts/check-support-table.sh
 
-      # Every docs page has its own search title and meta description, not the site-wide one: jekyll-seo-tag falls back
-      # to it, so a page without one looks like every other page in a search result. This reads the front matter; the
-      # built site is checked again in pages.yml before a deploy (#2314).
+      # Every docs page has its own search title and meta description, not the site-wide one: a page without one looks
+      # like every other page in a search result. This reads the front matter; each built version is checked again by
+      # docs-site.yml and by pages.yml before a deploy (#2314).
       - name: Check docs pages have their own title and description
         run: |
           scripts/test-check-doc-seo.sh
           scripts/check-doc-seo.sh
 
-      # The share-card and structured-data check that pages.yml runs on the built site (#2316), on fixture sites: a page
+      # The share-card and structured-data check that runs on each built version (#2316), on fixture sites: a page
       # without og:image or a large card, invalid JSON-LD or a stale SoftwareSourceCode version must fail it.
       - name: Test the share-card and structured-data check
         run: scripts/test-check-site-share-cards.sh
@@ -295,13 +295,13 @@ jobs:
       - name: Test the release post drafter
         run: scripts/test-new-release-post.sh
 
-      # The sitemap generator and check that pages.yml runs after the Jekyll build (#2318), on a fake built site.
+      # The Scaladoc sitemap generator that pages.yml runs and the check of a version's sitemaps (#2318), on fake sites.
       - name: Test the sitemap scripts
         run: scripts/test-check-site-sitemaps.sh
 
       # Guides and Scaladoc cross-linked (#2291): the api.html link check and the Scaladoc cross-link check, which the
-      # ScalaDoc job runs on the real output, against a fake Scaladoc; the unified search index and its 20 queries,
-      # which pages.yml runs on the built site, against a fake site searched with just-the-docs's lunr (from npm).
+      # ScalaDoc job runs on the real output, against a fake Scaladoc; the Scaladoc's search records and the shape of
+      # the 20 queries the site's search gate types (site/checks/search.ts).
       - name: Test the Scaladoc cross-link and site search scripts
         run: |
           scripts/test-check-api-links.sh
