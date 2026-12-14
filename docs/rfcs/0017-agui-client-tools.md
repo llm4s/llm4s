@@ -134,7 +134,7 @@ constructor parameters included (#1818; `project/StabilityTiers.scala:20-28`, fi
 A passes because `Agent` is a plain class with a `private[agent]` constructor, whose parameters are not members
 (`project/StabilityTiers.scala:211-218`), and its new method is `@Experimental`. The design's
 `@Experimental`-annotated constructor parameter on `RunConfig` and a `private[llm4s]` field both fail the same check
-(reproduced in the review of this RFC): the scan reads a case class's whole header.
+(reproduced on a scratch copy before this RFC was opened): the scan reads a case class's whole header.
 
 **Recommended: A.** The whole feature stays `@Experimental` and can be changed or deleted in a minor release, as
 the design intended, and no `@Stable` type changes. Its costs: a second, per-request `Agent` value, and the internal
@@ -164,7 +164,8 @@ carrier above, which B would not need (B's field reaches every node through `Run
 
 - **Admission.** A run with client tools fails before its first model call with a `ValidationError` when no agent of
   the family is built `withClientToolSupport()`, when a client tool's name equals any name an agent of the family
-  offers (its tools, its middleware's tools, its `handoff_to_*` stand-ins), or when a schema has a keyword the agent's
+  offers (its tools, its middleware's tools, its `handoff_to_*` stand-ins), when two client tools share a name (client
+  tools never pass through `ToolSet.of`, which refuses duplicates today), or when a schema has a keyword the agent's
   `ToolArgumentValidator` does not support, as `ToolSet.of` refuses one today (`graph/tool/ToolSet.scala:86-92`).
 - **Offering.** Each model call of an agent built `withClientToolSupport()` offers the run's client tools after the
   agent's own (`ModelRequest(view, nodes.offered, system)`, `graph/toolloop/ToolLoop.scala:2053`). After a handoff to
@@ -177,7 +178,7 @@ carrier above, which B would not need (B's field reaches every node through `Run
   repeat the tool. `content` becomes the call's result; with `error`, a `ToolOutcome.Error` carrying the error, then
   the content's text. The answer passes through `wrapToolCall` (`timed`, `graph/toolloop/ToolLoop.scala:2555-2565`)
   like any resumed call's.
-- **No client tools** (a `recover`, a worker's retry, a queued run): a client call the model made before a crash
+- **No client tools** (a `recover` through an `Agent` without them, a worker's retry, a queued run): a client call the model made before a crash
   resolves to nothing and is recorded as `Unknown tool`, which the model reads. Queued runs have no client tools
   ([design], Non-goals).
 
