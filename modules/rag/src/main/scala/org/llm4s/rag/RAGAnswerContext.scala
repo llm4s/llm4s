@@ -149,8 +149,8 @@ object ContextFormatter {
   }
 }
 
-/** Retrieved or generated text fenced for a prompt (#3018, #3024), shared by the answer prompt and the RAGAS judges. */
-private[rag] object Fencing {
+/** Retrieved or generated text fenced for a prompt (#3018, #3024), shared by the answer prompt, the RAGAS judges and `LLMReranker` (#3955). */
+private[llm4s] object Fencing {
 
   /**
    * `text` inside `<label>` tags, with any such tag in the text neutralised (a zero-width space after the `<`), so a
