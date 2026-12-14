@@ -47,7 +47,7 @@ llm4s {
   providers {
     anthropic-main {
       provider = "anthropic"
-      model    = "claude-opus-4-6"
+      model    = "claude-opus-5-5"
       # apiKey = ${?ANTHROPIC_TEAM_API_KEY}   # optional; default: ANTHROPIC_API_KEY
       # baseUrl = "https://my-proxy.example.com"  # optional; default https://api.anthropic.com
       # headers { "X-Gateway-Route" = "eu-1" }    # optional; sent on every request (not x-api-key or Authorization)
@@ -58,7 +58,7 @@ llm4s {
 
 ## Available Models
 
-Claude models such as `claude-opus-4-6`, `claude-sonnet-5-5` and `claude-haiku-4-5`; see
+Claude models such as `claude-opus-5-5`, `claude-sonnet-5-5` and `claude-haiku-5-5`; see
 [Anthropic's model list](https://docs.anthropic.com/en/docs/about-claude/models). The context window of each comes from
 the [model registry](../../reference/model-metadata).
 

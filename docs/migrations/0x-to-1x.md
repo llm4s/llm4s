@@ -25,6 +25,17 @@ which of them apply to you.
 
 ---
 
+## Upgrading to 1.1.0
+
+**1.1.0** is the first 1.x minor release. Upgrade to 1.0.0 first, as below; then [Upgrading from 1.0 to 1.1](1-0-to-1-1)
+and its [RAG and memory](1-0-to-1-1-rag-and-memory) page list what changed. The frozen modules' `@Stable` APIs did not
+break; the notes are behaviour changes, deprecations and changes to Beta and Experimental modules. From code still
+compiling against 1.0.x, `Llm4sMigrateFrom_1_0` adds the fields that positional patterns now need:
+
+```bash
+sbt "scalafixAll dependency:Llm4sMigrateFrom_1_0@org.llm4s::llm4s-scalafix:1.1.0"
+```
+
 ## Upgrading to 1.0.0
 
 **1.0.0** is released. Every 0.x release could break source or binary compatibility, each break listed under the

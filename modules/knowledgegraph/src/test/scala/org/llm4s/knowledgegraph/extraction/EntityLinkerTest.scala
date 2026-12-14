@@ -200,7 +200,7 @@ class EntityLinkerTest extends AnyFunSuite with Matchers with MockFactory {
     )
 
     // Exact matches are handled by deterministic merge, not disambiguation
-    val afterMerge = linker.deterministicMerge(graph)
+    val afterMerge = linker.deterministicMergeWithMapping(graph)._1
     val candidates = linker.findDisambiguationCandidates(afterMerge)
     candidates shouldBe empty
   }

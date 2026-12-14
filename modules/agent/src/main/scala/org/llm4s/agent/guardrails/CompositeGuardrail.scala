@@ -23,7 +23,11 @@ import scala.annotation.tailrec
 class CompositeGuardrail[A](
   guardrails: Seq[Guardrail[A]],
   mode: ValidationMode = ValidationMode.All
-) extends Guardrail[A] {
+) extends Guardrail[A]
+    with ComposedGuardrail[A] {
+
+  private[llm4s] def mapMembers(change: Guardrail[A] => Guardrail[A]): Guardrail[A] =
+    new CompositeGuardrail(guardrails.map(change), mode)
 
   def validate(value: A): Result[A] = run(value)(_.validate(_))
 
@@ -140,7 +144,10 @@ object CompositeGuardrail {
    * Create a composite guardrail that runs guardrails sequentially.
    * Stops on first failure (short-circuit evaluation).
    */
-  def sequential[A](guardrails: Seq[Guardrail[A]]): Guardrail[A] = new Guardrail[A] {
+  def sequential[A](guardrails: Seq[Guardrail[A]]): Guardrail[A] = new Guardrail[A] with ComposedGuardrail[A] {
+    private[llm4s] def mapMembers(change: Guardrail[A] => Guardrail[A]): Guardrail[A] =
+      sequential(guardrails.map(change))
+
     def validate(value: A): Result[A] =
       guardrails.foldLeft[Result[A]](Right(value))((acc, guardrail) => acc.flatMap(guardrail.validate))
 

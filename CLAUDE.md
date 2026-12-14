@@ -23,7 +23,7 @@
 
 ## Architecture rules
 
-**Core is the spine** (`types`, `error`, `config`, `model`, `toolapi`, `context`, `llmconnect`, the `trace`/`metrics` contracts, `util`, `http`, `reliability`, `security`, `syntax`) on cats, upickle, slf4j-api, Typesafe Config, pureconfig and jtokkit only.
+**Core is the spine** (`types`, `error`, `config`, `model`, `toolapi`, `context`, `llmconnect`, the `trace`/`metrics` contracts, `util`, `http`, `reliability`, `security`, `syntax`) on upickle, slf4j-api, Typesafe Config, pureconfig and jtokkit only.
 - No vendor SDK (`com.anthropic`, `com.azure`, `com.openai`), observability, JDBC, parsing or speech dependency in core. `commonSettings` carries no JDBC driver: declare one per module. The build has no third-party resolvers; think hard before adding one.
 - Nothing in core imports `org.llm4s.agent` or `org.llm4s.assistant`. Core's trace specs build `TraceEvent.AgentRunEnded` directly.
 - A utility with one consuming module lives in that module, not core. A helper only llm4s modules use is `private[llm4s]`.
@@ -150,6 +150,7 @@ llm4s/
 │   ├── repl/                  # llm4s-repl: ask, extract, chat() helpers for the REPL, worksheets and scripts (published, experimental)
 │   ├── config-policy/         # Config policy checks + CLI
 │   ├── knowledgegraph-neo4j/  # Neo4j graph store
+│   ├── knowledgegraph-postgres/ # PostgresGraphStore: a durable GraphStore on plain Postgres, beside the vectors (published)
 │   ├── trace-opentelemetry/   # OpenTelemetry tracing backend, `llm4s-observability-otel` (published)
 │   ├── benchmarks/            # JMH benchmarks
 │   ├── benchmarks-comparative/ # llm4s vs LangChain4j and Spring AI on a mock server; outside the aggregate (unpublished)

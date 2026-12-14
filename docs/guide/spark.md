@@ -74,7 +74,7 @@ the two trees share only two artifacts.
 | `scala-library` | 2.13.16 | 2.13.16 (through `scala3-library_3` 3.7.1) | 2.13.16 |
 | `slf4j-api` | 2.0.16 | 2.0.17 | 2.0.17 (on a cluster, Spark's 2.0.16 is on the classpath; both are SLF4J 2) |
 
-Everything else LLM4S brings is a `_3` artifact Spark does not use (`scala3-library_3`, `cats-core_3`, `upickle_3`,
+Everything else LLM4S brings is a `_3` artifact Spark does not use (`scala3-library_3`, `upickle_3`,
 `ujson_3`, `pureconfig-core_3`) plus Typesafe Config and jtokkit. Two cautions:
 
 - **Do not add the `_2.13` build of a library LLM4S uses as `_3`** (cats, uPickle, pureconfig) to the same job:

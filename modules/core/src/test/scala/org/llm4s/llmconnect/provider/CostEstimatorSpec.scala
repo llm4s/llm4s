@@ -73,7 +73,8 @@ class CostEstimatorSpec extends AnyFlatSpec with Matchers {
   it should "estimate exactly, where the same sum in Double is not exact" in {
     val usage = TokenUsage(promptTokens = 3, completionTokens = 0, totalTokens = 3)
 
-    CostEstimator.estimateDirect(0.1, 0.0, usage) shouldBe BigDecimal("0.3")
+    val priced = pricedMetadata.withPricing(ModelPricing(inputCostPerToken = Some(0.1), outputCostPerToken = Some(0.0)))
+    CostEstimator.estimateFromMetadata(Some(priced), usage) shouldBe Some(BigDecimal("0.3"))
     (3 * 0.1) should not be 0.3 // the Double the estimator used to return
   }
 
@@ -85,13 +86,6 @@ class CostEstimatorSpec extends AnyFlatSpec with Matchers {
   it should "return None when pricing is unavailable" in {
     val cost = CostEstimator.estimateFromMetadata(Some(unpricedMetadata), sampleUsage)
     cost shouldBe None
-  }
-
-  it should "estimate cost directly with provided pricing" in {
-    val cost = CostEstimator.estimateDirect(0.00001, 0.00002, sampleUsage)
-
-    // 100 * 0.00001 + 50 * 0.00002 = 0.002
-    cost.toDouble shouldBe 0.002 +- 0.0001
   }
 
   it should "price a zero cache count as no cache use, needing no cache price (#3130)" in {

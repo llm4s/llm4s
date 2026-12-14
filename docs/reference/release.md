@@ -693,7 +693,7 @@ help.
 Versions are `MAJOR.MINOR.PATCH`, with `versionScheme := early-semver`. What each kind of release may break,
 before and after the baseline, is in the [Compatibility Policy](../reference/compatibility-policy#versions).
 
-Current documented version series: 1.0.x. From 1.0.0, semantic versioning: a breaking change to a frozen module
+Current documented version series: 1.1.x. From 1.0.0, semantic versioning: a breaking change to a frozen module
 needs a new major version, after a deprecation; a minor release adds, and may change Beta and Experimental APIs with
 a migration note; a patch release fixes. Up to 0.7.0, the MiMa baseline, any release, patch included, could carry a
 breaking change, listed in the CHANGELOG with a migration note, and 1.0.0 itself still could.

@@ -422,19 +422,12 @@ object RunnerMain extends cask.MainRoutes {
     }
   }
 
-  private def toErrorResponse(commandId: String)(e: Throwable): WorkspaceAgentErrorResponse =
-    e match {
-      case ex: WorkspaceAgentException => WorkspaceAgentErrorResponse(commandId, ex.error, ex.code, ex.details)
-      // any other failure `Try` caught, an `Error` such as a StackOverflowError among them: the command still gets
-      // its response (#3063), never a silence the client waits out
-      case ex =>
-        WorkspaceAgentErrorResponse(
-          commandId,
-          Option(ex.getMessage).getOrElse("Execution failed"),
-          "EXECUTION_FAILED",
-          Some(ex.getStackTrace.mkString("\n"))
-        )
-    }
+  private def toErrorResponse(commandId: String)(e: Throwable): WorkspaceAgentErrorResponse = {
+    // an unexpected failure's stack trace is the operator's, in the runner's log: the response reaches the model (#3926)
+    if (!e.isInstanceOf[WorkspaceAgentException])
+      logger.error(s"Command $commandId failed unexpectedly: ${e.getMessage}", e)
+    WorkspaceAgentInterfaceImpl.errorResponse(commandId, e)
+  }
 
   /**
    * Handle ExecuteCommand with true streaming - sends StreamingOutputMessage chunks for stdout/stderr and a final

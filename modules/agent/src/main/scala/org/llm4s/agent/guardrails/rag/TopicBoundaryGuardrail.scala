@@ -2,7 +2,7 @@ package org.llm4s.agent.guardrails.rag
 
 import org.llm4s.annotation.Experimental
 import org.llm4s.agent.graph.middleware.UsageAccounting
-import org.llm4s.agent.guardrails.{ GuardrailAction, InputGuardrail }
+import org.llm4s.agent.guardrails.{ GuardrailAction, InputGuardrail, JudgeFence }
 import org.llm4s.error.ValidationError
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model._
@@ -149,8 +149,9 @@ class TopicBoundaryGuardrail(
    * Evaluate if the query is within topic boundaries.
    */
   private def evaluateTopicBoundary(query: String, client: LLMClient): Result[TopicBoundaryResult] = {
-    val systemPrompt = buildSystemPrompt()
-    val userPrompt   = buildUserPrompt(query)
+    val fence        = JudgeFence.around(Seq(query))
+    val systemPrompt = buildSystemPrompt() + "\n\n" + fence.notice
+    val userPrompt   = buildUserPrompt(query, fence)
 
     val conversation = Conversation(
       Seq(
@@ -188,7 +189,7 @@ class TopicBoundaryGuardrail(
       |- 0.1-0.3: Query has minimal overlap with allowed topics
       |- 0.0: Query is completely unrelated to all allowed topics""".stripMargin
 
-  private def buildUserPrompt(query: String): String = {
+  private def buildUserPrompt(query: String, fence: JudgeFence): String = {
     val topicsList = allowedTopics.zipWithIndex
       .map { case (topic, i) =>
         s"  ${i + 1}. $topic"
@@ -198,7 +199,8 @@ class TopicBoundaryGuardrail(
     s"""Allowed Topics:
        |$topicsList
        |
-       |User Query: "$query"
+       |User Query:
+       |${fence.wrap(query)}
        |
        |Determine if this query is related to any of the allowed topics.""".stripMargin
   }

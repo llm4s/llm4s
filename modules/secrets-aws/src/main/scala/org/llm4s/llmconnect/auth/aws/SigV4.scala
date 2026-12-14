@@ -2,7 +2,6 @@ package org.llm4s.llmconnect.auth.aws
 
 import java.net.URI
 import java.nio.charset.StandardCharsets
-import java.security.MessageDigest
 import java.time.format.DateTimeFormatter
 import java.time.{ Instant, ZoneOffset }
 import java.util.HexFormat
@@ -24,7 +23,7 @@ private[aws] object SigV4:
   /** `20150830T123600Z`: the `X-Amz-Date` form of `at`. */
   def amzDate(at: Instant): String = amzDateFmt.format(at)
 
-  def sha256Hex(bytes: Array[Byte]): String = hex.formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
+  def sha256Hex(bytes: Array[Byte]): String = org.llm4s.util.Hex.sha256(bytes)
 
   private def hmac(key: Array[Byte], data: String): Array[Byte] =
     val mac = Mac.getInstance("HmacSHA256")

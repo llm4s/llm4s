@@ -10,9 +10,6 @@ import org.llm4s.types.Result
 import org.llm4s.vectorstore.HybridSearchResult
 import org.slf4j.{ Logger, LoggerFactory }
 
-import java.nio.charset.StandardCharsets
-import java.security.MessageDigest
-import java.util.HexFormat
 import java.util.concurrent.atomic.AtomicBoolean
 import scala.collection.concurrent.TrieMap
 import scala.collection.mutable
@@ -622,7 +619,7 @@ private[graphrag] object GraphRAG {
       .sorted
       .map { case (source, relationship, target, properties) => ujson.Arr(source, relationship, target, properties) }
     val content = ujson.Arr(SummaryKeyVersion, ujson.Arr.from(nodes), ujson.Arr.from(edges)).render()
-    HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(content.getBytes(StandardCharsets.UTF_8)))
+    org.llm4s.util.Hex.sha256(content)
   }
 
   /** `value` with the keys of every object in it sorted. */
@@ -936,11 +933,7 @@ private[graphrag] object GraphRAG {
     val provenanceMatches = vectorResults.flatMap { res =>
       val provenanceValues = ProvenancePropertyKeys.flatMap(res.metadata.get).map(_.toLowerCase).toSet
       graph.nodes.values
-        .filter { node =>
-          val nodeProvenance =
-            ProvenancePropertyKeys.flatMap(node.properties.get).collect { case ujson.Str(s) => s.toLowerCase }.toSet
-          provenanceValues.intersect(nodeProvenance).nonEmpty
-        }
+        .filter(node => provenanceValues.intersect(nodeProvenance(node)).nonEmpty)
         .map(_.id)
     }.toSet
 
@@ -996,8 +989,7 @@ private[graphrag] object GraphRAG {
    * name as whole words; 0 when none does.
    */
   private def nodeVectorScore(node: Node, evidence: Seq[VectorEvidence]): Double = {
-    val provenance =
-      ProvenancePropertyKeys.flatMap(node.properties.get).collect { case ujson.Str(s) => s.toLowerCase }.toSet
+    val provenance = nodeProvenance(node)
     val nameTokens = tokenize(displayName(node))
     val linked = evidence.filter { e =>
       e.entityIds.contains(node.id) ||
@@ -1006,6 +998,15 @@ private[graphrag] object GraphRAG {
     }
     linked.map(_.score).foldLeft(0.0)(math.max)
   }
+
+  /**
+   * Where a node came from, lower-cased, to match a vector result's provenance metadata (its `docId` and the like):
+   * its string [[ProvenancePropertyKeys]] properties and the document ids its recorded provenance lists, as graph
+   * extraction at RAG ingest writes them (#2980).
+   */
+  private def nodeProvenance(node: Node): Set[String] =
+    (ProvenancePropertyKeys.flatMap(node.properties.get).collect { case ujson.Str(s) => s }.toSet ++
+      org.llm4s.knowledgegraph.DocumentProvenance.sources(node)).map(_.toLowerCase)
 
   def lexicalScore(query: String, text: String): Double = {
     val q = tokenize(query)
@@ -1189,7 +1190,10 @@ private[graphrag] object GraphRAG {
   /** [[renderNode]] plus every other property as `key=value`, each value cut to [[MaxPropertyChars]]. */
   private def renderNodeDetailed(node: Node): String = {
     val name = displayName(node)
-    val props = node.properties.toSeq
+    // the recorded provenance is document ids, not a fact of the entity (#2980)
+    val props = org.llm4s.knowledgegraph.DocumentProvenance
+      .facts(node.properties)
+      .toSeq
       .sortBy(_._1)
       .flatMap {
         case (k, ujson.Str(s)) => Option.when(s.trim != name)(s"$k=${truncate(s.trim, MaxPropertyChars)}")

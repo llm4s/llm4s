@@ -57,7 +57,7 @@ val capitals = Dataset[String, String](
 )
 
 val meter = new Meter
-val target = Target.prompt[String]("capital-prompt", "1", Eval.meter(client, meter), ModelName("gpt-4o-mini"),
+val target = Target.prompt[String]("capital-prompt", "1", Eval.meter(client, meter), ModelName("gpt-5.6-luna"),
   CompletionOptions()) { country =>
   Conversation(Seq(SystemMessage("Answer with the capital city only."), UserMessage(s"What is the capital of $country?")))
 }
@@ -171,8 +171,8 @@ val helpfulness = Rubric("helpfulness", "Does the answer settle the customer's q
 val polite      = Rubric("polite", "Is the answer polite?", JudgeScale.PassFail)
 
 val judged = Seq(
-  JudgeScorer.graded(client, ModelName("gpt-4o"), helpfulness), // named judge.helpfulness
-  JudgeScorer.graded(client, ModelName("gpt-4o"), polite)       // named judge.polite
+  JudgeScorer.graded(client, ModelName("gpt-6-luna"), helpfulness), // named judge.helpfulness
+  JudgeScorer.graded(client, ModelName("gpt-6-luna"), polite)       // named judge.polite
 )
 ```
 
@@ -198,7 +198,7 @@ import java.nio.file.Paths
 val versus = EvalRun
   .read(Paths.get("target/eval/support-v3.json"))
   .map(baseline =>
-    JudgeScorer.pairwise(client, ModelName("gpt-4o"), Rubric("helpfulness", "Which answer helps more?",
+    JudgeScorer.pairwise(client, ModelName("gpt-6-luna"), Rubric("helpfulness", "Which answer helps more?",
       JudgeScale.PassFail), EvalRun.baselineOutput(baseline))
   )
 ```

@@ -34,7 +34,7 @@ object DatasetVersion {
     val lines  = dataset.examples.map(e => (e.id.value, canonicalLine(e))).sorted
     val digest = MessageDigest.getInstance("SHA-256")
     lines.foreach { case (_, line) => digest.update((line + "\n").getBytes(StandardCharsets.UTF_8)) }
-    DatasetVersion(digest.digest().map(b => f"${b & 0xff}%02x").mkString)
+    DatasetVersion(org.llm4s.util.Hex.of(digest.digest()))
   }
 
   /** The canonical JSON of one example, as `DatasetVersion` hashes it and `DatasetFile` writes it. */

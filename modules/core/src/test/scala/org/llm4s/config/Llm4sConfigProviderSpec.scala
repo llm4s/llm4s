@@ -287,3 +287,65 @@ class Llm4sConfigProviderSpec extends AnyWordSpec with Matchers:
       )
     }
   }
+
+  "Llm4sConfig's default provider" should {
+
+    def config(defaultProvider: String, providers: String): ConfigSource =
+      ConfigSource.string(
+        s"""
+           |llm4s {
+           |  $defaultProvider
+           |  providers {
+           |    $providers
+           |    main {
+           |      provider = "fixturechat"
+           |      model = "fixture-model"
+           |      apiKey = "fixture-key"
+           |    }
+           |  }
+           |}
+           |""".stripMargin
+      )
+
+    def errorOf[A](result: org.llm4s.types.Result[A]): String =
+      result.fold(_.message, value => fail(s"expected a Left, got $value"))
+
+    "say where a string llm4s.providers.provider moved to" in {
+      val source = config("", """provider = "main"""")
+      Seq(errorOf(Llm4sConfig.defaultProviderName(source)), errorOf(Llm4sConfig.defaultProvider(source))).foreach {
+        message =>
+          message should include("llm4s.providers.provider ('main')")
+          message should include("llm4s.defaultProvider = \"main\"")
+      }
+    }
+
+    "ignore the old key when llm4s.defaultProvider is set" in {
+      val source = config("""defaultProvider = "main"""", """provider = "main"""")
+      Llm4sConfig.defaultProviderName(source) shouldBe Right(ProviderName("main"))
+      Llm4sConfig.defaultProvider(source).map(_.model.asString) shouldBe Right("fixture-model")
+    }
+
+    "not mistake a section named provider for the old key" in {
+      val section =
+        """provider {
+          |      provider = "fixturechat"
+          |      model = "fixture-model"
+          |      apiKey = "fixture-key"
+          |    }""".stripMargin
+      val message = errorOf(Llm4sConfig.defaultProviderName(config("", section)))
+      message should include(ProviderSections.noDefaultMessage)
+      (message should not).include("llm4s.providers.provider")
+    }
+
+    "read a blank llm4s.defaultProvider as no default" in {
+      val message = errorOf(Llm4sConfig.defaultProviderName(config("""defaultProvider = "   """", "")))
+      message should include(ProviderSections.noDefaultMessage)
+      (message should not).include("was not found")
+    }
+
+    "refuse an llm4s.defaultProvider that is not a string" in {
+      val message = errorOf(Llm4sConfig.defaultProviderName(config("defaultProvider = 42", "")))
+      message should include("llm4s.defaultProvider")
+      message should include("must be a string")
+    }
+  }

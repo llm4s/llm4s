@@ -136,7 +136,7 @@ llm4s.providers {
   azure-private {
     provider       = "azure"
     endpoint       = "https://contoso-llm.openai.azure.com"   # resolves to the private endpoint inside the VNet
-    model          = "gpt-4o"                                 # the deployment name
+    model          = "gpt-5.6-terra"                          # the deployment name
     authentication = "entra-id"                               # managed identity: no key at all (llm4s-azure-identity)
   }
 

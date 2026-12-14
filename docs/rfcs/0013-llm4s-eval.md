@@ -13,7 +13,7 @@ since: 1.1.0
 
 # RFC 0013: llm4s-eval
 
-- **Status:** Accepted (2026-12-02)
+- **Status:** Accepted (2026-12-02); partly implemented in 1.1.0, the remaining slices tracked on [#3431](https://github.com/llm4s/llm4s/issues/3431)
 - **Author(s):** @Somay-kousis, at the maintainers' request on #3445
 - **Tracking issue:** [#3431](https://github.com/llm4s/llm4s/issues/3431)
 - **Pull request:** [#3467](https://github.com/llm4s/llm4s/pull/3467); the design is [#3445](https://github.com/llm4s/llm4s/pull/3445)

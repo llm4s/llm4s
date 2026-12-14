@@ -74,7 +74,7 @@ object BenchmarkRunnerCli {
 
         runner.runSuite(suite) match {
           case Right(results) =>
-            logger.debug("Benchmark report:\n{}", BenchmarkReport.console(results))
+            logger.info("Benchmark report:\n{}", BenchmarkReport.console(results))
           case Left(error) =>
             logger.error("Benchmark failed: {}", error.message)
             sys.exit(1)

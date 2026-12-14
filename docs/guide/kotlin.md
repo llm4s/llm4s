@@ -97,7 +97,7 @@ import kotlin.time.Duration.Companion.seconds
 
 val openAi = Llm4s.openAi {
     apiKey = System.getenv("OPENAI_API_KEY")
-    model = "gpt-4o-mini"
+    model = "gpt-5.6-luna"
     requestTimeout = 30.seconds
 }
 

@@ -350,7 +350,7 @@ vendors' models:
 orcarouter-main {
   provider = "openai-compatible"
   baseUrl = "https://api.orcarouter.ai/v1"
-  model = "openai/gpt-4o-mini"
+  model = "openai/gpt-5.6-luna"
   apiKey = ${?ORCAROUTER_API_KEY}   # keys start with sk-orca-
 }
 ```
@@ -372,9 +372,9 @@ models:
 uberllm-main {
   provider = "openai-compatible"
   baseUrl = "https://api.uberllm.dev/v1"
-  model = "openai/gpt-4o-mini"
+  model = "openai/gpt-5.6-luna"
   apiKey = ${?UBERLLM_API_KEY}   # keys start with ull_
-  contextWindow = 128000         # the model's context_length in GET /v1/models
+  contextWindow = 922000         # the model's context_length in GET /v1/models
 }
 ```
 

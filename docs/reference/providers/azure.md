@@ -29,7 +29,7 @@ Azure's unified v1 API.
 ## Setup
 
 1. **Create resource** in [Azure Portal](https://portal.azure.com)
-2. **Deploy model** (e.g., gpt-4o) to get deployment name
+2. **Deploy model** (e.g., gpt-5.6-terra) to get deployment name
 3. **Get credentials** from Azure Portal → Keys & Endpoint
 4. **Add a named section** to `application.conf` (below) and export the key, which
    `llm4s-openai` binds to `llm4s.credentials.azure.apiKey` under the openai SDK's name, and the
@@ -50,7 +50,7 @@ llm4s {
   providers {
     azure-main {
       provider   = "azure"
-      model      = "gpt-4o"                  # your deployment name
+      model      = "gpt-5.6-terra"           # your deployment name
       endpoint   = ${?AZURE_API_BASE}        # required: your resource's endpoint
       # apiKey   = ${?AZURE_TEAM_API_KEY}    # optional; default: AZURE_OPENAI_API_KEY
       apiVersion = "2024-10-21"              # optional; default V2025_01_01_PREVIEW
@@ -78,7 +78,7 @@ names (see below).
 `reasoning_effort` works as for [OpenAI](openai#reasoning-models), with one difference: the model
 llm4s sees is the **deployment name**, which need not name the model behind it. So:
 
-- a deployment named after a model the registry knows (`o4-mini`, `gpt-5-mini`, `gpt-4o`) is
+- a deployment named after a model the registry knows (`gpt-5.6-luna`, `gpt-6.1-terra`, `gpt-6-luna`) is
   treated as that model, and one named after an Azure fine-tuned model
   (`o4-mini-2025-04-16.ft-...`) as its base model;
 - any other deployment (`prod-reasoner`, or a fine-tune deployed under a name of your own) gets `reasoning_effort` whenever you ask for a
@@ -119,7 +119,7 @@ llm4s.providers {
   azure-prod {
     provider       = "azure"
     endpoint       = "https://my-resource.openai.azure.com"
-    model          = "gpt-4o"              # the deployment name
+    model          = "gpt-5.6-terra"       # the deployment name
     authentication = "entra-id"
     # clientId     = ${?AZURE_CLIENT_ID}   # a user-assigned managed identity
   }

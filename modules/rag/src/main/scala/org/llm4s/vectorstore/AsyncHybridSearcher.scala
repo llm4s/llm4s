@@ -56,31 +56,32 @@ final class AsyncHybridSearcher private (
     reranker: Option[Reranker] = None
   )(implicit ec: ExecutionContext): AsyncResult[Seq[HybridSearchResult]] =
     // 1. Await concurrent candidates
-    search(queryEmbedding, queryText, rerankTopK, strategy, filter).flatMap {
-      case Left(err)         => Future.successful(Left(err))
-      case Right(candidates) =>
-        // 2. Apply reranking if provided
-        reranker match {
-          case Some(r) =>
-            val request = RerankRequest(
-              query = queryText,
-              documents = candidates.map(_.content),
-              topK = Some(topK)
-            )
-            // Assuming r.rerank returns Future-wrapped Result (AsyncResult) in an async architecture
-            // but if it is synchronous Result, wrap it:
-            Future(r.rerank(request))
-              .recover { case ex: Throwable =>
-                Left(ProcessingError("reranking", s"Reranking failed: ${ex.getMessage}"))
-              }
-              .map {
-                case Left(err)       => Left(err)
-                case Right(response) => RerankMapping.applyRerank(candidates, response.results)
-              }
-          case None =>
-            Future.successful(Right(candidates.take(topK)))
-        }
-    }
+    search(queryEmbedding, queryText, HybridSearcher.candidateCount(topK, rerankTopK, reranker), strategy, filter)
+      .flatMap {
+        case Left(err)         => Future.successful(Left(err))
+        case Right(candidates) =>
+          // 2. Apply reranking if provided
+          reranker match {
+            case Some(r) =>
+              val request = RerankRequest(
+                query = queryText,
+                documents = candidates.map(_.content),
+                topK = Some(topK)
+              )
+              // Assuming r.rerank returns Future-wrapped Result (AsyncResult) in an async architecture
+              // but if it is synchronous Result, wrap it:
+              Future(r.rerank(request))
+                .recover { case ex: Throwable =>
+                  Left(ProcessingError("reranking", s"Reranking failed: ${ex.getMessage}"))
+                }
+                .map {
+                  case Left(err)       => Left(err)
+                  case Right(response) => RerankMapping.applyRerank(candidates, response.results)
+                }
+            case None =>
+              Future.successful(Right(candidates.take(topK)))
+          }
+      }
 
   def searchVectorOnly(
     queryEmbedding: Array[Float],

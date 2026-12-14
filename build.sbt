@@ -294,7 +294,6 @@ lazy val commonSettings = Seq(
   // `appLogging` adds them to the unpublished applications. `monocle` (imported nowhere) and
   // `fansi` (only core's `assistant` uses it) were dropped from this list at the same time.
   libraryDependencies ++= Seq(
-    Deps.cats,
     Deps.upickle,
     Deps.slf4jApi,
     Deps.scalatest               % Test,
@@ -535,6 +534,7 @@ lazy val llm4s = (project in file("."))
     llm4sTapir,
     llm4sSttp,
     knowledgegraphNeo4j,
+    knowledgegraphPostgres,
     gradleDemo,
     benchmarks,
     // Scala 2.13 Scalafix rules and their testkit projects (#2330); see `scalafixRules` below.
@@ -976,6 +976,7 @@ lazy val llm4sEffect = (project in file("modules/llm4s-effect"))
     // Floor is the measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(65),
     libraryDependencies ++= Seq(
+      Deps.cats,
       Deps.catsEffect,
       Deps.fs2,
       Deps.scalatest % Test
@@ -1169,6 +1170,7 @@ lazy val llm4sEval = (project in file("modules/eval"))
     Compile / mainClass             := None,
     Compile / discoveredMainClasses := Seq.empty,
     libraryDependencies ++= Seq(
+      Deps.cats,
       Deps.ujson,
       Deps.scalatest % "optional"
     )
@@ -1403,6 +1405,7 @@ lazy val mcp = (project in file("modules/mcp"))
     Compile / mainClass                       := None,
     Compile / discoveredMainClasses           := Seq.empty,
     libraryDependencies ++= Seq(
+      Deps.cats,
       Deps.ujson,
       Deps.scalatest % Test,
       Deps.scalamock % Test,
@@ -1448,6 +1451,7 @@ lazy val speech = (project in file("modules/speech"))
     Compile / mainClass             := None,
     Compile / discoveredMainClasses := Seq.empty,
     libraryDependencies ++= Seq(
+      Deps.cats,
       // Declared together on purpose - see the note above: JNA is a version pin, not an
       // addition, and removing it downgrades rather than removes.
       Deps.vosk,
@@ -1482,6 +1486,7 @@ lazy val image = (project in file("modules/image"))
     Compile / mainClass             := None,
     Compile / discoveredMainClasses := Seq.empty,
     libraryDependencies ++= Seq(
+      Deps.cats,
       Deps.ujson,
       Deps.scalatest            % Test,
       Deps.scalamock            % Test,
@@ -2197,6 +2202,7 @@ lazy val examplesHttp = (project in file("modules/examples-http"))
     run / fork         := true,
     run / connectInput := true,
     libraryDependencies ++= Seq(
+      Deps.cats,
       Deps.catsEffect,
       Deps.fs2,
       Deps.http4sEmberServer,
@@ -2302,7 +2308,9 @@ lazy val samples = (project in file("modules//samples"))
     repl % Test,
     // Test scope: docs/guide/agents/durable-checkpointers.md's and multiple-machines.md's Postgres snippets are
     // compiled (#2833).
-    agentCheckpointPostgres % Test
+    agentCheckpointPostgres % Test,
+    // Test scope: docs/guide/knowledge-graph.md's PostgresGraphStore snippets are compiled (#2985).
+    knowledgegraphPostgres % Test
   )
   .settings(
     name := "llm4s-samples",
@@ -2317,6 +2325,7 @@ lazy val samples = (project in file("modules//samples"))
     // Test scope unless noted: `JsonLibrariesGuideSpec` runs the recipes of docs/guide/json-libraries.md against the
     // real libraries. Samples are unpublished, so none of these reaches a user's classpath or a frozen module.
     libraryDependencies ++= Seq(
+      Deps.cats,
       Deps.circeCore  % Test,
       Deps.ujsonCirce % Test,
       Deps.playJson   % Test,
@@ -2495,6 +2504,7 @@ lazy val observability = (project in file("modules/observability"))
   .settings(
     name := "llm4s-observability",
     commonSettings,
+    libraryDependencies += Deps.cats,
     // Measured 94.52% statement coverage (`sbt "coverage; observability/test;
     // observability/coverageReport"`) on the code as carved out of core. Floor is the measured
     // value rounded down to the nearest 5. Never lower it.
@@ -2612,6 +2622,7 @@ lazy val agent = (project in file("modules/agent"))
     Compile / mainClass             := None,
     Compile / discoveredMainClasses := Seq.empty,
     libraryDependencies ++= Seq(
+      Deps.cats,
       Deps.ujson,
       Deps.fansi,
       Deps.ox,
@@ -2845,6 +2856,33 @@ lazy val knowledgegraphNeo4j = (project in file("modules/knowledgegraph-neo4j"))
     coverageFloor(80)
   )
 
+// `llm4s-knowledgegraph-postgres` (#2985) is a durable `GraphStore` on plain PostgreSQL, in the database pgvector RAG,
+// agent memory and checkpoints already use. Its own module, as every Postgres adapter is, so `llm4s-knowledgegraph`
+// stays free of a JDBC driver; the driver and HikariCP are declared here at the versions the other Postgres modules
+// use. The suites that need a server - the shared `GraphStoreContract` and the schema, atomicity and timeout cases -
+// are in `modules/it` (`@Docker`, against the pgvector service container); this module's own tests are the pure ones
+// (configuration, statements, the transaction wrapper over a scripted connection).
+lazy val knowledgegraphPostgres = (project in file("modules/knowledgegraph-postgres"))
+  .dependsOn(core, knowledgegraph)
+  .settings(
+    name := "llm4s-knowledgegraph-postgres",
+    commonSettings,
+    // Measured 97.67% statement coverage (`sbt "coverage; knowledgegraphPostgres/test;
+    // knowledgegraphPostgres/coverageReport"`) on its first version, over scripted connections; the server-side
+    // behaviour is `modules/it`'s, which this does not count. Floor is the measured value rounded down to the nearest
+    // 5. Never lower it.
+    coverageFloor(95),
+    Test / fork                     := true,
+    Compile / mainClass             := None,
+    Compile / discoveredMainClasses := Seq.empty,
+    libraryDependencies ++= Seq(
+      Deps.postgres,
+      Deps.hikariCP,
+      Deps.ujson,
+      Deps.scalatest % Test
+    )
+  )
+
 // Two OkHttp majors share this classpath, and it is left that way on purpose (#1132).
 // `anthropic-java` and `openai-java` bring `com.squareup.okhttp3:okhttp:4.12.0`; OpenTelemetry's
 // exporter brings `com.squareup.okhttp3:okhttp-jvm:5.x`. The artifact names differ, so nothing
@@ -2893,6 +2931,8 @@ lazy val it = (project in file("modules/it"))
     perplexity,
     jlama,
     knowledgegraphNeo4j,
+    // PostgresGraphStoreContractSpec and PostgresGraphStoreSpec (#2985), @Docker suites against the pgvector service
+    knowledgegraphPostgres,
     workspaceClient,
     observability,
     observabilityPrometheus,
@@ -2944,7 +2984,8 @@ lazy val it = (project in file("modules/it"))
       val dir = (samples / baseDirectory).value / "src" / "main" / "scala" / "org" / "llm4s" / "samples" / "kafka"
       Seq(dir / "Tickets.scala", dir / "TicketPipeline.scala")
     },
-    // The GraphStore contract Neo4jGraphStoreContractSpec passes (#2970), compiled here the same way
+    // The GraphStore contract Neo4jGraphStoreContractSpec (#2970) and PostgresGraphStoreContractSpec (#2985) pass,
+    // compiled here the same way
     Test / unmanagedSources +=
       (knowledgegraph / baseDirectory).value / "src" / "test" / "scala" / "org" / "llm4s" / "knowledgegraph" /
         "storage" / "GraphStoreContract.scala",
@@ -2964,6 +3005,7 @@ lazy val it = (project in file("modules/it"))
     // noticed rather than by quietly running nothing.
     Test / test := (Test / test).dependsOn(itTierCheck).evaluated,
     libraryDependencies ++= Seq(
+      Deps.cats         % Test,
       Deps.scalatest    % Test,
       Deps.fs2Kafka     % Test,
       Deps.kafkaClients % Test
@@ -3041,6 +3083,7 @@ lazy val docs = (project in file("modules/docs"))
     llm4sTapir,
     llm4sSttp,
     knowledgegraphNeo4j,
+    knowledgegraphPostgres,
     llm4sEffect,
     llm4sZio,
     llm4sPekko,
@@ -3121,6 +3164,7 @@ lazy val docs = (project in file("modules/docs"))
       (llm4sTapir / Compile / sources).value,
       (llm4sSttp / Compile / sources).value,
       (knowledgegraphNeo4j / Compile / sources).value,
+      (knowledgegraphPostgres / Compile / sources).value,
       (llm4sEffect / Compile / sources).value,
       (llm4sZio / Compile / sources).value,
       (llm4sPekko / Compile / sources).value,
@@ -3221,6 +3265,7 @@ lazy val javaRag = (project in file("modules/java-rag"))
     Compile / mainClass             := None,
     Compile / discoveredMainClasses := Seq.empty,
     libraryDependencies ++= Seq(
+      Deps.cats      % Test,
       Deps.scalatest % Test
     )
   )
@@ -3637,7 +3682,18 @@ lazy val scalafixOutput = (project in file("modules/scalafix-rules/output"))
     gemini,
     agent,
     memory,
-    memoryPostgres
+    memoryPostgres,
+    agentCheckpointPostgres,
+    jev,
+    secretsAws,
+    secretsVault,
+    knowledgegraph,
+    knowledgegraphNeo4j,
+    mcp,
+    image,
+    speech,
+    observability,
+    workspaceShared
   )
   .settings(scalafixTestLayout)
 
@@ -3682,7 +3738,18 @@ lazy val scalafixInput10 = (project in file("modules/scalafix-rules/input-1.0"))
       "agent",
       "memory",
       "memory-postgres",
-      "agent-tools"
+      "agent-tools",
+      "agent-checkpoint-postgres",
+      "jev",
+      "secrets-aws",
+      "secrets-vault",
+      "knowledgegraph",
+      "knowledgegraph-neo4j",
+      "mcp",
+      "image",
+      "speech",
+      "observability",
+      "workspace-shared"
     ).map(m => "org.llm4s" %% s"llm4s-$m" % scalafix10Llm4s)
   )
 

@@ -48,7 +48,7 @@ package object types {
     /** The key of `content`: `content_` followed by its SHA-256, so equal content has an equal key. */
     def fromContent(content: String): ArtifactKey = {
       val hash =
-        org.llm4s.util.Hex.of(java.security.MessageDigest.getInstance("SHA-256").digest(content.getBytes("UTF-8")))
+        org.llm4s.util.Hex.sha256(content)
       s"content_$hash"
     }
 
