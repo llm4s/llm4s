@@ -1134,9 +1134,11 @@ run with repeats fills the per-repeat shape slice (b) put in format 1, and `Eval
   three paths with a gate that holds the runner inside the interrupt until the worker is done. A score that arrives
   after the repeat was cancelled is not written to the score cache: the key has no repeat, so with repeats and one
   output a later repeat would read it, and whether it did would depend on timing (`TimeoutOrderSpec` pins this). One
-  paid score is lost, the honest cost. The worker records the score first and then checks the flag before it writes:
-  the runner sets the flag before it copies the scores, so when the worker reads it unset, the runner's copy already
-  holds the score, and anything cached is in the run's record.
+  paid score is lost, the honest cost. The worker records the score and reads the flag under the repeat's lock, which
+  the runner holds while it sets the flag and copies the scores; the cache write itself is outside the lock. So a
+  score a repeat caches is in that repeat's recorded scores, and a timed-out repeat never caches a score it did not
+  record. (It need not be in the run's record: with repeats, a later repeat of the case can fail, and the case then
+  keeps no scores.)
 - **`ConsoleReport`** says `<n> repeats` in its first line when there is more than one, names the repeat of a problem
   that differs between repeats (`<id> <metric> repeat <r>: ...`), and lists once, with `(every repeat)`, one that every
   repeat shares, such as a case scorer's.

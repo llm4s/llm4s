@@ -9,12 +9,13 @@ import org.scalatest.matchers.should.Matchers
 
 import java.nio.channels.spi.AbstractInterruptibleChannel
 import java.nio.charset.StandardCharsets
-import java.nio.file.Files
+import java.nio.file.{ Files, Path }
 import java.time.Instant
 import java.util.concurrent.{ CountDownLatch, TimeUnit }
 import java.util.concurrent.atomic.{ AtomicInteger, AtomicReference }
 import scala.concurrent.duration._
 import scala.jdk.CollectionConverters._
+import scala.util.Using
 
 /**
  * What a timed-out repeat records does not depend on how fast its work returns once interrupted (gate review of slice
@@ -108,22 +109,24 @@ class TimeoutOrderSpec extends AnyFlatSpec with Matchers with EitherValues {
         if (calls.incrementAndGet() == 1) { gate.await(); Score.of(0.25) }
         else Score.of(0.75)
     }
-    val dir = Files.createTempDirectory("eval-timeout-cache")
-    val run = Eval
-      .run(dataset, echo, Seq(judge), EvalOptions().withRepeats(2).withOutputCache(dir).withCaseTimeout(1.second))
-      .value
-    run.cases.head.scores("judge").map(_.map(_.value)) shouldBe
-      Vector(Left("timed out after 1 second"), Right(0.75))
-    calls.get shouldBe 2
-    val cached = Files
-      .walk(dir.resolve("scores"))
-      .iterator()
-      .asScala
-      .filter(Files.isRegularFile(_))
-      .map(f => ujson.read(new String(Files.readAllBytes(f), StandardCharsets.UTF_8))("value")("value").num)
-      .toVector
-    cached shouldBe Vector(0.75)
-    Files.walk(dir).iterator().asScala.toVector.reverse.foreach(Files.delete)
+    // the directory is deleted even when an assertion fails
+    given Using.Releasable[Path] =
+      dir => Using.resource(Files.walk(dir))(_.iterator().asScala.toVector.reverse.foreach(Files.delete))
+    Using.resource(Files.createTempDirectory("eval-timeout-cache")) { dir =>
+      val run = Eval
+        .run(dataset, echo, Seq(judge), EvalOptions().withRepeats(2).withOutputCache(dir).withCaseTimeout(1.second))
+        .value
+      run.cases.head.scores("judge").map(_.map(_.value)) shouldBe
+        Vector(Left("timed out after 1 second"), Right(0.75))
+      calls.get shouldBe 2
+      val cached = Using.resource(Files.walk(dir.resolve("scores"))) {
+        _.iterator().asScala
+          .filter(Files.isRegularFile(_))
+          .map(f => ujson.read(new String(Files.readAllBytes(f), StandardCharsets.UTF_8))("value")("value").num)
+          .toVector
+      }
+      cached shouldBe Vector(0.75)
+    }
   }
 
   "A timed-out case scorer" should "be recorded as timed out in every slot, even if it returns once interrupted" in {

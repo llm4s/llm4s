@@ -591,15 +591,16 @@ private[eval] object Runner {
                     (fresh, fresh.toOption.map(s => (c, key, s)))
                 }
             }
-            // Recorded first, then cached only if the repeat is not cancelled: the runner sets `cancelled` before it
-            // copies the scores, so when this read sees false the copy already holds this score, and anything cached
-            // is in the run's record. A score that arrives after the timeout is not cached: the key has no repeat, so
-            // a later repeat with the same output would read it, and what that repeat records would depend on timing.
-            // One paid score is lost, the honest cost.
-            state.scores.put(scorer.name, scored)
-            if (!state.cancelled.get) toCache.foreach { case (c, key, sc) =>
-              c.put(EvalCache.Scores, key, RunRecord.score(sc))
+            // Recorded and checked under the state's lock, which the runner holds while it sets `cancelled` and copies
+            // the scores: so a score a repeat caches is in that repeat's recorded scores, and a timed-out repeat never
+            // caches a score it did not record. The key has no repeat, so a later repeat with the same output would
+            // read such a score, and what it records would depend on timing; one paid score is lost, the honest cost.
+            // The cache write (file I/O) is outside the lock.
+            val recorded = state.synchronized {
+              state.scores.put(scorer.name, scored)
+              !state.cancelled.get
             }
+            if (recorded) toCache.foreach { case (c, key, sc) => c.put(EvalCache.Scores, key, RunRecord.score(sc)) }
           }
         }
       }
@@ -610,8 +611,10 @@ private[eval] object Runner {
     // timed-out repeat has is what it had by then (TimeoutOrderSpec).
     val atTimeout = ended match {
       case Failure(_: TimeoutException) =>
-        state.cancelled.set(true)
-        val snapshot = (state.output.get, Map.from(state.scores.asScala), state.promptHash.get)
+        val snapshot = state.synchronized {
+          state.cancelled.set(true)
+          (state.output.get, Map.from(state.scores.asScala), state.promptHash.get)
+        }
         work.cancel(true)
         Some(snapshot)
       case _ => None
