@@ -105,35 +105,59 @@ object Deploy extends AgentTool.Asking[DeployArgs, String, Pick](
 ```
 
 A user of `llm4s-schema-derivation` passes `SchemaOf[Pick].definition`. The shape (a context-bounded abstract class
-with auxiliary constructors that forward `None` and `Some`) was compiled and run against Scala 3.7.4 in a scratch file
-before this RFC; the implementation compiles it against the build's 3.7.1.
+with auxiliary constructors that forward `None` and `Some`) compiles with the build's Scala 3.7.1.
 
 `AgentMiddleware.Asking` also builds a `ToolQuestion`; it keeps `None` (see Open questions).
 
 ### The pending question carries the schema, rendered
 
 `ToolQuestionRequest` (`graph/toolloop/ToolLoop.scala:171`), the stored form of a pending tool question, gains a last
-field and its setters:
+field, its setters, and an `apply` that takes it, as the API rules for a growth-prone type prescribe:
 
 ```scala
 final case class ToolQuestionRequest private (
-  ...,                                  // the seven fields of today, unchanged
+  ...,                                   // the seven fields of today, unchanged
   answerSchema: Option[ujson.Obj] = None // the asking tool's answer schema, rendered when it asked
 ) derives ReadWriter:
   def withAnswerSchema(schema: ujson.Obj): ToolQuestionRequest
   def withAnswerSchema(schema: Option[ujson.Obj]): ToolQuestionRequest
+
+object ToolQuestionRequest:
+  def apply(                            // new: every default, so Scala generates no apply of its own
+    assistantMessageId: String,
+    call: ToolCall,
+    question: ujson.Value,
+    idempotencyKey: IdempotencyKey,
+    approved: Boolean = false,
+    answered: Vector[GivenAnswer] = Vector.empty,
+    phase: Option[IdempotencyKey] = None,
+    answerSchema: Option[ujson.Obj] = None
+  ): ToolQuestionRequest
+  def apply(                            // today's seven-argument apply, kept without defaults; forwards with None
+    assistantMessageId: String,
+    call: ToolCall,
+    question: ujson.Value,
+    idempotencyKey: IdempotencyKey,
+    approved: Boolean,
+    answered: Vector[GivenAnswer],
+    phase: Option[IdempotencyKey]
+  ): ToolQuestionRequest
 ```
 
-`ToolQuestionRequest.apply` keeps its signature and its defaults: a second `apply` with the new field would make two
-overloads with defaults, which Scala refuses, so the field is set with `withAnswerSchema` only.
+The defaults move to the new `apply`: two overloads with defaults do not compile, and with the constructor default
+alone Scala 3 generates a private eight-argument `apply` with defaults beside today's, which fails the same way.
+Calls that compile today still do (`ToolQuestionRequest(m, call, q, key)`, with `approved` positionally, or with
+`phase = ...` named), the seven-argument JVM signature stays, and the JSON is byte-identical.
 
 When a tool asks, the loop renders `declared.answerSchema` with `toJsonSchema(strict = false)`, as
 `AgentToolSpec.argumentSchema` renders a tool's arguments (only required properties are required), and stores it with
-the question. Rendering when the tool asks, rather than looking the tool up when the interrupt is mapped, is what lets
+the question. Every `SchemaDefinition` case renders a JSON object today (`RawJsonSchema` holds a `ujson.Obj`); should a
+render ever be another JSON value, the loop stores `None` rather than fail the call, and the AG-UI interrupt sends no
+`responseSchema`, as for a tool that declares none. Rendering when the tool asks, rather than looking the tool up when the interrupt is mapped, is what lets
 every reader see it:
 
 - `Agent.pending` and a reloaded client build the `Suspension` from the checkpoint, after the run that asked is gone.
-- `AguiRun` has an `Agent`, which exposes no tool set.
+- A tool set can change between the question and a reload; the stored schema is the one the tool asked with.
 - A delegated question (`ChildInterrupt.Question`) was asked by a child agent's tool, which the parent never had.
 
 ### The AG-UI mapper
@@ -161,9 +185,12 @@ type of `llm4s-agent-agui` changes. The design's interrupts table (decision 4) i
   say) breaks them again. The house rule for a type that may grow is the private constructor ([RFC 0002](https://github.com/llm4s/llm4s/blob/main/docs/rfcs/README.md#index)),
   and `ToolQuestion` has no public way in other than its companion: the only setters of `AgentToolSpec.question` are
   private.
-- **Look the schema up when mapping**, from the agent's tools by `call.name`. No stored change, but `Agent` exposes no
-  tool set, so it needs a new public member; a delegated question's tool is the child's; and a tool set changed between
-  the question and a reload would describe an answer the tool no longer takes.
+- **Look the schema up when mapping**, from the agent's tools by `call.name`. No stored change, and reachable today:
+  `Agent.loop` is public (`Agent.scala:73`) and `ToolLoop.toolOf` is `private[agent]` (`ToolLoop.scala:543`), so
+  `org.llm4s.agent.agui` can call it. Rejected on other grounds: a delegated question's tool is the child agent's,
+  which the parent's loop does not hold; a tool set changed between the question and a reload would describe an answer
+  the tool no longer takes; and a `private[agent]` member is not guarded by MiMa, so the AG-UI module would break
+  silently on an internal change.
 - **An untyped `ujson.Obj` on `ToolQuestion`.** Simpler, but loses the tie to `Ans`: a schema for another type compiles.
 - **An overridable `protected def answerSchema` on `Asking`.** No constructor change, but `spec` is a `final val` built
   in the constructor, so it would have to become a `lazy val`, and a subclass that overrides with a `val` is still
@@ -187,7 +214,10 @@ type of `llm4s-agent-agui` changes. The design's interrupts table (decision 4) i
   `ToolQuestionRequest` (seven) do not; both types get a `PositionalPatternsGainFields` entry (3 and 8) so
   `Llm4sMigrateFrom_1_0` adds the binder.
 - **Behaviour:** none for a tool that declares no schema. One that does gets the schema in its pending question, and
-  an AG-UI client sees `responseSchema`.
+  an AG-UI client sees `responseSchema`. The schema is part of the stored question, so of its digest
+  (`CompiledGraph.questionDigest`, `CompiledGraph.scala:881` and `:1182-1185`), which keys an answered resume's phase:
+  a question without a schema keeps today's digest, as its JSON is unchanged, and one with a schema gets a digest that
+  includes it, taken once when the question is parked.
 - **Wire formats:** the checkpoint's pending tool question gains an optional `answerSchema` key, written only for a
   tool that declares a schema. Checked with upickle 4.4.3 (the build's) in a scratch file: a `None` field is left out,
   so a question without a schema writes the same JSON as today; JSON without the key reads as `None`; and today's
