@@ -95,8 +95,7 @@ class SSETransportImpl(
     def close(): Unit = {
       closing = true
       body.close()
-      // not Try, which rethrows InterruptedException: closing goes on, and the interrupt is kept
-      CancelledError.catchInterrupt(reader.join(1000)).left.foreach(_ => Thread.currentThread().interrupt())
+      MCPTransportImpl.joinKeepingInterrupt(reader, 1000)
       end("Transport closing")
     }
 
