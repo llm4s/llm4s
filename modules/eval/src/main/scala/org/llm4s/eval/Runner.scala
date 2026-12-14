@@ -24,6 +24,7 @@ import java.util.concurrent.{
   TimeUnit,
   TimeoutException
 }
+import scala.jdk.CollectionConverters._
 import scala.util.control.NonFatal
 import scala.util.{ Failure, Success, Try }
 
@@ -495,19 +496,24 @@ private[eval] object Runner {
           }
       })
       val ended = Try(work.get(options.caseTimeout.toNanos, TimeUnit.NANOSECONDS))
-      val timedOut = ended match {
+      // At the timeout the scores are copied before the work is interrupted, so a case scorer that returns once
+      // interrupted cannot land its result between the interrupt and the read (as in `runRepeat`).
+      val atTimeout = ended match {
         case Failure(_: TimeoutException) =>
           cancelled.set(true)
+          val snapshot = Map.from(scores.asScala)
           work.cancel(true)
-          true
-        case _ => false
+          Some(snapshot)
+        case _ => None
       }
+      val timedOut = atTimeout.isDefined
+      val recorded = atTimeout.getOrElse(Map.from(scores.asScala))
       val crashed = ended match {
         case Failure(e: ExecutionException) => Some(s"the case failed: ${describe(Option(e.getCause).getOrElse(e))}")
         case _                              => None
       }
       val missing = if (timedOut) s"timed out after ${options.caseTimeout}" else crashed.getOrElse("not scored")
-      caseScorers.map(s => s.name -> Option(scores.get(s.name)).getOrElse(Left(missing))).toMap
+      caseScorers.map(s => s.name -> recorded.getOrElse(s.name, Left(missing))).toMap
     }
 
   /** One repeat of a case: its work runs on `workers`, and is interrupted if it outlasts the case timeout. */
@@ -591,12 +597,13 @@ private[eval] object Runner {
       }
     })
     val ended = Try(work.get(options.caseTimeout.toNanos, TimeUnit.NANOSECONDS))
-    // At the timeout the output is read before the work is interrupted, so a target that returns once interrupted
-    // cannot land its output between the interrupt and the read: what a timed-out repeat has is what it had by then.
+    // At the timeout the output, scores and prompt hash are read before the work is interrupted, so a target or
+    // scorer that returns once interrupted cannot land its result between the interrupt and the read: what a
+    // timed-out repeat has is what it had by then (TimeoutOrderSpec).
     val atTimeout = ended match {
       case Failure(_: TimeoutException) =>
         state.cancelled.set(true)
-        val snapshot = state.output.get
+        val snapshot = (state.output.get, Map.from(state.scores.asScala), state.promptHash.get)
         work.cancel(true)
         Some(snapshot)
       case _ => None
@@ -609,7 +616,8 @@ private[eval] object Runner {
       case _                              => None
     }
 
-    val output = atTimeout.getOrElse(state.output.get)
+    val (output, scored, promptHash) =
+      atTimeout.getOrElse((state.output.get, Map.from(state.scores.asScala), state.promptHash.get))
     // An output upickle cannot write is the case's error, as a failed target is.
     val written = output.flatMap(_.toOption).map(o => writeOutput(o.value))
     val error = output match {
@@ -637,11 +645,10 @@ private[eval] object Runner {
       if (kept.isEmpty) Map.empty[String, Either[String, Score]]
       else
         scorers.map { s =>
-          s.name -> Option(state.scores.get(s.name))
-            .getOrElse(Left(if (timedOut) timeout else crashed.getOrElse("not scored")))
+          s.name -> scored.getOrElse(s.name, Left(if (timedOut) timeout else crashed.getOrElse("not scored")))
         }.toMap
     Repeat(
-      promptHash = state.promptHash.get,
+      promptHash = promptHash,
       error = error,
       output = kept,
       json = written.flatMap(_.toOption).filter(_ => kept.isDefined),
