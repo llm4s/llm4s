@@ -14,7 +14,7 @@ expect() { # name expected-exit actual-exit
 api() { # dir [revision]: a good generated Scaladoc
   local rev="${2:-main}"
   mkdir -p "$1/org/llm4s/llmconnect" "$1/org/llm4s/config"
-  printf '<a href="https://llm4s.org/getting-started/">Getting started</a>' > "$1/index.html"
+  printf '<a href="https://llm4s.org/1.1/getting-started/">Getting started</a>' > "$1/index.html"
   printf '<a href="https://github.com/llm4s/llm4s/blob/%s/modules/core/src/main/scala/org/llm4s/llmconnect/LLMClient.scala#L21">source</a>
 <a href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/time/Instant.html">Instant</a>
 <a href="https://scala-lang.org/api/3.x/scala/Option.html">Option</a>' "$rev" > "$1/org/llm4s/llmconnect/LLMClient.html"

@@ -19,9 +19,13 @@ a note, links to its own anchor on the note's new page. The links are llm4s.org 
 as on the site.
 {: .fs-6 .fw-300 }
 
-A new breaking change adds its note to the next release's page (now [Upgrading from 1.0 to
-1.1](https://llm4s.org/migrations/1-0-to-1-1)) and an entry here, and its changelog fragment links the entry
+A new breaking change adds its note to the next release's page (now [Upgrading from 1.1 to
+1.2](https://llm4s.org/migrations/1-1-to-1-2)) and an entry here, and its changelog fragment links the entry
 (`changelog.d/README.md`).
+
+## From 1.1 to 1.2 (unreleased) {#from-11-to-12}
+
+On [Upgrading from 1.1 to 1.2](https://llm4s.org/migrations/1-1-to-1-2). No notes yet.
 
 ## From 1.0.0 to 1.1 {#from-100-to-11}
 

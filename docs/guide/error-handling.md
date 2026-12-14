@@ -173,7 +173,7 @@ service status to `ServiceError`, and any other client failure to `NetworkError`
 **The next step, in the message.** A 401 or 403, a 429 or a 404 from `HttpErrorMapper` or the Anthropic client ends
 its message with one sentence saying what to do and a link to its entry in
 [First-Run Troubleshooting](/getting-started/troubleshooting), for example
-`... See https://llm4s.org/getting-started/troubleshooting#rate-limited`. The first-run configuration errors (a
+`... See https://llm4s.org/1.1/getting-started/troubleshooting/#rate-limited`. The first-run configuration errors (a
 missing API key, no default provider, an unknown section, a provider that is not registered, an unreadable
 `application.conf`) end with their link and the [doctor](/reference/doctor)'s command. Only the text changes: match on
 the error's type and fields, never on its message.

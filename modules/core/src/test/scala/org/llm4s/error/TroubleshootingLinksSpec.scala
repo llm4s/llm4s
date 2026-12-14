@@ -44,9 +44,9 @@ class TroubleshootingLinksSpec extends AnyWordSpec with Matchers:
   }
 
   "The page URL" should {
-    "be the published address of the page source, with no trailing slash or fragment" in {
+    "be the published address of the page source, in the latest release's docs, with no fragment" in {
       val path = TroubleshootingLinks.PageSource.stripPrefix("docs").stripSuffix(".md")
-      Page shouldBe s"https://llm4s.org$path"
+      Page shouldBe s"https://llm4s.org/1.1$path/"
     }
 
     "be written in no main source but TroubleshootingLinks, so a docs move is a one-line change" in {
