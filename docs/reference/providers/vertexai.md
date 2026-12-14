@@ -67,7 +67,7 @@ it, and `GOOGLE_API_KEY` / `GEMINI_API_KEY` apply to the Gemini API provider onl
 Before [#1215](https://github.com/llm4s/llm4s/issues/1215) Vertex read the project from `endpoint`
 and the region from `organization`. Those names are no longer read: `endpoint` is an unknown key,
 logged with a warning and ignored, so a section that still sets it instead of `project` fails to
-load, and a section that sets `organization` and no `location` fails, naming the fix. See the [migration note](../../reference/migration#vertex-ai-no-longer-reads-endpoint-and-organization).
+load, and a section that sets `organization` and no `location` fails, naming the fix. See the [migration note](https://github.com/llm4s/llm4s/blob/v1.1.0/docs/reference/migration.md#vertex-ai-no-longer-reads-endpoint-and-organization).
 
 ## Vertex AI with Application Default Credentials
 

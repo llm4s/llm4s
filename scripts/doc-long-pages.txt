@@ -9,14 +9,6 @@ guide/permission-based-rag.md
 guide/production-deployment.md
 guide/reliability.md
 guide/writing-a-provider.md
-migrations/0-4-1-to-0-5-0-agents.md
-migrations/0-4-1-to-0-5-0-modules.md
-migrations/0-4-1-to-0-5-0-providers.md
-migrations/0-4-1-to-0-5-0.md
-migrations/0-5-1-to-0-6-0.md
-migrations/0-6-0-to-0-7-0-agents-tools-rag.md
-migrations/0-6-0-to-0-7-0-providers-and-config.md
-migrations/0-6-0-to-0-7-0.md
 migrations/1-0-to-1-1-rag-and-memory.md
 migrations/1-0-to-1-1.md
 reference/review-guidelines.md
