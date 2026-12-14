@@ -429,7 +429,7 @@ object AguiMapper:
     val CancelTimeout: String       = "llm4s:cancel_timeout"
 
     // AguiRun.follow's, for a suspended entry whose interrupts cannot be offered though the run did not fail: its
-    // closing checkpoint was pruned, or a later turn on its thread answered them
+    // closing checkpoint was pruned, or a later turn on its thread answered some or all of them
     val HistoryPruned: String = "llm4s:history_pruned"
     val Superseded: String    = "llm4s:superseded"
 
@@ -456,8 +456,8 @@ object AguiMapper:
   /** The message of `RUN_ERROR` [[Codes.HistoryPruned]]. */
   val HistoryPrunedMessage: String = "the run's history was pruned"
 
-  /** The `RUN_ERROR` message of [[Codes.Superseded]]: a followed suspended entry whose suspension a later turn answered. */
-  val SupersededMessage: String = "the run's suspension was answered by a later turn"
+  /** The `RUN_ERROR` message of [[Codes.Superseded]]: a later turn answered some or all of a followed entry's interrupts. */
+  val SupersededMessage: String = "a later turn answered some or all of its interrupts"
 
   private val logger = org.slf4j.LoggerFactory.getLogger(classOf[AguiMapper])
 

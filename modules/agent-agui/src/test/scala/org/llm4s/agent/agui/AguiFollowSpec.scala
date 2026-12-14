@@ -7,6 +7,7 @@ import org.llm4s.agent.agui.AguiEvent.*
 import org.llm4s.agent.agui.AguiRunSpec.{ deploy, stateOf, Seen, StreamingClient }
 import org.llm4s.agent.graph.*
 import org.llm4s.agent.graph.middleware.ApprovalMiddleware
+import org.llm4s.agent.graph.toolloop.LoopKeys
 import org.llm4s.agent.guardrails.OutputGuardrail
 import org.llm4s.agent.service.*
 import org.llm4s.error.ValidationError
@@ -175,10 +176,99 @@ class AguiFollowSpec
     // following the first entry again: its own interrupt was answered by the later turn, so it is not offered, c2 is
     // not its, and the run did not fail: a code that says so (#3855 review)
     val again = instances.follow(entry)
-    again.last shouldBe RunError("the run's suspension was answered by a later turn", Some("llm4s:superseded"))
+    again.last shouldBe RunError("a later turn answered some or all of its interrupts", Some("llm4s:superseded"))
     AguiMapper.Codes.Superseded shouldBe "llm4s:superseded"
     again.exists(_.isInstanceOf[MessagesSnapshot]) shouldBe false
     (again.mkString should not).include("c2")
+  }
+
+  /** An approval instance whose model asks `first` with no tool results, then `second` with one, then "ok". */
+  private def approving(first: Completion, second: Completion): Instances =
+    new Instances(
+      _.withToolSet(SpecTools.set(deploy(new CopyOnWriteArrayList[String]())))
+        .withMiddleware(new ApprovalMiddleware(_ => Some("review"))),
+      () => new ByToolResults(first, second),
+      startWorker = true
+    )
+
+  private def closingOf(instances: Instances, entry: EntryId): String =
+    instances.submitter.entry(None, entry).value.outcome match {
+      case Some(EntryOutcome.Done(Some(id), Some(CheckpointStatus.Suspended))) => id
+      case other => fail(s"expected a suspended entry naming its checkpoint, got $other")
+    }
+
+  it should "offer a suspended entry's interrupts after a state update that kept them" in {
+    val instances = approving(calling(call("c1", "deploy", "prod")), calling(call("c2", "deploy", "again")))
+    val entry     = instances.submit("f-updated", "deploy prod")
+    val first     = instances.follow(entry).last.asInstanceOf[RunFinished].outcome
+    val closing   = closingOf(instances, entry)
+    // a state update on the suspended thread: a new latest checkpoint, still Suspended on the same parked interrupt
+    val thread = ThreadId("f-updated")
+    val updated = instances.follower.runtime
+      .updateState(thread, instances.follower.loop.graph, closing, StateUpdate.update(LoopKeys.usage, UsageSummary()))
+      .value
+    updated.id should not be closing
+    updated.status shouldBe CheckpointStatus.Suspended
+
+    // nothing answered the interrupt: it is offered again, not reported as failed or superseded
+    val again = instances.follow(entry)
+    again.last shouldBe a[RunFinished]
+    again.last.asInstanceOf[RunFinished].outcome shouldBe first
+    first.asInstanceOf[AguiOutcome.Interrupt].interrupts.map(_.toolCallId) shouldBe Vector(Some("c1"))
+  }
+
+  it should "end an entry with RUN_ERROR llm4s:superseded after a partial resume, though one interrupt is pending" in {
+    // today's behaviour, pinned: a non-AG-UI caller answers one of the two interrupts; the other stays pending, but
+    // the latest checkpoint no longer holds the entry's parked continuations, so it reads as superseded
+    val instances =
+      approving(calling(call("c1", "deploy", "a"), call("c2", "deploy", "b")), CompletionFixture.simple("ok"))
+    val entry  = instances.submit("f-partial", "deploy both")
+    val thread = ThreadId("f-partial")
+    val both   = instances.follow(entry).last.asInstanceOf[RunFinished].outcome.asInstanceOf[AguiOutcome.Interrupt]
+    both.interrupts.map(_.toolCallId) shouldBe Vector(Some("c1"), Some("c2"))
+    val (answered, left) = (both.interrupts.head.id, both.interrupts(1).id)
+    val approve = upickle.default.writeJs[org.llm4s.agent.graph.toolloop.ApprovalDecision](
+      org.llm4s.agent.graph.toolloop.ApprovalDecision.Approve
+    )
+    instances.follower
+      .resume(thread, Map(InterruptId(answered) -> approve))
+      .value
+      .status shouldBe a[AgentStatus.Suspended]
+    val pending = instances.follower.pending(thread).value.value
+    pending.approvals.map(_._1.value) shouldBe Vector(left)
+
+    val again = instances.follow(entry)
+    again.last shouldBe RunError(AguiMapper.SupersededMessage, Some(AguiMapper.Codes.Superseded))
+
+    // the entry's own interrupt still pending is one of its own (F3's guard keeps it), the answered one is not
+    val closing = instances.follower.runtime.checkpoint(thread, closingOf(instances, entry)).value
+    AguiFollow.own(pending, closing).value.approvals.map(_._1.value) shouldBe Vector(left)
+  }
+
+  it should "offer, through AguiFollow.own, only the interrupts the entry's closing checkpoint parked" in {
+    val instances = approving(calling(call("c1", "deploy", "prod")), calling(call("c2", "deploy", "again")))
+    val entry     = instances.submit("f-own", "deploy prod")
+    val c1        = instances.follow(entry).last.asInstanceOf[RunFinished].outcome.asInstanceOf[AguiOutcome.Interrupt]
+    val thread    = ThreadId("f-own")
+    val closing   = instances.follower.runtime.checkpoint(thread, closingOf(instances, entry)).value
+    val own       = instances.follower.pending(thread).value.value
+    AguiFollow.own(own, closing).value shouldBe own
+
+    // a later turn's interrupts, as `pending` would give them had a resume committed between the two reads
+    val resume = AguiRunSpec.resuming(
+      "f-own",
+      AguiRunSpec.answer(c1.interrupts.head.id, AguiRunSpec.resolved(ujson.Obj("approved" -> true)))
+    )
+    val seen = new Seen
+    AguiRun.stream(instances.follower, AguiInput.parse(resume).value, AguiScope.Unscoped)(seen.emit)
+    val later = instances.follower.pending(thread).value.value
+    later.approvals.map(_._2.call.id.asString) shouldBe Vector("c2")
+    AguiFollow.own(later, closing) shouldBe None
+    // a delegated interrupt's composite id belongs to the parent interrupt it goes through
+    val parked    = closing.snapshot.parked.head.interruptId
+    val composite = org.llm4s.agent.delegation.DelegatedAnswers.composite(InterruptId(parked), InterruptId("x"))
+    AguiFollow.owns(composite, closing) shouldBe true
+    AguiFollow.owns(InterruptId("other~x"), closing) shouldBe false
   }
 
   it should "end with RUN_ERROR llm4s:failed, not llm4s:superseded, when the thread cannot be read to check" in {

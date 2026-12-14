@@ -492,8 +492,10 @@ dependency*: the three operations needed fit in about 100 lines, and the module 
   `MESSAGES_SNAPSHOT` (an empty one would clear the client's list); suspended, `RUN_ERROR` `llm4s:history_pruned`,
   since its interrupts cannot be offered and the run did not fail. A suspended entry whose closing checkpoint is kept
   but is no longer the thread's latest, and whose latest checkpoint no longer holds the same parked interrupts (a
-  later turn answered them; a state update keeps them), ends `RUN_ERROR` `llm4s:superseded` (follow-up to #3855); a
-  store error while reading the thread for that check stays `llm4s:failed`.
+  later turn answered some or all of them), ends `RUN_ERROR` `llm4s:superseded` (follow-up to #3855); one a state
+  update kept them on is still offered them, and only the interrupts the entry's checkpoint parked are offered. A
+  partial resume by a non-AG-UI caller reads as superseded; AG-UI's own resume refuses partial answers. A store error
+  while reading the thread for that check stays `llm4s:failed`.
 
 **Reasoning.** The content rule is about what is stored; an AG-UI response is a live channel to the caller who asked,
 under the run's tenant, which is what live events already are. Nothing in the mapping needs the log to hold more.
