@@ -33,9 +33,10 @@ object SelfConsistency {
    * Words are found after NFC and lowercasing by the JDK's word `java.text.BreakIterator` (its Thai instance, which
    * splits Thai by the JDK's dictionary), keeping the tokens that hold a letter or a decimal digit: a word keeps its
    * accents and vowel signs and an inner apostrophe, hyphen, point or comma (`it's`, `x-ray`, `3.5`, `3,000`), and
-   * punctuation is no word, nor is a number character that is not a decimal digit (`〇`, `½`, `Ⅻ`). Chinese and Japanese, written without spaces, come out of the iterator one clause to a
-   * token, so a run of Han, hiragana or katakana is split into its characters. Other scripts written without spaces
-   * (Lao, Khmer, Burmese) are not split and score by whole clauses.
+   * punctuation is no word, nor is a number character that is not a decimal digit (`〇`, `½`, `Ⅻ`). Chinese and
+   * Japanese, written without spaces, come out of the iterator one clause to a token, so a run of Han, hiragana or
+   * katakana is split into its characters. Other scripts written without spaces (Lao, Khmer, Burmese) are not split and
+   * score by whole clauses.
    *
    * Jaccard rather than token overlap (the share of the shorter answer's words the longer one has): an answer that
    * repeats another and adds a claim overlaps it fully, so overlap would call it consistent, while Jaccard counts the
@@ -54,11 +55,11 @@ object SelfConsistency {
    * recorded in the case meter; to meter it in the run meter too, pass `Eval.meter(provider, meter)`.
    *
    * A failed call, a provider that throws, a reply with another number of vectors, vectors of different lengths, a
-   * vector of zeros, or a component that is not finite is an error, not a score (#3017). Every finite vector is scored by
-   * its direction: each is divided by its largest absolute component first, so a large or a tiny one neither overflows
-   * nor underflows. A cosine a rounding error puts past 1 or -1 is read as 1 or -1. Named `consistency.embedding.<model name>`, with
-   * `details` `{"cosine", "min", "pairs"}`: the mean cosine, the least, and the number of pairs. Its version pins the
-   * model, its dimensions and `passAt`.
+   * vector of zeros, or a component that is not finite is an error, not a score (#3017). Every finite vector is scored
+   * by its direction: each is divided by its largest absolute component first, so a large or a tiny one neither
+   * overflows nor underflows. A cosine a rounding error puts past 1 or -1 is read as 1 or -1. Named
+   * `consistency.embedding.<model name>`, with `details` `{"cosine", "min", "pairs"}`: the mean cosine, the least, and
+   * the number of pairs. Its version pins the model, its dimensions and `passAt`.
    *
    * @param provider the embedding provider (an `EmbeddingClient` is one)
    * @param model    the model and dimensions each request names

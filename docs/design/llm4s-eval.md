@@ -1074,17 +1074,18 @@ run with repeats fills the per-repeat shape slice (b) put in format 1, and `Eval
   say so in the guide and pair the view with `Trajectory.status(Completed)`, which fails those turns, rather than add
   an `onAnswer` that stays a `CaseScorer` and makes an unfinished turn an error (a possible follow-up; it touches
   `org.llm4s.eval.agent`). Case scores are never cached: their key would need every repeat's output.
-- **`SelfConsistency.jaccard`** (#428's string metric) is the mean pairwise Jaccard similarity of the outputs' word sets
-  (each word once; two outputs with no word are alike). Words are the tokens of the JDK's word `BreakIterator` that hold
-  a letter or a decimal digit, after NFC and lowercasing, so a word keeps its accents, vowel signs and an inner
+- **`SelfConsistency.jaccard`** (#428's string metric) is the mean pairwise Jaccard similarity of the outputs' word
+  sets (each word once; two outputs with no word are alike). Words are the tokens of the JDK's word `BreakIterator` that
+  hold a letter or a decimal digit, after NFC and lowercasing, so a word keeps its accents, vowel signs and an inner
   apostrophe, hyphen, point or comma (`x-ray`, `3,000`), and a number character that is not a decimal digit (`〇`, `½`,
-  `Ⅻ`) is no word. Checked on the JDK rather than assumed (gate review): the root locale's iterator leaves Chinese, Japanese kana
-  runs and Thai one clause to a token. The Thai instance splits Thai by the JDK's dictionary, so it is the one used (it can
-  split other scripts differently, as `東京タワー`, with no effect on a score, since those are split into characters next); a run of Han, hiragana or katakana is then split into its characters, as is usual
-  for Chinese and Japanese. Lao, Khmer and Burmese are left as clauses (the guide says to use the embedding variant). Jaccard rather than token
-  overlap: an answer that repeats another and adds a claim overlaps it fully, so overlap would call the pair consistent,
-  while Jaccard counts the added words against it, and an added claim is what the check is for. `details` are
-  `{"min", "pairs"}`. Named `consistency.jaccard`, `Deterministic`, version `1-` and the first 8 hex digits of the
+  `Ⅻ`) is no word. Checked on the JDK rather than assumed (gate review): the root locale's iterator leaves Chinese,
+  Japanese kana runs and Thai one clause to a token. The Thai instance splits Thai by the JDK's dictionary, so it is the
+  one used (it can split other scripts differently, as `東京タワー`, with no effect on a score, since those are split into
+  characters next); a run of Han, hiragana or katakana is then split into its characters, as is usual for Chinese and
+  Japanese. Lao, Khmer and Burmese are left as clauses (the guide says to use the embedding variant). Jaccard rather
+  than token overlap: an answer that repeats another and adds a claim overlaps it fully, so overlap would call the pair
+  consistent, while Jaccard counts the added words against it, and an added claim is what the check is for. `details`
+  are `{"min", "pairs"}`. Named `consistency.jaccard`, `Deterministic`, version `1-` and the first 8 hex digits of the
   sha-256 of the canonical `{"metric": "jaccard", "passAt"}`.
 - **`SelfConsistency.embedding(provider, model, passAt)`** is the mean pairwise cosine of the outputs' embeddings,
   mapped to [0, 1] as `EmbeddingSimilarity` maps one, from one call per case recorded in the case meter (the run meter
@@ -1126,6 +1127,12 @@ run with repeats fills the per-repeat shape slice (b) put in format 1, and `Eval
   `NoClassDefFoundError` from a backend missing a dependency, and an interrupt are not caught. Case events go out as
   each case finishes, so a run that ends in a `Left` has sent its finished cases' events and no run event. No
   `TraceEvent` case is added.
+- **What a timeout records is read before the interrupt.** At a repeat's timeout the runner copies the output, the
+  scores and the prompt hash, and only then interrupts the work; the case scorers' timeout copies their scores first
+  too. Before, a target or scorer that returned as soon as it was interrupted could land its result between the
+  interrupt and the read, so the same timeout was recorded differently from run to run. `TimeoutOrderSpec` pins the
+  three paths with a gate that holds the runner inside the interrupt until the worker is done. A late judge score may
+  still reach the score cache; it is a real score.
 - **`ConsoleReport`** says `<n> repeats` in its first line when there is more than one, names the repeat of a problem
   that differs between repeats (`<id> <metric> repeat <r>: ...`), and lists once, with `(every repeat)`, one that every
   repeat shares, such as a case scorer's.

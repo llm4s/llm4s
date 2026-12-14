@@ -140,6 +140,8 @@ class SelfConsistencySpec extends AnyFlatSpec with Matchers with EitherValues {
     jaccard().scoreCase(example, Vector("it's", "it s"), context).value.value shouldBe 0.0
     // an inner hyphen keeps a word whole too
     jaccard().scoreCase(example, Vector("x-ray", "x ray"), context).value.value shouldBe 0.0
+    // and so does an inner comma: "3,000" is one number, "3 000" two
+    jaccard().scoreCase(example, Vector("3,000", "3 000"), context).value.value shouldBe 0.0
     // number characters that are not decimal digits are no words, so neither output has one
     jaccard().scoreCase(example, Vector("〇 ½ Ⅻ", ""), context).value.value shouldBe 1.0
   }
