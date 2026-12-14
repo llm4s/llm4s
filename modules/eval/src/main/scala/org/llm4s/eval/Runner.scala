@@ -3,8 +3,9 @@ package org.llm4s.eval
 import org.llm4s.error.{ LLMError, ProcessingError, ValidationError }
 import org.llm4s.eval.dataset.{ Dataset, Example, ExampleId }
 import org.llm4s.llmconnect.LLMClient
-import org.llm4s.trace.Tracing
+import org.llm4s.trace.{ TraceEvent, Tracing }
 import org.llm4s.types.Result
+import org.slf4j.LoggerFactory
 import upickle.default.{ ReadWriter, Writer }
 
 import java.nio.ByteBuffer
@@ -30,6 +31,8 @@ import scala.util.{ Failure, Success, Try }
 private[eval] object Runner {
 
   private val NamePattern = "[a-z0-9_.-]+".r
+
+  private val logger = LoggerFactory.getLogger("org.llm4s.eval.Eval")
 
   /** The llm4s version core's jar declares, or `unknown` (classes on a plain directory declare none). */
   private[eval] lazy val llm4sVersion: String =
@@ -64,6 +67,8 @@ private[eval] object Runner {
       Left(ValidationError("maxCalls", s"must not be negative, but was ${o.maxCalls.get}"))
     else if (o.maxCost.exists(_ < 0))
       Left(ValidationError("maxCost", s"must not be negative, but was ${o.maxCost.get}"))
+    else if (o.repeats < 1 || o.repeats > EvalOptions.MaxRepeats)
+      Left(ValidationError("repeats", s"must be from 1 to ${EvalOptions.MaxRepeats}, but was ${o.repeats}"))
     else Right(())
 
   private def checkScorers(scorers: Seq[Scorer[?, ?, ?]]): Result[Unit] = {
@@ -93,6 +98,21 @@ private[eval] object Runner {
       .wrap(MessageDigest.getInstance("SHA-256").digest(s"$runSeed\u0000${id.value}".getBytes(StandardCharsets.UTF_8)))
       .getLong
 
+  /**
+   * The seed of one repeat of a case: repeat 0's is the case's seed ([[caseSeed]], as before repeats existed), and
+   * repeat `r > 0`'s the first 8 bytes of the sha-256 of `"<run seed>\u0000<example id>\u0000<r>"`.
+   */
+  private[eval] def repeatSeed(runSeed: Long, id: ExampleId, repeat: Int): Long =
+    if (repeat == 0) caseSeed(runSeed, id)
+    else
+      ByteBuffer
+        .wrap(
+          MessageDigest
+            .getInstance("SHA-256")
+            .digest(s"$runSeed\u0000${id.value}\u0000$repeat".getBytes(StandardCharsets.UTF_8))
+        )
+        .getLong
+
   private def describe(e: Throwable): String = s"${e.getClass.getSimpleName}: ${LLMError.describeCause(e)}"
 
   /** What a case's work has done so far; read once when it finishes or times out. */
@@ -107,7 +127,18 @@ private[eval] object Runner {
     val cancelled = new java.util.concurrent.atomic.AtomicBoolean(false)
   }
 
-  final private case class Ran[O](result: CaseResult, output: Option[TargetOutput[O]])
+  /** One repeat of a case: its output and scores, or why it has none. */
+  final private case class Repeat[O](
+    promptHash: Option[String],
+    error: Option[String],
+    output: Option[TargetOutput[O]],
+    json: Option[ujson.Value],
+    hit: Boolean,
+    scores: Map[String, Either[String, Score]]
+  )
+
+  /** A case as the record lists it, and the outputs it keeps, one per repeat (none when a repeat had none). */
+  final private case class Ran[O](result: CaseResult, outputs: Vector[TargetOutput[O]])
 
   private def daemons(prefix: String): ThreadFactory = {
     val count = new AtomicInteger
@@ -156,8 +187,12 @@ private[eval] object Runner {
     // Set by a case that ends with a fatal error (an output writer's, say): the run will be a `Left`, so no case starts
     // after it and pays for calls whose results are thrown away. Set before the case's slot is released.
     val fatal = new AtomicReference[Option[Throwable]](None)
+    // Set by a case a limit stopped between two of its repeats: no case starts after it, and the run is partial.
+    val stoppedInCase = new AtomicReference[Option[String]](None)
+    val perRepeat     = scorers.filterNot(_.isInstanceOf[CaseScorer[?, ?, ?]])
+    val caseScorers   = scorers.collect { case c: CaseScorer[?, ?, ?] => c.asInstanceOf[CaseScorer[I, R, O]] }
     def dispatch(): Vector[Ran[O]] = {
-      while (stopped.isEmpty && fatal.get.isEmpty && next < examples.size) {
+      while (stopped.isEmpty && stoppedInCase.get.isEmpty && fatal.get.isEmpty && next < examples.size) {
         slots.acquire()
         if (fatal.get.isDefined) slots.release()
         else
@@ -179,14 +214,26 @@ private[eval] object Runner {
                 // writer can throw) ends the case, or the next `acquire` would wait forever.
                 // scalafix:off DisableSyntax.NoKeywordFinally, DisableSyntax.NoKeywordCatch
                 def call(): Ran[O] =
-                  try
-                    runCase(examples(i), target, scorers, context, options, workers, cache)
-                  catch {
+                  try {
+                    val ran = runCase(
+                      examples(i),
+                      target,
+                      perRepeat,
+                      caseScorers,
+                      context,
+                      options,
+                      workers,
+                      cache,
+                      () => limitReached,
+                      reason => stoppedInCase.compareAndSet(None, Some(reason)): Unit
+                    )
+                    trace(tracing, "llm4s.eval.case", caseEvent(ran.result, options.repeats))
+                    ran
+                  } catch {
                     case e: Throwable =>
                       fatal.compareAndSet(None, Some(e))
                       throw e
-                  } finally
-                    slots.release()
+                  } finally slots.release()
                 // scalafix:on DisableSyntax.NoKeywordFinally, DisableSyntax.NoKeywordCatch
               })
               next += 1
@@ -209,12 +256,83 @@ private[eval] object Runner {
         failed(e)
       }
       .flatMap { ran =>
+        // a case a limit stopped between its repeats ends the run too, even when every case had started
+        val reason = stopped.orElse(stoppedInCase.get)
         Try(
-          record(dataset, version, target, scorers, options, examples, caseMeters, ran, stopped, totals, startedAt)
+          record(dataset, version, target, scorers, options, examples, caseMeters, ran, reason, totals, startedAt)
         ).toEither.left
           .map(failed)
       }
+      .map { run =>
+        // the cases no worker ran have had no event yet; then the run's
+        run.cases.drop(dispatched.fold(_ => 0, _.size)).foreach { c =>
+          trace(tracing, "llm4s.eval.case", caseEvent(c, options.repeats))
+        }
+        trace(tracing, "llm4s.eval.run", runEvent(run))
+        run
+      }
   }
+
+  /**
+   * Sends `data` to `tracing` as a `CustomEvent`. A tracing that fails or throws never fails the run, as with an agent
+   * run's tracing (`AgentTracing`): the failure is logged. An interrupt is not caught.
+   */
+  private def trace(tracing: Tracing, name: String, data: ujson.Value): Unit =
+    Try(tracing.traceEvent(TraceEvent.CustomEvent(name, data))).toEither
+      .flatMap(_.left.map(e => new RuntimeException(e.message)))
+      .left
+      .foreach(e => logger.warn(s"llm4s-eval: tracing $name failed: ${describe(e)}"))
+
+  private def nullable(d: Option[Double]): ujson.Value = d.fold[ujson.Value](ujson.Null)(ujson.Num(_))
+
+  /** A case's event: counts and per-metric scores, never the outputs (they may hold what a trace must not carry). */
+  private def caseEvent(c: CaseResult, repeats: Int): ujson.Value =
+    ujson.Obj(
+      "exampleId" -> c.exampleId.value,
+      "repeats"   -> repeats,
+      "outputs"   -> c.outputs.size,
+      "cached"    -> c.cached.count(identity),
+      "error"     -> c.error.fold[ujson.Value](ujson.Null)(ujson.Str(_)),
+      "scores" -> ujson.Obj.from(c.scores.toSeq.sortBy(_._1).map { case (name, entries) =>
+        val values = entries.collect { case Right(s) => s.value }
+        val flags  = entries.collect { case Right(s) => s.passed }
+        val passed =
+          if (entries.nonEmpty && entries.forall(_.isRight) && flags.forall(_.isDefined))
+            ujson.Bool(flags.forall(_.contains(true)))
+          else ujson.Null
+        name -> ujson.Obj(
+          "errors" -> entries.count(_.isLeft),
+          "mean"   -> nullable(if (values.isEmpty) None else Some(values.sum / values.size)),
+          "passed" -> passed
+        )
+      })
+    )
+
+  /** The run's event: what the record's header, metrics and cost totals say, without the cases. */
+  private def runEvent(run: EvalRun): ujson.Value =
+    ujson.Obj(
+      "dataset"        -> run.header.dataset.name,
+      "datasetVersion" -> run.header.dataset.version.value,
+      "cases"          -> run.cases.size,
+      "repeats"        -> run.header.repeats,
+      "outcome" -> (run.header.outcome match {
+        case RunOutcome.Complete        => ujson.Str("Complete")
+        case RunOutcome.Partial(reason) => ujson.Obj("partial" -> reason)
+      }),
+      "cacheHits"      -> run.header.cacheHits,
+      "calls"          -> ujson.Num(run.cost.calls.toDouble),
+      "embeddingCalls" -> ujson.Num(run.cost.embeddingCalls.toDouble),
+      "totalCost"      -> RunRecord.money(run.cost.usage.totalCost),
+      "metrics" -> ujson.Obj.from(run.metrics.map { m =>
+        m.name -> ujson.Obj(
+          "n"        -> m.n,
+          "errors"   -> m.errors,
+          "missing"  -> m.missing,
+          "mean"     -> nullable(m.mean),
+          "passRate" -> nullable(m.passRate)
+        )
+      })
+    )
 
   private def record[I, R, O](
     dataset: Dataset[I, R],
@@ -234,7 +352,7 @@ private[eval] object Runner {
       CaseResult(e.id, None, Vector.empty, Vector.empty, Map.empty, stopped.map(r => s"not run: $r"))
     }
     val cases   = ran.map(_.result) ++ notRun
-    val outputs = ran.flatMap(_.output)
+    val outputs = ran.flatMap(_.outputs)
 
     EvalRun(
       header = RunHeader(
@@ -244,9 +362,9 @@ private[eval] object Runner {
         models = outputs.flatMap(_.models).distinct.sorted,
         scorers = scorers.map(_.fingerprint).sortBy(_.name),
         seed = options.seed,
-        repeats = 1,
+        repeats = options.repeats,
         outcome = stopped.fold[RunOutcome](RunOutcome.Complete)(RunOutcome.Partial(_)),
-        cacheHits = cases.count(_.cached.contains(true)),
+        cacheHits = cases.map(_.cached.count(identity)).sum,
         labels = options.labels
       ),
       metrics = scorers.map(_.name).sorted.map(summarise(_, cases, options.seed)),
@@ -265,15 +383,131 @@ private[eval] object Runner {
             s.calls,
             s.usage,
             s.unpricedCalls,
-            ran.lift(i).flatMap(_.output).map(_.latency).toVector
+            ran.lift(i).fold(Vector.empty[scala.concurrent.duration.FiniteDuration])(_.outputs.map(_.latency))
           )
         }
       )
     )
   }
 
-  /** One case: its work runs on `workers`, and is interrupted if it outlasts the case timeout. */
+  /**
+   * One case: its repeats in order, each on `workers` and interrupted if it outlasts the case timeout, then its case
+   * scorers once over every repeat's output. A case keeps its outputs only when every repeat produced one: format 1 has
+   * no place for a repeat without an output, so the first repeat that has none (it failed, timed out, or a limit was
+   * reached before it) is the case's error, and no later repeat runs.
+   */
   private def runCase[I: Writer, R: Writer, O: ReadWriter](
+    example: Example[I, R],
+    target: Target[I, O],
+    scorers: Vector[Scorer[I, R, O]],
+    caseScorers: Vector[CaseScorer[I, R, O]],
+    context: CaseContext,
+    options: EvalOptions,
+    workers: ExecutorService,
+    cache: Option[EvalCache],
+    limitReached: () => Option[String],
+    stop: String => Unit
+  ): Ran[O] = {
+    val repeats = options.repeats
+    val done    = Vector.newBuilder[Repeat[O]]
+    var failure = Option.empty[String]
+    var first   = Option.empty[Repeat[O]]
+    var r       = 0
+    while (failure.isEmpty && r < repeats) {
+      // between repeats: an interrupt of the run ends the case, and a limit reached stops it and the run
+      if (Thread.currentThread().isInterrupted) throw new InterruptedException("the run was interrupted")
+      val limit = if (r == 0) None else limitReached()
+      limit match {
+        case Some(reason) =>
+          stop(reason)
+          failure = Some(s"not run: $reason (stopped before repeat $r of $repeats)")
+        case None =>
+          val one = runRepeat(
+            example,
+            target,
+            scorers,
+            context.withRepeat(r).withSeed(repeatSeed(options.seed, example.id, r)),
+            options,
+            workers,
+            cache
+          )
+          if (first.isEmpty) first = Some(one)
+          one.error match {
+            case Some(e) => failure = Some(if (repeats == 1) e else s"repeat $r: $e")
+            case None    => done += one
+          }
+      }
+      r += 1
+    }
+    val kept       = done.result()
+    val promptHash = first.flatMap(_.promptHash)
+    failure match {
+      case Some(error) =>
+        Ran(CaseResult(example.id, promptHash, Vector.empty, Vector.empty, Map.empty, Some(error)), Vector.empty)
+      case None =>
+        val outputs = kept.flatMap(_.output)
+        val byCase  = scoreCase(example, outputs.map(_.value), caseScorers, context, options, workers)
+        val scores =
+          scorers.map(s => s.name -> kept.map(_.scores(s.name))).toMap ++
+            caseScorers.map(s => s.name -> Vector.fill(kept.size)(byCase(s.name))).toMap
+        Ran(
+          CaseResult(
+            exampleId = example.id,
+            promptHash = promptHash,
+            outputs = kept.flatMap(_.json),
+            cached = kept.map(_.hit),
+            scores = scores,
+            error = None
+          ),
+          outputs
+        )
+    }
+  }
+
+  /**
+   * The case scorers of one case, once, over every repeat's output, with the context of repeat 0, on `workers`: all of
+   * them together are bounded by the case timeout, as one repeat's scorers are.
+   */
+  private def scoreCase[I, R, O](
+    example: Example[I, R],
+    outputs: Vector[O],
+    caseScorers: Vector[CaseScorer[I, R, O]],
+    context: CaseContext,
+    options: EvalOptions,
+    workers: ExecutorService
+  ): Map[String, Either[String, Score]] =
+    if (caseScorers.isEmpty) Map.empty
+    else {
+      val scores    = new ConcurrentHashMap[String, Either[String, Score]]()
+      val cancelled = new java.util.concurrent.atomic.AtomicBoolean(false)
+      val work = workers.submit(new Runnable {
+        def run(): Unit =
+          caseScorers.iterator.takeWhile(_ => !cancelled.get).foreach { scorer =>
+            val scored = Try(scorer.scoreCase(example, outputs, context)) match {
+              case Success(result) => result.left.map(_.message)
+              case Failure(e)      => Left(s"the scorer threw ${describe(e)}")
+            }
+            scores.put(scorer.name, scored)
+          }
+      })
+      val ended = Try(work.get(options.caseTimeout.toNanos, TimeUnit.NANOSECONDS))
+      val timedOut = ended match {
+        case Failure(_: TimeoutException) =>
+          cancelled.set(true)
+          work.cancel(true)
+          true
+        case _ => false
+      }
+      val crashed = ended match {
+        case Failure(e: ExecutionException) => Some(s"the case failed: ${describe(Option(e.getCause).getOrElse(e))}")
+        case _                              => None
+      }
+      val missing = if (timedOut) s"timed out after ${options.caseTimeout}" else crashed.getOrElse("not scored")
+      caseScorers.map(s => s.name -> Option(scores.get(s.name)).getOrElse(Left(missing))).toMap
+    }
+
+  /** One repeat of a case: its work runs on `workers`, and is interrupted if it outlasts the case timeout. */
+  private def runRepeat[I: Writer, R: Writer, O: ReadWriter](
     example: Example[I, R],
     target: Target[I, O],
     scorers: Vector[Scorer[I, R, O]],
@@ -281,7 +515,7 @@ private[eval] object Runner {
     options: EvalOptions,
     workers: ExecutorService,
     cache: Option[EvalCache]
-  ): Ran[O] = {
+  ): Repeat[O] = {
     val state = new CaseState[O]
     val work = workers.submit(new Runnable {
       def run(): Unit = {
@@ -392,23 +626,19 @@ private[eval] object Runner {
       )
     )
     val scores =
-      if (kept.isEmpty) Map.empty[String, Vector[Either[String, Score]]]
+      if (kept.isEmpty) Map.empty[String, Either[String, Score]]
       else
         scorers.map { s =>
-          val entry =
-            Option(state.scores.get(s.name)).getOrElse(Left(if (timedOut) timeout else crashed.getOrElse("not scored")))
-          s.name -> Vector(entry)
+          s.name -> Option(state.scores.get(s.name))
+            .getOrElse(Left(if (timedOut) timeout else crashed.getOrElse("not scored")))
         }.toMap
-    Ran(
-      CaseResult(
-        exampleId = example.id,
-        promptHash = state.promptHash.get,
-        outputs = written.flatMap(_.toOption).filter(_ => kept.isDefined).toVector,
-        cached = kept.map(_ => hit).toVector,
-        scores = scores,
-        error = error
-      ),
-      kept
+    Repeat(
+      promptHash = state.promptHash.get,
+      error = error,
+      output = kept,
+      json = written.flatMap(_.toOption).filter(_ => kept.isDefined),
+      hit = hit,
+      scores = scores
     )
   }
 

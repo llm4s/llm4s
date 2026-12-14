@@ -62,7 +62,7 @@ private[eval] object RunRecord {
 
   private def opt[A](a: Option[A])(f: A => ujson.Value): ujson.Value = a.fold[ujson.Value](ujson.Null)(f)
   private def num(n: Long): ujson.Value                              = ujson.Num(n.toDouble)
-  private def money(d: BigDecimal): ujson.Value =
+  private[eval] def money(d: BigDecimal): ujson.Value =
     ujson.Str(if (d.signum == 0) "0" else d.bigDecimal.stripTrailingZeros.toPlainString)
 
   private def header(h: RunHeader): ujson.Value = ujson.Obj(
