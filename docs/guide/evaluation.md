@@ -1,7 +1,7 @@
 ---
 layout: page
 title: Evaluation
-description: "Run a prompt, a function or an agent over a golden set with llm4s-eval, score answers with checks, judges or embeddings, cache them and keep a diffable record."
+description: "Run a prompt, a function, an agent or a RAG pipeline over a golden set with llm4s-eval, score answers with checks, judges or RAGAS, and keep a diffable record."
 search_title: "Evaluate LLM prompts in Scala with llm4s-eval"
 parent: Testing and Evaluation
 nav_order: 3
@@ -24,7 +24,7 @@ cases, scores each output with **scorers**, and returns a **run record** you can
 in [RFC 0013](https://github.com/llm4s/llm4s/blob/main/docs/rfcs/0013-llm4s-eval.md); the epic is
 [#3431](https://github.com/llm4s/llm4s/issues/3431). This page covers the runner, the scorers (checks, LLM judges and
 embedding similarity), agents and their trajectories, the output cache, offline replay, the record, and baselines
-that fail CI on a regression. RAG comes in a later release.
+that fail CI on a regression. A RAG pipeline, scored with the RAGAS metrics, is under [RAG pipelines](#rag-pipelines).
 
 1. TOC
 {:toc}
@@ -287,6 +287,80 @@ agent's client with `Eval.meter` for the run meter to count every call. A fresh 
 long-term and semantic memory recall across threads: evaluate an agent with no memory, or a store per case. An agent's
 outputs are not cached by default (below). The [agent evaluation recipe](../examples/cookbook/agent-eval) is a
 complete program.
+
+## RAG pipelines
+
+`RagTarget`, `RagasScorer` and `RagDataset`, in `org.llm4s.rag.evaluation` (`llm4s-rag`), evaluate a RAG pipeline
+with the [RAGAS metrics](rag-evaluation): the case's input is the question, its reference output the ground truth,
+and the target's output a `RagOutput`, the answer and the contexts it was generated from.
+
+```scala
+import org.llm4s.eval.{ Eval, EvalOptions, Meter }
+import org.llm4s.rag.RAG
+import org.llm4s.rag.evaluation.{ RagDataset, RagTarget, RagasScorer, TestDataset }
+import org.llm4s.rag.evaluation.metrics.{ ContextRecall, Faithfulness }
+import org.llm4s.types.ProviderModelTypes.ModelName
+
+val meter = new Meter
+val judge = Eval.meter(judgeClient, meter)
+
+val ragRun = for {
+  golden <- TestDataset.fromJsonFile("eval/rag-golden.json")
+  cases  <- RagDataset.fromTestDataset(golden)
+  run <- Eval.run(
+    cases,
+    RagTarget("support-rag", "7", rag),
+    Seq(
+      RagasScorer(Faithfulness(judge), ModelName("gpt-4o-mini")),
+      RagasScorer(ContextRecall(judge), ModelName("gpt-4o-mini"))
+    ),
+    EvalOptions().withMeter(meter).withMaxCalls(500L)
+  )
+} yield run
+```
+
+**Meter the pipeline and the judges.** Build the `RAG` over metered clients, `.withLLM(Eval.meter(client, meter))`
+and an embedding client over `Eval.meter(provider, meter)`, build every RAGAS metric over `Eval.meter(judgeClient,
+meter)` (and `AnswerRelevancy`'s embedding client the same way), and pass the meter with `withMeter`. Then
+`maxCalls` and `maxCost` count every retrieval embedding, answer and judge call. Neither the target nor the scorer can
+see those calls themselves, so without a run meter the limits miss them.
+
+**A failure is never a score.** A pipeline that returns a `Left`, throws, runs past `caseTimeout` or gives no answer
+(empty or blank) is the case's error: it is missing for every metric, never an empty answer a metric then scores. A
+RAGAS metric that fails is an error for that metric, counted under `errors` and left out of the mean, never a zero or a
+pass: a judge or embedding call that failed, a reply it could not read, a metric that does not apply (Faithfulness on
+an answer that makes no claim), a metric that throws, and a case the metric cannot read. That last one covers a blank
+answer, where Faithfulness alone would score 1.0, and, for `ContextPrecision` and `ContextRecall`, which need ground
+truth, a case with no reference or a blank one, refused before any judge call. **A RAGAS result is a score only when the
+metric read one verdict on every unit it covers**: each claim of the answer (Faithfulness), each fact of the reference
+(ContextRecall), each retrieved context (ContextPrecision) and each generated question (AnswerRelevancy). Units are
+read by place, as the metrics read them, so a judge that echoes a claim loosely (no period, a list number, other
+words) is fine. A reply with too few or too many rows, a verdict that is missing or reads neither way (`"partially"`,
+`"unclear"`), a row that is no object, contexts not each judged once, a covered fact attributed to a context that does
+not exist, and an embedding that is empty, zero, not finite or of another length make the metric's result an error; the
+metric alone would score most of them 0. An interrupt, the case's timeout included, is a cancellation. A blank context
+is the target's error, Unicode spaces included. A pipeline that retrieved nothing and still answered is a result: its
+contexts are empty, and Faithfulness, ContextPrecision and ContextRecall score it 0 with no call. Two things are not
+caught, because they are how the metrics read a reply: a row about the wrong unit at the right place, and a
+ContextPrecision row whose index is under another key, which it reads as its position.
+
+| Piece | What it does | Named |
+|---|---|---|
+| `RagTarget(name, version, rag, queryOptions)` | `rag.queryWithAnswer` per case; the contexts' content in rank order | the target's name |
+| `RagTarget.of(name, version)(question => Result[RagOutput])` | any pipeline, llm4s's or not | the target's name |
+| `RagasScorer(metric)`, `RagasScorer(metric, judgeModel)` | one RAGAS metric; its fingerprint always names a judge (model `unspecified` in the first form), so a baseline may not hold its errors; with the judge's model, a changed judge also makes the metric incomparable | `ragas.faithfulness`, `ragas.context_recall`, ... |
+| `RagDataset.fromTestDataset(dataset)` | a `TestDataset` as cases; each sample's contexts and answer kept in the case's metadata (`RagDataset.contexts(example)`), the dataset's own metadata in its description (`RagDataset.datasetMetadata`) | ids from the sample's `id` metadata, else `q-` and a hash of the trimmed question |
+
+Pass the judge's model to `RagasScorer`, so a changed judge shows. A `TestDataset` that cannot be a dataset (a blank
+name, no sample) or holds a row that cannot be a case (a blank question or ground truth, missing contexts, two samples
+with one id) fails the conversion with every bad sample listed.
+
+**Mixed ground truth needs two runs.** A case `ContextPrecision` or `ContextRecall` refuses for want of a reference is
+an error of a judge scorer, and a baseline may hold none, since the record keeps an error's message, not its kind. A
+dataset mixing cases with and without ground truth therefore never makes a baseline under those two metrics: run the
+cases with ground truth under them, and every case under `Faithfulness` and `AnswerRelevancy`. A RAG pipeline's prompt is invisible to llm4s, so its outputs are
+cached only with `cacheOpaqueTargets`: bump `version` whenever the documents, prompt, models or config change. RAGAS
+scores are not kept in the output cache.
 
 ## Caching outputs and judge scores
 
