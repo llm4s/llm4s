@@ -56,6 +56,7 @@ object RetrySchedule {
     val notBefore = new AtomicLong(Long.MinValue)
     val retried = config[A](schedule)
       .resultPolicy(
+        // policy[A]'s rule, plus: stop on a retry-after past the bound. Keep the two in step.
         ResultPolicy.retryWhen[LLMError, A](e =>
           e.isRetryable && !e.retryAfter.exists(_ > RetryPolicy.MinServerDelayBound)
         )

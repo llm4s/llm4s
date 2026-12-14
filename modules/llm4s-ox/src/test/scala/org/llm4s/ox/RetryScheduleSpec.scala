@@ -5,13 +5,18 @@ import _root_.ox.scheduling.Schedule
 import org.llm4s.error.{ CancelledError, LLMError, NetworkError, RateLimitError, ServiceError }
 import org.llm4s.types.ProviderModelTypes.ProviderId
 import org.llm4s.types.Result
+import org.scalatest.concurrent.{ Signaler, ThreadSignaler, TimeLimitedTests }
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
+import org.scalatest.time.{ Minute, Span }
 
 import java.util.concurrent.CopyOnWriteArrayList
 import scala.concurrent.duration.*
 
-class RetryScheduleSpec extends AnyFlatSpec with Matchers {
+class RetryScheduleSpec extends AnyFlatSpec with Matchers with TimeLimitedTests {
+
+  override def timeLimit: Span               = Span(1, Minute)
+  override val defaultTestSignaler: Signaler = ThreadSignaler
 
   /** A schedule that does not wait, so only a provider's retry-after makes a retry wait. */
   private def quick(retries: Int): Schedule = Schedule.fixedInterval(1.milli).maxRetries(retries)
