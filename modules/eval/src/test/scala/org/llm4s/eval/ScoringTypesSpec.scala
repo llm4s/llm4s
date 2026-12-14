@@ -115,4 +115,25 @@ class ScoringTypesSpec extends AnyFlatSpec with Matchers with EitherValues {
     assertDoesNotCompile("new CaseContext(ExampleId(\"a\"), 0, 0L, meter, noop)")
     assertDoesNotCompile("CaseContext(ExampleId(\"a\")).copy(repeat = 1)")
   }
+
+  // Paired with the public form of the same call, so a line fails to compile only because of the privacy.
+  they should "stay private for the fingerprints, JudgeRecord and TargetOutput too" in {
+    assertCompiles("ScorerFingerprint(\"n\", \"1\").withVersion(\"2\")")
+    assertDoesNotCompile("ScorerFingerprint(\"n\", \"1\").copy(version = \"2\")")
+    assertCompiles("JudgeRecord(ModelName(\"j\"), \"h\", ujson.Obj())")
+    assertDoesNotCompile("new JudgeRecord(ModelName(\"j\"), \"h\", ujson.Obj())")
+    assertCompiles("TargetFingerprint(\"n\", \"1\").withVersion(\"2\")")
+    assertDoesNotCompile("TargetFingerprint(\"n\", \"1\").copy(version = \"2\")")
+    assertCompiles("TargetOutput(\"a\", 1.second, Set.empty[ModelName])")
+    assertDoesNotCompile("new TargetOutput(\"a\", 1.second, Set.empty[ModelName])")
+  }
+
+  "Score.withDetails and TargetOutput.withLatency" should "keep every other field of a base with none at its default" in {
+    val score = Score.of(0.5, Some(true), Some("close"), ujson.Obj("raw" -> "2/4"), Some(judgeA)).value
+    score.withDetails(ujson.Obj("raw" -> "3/4")) shouldBe
+      Score.of(0.5, Some(true), Some("close"), ujson.Obj("raw" -> "3/4"), Some(judgeA)).value
+
+    val out = TargetOutput("answer", 120.millis, Set(ModelName("m1")))
+    out.withLatency(3.seconds) shouldBe TargetOutput("answer", 3.seconds, Set(ModelName("m1")))
+  }
 }
