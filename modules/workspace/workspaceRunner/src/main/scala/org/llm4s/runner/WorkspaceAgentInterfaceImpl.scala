@@ -2034,7 +2034,7 @@ class WorkspaceAgentInterfaceImpl(
     val stderr          = new StringBuilder
     val stdoutTruncated = new java.util.concurrent.atomic.AtomicBoolean(false)
     val stderrTruncated = new java.util.concurrent.atomic.AtomicBoolean(false)
-    val startTime       = System.currentTimeMillis()
+    val startTime       = System.nanoTime()
 
     // Read in chunks and keep at most `limit` characters, the rest read and discarded: a bound while the output is
     // read, whatever its lines (a line read whole could be any size).
@@ -2138,7 +2138,7 @@ class WorkspaceAgentInterfaceImpl(
       )
     }
 
-    val duration          = System.currentTimeMillis() - startTime
+    val duration          = (System.nanoTime() - startTime) / 1000000L
     val isStdoutTruncated = stdoutTruncated.get()
     val isStderrTruncated = stderrTruncated.get()
 
