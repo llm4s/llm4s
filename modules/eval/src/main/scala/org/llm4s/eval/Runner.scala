@@ -587,7 +587,10 @@ private[eval] object Runner {
                   case Some(cached) => Right(cached)
                   case None =>
                     val fresh = scoreNow()
-                    fresh.foreach(s => c.put(EvalCache.Scores, key, RunRecord.score(s)))
+                    // a score that arrives after the repeat timed out is not in this run's record, so it is not
+                    // cached either: a later repeat with the same output would read it, and what it records would
+                    // depend on timing. One paid score is lost, the honest cost.
+                    if (!state.cancelled.get) fresh.foreach(s => c.put(EvalCache.Scores, key, RunRecord.score(s)))
                     fresh
                 }
             }

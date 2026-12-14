@@ -8,10 +8,13 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import java.nio.channels.spi.AbstractInterruptibleChannel
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
 import java.time.Instant
 import java.util.concurrent.{ CountDownLatch, TimeUnit }
-import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.atomic.{ AtomicInteger, AtomicReference }
 import scala.concurrent.duration._
+import scala.jdk.CollectionConverters._
 
 /**
  * What a timed-out repeat records does not depend on how fast its work returns once interrupted (gate review of slice
@@ -47,7 +50,9 @@ class TimeoutOrderSpec extends AnyFlatSpec with Matchers with EitherValues {
     protected def implCloseChannel(): Unit = {
       go.countDown()
       val w = worker.get
-      while (w.getStackTrace.exists(_.getClassName.startsWith("org.llm4s.eval.Runner"))) Thread.onSpinWait()
+      // when the deadline passed before the worker reached await, begin() runs this on the worker itself: no wait then
+      if (w ne Thread.currentThread())
+        while (w.getStackTrace.exists(_.getClassName.startsWith("org.llm4s.eval.Runner"))) Thread.onSpinWait()
     }
   }
 
@@ -85,6 +90,38 @@ class TimeoutOrderSpec extends AnyFlatSpec with Matchers with EitherValues {
     run.cases.head.outputs shouldBe Vector(ujson.Str("x"))
     run.cases.head.error shouldBe None
     run.cases.head.scores shouldBe Map("judge" -> Vector(Left("timed out after 100 milliseconds")))
+  }
+
+  it should "not cache a score that a timed-out scorer returns late, so a later repeat never reads it" in {
+    // repeat 0's judge is in flight at the deadline and returns 0.25 once interrupted; the gate holds the runner until
+    // that worker is done, so a late cache write would land before repeat 1, with the same output, looks the score up
+    val gate  = new Gate
+    val calls = new AtomicInteger
+    val judge = new Scorer[String, String, String] {
+      def name: String                                     = "judge"
+      def kind: ScorerKind                                 = ScorerKind.Judge
+      def fingerprint: ScorerFingerprint                   = ScorerFingerprint(name, "1")
+      def named(n: String): Scorer[String, String, String] = this
+      override private[eval] def cacheable: Boolean        = true
+      def score(example: Example[String, String], output: String, context: CaseContext): Result[Score] =
+        if (calls.incrementAndGet() == 1) { gate.await(); Score.of(0.25) }
+        else Score.of(0.75)
+    }
+    val dir = Files.createTempDirectory("eval-timeout-cache")
+    val run = Eval
+      .run(dataset, echo, Seq(judge), EvalOptions().withRepeats(2).withOutputCache(dir).withCaseTimeout(100.millis))
+      .value
+    run.cases.head.scores("judge").map(_.map(_.value)) shouldBe
+      Vector(Left("timed out after 100 milliseconds"), Right(0.75))
+    calls.get shouldBe 2
+    val cached = Files
+      .walk(dir.resolve("scores"))
+      .iterator()
+      .asScala
+      .filter(Files.isRegularFile(_))
+      .map(f => ujson.read(new String(Files.readAllBytes(f), StandardCharsets.UTF_8))("value")("value").num)
+      .toVector
+    cached shouldBe Vector(0.75)
   }
 
   "A timed-out case scorer" should "be recorded as timed out in every slot, even if it returns once interrupted" in {
