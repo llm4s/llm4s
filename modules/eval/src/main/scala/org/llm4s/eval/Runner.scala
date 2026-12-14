@@ -580,21 +580,26 @@ private[eval] object Runner {
               c,
               ujson.Obj.from(Seq("scorer" -> RunRecord.scorerFingerprint(scorer.fingerprint), "extra" -> extra) ++ k)
             )
-            val scored = scoreKey match {
-              case None => scoreNow()
+            // the score, and where to cache it when it is fresh
+            val (scored, toCache) = scoreKey match {
+              case None => (scoreNow(), None)
               case Some((c, key)) =>
                 c.get(EvalCache.Scores, key).flatMap(RunRecord.readScore) match {
-                  case Some(cached) => Right(cached)
+                  case Some(cached) => (Right(cached), None)
                   case None =>
                     val fresh = scoreNow()
-                    // a score that arrives after the repeat timed out is not in this run's record, so it is not
-                    // cached either: a later repeat with the same output would read it, and what it records would
-                    // depend on timing. One paid score is lost, the honest cost.
-                    if (!state.cancelled.get) fresh.foreach(s => c.put(EvalCache.Scores, key, RunRecord.score(s)))
-                    fresh
+                    (fresh, fresh.toOption.map(s => (c, key, s)))
                 }
             }
+            // Recorded first, then cached only if the repeat is not cancelled: the runner sets `cancelled` before it
+            // copies the scores, so when this read sees false the copy already holds this score, and anything cached
+            // is in the run's record. A score that arrives after the timeout is not cached: the key has no repeat, so
+            // a later repeat with the same output would read it, and what that repeat records would depend on timing.
+            // One paid score is lost, the honest cost.
             state.scores.put(scorer.name, scored)
+            if (!state.cancelled.get) toCache.foreach { case (c, key, sc) =>
+              c.put(EvalCache.Scores, key, RunRecord.score(sc))
+            }
           }
         }
       }

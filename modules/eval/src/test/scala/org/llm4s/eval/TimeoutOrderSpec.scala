@@ -93,6 +93,7 @@ class TimeoutOrderSpec extends AnyFlatSpec with Matchers with EitherValues {
   }
 
   it should "not cache a score that a timed-out scorer returns late, so a later repeat never reads it" in {
+    // a 1 s timeout leaves repeat 0 time to reach the judge on a slow runner; the gate returns on the interrupt
     // repeat 0's judge is in flight at the deadline and returns 0.25 once interrupted; the gate holds the runner until
     // that worker is done, so a late cache write would land before repeat 1, with the same output, looks the score up
     val gate  = new Gate
@@ -109,10 +110,10 @@ class TimeoutOrderSpec extends AnyFlatSpec with Matchers with EitherValues {
     }
     val dir = Files.createTempDirectory("eval-timeout-cache")
     val run = Eval
-      .run(dataset, echo, Seq(judge), EvalOptions().withRepeats(2).withOutputCache(dir).withCaseTimeout(100.millis))
+      .run(dataset, echo, Seq(judge), EvalOptions().withRepeats(2).withOutputCache(dir).withCaseTimeout(1.second))
       .value
     run.cases.head.scores("judge").map(_.map(_.value)) shouldBe
-      Vector(Left("timed out after 100 milliseconds"), Right(0.75))
+      Vector(Left("timed out after 1 second"), Right(0.75))
     calls.get shouldBe 2
     val cached = Files
       .walk(dir.resolve("scores"))
@@ -122,6 +123,7 @@ class TimeoutOrderSpec extends AnyFlatSpec with Matchers with EitherValues {
       .map(f => ujson.read(new String(Files.readAllBytes(f), StandardCharsets.UTF_8))("value")("value").num)
       .toVector
     cached shouldBe Vector(0.75)
+    Files.walk(dir).iterator().asScala.toVector.reverse.foreach(Files.delete)
   }
 
   "A timed-out case scorer" should "be recorded as timed out in every slot, even if it returns once interrupted" in {
