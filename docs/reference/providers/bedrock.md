@@ -6,6 +6,8 @@ search_title: "Amazon Bedrock provider reference (LLM4S)"
 parent: Providers
 grand_parent: Reference
 nav_order: 6
+type: reference
+module: llm4s-bedrock
 ---
 
 # Amazon Bedrock

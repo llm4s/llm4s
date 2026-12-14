@@ -201,8 +201,14 @@ private[llm4s] object Redaction {
    * `next_page_token` are not credentials and appear in every provider exchange.
    *
    * The credential-bearing HTTP headers are keys too: `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`,
-   * `X-Api-Key`, `Api-Key`, `X-Goog-Api-Key` (suffix `apikey`), `X-Auth-Token` (`authtoken`) and
-   * `X-Amz-Security-Token` (`securitytoken`). `cookie` is a whole word: `cookie_policy` names a setting.
+   * `X-Api-Key`, `Api-Key`, `X-Goog-Api-Key` (suffix `apikey`), `X-Auth-Token` (`authtoken`),
+   * `X-Amz-Security-Token` (`securitytoken`) and Azure's `Ocp-Apim-Subscription-Key` (`subscriptionkey`). `cookie` is
+   * a whole word: `cookie_policy` names a setting.
+   *
+   * The cloud vendors' key names are suffixes too (#3948): AWS's `SecretAccessKey` / `aws_secret_access_key` and
+   * Azure's `SharedAccessKey` (`accesskey`), Azure Storage's `AccountKey` (`accountkey`) and `AZURE_SPEECH_KEY`, which
+   * `llm4s-speech` binds (`speechkey`). A bare `key` is not one: `idempotency_key`, `cache_key` and `partition_key` are
+   * in every log, and AWS's `AccessKeyId`, an identifier, ends in `id`.
    */
   private val SensitiveKeyWords: Set[String] =
     Set("token", "authorization", "proxyauthorization", "credential", "credentials", "cookie", "cookies", "setcookie")
@@ -224,7 +230,13 @@ private[llm4s] object Redaction {
     // OAuth 2.0 / RFC 8693 token-endpoint fields: `subject_token`, `actor_token`, `assertion`, `client_assertion`
     "subjecttoken",
     "actortoken",
-    "assertion"
+    "assertion",
+    // cloud vendors' keys (#3948): AWS `SecretAccessKey`, Azure `SharedAccessKey`, `Ocp-Apim-Subscription-Key`,
+    // `AccountKey` and `AZURE_SPEECH_KEY`
+    "accesskey",
+    "subscriptionkey",
+    "accountkey",
+    "speechkey"
   )
 
   /**

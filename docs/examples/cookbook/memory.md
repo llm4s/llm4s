@@ -7,6 +7,7 @@ parent: Cookbook
 grand_parent: Examples
 nav_order: 12
 cites_closed_issues: [1594]
+type: recipe
 ---
 
 # Remember facts between turns

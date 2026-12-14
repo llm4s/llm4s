@@ -6,6 +6,8 @@ search_title: "Upgrade LLM4S RAG and memory from 1.0 to 1.1"
 parent: Migrations
 nav_order: 2
 cites_issues: all
+type: upgrade
+since: 1.1.0
 ---
 
 # Upgrading from 1.0 to 1.1: RAG and memory

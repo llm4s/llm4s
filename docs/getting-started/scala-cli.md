@@ -6,6 +6,7 @@ search_title: "Call an LLM from Scala CLI with LLM4S"
 parent: Build Tools
 nav_order: 1
 grand_parent: Getting Started
+type: start
 ---
 
 # Scala CLI Quick Start
@@ -175,7 +176,7 @@ to move to another one: the modules are released at the same version.
 
 `llm4s-core` holds no provider client, so the script adds the provider modules it uses, `llm4s-openai` and
 `llm4s-ollama`; keep only the one you use. `llm4s-core` brings no logging backend either, so the script adds
-logback (see the [migration guide](/reference/migration#llm4s-no-longer-brings-a-logging-backend)). The logback
+logback (see the [migration guide](https://github.com/llm4s/llm4s/blob/v1.1.0/docs/reference/migration.md#llm4s-no-longer-brings-a-logging-backend)). The logback
 line is a Java dependency (a single colon, unlike the `::` Scala form); without a backend SLF4J prints a single
 "no SLF4J providers were found" warning and `logback.xml` has no effect.
 

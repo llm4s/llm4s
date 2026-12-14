@@ -6,6 +6,8 @@ search_title: "Stream LLM replies to Reactor Flux from Java"
 parent: Java and Kotlin
 nav_order: 404
 grand_parent: User Guide
+type: guide
+module: llm4s-reactor
 ---
 
 # Streaming to Reactor from Java

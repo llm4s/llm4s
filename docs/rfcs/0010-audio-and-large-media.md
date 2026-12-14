@@ -6,6 +6,7 @@ parent: RFCs
 grand_parent: Reference
 nav_exclude: true
 cites_issues: all
+type: project
 ---
 
 # RFC 0010: Audio content and media over 5 MiB

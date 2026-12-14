@@ -5,6 +5,7 @@ description: "Capture the raw request and response of each provider call in LLM4
 parent: Monitoring
 grand_parent: Production
 nav_order: 7
+type: guide
 ---
 
 # Provider Exchange Logging

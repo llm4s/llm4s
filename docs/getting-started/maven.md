@@ -7,6 +7,7 @@ parent: Build Tools
 nav_order: 2
 grand_parent: Getting Started
 cites_closed_issues: [1496]
+type: start
 ---
 
 # Maven Quick Start

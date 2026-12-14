@@ -7,6 +7,8 @@ nav_order: 1
 parent: Agents
 grand_parent: User Guide
 cites_closed_issues: [1521]
+type: guide
+module: llm4s-agent
 ---
 
 # Guardrails

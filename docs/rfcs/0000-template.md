@@ -5,6 +5,7 @@ description: "The template for an LLM4S RFC: status, summary, motivation, the pr
 parent: RFCs
 grand_parent: Reference
 nav_exclude: true
+type: project
 ---
 
 # RFC NNNN: Title

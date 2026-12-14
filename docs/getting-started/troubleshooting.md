@@ -5,6 +5,7 @@ description: "Fix the problems met when an LLM4S program fails on its first run:
 search_title: "LLM4S first-run errors and fixes: missing API key and more"
 parent: Getting Started
 nav_order: 10
+type: reference
 ---
 
 # First-Run Troubleshooting

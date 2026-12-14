@@ -6,6 +6,8 @@ search_title: "Call LLMs from Scala with LLM4S: clients and results"
 parent: Calling Models
 nav_order: 101
 grand_parent: User Guide
+type: guide
+module: llm4s-core
 ---
 
 # Basic Usage Guide

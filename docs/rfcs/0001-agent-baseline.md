@@ -6,6 +6,7 @@ parent: RFCs
 grand_parent: Reference
 nav_order: 1
 cites_issues: all
+type: project
 ---
 
 # RFC 0001: When `llm4s-agent` gets its MiMa baseline

@@ -6,6 +6,7 @@ search_title: "Fall back between LLM providers in Scala"
 parent: Cookbook
 grand_parent: Examples
 nav_order: 8
+type: recipe
 ---
 
 # Fall back between providers

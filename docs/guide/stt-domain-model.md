@@ -6,6 +6,8 @@ search_title: "STT domain model in LLM4S: options, transcripts, errors"
 parent: Media, Speech and Decisions
 nav_order: 4
 grand_parent: User Guide
+type: reference
+module: llm4s-speech
 ---
 
 # STT Domain Model

@@ -6,6 +6,8 @@ search_title: "Text embeddings in Scala with LLM4S"
 parent: RAG and Data
 nav_order: 301
 grand_parent: User Guide
+type: guide
+module: [llm4s-cohere, llm4s-jina, llm4s-voyage]
 ---
 
 # Embeddings

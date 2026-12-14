@@ -1,9 +1,10 @@
 ---
 layout: landing
 title: Why LLM4S
-nav_order: 1.5
+nav_order: 2
 permalink: /why-llm4s/
 description: "Why build LLM applications in Scala on the JVM, what LLM4S gives a team, how it compares with Python-first stacks and JVM libraries, and what adopting it involves."
+type: evaluate
 ---
 
 <section class="lp-hero lp-hero--page" aria-labelledby="why-hero">

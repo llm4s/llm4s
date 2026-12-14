@@ -2,6 +2,7 @@
 package org.llm4s.deploy
 
 import io.undertow.Undertow
+import org.xnio.Options
 import org.slf4j.LoggerFactory
 import pureconfig.ConfigSource
 
@@ -35,10 +36,14 @@ object DeployServiceMain {
       case Right((config, agent, runtime)) =>
         val llmCheck = LlmCheck.default()
         val routes   = new AgentRoutes(runtime.service, agent, runtime.metricsText)
-        val app      = new DeployApp(config, () => llmCheck.run(), Seq(routes))
+        val agui     = new AguiRoutes(runtime.agent, runtime.service, agent, runtime.metrics)
+        val app      = new DeployApp(config, () => llmCheck.run(), Seq(routes, agui))
         val server = Undertow
           .builder()
           .addHttpListener(config.port, config.host)
+          // a client that stops reading fails a write after this long, so an event stream's request ends (AguiRoutes);
+          // the configuration keeps every stream's silences shorter (AgentServiceConfig.WriteTimeout)
+          .setSocketOption(Options.WRITE_TIMEOUT, Integer.valueOf(AgentServiceConfig.WriteTimeout.toMillis.toInt))
           .setHandler(app.defaultHandler)
           .build()
         // listen first: a port that cannot be bound stops the process before its worker takes any run

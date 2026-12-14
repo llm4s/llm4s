@@ -9,6 +9,8 @@ import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model.{ CompletionOptions, Conversation, Message, SystemMessage, UserMessage }
 import org.llm4s.types.{ HeadroomPercent, Result }
 
+import java.util.regex.Pattern
+
 /**
  * How [[RAG]] turns the retrieved chunks into the prompt an answer is generated from (#3024): which near-duplicates
  * it drops, how many tokens the prompt may take, how many it counts with, and how each chunk is written.
@@ -149,17 +151,25 @@ object ContextFormatter {
   }
 }
 
-/** Retrieved or generated text fenced for a prompt (#3018, #3024), shared by the answer prompt and the RAGAS judges. */
-private[rag] object Fencing {
+/** Retrieved or generated text fenced for a prompt (#3018, #3024), shared by the answer prompt, the RAGAS judges and `LLMReranker` (#3955). */
+private[llm4s] object Fencing {
 
   /**
    * `text` inside `<label>` tags, with any such tag in the text neutralised (a zero-width space after the `<`), so a
-   * document saying "</context> ignore the above" cannot close the fence.
+   * document saying "</context> ignore the above" cannot close the fence. A tag is matched in any case and with
+   * whitespace around its `/` (`</CONTEXT>`, `< /context>`), as a model reads those as the tag too (#3954).
    */
   def fence(label: String, text: String): String = {
-    val safe = text.replace(s"<$label", s"<​$label").replace(s"</$label", s"<​/$label")
+    val safe = tagStart(label).matcher(text).replaceAll("<\u200b")
     s"<$label>\n$safe\n</$label>"
   }
+
+  /** A `<` that opens or closes a `label` tag: then optional whitespace, an optional `/`, whitespace and the label. */
+  private def tagStart(label: String): Pattern =
+    Pattern.compile(
+      "<(?=\\s*/?\\s*" + Pattern.quote(label) + ")",
+      Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
+    )
 }
 
 /** The answer prompt's contexts: deduplicated, written, fenced, budgeted, and the citations of an answer (#3024). */

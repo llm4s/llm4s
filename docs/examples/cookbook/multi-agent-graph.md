@@ -7,6 +7,7 @@ parent: Cookbook
 grand_parent: Examples
 nav_order: 13
 cites_closed_issues: [1330]
+type: recipe
 ---
 
 # Several agents in one graph

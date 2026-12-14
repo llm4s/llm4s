@@ -8,6 +8,7 @@ grand_parent: User Guide
 # Issues this page links, by how it cites them; scripts/check-cited-issues.sh fails when one of them closes.
 cites_open_issues: []
 cites_closed_issues: []
+type: guide
 ---
 
 # Moving a Java app from LangChain4j or Spring AI
