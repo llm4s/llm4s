@@ -121,4 +121,22 @@ class GraphQueryToolTest extends AnyFunSuite with Matchers with MockFactory {
     json("citations").arr should have size 1
     json("entityCount").num.toInt shouldBe 1
   }
+
+  test("an answer cut at maxAnswerChars never splits a surrogate pair (#3909)") {
+    val answer = "a" * 9 + "\uD83D\uDE00" + "rest" // the emoji's two units straddle the 10th character
+    val llm = new org.llm4s.knowledgegraph.query.ScriptedLLM(
+      """[{"mention": "Alice", "label": "Person"}]""",
+      """{"type": "describe_node", "node_id": "alice", "include_neighbors": true}""",
+      answer
+    )
+    val tool = GraphQueryTool.toolSafe(llm, buildTestStore(), GraphQAConfig(useRanking = false), maxAnswerChars = 10)
+    val json = ToolRegistry
+      .of(Seq(tool.toOption.get))
+      .toOption
+      .get
+      .execute(ToolCallRequest("graph_query", ujson.Obj("question" -> ujson.Str("Tell me about Alice"))))
+      .toOption
+      .get
+    json("answer").str shouldBe "a" * 9 + "... [6 more chars]"
+  }
 }

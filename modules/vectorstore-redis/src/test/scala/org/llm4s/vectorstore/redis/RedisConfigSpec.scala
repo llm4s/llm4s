@@ -107,6 +107,15 @@ class RedisConfigSpec extends AnyFlatSpec with Matchers with EitherValues {
     refused(RedisConfig(timeout = 30.days)) should include("timeout")
   }
 
+  it should "say why a timeout is refused: not positive, or longer than Int.MaxValue milliseconds (#3935)" in {
+    refused(RedisConfig(timeout = Duration.Zero)) should include("timeout must be positive")
+    refused(RedisConfig(timeout = -1.second)) should include("timeout must be positive")
+    refused(RedisConfig(timeout = 30.days)) should include(s"timeout must be at most ${Int.MaxValue} milliseconds")
+    refused(RedisConfig(timeout = (Int.MaxValue.toLong + 1).millis)) should include("at most")
+    RedisConfig(timeout = Int.MaxValue.toLong.millis).validate.isRight shouldBe true
+    RedisConfig(timeout = 500.micros).validate.isRight shouldBe true
+  }
+
   it should "accept a password without a username" in {
     RedisConfig(password = Some(Secret("p"))).validate.isRight shouldBe true
   }
