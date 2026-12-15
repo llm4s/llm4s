@@ -15,7 +15,7 @@ type: project
 - **Status:** Proposed
 - **Author(s):** @Somay-kousis
 - **Tracking issue:** [#3456](https://github.com/llm4s/llm4s/issues/3456)
-- **Pull request:** this one; the implementation follows once it is accepted
+- **Pull request:** [#4008](https://github.com/llm4s/llm4s/pull/4008); the implementation follows once it is accepted
 
 ## Summary
 
