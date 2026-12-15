@@ -115,13 +115,13 @@ jobs:
             exit 1
           fi
 
-      # Ruby and docs/Gemfile's bundle are for the frozen Jekyll versions only (1.0).
+      # Ruby and site/frozen/Gemfile's bundle are for the frozen Jekyll versions only (1.0).
       - name: Setup Ruby
         uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         with:
           ruby-version: '3.2'
           bundler-cache: true
-          working-directory: docs
+          working-directory: site/frozen
 
       - name: Setup Java
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -263,14 +263,14 @@ jobs:
         working-directory: site
         run: checks/run.sh "$(node versions/cli.ts list --latest yes | cut -f3)"
 
-      # The Jekyll site at each frozen version's tag (v1.0.0), built with this checkout's bundle (docs/Gemfile), and
+      # The Jekyll site at each frozen version's tag (v1.0.0), built with this checkout's bundle (site/frozen/Gemfile), and
       # marked noindex. A frozen version that fails to build is left out of the site and the version menu, with a
       # warning: an old version never stops the deploy of the latest.
       - name: Build the frozen Jekyll versions
         id: frozen
         continue-on-error: true
         working-directory: site
-        run: node versions/cli.ts build --kind jekyll --bundle-dir ../docs
+        run: node versions/cli.ts build --kind jekyll --bundle-dir frozen
 
       - name: Report a frozen version left out
         if: steps.frozen.outcome != 'success'

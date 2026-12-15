@@ -9,7 +9,7 @@
 //       out/built/ (deleted before its build starts); exits 1 naming the failures.
 //   node versions/cli.ts build --kind jekyll --bundle-dir <dir>
 //       each frozen version: the ref's docs/ extracted into .work/frozen-<version>, built there by `bundle exec jekyll
-//       build` with <dir>/Gemfile's bundle (docs/ in CI, whose gems setup-ruby installed) and baseurl <base>, then
+//       build` with <dir>/Gemfile's bundle (site/frozen in CI, whose gems setup-ruby installed) and baseurl <base>, then
 //       frozen (noindex, no edit links, root-relative links kept in the version, Scaladoc and llms.txt links to the
 //       live site's); recorded in out/built/ the same way
 //   node versions/cli.ts json [--include <v,v> | --built yes]

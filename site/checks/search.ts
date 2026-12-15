@@ -4,7 +4,7 @@
 //
 //   node checks/search.ts --root <dir> --base /next/ [--queries <file>] [--scope all|guides]
 //
-//   --root     the folder served at the site's root (site/out/site, or the Pages artifact docs/_site)
+//   --root     the folder served at the site's root (site/out/site, or the Pages artifact)
 //   --base     the version whose search box is used (/next/)
 //   --queries  default: scripts/search-queries.tsv
 //   --scope    all (default): every query. guides: the queries whose expected page is a guide, leaving out those
