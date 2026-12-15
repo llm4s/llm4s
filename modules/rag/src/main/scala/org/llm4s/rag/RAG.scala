@@ -949,7 +949,8 @@ final class RAG private (
     readFailures: Seq[LoadResult.Failure],
     unchangedIds: Seq[String]
   )(implicit ec: ExecutionContext): Future[Result[SyncStats]] = {
-    val batchSize = config.loadingConfig.batchSize
+    // at least 1: LoadingConfig's constructor and copy take any Int, and grouped(0) throws (#4045)
+    val batchSize = math.max(1, config.loadingConfig.batchSize)
 
     // Sealed trait for change detection results
     sealed trait ChangeType
@@ -960,8 +961,8 @@ final class RAG private (
     case class KeptDoc(error: org.llm4s.error.LLMError) extends ChangeType
     case class ProcessDoc(doc: Document, change: ChangeType)
 
-    // Parallel change detection using Futures
-    val changeDetectionFutures: Seq[Future[Option[ProcessDoc]]] = docs.map { doc =>
+    // One document's change detection, started when called
+    def detect(doc: Document): Future[Option[ProcessDoc]] =
       Future {
         if (config.loadingConfig.skipEmptyDocuments && doc.content.trim.isEmpty) {
           None
@@ -983,17 +984,14 @@ final class RAG private (
         // A throw is kept and reported the same way: the document stays in seenIds, so the deletion step leaves it
         Some(ProcessDoc(doc, KeptDoc(org.llm4s.error.Safety.fromThrowable(ex))))
       }
-    }
 
-    // Process change detection in batches
-    val batches = changeDetectionFutures.grouped(batchSize).toSeq
-
-    batches
-      .foldLeft(Future.successful(Seq.empty[ProcessDoc])) { case (accFuture, batchFutures) =>
-        for {
-          acc          <- accFuture
-          batchResults <- Future.sequence(batchFutures)
-        } yield acc ++ batchResults.flatten
+    // At most `batchSize` documents' change detection at once: each batch's futures are created only after the
+    // previous batch has finished (#4045), as ingestAsync's groups are (#3003). Before, every document's future was
+    // created up front and only then grouped, so all of them ran at once and the batches bounded nothing.
+    docs
+      .grouped(batchSize)
+      .foldLeft(Future.successful(Seq.empty[ProcessDoc])) { (accFuture, batch) =>
+        accFuture.flatMap(acc => Future.sequence(batch.map(detect)).map(acc ++ _.flatten))
       }
       .map { changeResults =>
         // Apply changes sequentially to avoid conflicts
