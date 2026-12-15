@@ -7,6 +7,7 @@ import org.llm4s.error.ValidationError
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model._
 import org.llm4s.types.Result
+import org.llm4s.util.Margin.margin
 import org.slf4j.LoggerFactory
 
 import java.util.Locale
@@ -233,7 +234,7 @@ class SourceAttributionGuardrail(
       }
       .mkString("\n")
 
-    s"""$sourcesInfo
+    margin"""$sourcesInfo
        |
        |Source content preview:
        |$chunksPreview
@@ -241,7 +242,7 @@ class SourceAttributionGuardrail(
        |Response to evaluate:
        |${fence.wrap(output)}
        |
-       |Evaluate whether this response properly attributes information to the sources.""".stripMargin
+       |Evaluate whether this response properly attributes information to the sources."""
   }
 
   /**

@@ -9,6 +9,7 @@ import org.llm4s.llmconnect.model._
 import org.llm4s.types.Result
 import org.slf4j.LoggerFactory
 
+import org.llm4s.util.Margin.margin
 import org.llm4s.util.Redaction
 
 /**
@@ -226,13 +227,13 @@ class ContextRelevanceGuardrail(
       }
       .mkString("\n\n")
 
-    s"""User Query:
+    margin"""User Query:
        |${fence.wrap(context.query)}
        |
        |Retrieved Chunks:
        |$chunksFormatted
        |
-       |Evaluate the relevance of each chunk to the user's query.""".stripMargin
+       |Evaluate the relevance of each chunk to the user's query."""
   }
 
   /**
