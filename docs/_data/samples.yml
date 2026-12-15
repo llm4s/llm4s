@@ -993,6 +993,15 @@ categories:
     anchor: "reasoning-examples"
     aliases: []
     samples:
+      - name: "OfflineReasoningExample"
+        anchor: "offlinereasoningexample"
+        main: "org.llm4s.samples.reasoning.OfflineReasoningExample"
+        source: "modules/samples/src/main/scala/org/llm4s/samples/reasoning/OfflineReasoningExample.scala"
+        description: "Offline counterpart to `ReasoningModesExample`: runs four reasoning calls against an in-process scripted `ThinkingModel` (`ReasoningEffort.High`, `Thinking.budget(2048)`, `Thinking.Adaptive` with `ReasoningEffort.Low`, and a streamed call emitting `thinkingDelta` chunks before `contentDelta` chunks), plus `Thinking.budget(0)` to show validation failure as a `Left`."
+        needs: "none"
+        needs_detail: ""
+        modules: ["llm4s-core"]
+        run: "sbt \"samples/runMain org.llm4s.samples.reasoning.OfflineReasoningExample\""
       - name: "ReasoningModesExample"
         anchor: "reasoningmodesexample"
         main: "org.llm4s.samples.reasoning.ReasoningModesExample"
