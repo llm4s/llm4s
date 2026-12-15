@@ -6,9 +6,10 @@ import org.llm4s.annotation.Experimental
 import org.llm4s.error.ValidationError
 import org.llm4s.types.Result
 
-import java.time.Instant
+import java.time.{ Duration as JDuration, Instant }
+import java.util.concurrent.atomic.AtomicReference
 import scala.annotation.tailrec
-import scala.concurrent.duration.FiniteDuration
+import scala.concurrent.duration.*
 
 /**
  * A [[org.llm4s.agent.service.ScheduleStore ScheduleStore]] that encrypts the schedule inputs `inner` stores, with keys
@@ -46,7 +47,10 @@ final class EncryptingScheduleStore private (
   settings: EncryptionSettings
 ) extends ScheduleStore:
   import PayloadCipher.{ traverse, Codec }
-  import EncryptingScheduleStore.{ logger, ReadPastFactor }
+  import EncryptingScheduleStore.{ logger, HeldBack, ReadPastFactor }
+
+  /** The last past-the-cap warning this store logged, so that it is not logged on every tick. */
+  private val warned = new AtomicReference[Option[HeldBack]](None)
 
   private def cipher(schedule: Schedule) = PayloadCipher.ofSchedule(schedule.tenantId, schedule.id, keys, settings)
 
@@ -129,8 +133,9 @@ final class EncryptingScheduleStore private (
    * that cannot be opened about `log2(n / limit)` asks and under `4(n + limit)` rows read and opened in all. The ask
    * stops growing at [[EncryptingScheduleStore.ReadPastFactor]] times `limit` (10,000 rows for the scheduler's
    * default batch of 100), so one tick's memory and decryption work stay bounded. A readable schedule behind more
-   * than that many unopenable due ones is still held back, and each such `due` logs a warning with how many it could
-   * not open.
+   * than that many unopenable due ones is still held back, and `due` logs a warning with how many it could not open
+   * and whose they are: the first time, when the tenants they belong to change, and every hour while it lasts, not on
+   * every call. Deleting or pausing those schedules, which needs no key, frees the ones behind them.
    */
   def due(redriveAfter: FiniteDuration, limit: Int): Result[DueSchedules] =
     val wanted = math.max(limit, 0)
@@ -144,12 +149,7 @@ final class EncryptingScheduleStore private (
           if short && asked < cap then
             read(math.min(cap.toLong, math.max(wanted.toLong + unopened.size, asked.toLong * 2)).toInt)
           else
-            if short then
-              logger.warn(
-                s"Read past ${unopened.size} due schedules whose input cannot be opened here, the most one read " +
-                  s"takes ($ReadPastFactor times its limit of $wanted): due schedules behind them wait for an " +
-                  "instance that can open them, or for those to be deleted"
-              )
+            if short then warnHeldBack(due.now, wanted, unopened)
             Right(
               DueSchedules(
                 due.now,
@@ -159,6 +159,23 @@ final class EncryptingScheduleStore private (
               )
             )
     read(wanted)
+
+  /**
+   * Warns, at most once per [[EncryptingScheduleStore.HeldBack]] condition, that a read for `wanted` schedules ended at
+   * its cap on `unopened`. The condition is whose schedules they are, not how many: the count moves from tick to tick
+   * as readable schedules in front of the cap fire, and the tenants are what an operator acts on.
+   */
+  private def warnHeldBack(now: Instant, wanted: Int, unopened: Vector[UnreadableSchedule]): Unit =
+    val last    = warned.get
+    val current = HeldBack(unopened.map(_.tenantId).toSet, now)
+    // of two concurrent reads that find the same condition, the one that records it logs it
+    if !last.exists(_.covers(current)) && warned.compareAndSet(last, Some(current)) then
+      logger.warn(
+        s"Read past ${unopened.size} due schedules whose input cannot be opened here, the most one read " +
+          s"takes ($ReadPastFactor times its limit of $wanted), of ${current.described}: due schedules behind them " +
+          "wait for an instance that can open them, or for those to be deleted or paused. Logged again when those " +
+          s"tenants change, and every ${HeldBack.WarnAgainAfter} while it lasts"
+      )
 
   /** `schedules` with their inputs opened, and those whose input cannot be opened here, in order. */
   private def opening(schedules: Vector[Schedule]): Result[(Vector[Schedule], Vector[UnreadableSchedule])] =
@@ -201,6 +218,27 @@ final class EncryptingScheduleStore private (
 object EncryptingScheduleStore:
 
   private val logger = org.slf4j.LoggerFactory.getLogger(classOf[EncryptingScheduleStore])
+
+  /** Unopenable schedules of `tenants` holding others back past the cap, as a read at `at` (the store's now) found. */
+  final private case class HeldBack(tenants: Set[Option[TenantId]], at: Instant):
+    /**
+     * Whether the warning logged for this still says what `next` would: the same tenants, within
+     * [[HeldBack.WarnAgainAfter]] either way, so a store clock set back silences it for less than twice that.
+     */
+    def covers(next: HeldBack): Boolean =
+      next.tenants == tenants &&
+        JDuration.between(at, next.at).abs.compareTo(JDuration.ofNanos(HeldBack.WarnAgainAfter.toNanos)) < 0
+
+    /** The tenants by name, the first [[HeldBack.MaxNamed]] of them. */
+    def described: String =
+      val names = tenants.toVector.map(_.fold("(none)")(_.value)).sorted
+      val more  = names.size - HeldBack.MaxNamed
+      (if names.size == 1 then "tenant " else "tenants ") + names.take(HeldBack.MaxNamed).mkString(", ") +
+        (if more > 0 then s" and $more more" else "")
+
+  private object HeldBack:
+    val WarnAgainAfter: FiniteDuration = 1.hour
+    val MaxNamed: Int                  = 10
 
   /**
    * How many times its `limit` one `due` reads at most to find readable schedules past ones it cannot open. A

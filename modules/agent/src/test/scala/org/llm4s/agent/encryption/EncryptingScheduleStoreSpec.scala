@@ -1,14 +1,20 @@
 package org.llm4s.agent.encryption
 
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.classic.{ Level, Logger => LogbackLogger }
+import ch.qos.logback.core.read.ListAppender
 import org.llm4s.agent.AgentId
 import org.llm4s.agent.graph.*
 import org.llm4s.agent.service.*
+import org.llm4s.llmconnect.auth.MutableClock
 import org.scalatest.{ EitherValues, LoneElement, OptionValues }
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
+import org.slf4j.LoggerFactory
 
 import java.time.{ Clock, Instant, ZoneOffset }
 import scala.concurrent.duration.*
+import scala.jdk.CollectionConverters.*
 
 /**
  * [[EncryptingScheduleStore]] (#2446, decision 7: "An `EncryptingScheduleStore` seals it (associated data: key id,
@@ -26,6 +32,7 @@ class EncryptingScheduleStoreSpec
   private val Secret = "the-patient-has-condition-x"
   private val agent  = AgentId.of("assistant").value
   private val acme   = Some(TenantId("acme"))
+  private val globex = Some(TenantId("globex"))
   private val now    = Instant.parse("2026-12-07T12:00:30Z")
   private val clock  = Clock.fixed(now, ZoneOffset.UTC)
   private val cron   = CronExpression.parse("* * * * *").value
@@ -168,6 +175,146 @@ class EncryptingScheduleStoreSpec
     // one fewer in front of it, and it is found within the cap
     raw.delete(acme, id("shredded-0100")).value
     reader.due(30.seconds, 1).value.schedules.map(_.id) shouldBe Vector(id("behind"))
+  }
+
+  // ---- the past-the-cap warning (#3730's review: "rate-limit the past-the-cap warning, which now logs on every tick") ----
+
+  /** The warnings an [[EncryptingScheduleStore]] logs on this thread while `body` runs. */
+  private def warnings(body: => Unit): Vector[String] = {
+    val logger   = LoggerFactory.getLogger(classOf[EncryptingScheduleStore]).asInstanceOf[LogbackLogger]
+    val appender = new ListAppender[ILoggingEvent]()
+    val previous = logger.getLevel
+    appender.start()
+    logger.setLevel(Level.WARN)
+    logger.addAppender(appender)
+    try body
+    finally {
+      logger.detachAppender(appender)
+      logger.setLevel(previous)
+      appender.stop()
+    }
+    appender
+      .synchronized(appender.list.asScala.toVector)
+      .filter(e => e.getLevel == Level.WARN && e.getThreadName == Thread.currentThread.getName)
+      .map(_.getFormattedMessage)
+  }
+
+  /** `n` scheduler ticks over `store`, 15 seconds apart, each reading `limit` due schedules. */
+  private def ticks(n: Int, store: ScheduleStore, time: MutableClock, limit: Int = 1): Unit =
+    (1 to n).foreach { _ =>
+      store.due(30.seconds, limit).value
+      time.advance(15.seconds)
+    }
+
+  it should "warn once, not on every tick, while the same tenant's schedules hold a readable one back" in {
+    val time   = new MutableClock(next.plusSeconds(3600))
+    val raw    = InMemoryCheckpointer(time).scheduleStore
+    val reader = EncryptingScheduleStore(raw, keys)
+    shredded(raw, 100)
+    reader.create(schedule("behind", tenant = globex), next.plusSeconds(60), 1000).value
+    val logged = warnings(ticks(40, reader, time)).loneElement
+    logged should include("acme")
+    (logged should not).include("globex")
+    // the condition is this store's: another instance over the same schedules warns for itself
+    warnings(ticks(2, EncryptingScheduleStore(raw, keys), time)) should have size 1
+  }
+
+  it should "warn again at once when another tenant's schedules join those holding a readable one back" in {
+    val time   = new MutableClock(next.plusSeconds(3600))
+    val raw    = InMemoryCheckpointer(time).scheduleStore
+    val reader = EncryptingScheduleStore(raw, keys)
+    val shred  = EncryptingScheduleStore(raw, StaticKeySource(key("destroyed")))
+    shredded(raw, 100)
+    shred.create(schedule("shredded-too", tenant = globex), next.plusSeconds(30), 1000).value
+    reader.create(schedule("behind"), next.plusSeconds(60), 1000).value
+    (warnings(ticks(4, reader, time)).loneElement should not).include("globex")
+    // one of acme's gone, globex's is the 100th of the largest ask
+    raw.delete(acme, id("shredded-0001")).value
+    val changed = warnings(ticks(4, reader, time)).loneElement
+    changed should include("acme")
+    changed should include("globex")
+  }
+
+  it should "not warn again for a count that moves while the tenants stay the same" in {
+    val time   = new MutableClock(next.plusSeconds(3600))
+    val raw    = InMemoryCheckpointer(time).scheduleStore
+    val reader = EncryptingScheduleStore(raw, keys)
+    // a limit of 2 asks for 200 at most: one readable schedule and 199 of these, then 200 of these
+    shredded(raw, 200)
+    reader.create(schedule("ahead"), next, 1000).value
+    warnings(ticks(2, reader, time, limit = 2)).loneElement should include("199")
+    raw.delete(acme, id("ahead")).value
+    warnings(ticks(4, reader, time, limit = 2)) shouldBe empty
+  }
+
+  it should "warn again an hour later while a readable schedule is still held back" in {
+    val time   = new MutableClock(next.plusSeconds(3600))
+    val raw    = InMemoryCheckpointer(time).scheduleStore
+    val reader = EncryptingScheduleStore(raw, keys)
+    shredded(raw, 100)
+    // a tick every 15 seconds: 240 make the first hour, and the 241st is an hour after the first
+    warnings(ticks(240, reader, time)) should have size 1
+    warnings(ticks(1, reader, time)) should have size 1
+    warnings(ticks(239, reader, time)) shouldBe empty
+  }
+
+  it should "not warn when nothing is held back, nor on each return of the same condition within the hour" in {
+    val time   = new MutableClock(next.plusSeconds(3600))
+    val raw    = InMemoryCheckpointer(time).scheduleStore
+    val reader = EncryptingScheduleStore(raw, keys)
+    val shred  = EncryptingScheduleStore(raw, StaticKeySource(key("destroyed")))
+    shredded(raw, 99)
+    warnings(ticks(2, reader, time)) shouldBe empty
+    // the 100th comes and goes: a read at the edge of the cap does not warn each time it crosses it
+    val logged = warnings((1 to 5).foreach { _ =>
+      shred.create(schedule("edge"), next.plusSeconds(30), 1000).value
+      ticks(1, reader, time)
+      raw.delete(acme, id("edge")).value
+      ticks(1, reader, time)
+    })
+    logged should have size 1
+  }
+
+  it should "warn again, not fall silent, when the store's clock is set back by an hour or more" in {
+    val time   = new MutableClock(next.plusSeconds(6 * 3600))
+    val raw    = InMemoryCheckpointer(time).scheduleStore
+    val reader = EncryptingScheduleStore(raw, keys)
+    shredded(raw, 100)
+    warnings(ticks(1, reader, time)) should have size 1
+    time.advance(-5.hours)
+    warnings(ticks(4, reader, time)) should have size 1
+  }
+
+  it should "name at most ten of the tenants, and say how many more there are" in {
+    val time   = new MutableClock(next.plusSeconds(3600))
+    val raw    = InMemoryCheckpointer(time).scheduleStore
+    val reader = EncryptingScheduleStore(raw, keys)
+    val shred  = EncryptingScheduleStore(raw, StaticKeySource(key("destroyed")))
+    (1 to 100).foreach { i =>
+      val tenant = Some(TenantId(f"tenant-${i % 12}%02d"))
+      shred.create(schedule(s"shredded-$i", tenant = tenant), next.plusMillis(i.toLong), 1000).value
+    }
+    val logged = warnings(ticks(1, reader, time)).loneElement
+    logged should include((0 to 9).map(i => f"tenant-$i%02d").mkString(", ") + " and 2 more")
+    (logged should not).include("tenant-10")
+  }
+
+  it should "fire the readable schedule once a shredded tenant's are paused or deleted, which needs no key" in {
+    val time   = new MutableClock(next.plusSeconds(3600))
+    val raw    = InMemoryCheckpointer(time).scheduleStore
+    val reader = EncryptingScheduleStore(raw, keys)
+    shredded(raw, 120)
+    reader.create(schedule("behind", tenant = globex), next.plusSeconds(60), 1000).value
+    reader.due(30.seconds, 1).value.schedules shouldBe empty
+    // the guide's advice to operators, through a store that does not hold the destroyed key
+    val (paused, deleted) = reader.schedules(acme, None, None, 1000).value.splitAt(60)
+    paused.foreach(s => reader.update(s.withPaused(true), None).value.paused shouldBe true)
+    deleted.foreach(s => reader.delete(acme, s.id).value)
+    warnings {
+      val due = reader.due(30.seconds, 1).value
+      due.schedules.map(_.id) shouldBe Vector(id("behind"))
+      due.unreadable shouldBe empty
+    } shouldBe empty
   }
 
   it should "answer the oldest limit of several readable schedules behind unopenable ones, in due order" in {
