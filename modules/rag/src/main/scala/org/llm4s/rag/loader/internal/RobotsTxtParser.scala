@@ -191,7 +191,7 @@ object RobotsTxtParser {
     timeout: FiniteDuration,
     policy: UrlPolicy
   ): Either[String, Seq[RobotsGroup]] = {
-    val now = System.currentTimeMillis()
+    val now = System.nanoTime() / 1_000_000L // monotonic: only an entry's age is read (#4033)
     val key = cacheKey(parsed)
 
     cache.get(key) match {
