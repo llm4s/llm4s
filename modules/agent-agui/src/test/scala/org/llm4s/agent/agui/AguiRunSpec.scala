@@ -2052,7 +2052,7 @@ class AguiRunSpec
       seen.emit(e)
       if e.isInstanceOf[StateSnapshot] || e.isInstanceOf[StateDelta] then client.shows(counted(seen.all).last)
     }
-    withClue("a hook gave up waiting for the client to be sent the turn's state: ")(client.missed shouldBe false)
+    withClue("a hook did not see the client sent the turn's state: ")(client.missed shouldBe false)
     checked(seen.all, answering)
 
   /** How many messages [[Counting]] showed, after each state event of `events`. */
@@ -2380,6 +2380,8 @@ object AguiRunSpec {
     /** Waits, for up to 20 seconds, until the client was sent a state of `messages` messages or more. */
     def awaitShown(messages: Int): Unit =
       if !lagging then
+        // until it was: an interrupted wait throws from here, on the run's thread
+        missed = true
         val until = System.nanoTime() + 20.seconds.toNanos
         def next  = Option(counts.poll(until - System.nanoTime(), TimeUnit.NANOSECONDS))
         missed = !Iterator.continually(next).takeWhile(_.nonEmpty).flatten.exists(_ >= messages)
@@ -2394,7 +2396,10 @@ object AguiRunSpec {
     ): Result[org.llm4s.agent.graph.middleware.BoundaryResult] =
       if answer == "bad" then
         // every message but the answer itself, which no state shows before its hooks pass
-        client.awaitShown(context.state.get(StoredMessages.key).fold(e => fail(e.message), _.size) - 1)
+        context.state.get(StoredMessages.key) match
+          case Right(messages) => client.awaitShown(messages.size - 1)
+          // this runs on the run's thread, where a failed assertion would only end the run: the request reports it
+          case Left(_) => client.missed = true
         Left(ValidationError("answer", "not this one"))
       else Right(org.llm4s.agent.graph.middleware.BoundaryResult(answer))
   }
