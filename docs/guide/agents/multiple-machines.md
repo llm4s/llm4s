@@ -466,8 +466,8 @@ yield created
 - **A shredded tenant**: when you destroy a tenant's key, also delete or pause the tenant's schedules
   (`scheduler.schedules` lists them, then `delete` or `pause`; none of them needs the key). Otherwise they stay due,
   are read again on every tick, and once 10,000 are due (at the default batch of 100) the schedules due behind them
-  do not fire. `EncryptingScheduleStore` logs a warning that names the tenants as that limit is reached, again when
-  those tenants change, and every hour while it lasts.
+  do not fire. `EncryptingScheduleStore` logs a warning that names up to ten of the tenants as that limit is reached,
+  again when those tenants change, and every hour while it lasts.
 
 A schedule's input is fixed: every run gets the same query. Create schedules from your deployment's start-up code,
 taking `ScheduleError.Exists` as done. The example service does: set `LLM4S_SERVICE_SCHEDULE_CRON` (and

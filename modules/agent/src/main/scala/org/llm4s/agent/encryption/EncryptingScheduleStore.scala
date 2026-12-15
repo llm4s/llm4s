@@ -223,7 +223,7 @@ object EncryptingScheduleStore:
   final private case class HeldBack(tenants: Set[Option[TenantId]], at: Instant):
     /**
      * Whether the warning logged for this still says what `next` would: the same tenants, within
-     * [[HeldBack.WarnAgainAfter]] either way, so a store clock set back does not silence it for longer than that.
+     * [[HeldBack.WarnAgainAfter]] either way, so a store clock set back silences it for less than twice that.
      */
     def covers(next: HeldBack): Boolean =
       next.tenants == tenants &&
