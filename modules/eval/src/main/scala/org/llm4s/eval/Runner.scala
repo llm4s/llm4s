@@ -19,6 +19,7 @@ import java.util.concurrent.{
   ExecutionException,
   ExecutorService,
   Executors,
+  Future,
   Semaphore,
   ThreadFactory,
   TimeUnit,
@@ -181,17 +182,35 @@ private[eval] object Runner {
     val slots       = new Semaphore(options.concurrency)
     val supervisors = Executors.newFixedThreadPool(options.concurrency, daemons("llm4s-eval-case"))
     val workers     = Executors.newCachedThreadPool(daemons("llm4s-eval-work"))
+    // The cases' events are sent here, not on a case's thread, so a slow tracing holds neither a slot nor a supervisor.
+    // At most `concurrency` at once, so a fast run does not flood the backend; the rest wait in the pool's queue.
+    val tracers = Executors.newFixedThreadPool(options.concurrency, daemons("llm4s-eval-trace"))
 
-    val submitted = Vector.newBuilder[java.util.concurrent.Future[Ran[O]]]
+    // each case's result, and the sending of its event
+    val submitted = Vector.newBuilder[Future[(Ran[O], Future[?])]]
     var stopped   = Option.empty[String]
     var next      = 0
     // Set by a case that ends with a fatal error (an output writer's, say): the run will be a `Left`, so no case starts
-    // after it and pays for calls whose results are thrown away. Set before the case's slot is released.
+    // after it and pays for calls whose results are thrown away. Set before the case's slot is released; a fatal error
+    // of the tracing is set when it happens, so a case may have started by then.
     val fatal = new AtomicReference[Option[Throwable]](None)
     // Set by a case a limit stopped between two of its repeats: no case starts after it, and the run is partial.
     val stoppedInCase = new AtomicReference[Option[String]](None)
     val perRepeat     = scorers.filterNot(_.isInstanceOf[CaseScorer[?, ?, ?]])
     val caseScorers   = scorers.collect { case c: CaseScorer[?, ?, ?] => c.asInstanceOf[CaseScorer[I, R, O]] }
+    // scalafix:off DisableSyntax.NoKeywordCatch
+    def sendCase(result: CaseResult): Runnable = {
+      // built now, so its timestamp is when the case finished, however long it waits to be sent
+      val event = TraceEvent.CustomEvent("llm4s.eval.case", caseEvent(result, options.repeats))
+      () =>
+        try send(tracing, event)
+        catch {
+          case e: Throwable =>
+            fatal.compareAndSet(None, Some(e))
+            throw e
+        }
+    }
+    // scalafix:on DisableSyntax.NoKeywordCatch
     def dispatch(): Vector[Ran[O]] = {
       while (stopped.isEmpty && stoppedInCase.get.isEmpty && fatal.get.isEmpty && next < examples.size) {
         slots.acquire()
@@ -210,11 +229,11 @@ private[eval] object Runner {
                 meter = caseMeters(i),
                 tracing = tracing
               )
-              submitted += supervisors.submit(new Callable[Ran[O]] {
+              submitted += supervisors.submit(new Callable[(Ran[O], Future[?])] {
                 // The slot is released even when a fatal error (which `Try` does not catch, and which a target's output
                 // writer can throw) ends the case, or the next `acquire` would wait forever.
                 // scalafix:off DisableSyntax.NoKeywordTry, DisableSyntax.NoKeywordFinally, DisableSyntax.NoKeywordCatch
-                def call(): Ran[O] =
+                def call(): (Ran[O], Future[?]) =
                   try {
                     val ran = runCase(
                       examples(i),
@@ -228,8 +247,7 @@ private[eval] object Runner {
                       () => limitReached,
                       reason => stoppedInCase.compareAndSet(None, Some(reason)): Unit
                     )
-                    trace(tracing, "llm4s.eval.case", caseEvent(ran.result, options.repeats))
-                    ran
+                    (ran, tracers.submit(sendCase(ran.result)))
                   } catch {
                     case e: Throwable =>
                       fatal.compareAndSet(None, Some(e))
@@ -240,7 +258,12 @@ private[eval] object Runner {
               next += 1
           }
       }
-      submitted.result().map(_.get())
+      submitted.result().map { f =>
+        val (ran, sent) = f.get()
+        // every case's event is sent before the run's, and a fatal error of the tracing ends the run as a `Left`
+        sent.get()
+        ran
+      }
     }
     // A `catch`, not `Try`: an interrupt of the calling thread (which neither `Try` nor `Exception.catching` keeps) must
     // still stop the pools and come back as a `Left`, with the thread's interrupt flag set again.
@@ -251,6 +274,7 @@ private[eval] object Runner {
     // scalafix:on DisableSyntax.NoKeywordCatch
     supervisors.shutdownNow()
     workers.shutdownNow()
+    tracers.shutdownNow()
     dispatched.left
       .map { e =>
         if (e.isInstanceOf[InterruptedException]) Thread.currentThread().interrupt()
@@ -280,10 +304,14 @@ private[eval] object Runner {
    * one) and an interrupt are not caught.
    */
   private def trace(tracing: Tracing, name: String, data: ujson.Value): Unit =
-    Try(tracing.traceEvent(TraceEvent.CustomEvent(name, data))).toEither
+    send(tracing, TraceEvent.CustomEvent(name, data))
+
+  /** Sends `event` as [[trace]] does. */
+  private def send(tracing: Tracing, event: TraceEvent.CustomEvent): Unit =
+    Try(tracing.traceEvent(event)).toEither
       .flatMap(_.left.map(e => new RuntimeException(e.message)))
       .left
-      .foreach(e => logger.warn(s"llm4s-eval: tracing $name failed: ${describe(e)}"))
+      .foreach(e => logger.warn(s"llm4s-eval: tracing ${event.name} failed: ${describe(e)}"))
 
   private def nullable(d: Option[Double]): ujson.Value = d.fold[ujson.Value](ujson.Null)(ujson.Num(_))
 
