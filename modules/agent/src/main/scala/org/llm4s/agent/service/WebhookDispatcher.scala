@@ -20,7 +20,7 @@ import org.slf4j.LoggerFactory
 import java.time.{ Clock, ZoneOffset }
 import java.net.InetAddress
 import java.util.concurrent.{ CompletableFuture, CountDownLatch, Semaphore, ThreadLocalRandom, TimeUnit }
-import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.atomic.{ AtomicBoolean, AtomicReference }
 import scala.concurrent.duration.*
 import scala.util.{ Failure, Success, Try }
 
@@ -135,20 +135,29 @@ final class WebhookDispatcher private[service] (
    * dispatcher never started or already stopped; a stopped dispatcher does not start again. The client the dispatcher
    * made itself is closed (a test's scripted client stays open). On JDK 21 and later, closing the JDK client waits for
    * its exchanges in flight, so a shutdown can run past the attempt timeout plus a second, by up to the attempt
-   * timeout again.
+   * timeout again. Called on an interrupted thread, it stops the same way and returns with the interrupt still set.
    */
   def shutdown(): Unit =
     if state.compareAndSet(State.NotStarted, State.Stopped) then closeOwned()
     else if state.compareAndSet(State.Running, State.Stopped) then
+      // Taken off the thread and set again on return: left on it, a wait threw it out of the stop (Try does not catch
+      // InterruptedException), and the client the dispatcher made was never closed.
+      val interrupted = new AtomicBoolean(Thread.interrupted())
+      def keeping[A](waiting: => A, instead: A): A =
+        CancelledError.catchInterrupt(waiting).fold(_ => { interrupted.set(true); instead }, identity)
       stopping.countDown()
-      threads.get.foreach(t => Try(t.join(java.time.Duration.ofNanos(settings.pollInterval.toNanos + OneSecond))))
-      val waited = Try(
-        permits.tryAcquire(settings.concurrency, settings.attemptTimeout.toNanos + OneSecond, TimeUnit.NANOSECONDS)
-      ).getOrElse(false)
+      threads.get.foreach(t =>
+        keeping(t.join(java.time.Duration.ofNanos(settings.pollInterval.toNanos + OneSecond)), false)
+      )
+      val waited = keeping(
+        permits.tryAcquire(settings.concurrency, settings.attemptTimeout.toNanos + OneSecond, TimeUnit.NANOSECONDS),
+        false
+      )
       if waited then permits.release(settings.concurrency)
       else logger.info(s"Webhook dispatcher $holder stopped with attempts in flight; their leases will expire")
       closeOwned()
       logger.info(s"Webhook dispatcher $holder stopped")
+      if interrupted.get then Thread.currentThread().interrupt()
 
   private def closeOwned(): Unit =
     if owned then
