@@ -138,7 +138,7 @@ class TypedErrorMappingSpec extends AnyFlatSpec with Matchers {
         e.code shouldBe Some("model_not_found")
         e.isRetryable shouldBe false
         // the next step, as a 404 has always carried (#2285)
-        e.message should include("troubleshooting#model-not-found")
+        e.message should include("troubleshooting/#model-not-found")
       case other => fail(s"expected a ModelNotFoundError, got $other")
     }
   }

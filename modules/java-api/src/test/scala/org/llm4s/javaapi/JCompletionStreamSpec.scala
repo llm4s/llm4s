@@ -200,9 +200,12 @@ class JCompletionStreamSpec extends AnyFlatSpec with TestTimeLimit with Matchers
   }
 
   it should "still let await return when the listener throws a fatal error" in {
-    val listener: CompletionStreamListener = _ => throw new LinkageError("fatal in the listener")
+    val fatal                              = new LinkageError("fatal in the listener")
+    val raising                            = new FatalListenerError(fatal)
+    val listener: CompletionStreamListener = _ => raising.raise()
     val result = wrap(emitting(Seq("a"), Right(completion("a")))).stream("hi", listener).get().await()
     result.getError().getMessage should include("failed fatally")
+    (raising.awaitDeath() should be).theSameInstanceAs(fatal)
   }
 
   it should "log, not rethrow, a terminal callback that throws" in {

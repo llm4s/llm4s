@@ -16,11 +16,12 @@ import java.time.Instant
  */
 class WebhookDeliverySpec extends AnyFlatSpec with Matchers with EitherValues {
 
-  private val closed = Instant.parse("2026-12-06T10:00:00Z")
-  private val later  = Instant.parse("2026-12-06T10:05:00Z")
-  private val trace  = TraceContext("4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b7")
-  private val orders = WebhookName.of("orders").value
-  private val agent  = AgentId.of("assistant").value
+  private val closed  = Instant.parse("2026-12-06T10:00:00Z")
+  private val later   = Instant.parse("2026-12-06T10:05:00Z")
+  private val settled = Instant.parse("2026-12-06T10:09:00Z")
+  private val trace   = TraceContext("4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b7")
+  private val orders  = WebhookName.of("orders").value
+  private val agent   = AgentId.of("assistant").value
 
   private def delivery(
     id: DeliveryId = DeliveryId.of(1).value,
@@ -105,18 +106,21 @@ class WebhookDeliverySpec extends AnyFlatSpec with Matchers with EitherValues {
       trace = Some(trace),
       nextAttemptAt = Some(later),
       lastFailure = Some("HTTP 503"),
-      settledAt = Some(later)
+      settledAt = Some(settled)
     )
     full.withTenantId(None) shouldBe delivery(
       trace = Some(trace),
       nextAttemptAt = Some(later),
       lastFailure = Some("HTTP 503"),
-      settledAt = Some(later)
+      settledAt = Some(settled)
     )
     full.withTrace(None).trace shouldBe None
     full.withNextAttemptAt(None).nextAttemptAt shouldBe None
     full.withLastFailure(None).lastFailure shouldBe None
     full.withSettledAt(None).settledAt shouldBe None
+    // Distinct instants, so clearing one of the two can be told apart from clearing the other.
+    full.withNextAttemptAt(None).settledAt shouldBe Some(settled)
+    full.withSettledAt(None).nextAttemptAt shouldBe Some(later)
     full.withTenantId(None).withTrace(None).withNextAttemptAt(None).withLastFailure(None).withSettledAt(None) shouldBe
       base
   }

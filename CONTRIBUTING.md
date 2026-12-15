@@ -20,7 +20,7 @@ If you forget, sign off your most recent commit with:
 git commit --amend -s --no-edit
 ```
 
-Pull requests are checked for DCO sign-off automatically in CI. The [Legal and IP FAQ](https://llm4s.org/reference/legal-faq) explains what the sign-off certifies and what the project has not decided.
+Pull requests are checked for DCO sign-off automatically in CI. The [Legal and IP FAQ](https://llm4s.org/1.1/reference/legal-faq/) explains what the sign-off certifies and what the project has not decided.
 
 ## Getting Started as a Contributor
 
@@ -516,7 +516,7 @@ sbt scalafmtAll       # Format code
 The fenced ```` ```scala ```` blocks of the pages listed in `DocSnippets.pages` (`project/DocSnippets.scala`)
 compile as test sources of `samples`, so `sbt samples/Test/compile` (and `sbt test`) fails when a snippet no longer
 matches the code. Which pages are checked, and the order to convert the rest in, is on the
-[conversion plan](https://llm4s.org/contribute/doc-snippets-plan) (`docs/contribute/doc-snippets-plan.md`).
+[conversion plan](https://llm4s.org/1.1/contribute/doc-snippets-plan/) (`docs/contribute/doc-snippets-plan.md`).
 
 - **Add a page:** add its path, relative to `docs/`, to `DocSnippets.pages`, then run `sbt samples/Test/compile`
   and fix what fails. A block that uses an API that no longer exists is a documentation bug: rewrite it to the

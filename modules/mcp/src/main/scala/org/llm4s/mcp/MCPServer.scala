@@ -1192,5 +1192,7 @@ object MCPServer {
 
   /** Whether a `Content-Type` header declares JSON: `application/json`, with any parameters. */
   private[mcp] def isJson(contentType: String): Boolean =
-    Option(contentType).exists(_.split(';')(0).trim.equalsIgnoreCase("application/json"))
+    // the text before the first `;`: `split(';')(0)` throws on a header with no media type (`;`), as `split` drops the
+    // empty strings it would hold, and the request was answered 500 instead of 415 (#3937)
+    Option(contentType).exists(_.takeWhile(_ != ';').trim.equalsIgnoreCase("application/json"))
 }

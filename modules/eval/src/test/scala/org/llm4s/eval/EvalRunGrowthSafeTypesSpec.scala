@@ -151,4 +151,26 @@ class EvalRunGrowthSafeTypesSpec extends AnyFlatSpec with Matchers {
     assertDoesNotCompile("runCost.copy(calls = 1)")
     assertDoesNotCompile("runHeader.copy(seed = 1L)")
   }
+
+  // Each line is paired with the public form of the same call, so a line fails to compile only because the
+  // constructor or copy is private, never because its arguments are wrong.
+  it should "keep the constructor and copy private for every type, EvalRun included" in {
+    assertCompiles("EvalRun(runHeader, Vector(metric), Vector(caseFr), runCost)")
+    assertDoesNotCompile("new EvalRun(runHeader, Vector(metric), Vector(caseFr), runCost)")
+    assertCompiles("EvalRun(runHeader, Vector(metric), Vector(caseFr), runCost).withCost(runCost)")
+    assertDoesNotCompile("EvalRun(runHeader, Vector(metric), Vector(caseFr), runCost).copy(cost = runCost)")
+
+    assertCompiles(
+      "RunHeader(\"1.1.0\", dataset, target, Vector.empty, Vector(scorer), 7L, 1, RunOutcome.Complete, 0, Map.empty)"
+    )
+    assertDoesNotCompile(
+      "new RunHeader(\"1.1.0\", dataset, target, Vector.empty, Vector(scorer), 7L, 1, RunOutcome.Complete, 0, Map.empty)"
+    )
+    assertCompiles("CaseResult(ExampleId(\"fr\"), None, Vector.empty, Vector.empty, Map.empty, None)")
+    assertDoesNotCompile("new CaseResult(ExampleId(\"fr\"), None, Vector.empty, Vector.empty, Map.empty, None)")
+    assertCompiles("CaseCost(ExampleId(\"fr\"), 1, usage, 0, Vector(1.second))")
+    assertDoesNotCompile("new CaseCost(ExampleId(\"fr\"), 1, usage, 0, Vector(1.second))")
+    assertCompiles("RunCost(started, finished, usage, 2, 0, 0, Vector(caseCost))")
+    assertDoesNotCompile("new RunCost(started, finished, usage, 2, 0, 0, Vector(caseCost))")
+  }
 }

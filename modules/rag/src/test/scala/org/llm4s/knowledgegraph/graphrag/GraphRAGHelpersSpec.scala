@@ -88,4 +88,12 @@ class GraphRAGHelpersSpec extends AnyFlatSpec with Matchers {
     val seeds = Seq("d", "a")
     orderByDepth(traverseWithDepth(chain, seeds.toSet, maxDepth = 3), seeds) shouldBe Seq("d", "a", "b", "c")
   }
+
+  "GraphRAG.truncate" should "never split a surrogate pair, dropping one the cut falls inside (#3909)" in {
+    val emoji = "\uD83D\uDE00"
+    GraphRAG.truncate("a" * 4 + emoji + "b", 5) shouldBe "a" * 4 + "..."
+    GraphRAG.truncate("a" * 3 + emoji + "b", 5) shouldBe "a" * 3 + emoji + "..."
+    GraphRAG.truncate("a" * 3 + emoji, 5) shouldBe "a" * 3 + emoji
+    GraphRAG.truncate("abcdefg", 5) shouldBe "abcde..."
+  }
 }
