@@ -64,9 +64,21 @@ class ShellResultsSpec extends AnyFlatSpec with Matchers with EitherValues {
   }
 
   "ShellConfig.readOnly" should "refuse /proc, /sys and /dev arguments by default" in {
+    assume(!isWindows, "Linux's kernel views: on Windows /proc names a folder on the drive (#4035)")
     val (verdict, _) = ShellTool.checkCommand("cat /proc/self/environ", ShellConfig.readOnly())
     verdict shouldBe defined
+  }
+
+  it should "allow an ordinary file in its working directory, wherever that is (#4035)" in {
+    // on Windows a checkout under C:\dev or D:\dev was refused whole: /dev named that folder
     ShellTool.checkCommand("cat README.md", ShellConfig.readOnly())._1 shouldBe None
+  }
+
+  it should "block the kernel views on Linux and macOS, and nothing on Windows, where /dev is a folder on the drive (#4035)" in {
+    import org.llm4s.toolapi.builtin.filesystem.FileConfig.Platform
+    ShellConfig.readOnlyBlockedPaths(Platform.Posix) shouldBe Seq("/proc", "/sys", "/dev")
+    ShellConfig.readOnlyBlockedPaths(Platform.MacOS) shouldBe Seq("/proc", "/sys", "/dev")
+    ShellConfig.readOnlyBlockedPaths(Platform.Windows) shouldBe empty
   }
 
   it should "inherit TZ" in {
