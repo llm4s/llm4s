@@ -223,7 +223,7 @@ class ContextRelevanceGuardrail(
   private def buildUserPrompt(context: RAGContext, fence: JudgeFence): String = {
     val chunksFormatted = context.retrievedChunks.zipWithIndex
       .map { case (chunk, i) =>
-        s"[Chunk ${i + 1}]\n${fence.wrap(chunk.take(500) + (if (chunk.length > 500) "..." else ""))}"
+        s"[Chunk ${i + 1}]\n${fence.wrap(JudgeFence.excerpt(chunk, 500))}"
       }
       .mkString("\n\n")
 

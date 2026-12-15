@@ -526,4 +526,25 @@ class ToolOutputCompressorSpec extends AnyFlatSpec with Matchers {
     result.parts.count(_.isInstanceOf[ContentPart.Text]) shouldBe 1
     writes.get shouldBe 1
   }
+
+  // True when a high half is not followed by a low one, or a low half not preceded by a high one.
+  private def hasLoneSurrogate(s: String): Boolean =
+    s.indices.exists { i =>
+      val c = s.charAt(i)
+      (Character.isHighSurrogate(c) && (i + 1 >= s.length || !Character.isLowSurrogate(s.charAt(i + 1)))) ||
+      (Character.isLowSurrogate(c) && (i == 0 || !Character.isHighSurrogate(s.charAt(i - 1))))
+    }
+
+  it should "summarise an externalized error without cutting its first line inside an emoji (#4051)" in {
+    // "ERROR: " is 7 chars, so the emoji's high half is char 99 of the first line: a cut at 100 would split it
+    val firstLine = "ERROR: " + ("x" * 92) + "\uD83D\uDE00 after"
+    val message   = ToolMessage(firstLine + "\n" + ("y" * 10000), ToolCallId("call_1"))
+
+    val pointer =
+      ToolOutputCompressor.compressToolOutputs(Seq(message), ArtifactStore.inMemory()).toOption.get.head.content
+
+    pointer should include("EXTERNALIZED")
+    pointer should include("Error: ERROR: " + ("x" * 92) + ", ")
+    hasLoneSurrogate(pointer) shouldBe false
+  }
 }
