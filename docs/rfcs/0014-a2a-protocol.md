@@ -5,6 +5,9 @@ description: "llm4s-agent-a2a, a new Experimental module that serves an llm4s ag
 parent: RFCs
 grand_parent: Reference
 nav_exclude: true
+type: project
+module: llm4s-agent-a2a
+since: 1.2.0
 cites_issues: all
 ---
 

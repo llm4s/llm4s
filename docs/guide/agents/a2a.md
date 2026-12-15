@@ -3,9 +3,12 @@ layout: page
 title: A2A (Agent2Agent)
 description: "Serve an LLM4S agent over the A2A (Agent2Agent) protocol: the agent card, tasks on threads, streamed answers, input-required for approvals and questions, cancel."
 search_title: "Serve a Scala agent over A2A (Agent2Agent)"
-nav_order: 9.8
+nav_order: 18
 parent: Agents
 grand_parent: User Guide
+type: guide
+module: llm4s-agent-a2a
+since: 1.2.0
 cites_open_issues: [2450]
 ---
 
