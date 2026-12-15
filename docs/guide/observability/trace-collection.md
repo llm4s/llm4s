@@ -49,10 +49,17 @@ val result = for {
   result <- agent.run("query")
 } yield result
 
-// retrieve all spans; an agent's runs are recorded as `graph.*` custom events,
-// spans named `custom:graph.run_started`, `custom:graph.task_completed`, ...
-val spans = store.getSpans(tracer.traceId)
+// the run's spans, named `custom:graph.run_started`, `custom:graph.task_completed`, ...
+val spans = result.map { run =>
+  store.queryTraces(TraceQuery.empty).traces
+    .map(t => store.getSpans(t.traceId))
+    .filter(_.exists(_.attributes.get("run_id").flatMap(_.asString).contains(run.runId.value)))
+    .flatten
+}
 ```
+
+An agent run's spans are stored under the run's own trace, not under `tracer.traceId`.
+`queryTraces` returns up to 50 traces a page; follow `nextCursor` if the store holds more.
 
 ## Querying Traces
 
@@ -98,22 +105,23 @@ Every `Span` carries `startTime`, `endTime`, `kind`, `status`, and typed `attrib
 making it straightforward to compute aggregates without an external system.
 
 ```scala
-val allSpans = store.getSpans(tracer.traceId)
+// `spans` from the Quick Start, unwrapped from its Result
+val allSpans = spans.getOrElse(Nil)
 
-// total milliseconds spent in LLM calls
+// total milliseconds spent in the run's model calls
 val llmMs = allSpans
-  .filter(_.kind == SpanKind.LlmCall)
+  .filter(_.name == "custom:agent.model_call_completed")
   .flatMap(s => s.endTime.map(e => e.toEpochMilli - s.startTime.toEpochMilli))
   .sum
 
 // prompt tokens across the run
 val promptTokens = allSpans
-  .filter(_.kind == SpanKind.LlmCall)
+  .filter(_.name == "token_usage_recorded")
   .flatMap(_.attributes.get("prompt_tokens").flatMap(_.asLong))
   .sum
 
-// semantic cache hit rate
-val cacheSpans = allSpans.filter(_.kind == SpanKind.Cache)
+// semantic cache hit rate, from cache events traced to the collector outside an agent run
+val cacheSpans = store.getSpans(tracer.traceId).filter(_.kind == SpanKind.Cache)
 val hitRate = if (cacheSpans.isEmpty) 0.0
   else cacheSpans.count(
     _.attributes.get("hit").flatMap(_.asBoolean).contains(true)
@@ -126,7 +134,7 @@ Wire `TraceCollectorTracing` in ScalaTest specs to assert on recorded spans with
 mocking external services or parsing console output.
 
 ```scala
-import org.llm4s.trace.model.SpanKind
+import org.llm4s.trace.store.{ InMemoryTraceStore, TraceQuery }
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.BeforeAndAfterEach
@@ -143,7 +151,9 @@ class AgentBehaviourSpec extends AnyFlatSpec with Matchers with BeforeAndAfterEa
     .getOrElse(fail("agent build failed"))
 
   /** One span per graph task the agent's `call-tool` node completed: one per tool call. */
-  def toolCalls = store.getSpans(tracer.traceId).filter { s =>
+  def runSpans = store.queryTraces(TraceQuery.empty).traces.flatMap(t => store.getSpans(t.traceId))
+
+  def toolCalls = runSpans.filter { s =>
     s.name == "custom:graph.task_completed" &&
     s.attributes.get("nodeId").flatMap(_.asString).exists(_.endsWith("/call-tool"))
   }
@@ -157,7 +167,7 @@ class AgentBehaviourSpec extends AnyFlatSpec with Matchers with BeforeAndAfterEa
   "agent" should "record no failed task on a valid query" in {
     agent.run("hello") shouldBe a[Right[_, _]]
 
-    store.getSpans(tracer.traceId).map(_.name) should not contain "custom:graph.task_failed"
+    runSpans.map(_.name) should not contain "custom:graph.task_failed"
   }
 }
 ```
@@ -178,7 +188,9 @@ val agent  = Agent.builder("assistant", client).withTools(tools).withTracing(tra
 agent.flatMap(_.run("query"))
 
 // local span queries still work
-val graphSpans = store.getSpans(collector.traceId).filter(_.name.startsWith("custom:graph."))
+val graphSpans = store.queryTraces(TraceQuery.empty).traces
+  .flatMap(t => store.getSpans(t.traceId))
+  .filter(_.name.startsWith("custom:graph."))
 ```
 
 ## Span JSON Round-Trip

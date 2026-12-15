@@ -296,8 +296,8 @@ guide/stt-domain-model.md | 6fe14e8067 | with | import org.llm4s.speech._; impor
 guide/stt-domain-model.md | e87c5699a0 | with | import org.llm4s.speech._; import org.llm4s.speech.stt._; import org.llm4s.types.Result; val provider: SpeechToText = ???; val audio: AudioInput = ???; val options: STTOptions = ???
 guide/stt-domain-model.md | 659e9acdf3 | with | import org.llm4s.speech._; import org.llm4s.speech.stt._; import org.llm4s.types.Result; val provider: SpeechToText = ???; val input: AudioInput = ???; val userThreshold: Double = ???
 guide/stt-domain-model.md | 526d329716 | with | import org.llm4s.speech._; import org.llm4s.speech.stt._; import org.llm4s.types.Result
-guide/observability/enhanced-tracing-use-cases.md | 00dc862953 | with | import org.llm4s.agent.Agent; import org.llm4s.trace._; import org.llm4s.trace.model._; import org.llm4s.trace.store._; import org.llm4s.types.Result; import java.time.Instant
-guide/observability/enhanced-tracing-use-cases.md | ce0c662272 | with | import org.llm4s.agent.Agent; import org.llm4s.trace._; import org.llm4s.trace.model._; import org.llm4s.trace.store._; import org.llm4s.types.Result; import java.time.Instant; import org.scalatest.Assertions.fail; import org.scalatest.matchers.should.Matchers._
+guide/observability/enhanced-tracing-use-cases.md | c463f6c21f | with | import org.llm4s.agent.Agent; import org.llm4s.trace._; import org.llm4s.trace.model._; import org.llm4s.trace.store._; import org.llm4s.types.Result; import java.time.Instant
+guide/observability/enhanced-tracing-use-cases.md | 13dbdf379a | with | import org.llm4s.agent.Agent; import org.llm4s.trace._; import org.llm4s.trace.model._; import org.llm4s.trace.store._; import org.llm4s.types.Result; import java.time.Instant; import org.scalatest.Assertions.fail; import org.scalatest.matchers.should.Matchers._
 guide/observability/enhanced-tracing-use-cases.md | f02474eefd | with | import org.llm4s.agent.Agent; import org.llm4s.trace._; import org.llm4s.trace.model._; import org.llm4s.trace.store._; import org.llm4s.types.Result; import java.time.Instant; val store: InMemoryTraceStore = ???; val traceId: TraceId = ???
 guide/observability/enhanced-tracing-use-cases.md | ff7e599e1a | with | import org.llm4s.trace.model.{SpanStatus, TraceId}; import org.llm4s.trace.store.InMemoryTraceStore; val store: InMemoryTraceStore = ???; val traceId: TraceId = ???
 guide/observability/enhanced-tracing-use-cases.md | 31de8cd67d | with | import org.llm4s.agent.Agent; import org.llm4s.trace._; import org.llm4s.trace.model._; import org.llm4s.trace.store._; import org.llm4s.types.Result; import java.time.Instant; val store: InMemoryTraceStore = ???; val traceId: TraceId = ???
@@ -357,12 +357,12 @@ guide/observability/tracing.md | 39eea0e77b | with | class DatadogTracing(apiKey
 guide/observability/tracing.md | c4da15fb3a | with | val tracing: org.llm4s.trace.Tracing = ???; val threadId: String = ???; val runId: String = ???; val agent: String = ???; val status: org.llm4s.trace.TraceEvent.RunStatus = ???; val messages: Seq[org.llm4s.llmconnect.model.Message] = ???; val runUsage: org.llm4s.llmconnect.model.UsageSummary = ???
 guide/observability/tracing.md | 5ff5f6ca24 | with | import org.llm4s.trace.{ Tracing, TraceEvent }; import org.llm4s.types.Result; val events: java.util.concurrent.ConcurrentLinkedQueue[TraceEvent] = ???
 guide/observability/tracing.md | 7e06d9c567 | with | import org.llm4s.trace.{ Tracing, TraceEvent }; import org.llm4s.types.Result
-guide/observability/trace-collection.md | 6835c626a9 | with | import org.llm4s.agent.Agent
+guide/observability/trace-collection.md | e3f77aef26 | with | import org.llm4s.agent.Agent
 guide/observability/trace-collection.md | b0dab31b6e | with | import org.llm4s.trace.store._; val store: InMemoryTraceStore = ???
 guide/observability/trace-collection.md | ff7e599e1a | with | import org.llm4s.trace.model._; val store: org.llm4s.trace.store.InMemoryTraceStore = ???; val traceId: TraceId = ???
-guide/observability/trace-collection.md | c62e5d5b71 | with | import org.llm4s.trace.model._; val store: org.llm4s.trace.store.InMemoryTraceStore = ???; val tracer: org.llm4s.trace.TraceCollectorTracing[?] = ???
-guide/observability/trace-collection.md | 70ddedd434 | with | import org.llm4s.agent.Agent; import org.llm4s.trace._; import org.llm4s.trace.store._
-guide/observability/trace-collection.md | 8e167aefc7 | with | import org.llm4s.agent.Agent; import org.llm4s.config.LangfuseConfigLoader; import org.llm4s.trace._; import org.llm4s.trace.store._
+guide/observability/trace-collection.md | a01bd43999 | with | import org.llm4s.trace.model._; val store: org.llm4s.trace.store.InMemoryTraceStore = ???; val tracer: org.llm4s.trace.TraceCollectorTracing[?] = ???; val spans: org.llm4s.types.Result[List[org.llm4s.trace.model.Span]] = ???
+guide/observability/trace-collection.md | fc83619475 | with | import org.llm4s.agent.Agent; import org.llm4s.trace._; import org.llm4s.trace.store._
+guide/observability/trace-collection.md | 255c27757a | with | import org.llm4s.agent.Agent; import org.llm4s.config.LangfuseConfigLoader; import org.llm4s.trace._; import org.llm4s.trace.store._
 guide/observability/trace-collection.md | e88a4392f3 | with | import org.llm4s.trace.model._; val span: Span = ???
 guide/observability/metrics.md | f0a4d756ea | skip | sbt build definition, not Scala source
 guide/observability/metrics.md | 718d53c345 | with | val metrics: org.llm4s.metrics.MetricsCollector = ???; val myCollector: org.llm4s.metrics.MetricsCollector = ???
