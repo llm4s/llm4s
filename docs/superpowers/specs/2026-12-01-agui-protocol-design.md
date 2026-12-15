@@ -551,8 +551,8 @@ and takes:
 - **A suspended thread** with no `resume`: the pending interrupts again, or with `strictInterrupts` a `RUN_ERROR`
   (decision 4). A resume that has started but not committed its first checkpoint still reads as suspended through
   `Agent.pending`, so input is answered the same way then; a second `resume` is `RUN_ERROR` `llm4s:thread_busy`, and
-  `llm4s:interrupt_not_pending` once that checkpoint is committed, or, if the commit lands while it is being
-  checked, `llm4s:failed` (the runtime's `GraphError.NotSuspended`).
+  `llm4s:interrupt_not_pending` once that checkpoint is committed; if the commit lands while it is being checked, it
+  can also be `llm4s:failed` (the runtime's `GraphError.NotSuspended`).
 - A `protocolVersion` whose major is not `1` is refused with `RUN_ERROR` `llm4s:unsupported_version`.
 
 A refusal before the run starts is `RUN_STARTED` then `RUN_ERROR`, so a client always sees a run open and close.

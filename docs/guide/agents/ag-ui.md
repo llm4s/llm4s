@@ -141,7 +141,8 @@ answers `RUN_ERROR` `llm4s:resume_required` instead.
 For a moment after a `resume` starts, until its first checkpoint is committed, the thread still reads as suspended. A
 client that reloads then gets the same interrupts again, though they were just answered. Answering them again is safe: a
 second `resume` is `llm4s:thread_busy` until that commit and `llm4s:interrupt_not_pending` after it, also while the
-approved call runs, or, if the commit lands while it is being checked, `llm4s:failed`. The first answer stands.
+approved call runs. If the commit lands while it is being checked, it can also be `llm4s:failed`. The first answer
+stands.
 
 ## State
 
