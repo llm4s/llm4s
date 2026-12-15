@@ -23,6 +23,10 @@ import scala.util.control.NonFatal
  * `Agent.streamResume` for a `resume`, checked first against `Agent.pending`), maps the run with an [[AguiMapper]]
  * and hands each event to `emit`, ending with exactly one terminal event.
  *
+ * `Agent.pending` reads a thread as suspended until a resume of it commits its first checkpoint. Input without a
+ * `resume` in that time gets the interrupts again, and a second `resume` is refused with `llm4s:thread_busy`; after
+ * that commit a second `resume` is `llm4s:interrupt_not_pending`.
+ *
  * Threads: the run's listener only maps, appending to an outbound buffer of [[AguiOptions.outboundBytes]], and waits
  * for room when it is full; a writer, one virtual thread per request, calls `emit` with each event in order. A client
  * slower than that makes the subscription lag: `CUSTOM` `llm4s.live_gap` is written and the writer resubscribes from
