@@ -588,4 +588,23 @@ class EntityLinkerTest extends AnyFunSuite with Matchers with MockFactory {
       PropertyConflict("a", "age", ujson.Num(30), Map("d2__a" -> ujson.Num(40)))
     )
   }
+
+  test("EntityLinker should merge case-only duplicates under a Turkish default locale (#3990)") {
+    val previous = java.util.Locale.getDefault
+    try {
+      java.util.Locale.setDefault(java.util.Locale.forLanguageTag("tr"))
+      val graph = Graph(
+        Map(
+          "1" -> Node("1", "Country", Map("name" -> ujson.Str("Iran"))),
+          "2" -> Node("2", "Country", Map("name" -> ujson.Str("iran"))),
+          "3" -> Node("3", "ORGANIZATION", Map("name" -> ujson.Str("IBM"))),
+          "4" -> Node("4", "Organization", Map("name" -> ujson.Str("ibm")))
+        ),
+        List.empty
+      )
+      val linked = new EntityLinker().link(graph).toOption.get
+      linked.nodes.size shouldBe 2
+      new EntityLinker().normalizeName("  Iran  Air ") shouldBe "iran air"
+    } finally java.util.Locale.setDefault(previous)
+  }
 }

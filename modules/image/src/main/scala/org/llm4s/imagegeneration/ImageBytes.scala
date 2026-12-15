@@ -42,7 +42,7 @@ private[imagegeneration] object ImageBytes {
 
   /** A `WIDTHxHEIGHT` string, as OpenAI's `size` field carries one, as an [[ImageSize]]; `auto` is `Auto`. */
   def parseSize(text: String): Option[ImageSize] =
-    text.trim.toLowerCase match {
+    text.trim.toLowerCase(java.util.Locale.ROOT) match {
       case "auto" => Some(ImageSize.Auto)
       case other =>
         other.split('x') match {
