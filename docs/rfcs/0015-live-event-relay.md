@@ -40,7 +40,7 @@ because the SPI is shaped by them.
 
 ## Motivation
 
-A queued run is executed by whichever worker leases it (`AgentWorker.scala:789-803` on main), so no load balancer can
+A queued run is executed by whichever worker leases it (`AgentWorker.scala:799-813` on main), so no load balancer can
 route a client to the instance running it. Today a subscriber on another instance gets the durable events, through the
 store watch, and none of the live ones: `GraphRuntime`'s Scaladoc says "Live progress events are never stored, so
 another runtime's do not arrive" (`GraphRuntime.scala:232-233`), and the streaming guide says the same
