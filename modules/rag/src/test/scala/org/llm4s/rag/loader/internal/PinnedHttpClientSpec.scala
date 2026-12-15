@@ -294,4 +294,12 @@ class PinnedHttpClientSpec extends AnyFlatSpec with Matchers {
       thread.join(5000)
       result
     }
+
+  it should "load a page under a timeout as long as a FiniteDuration holds, read as no timeout" in {
+    withServer("/a" -> Reply(200, "ok")) { server =>
+      PinnedHttpClient
+        .get(s"${server.baseUrl}/a", Seq.empty, FiniteDuration(Long.MaxValue, NANOSECONDS), loopbackPolicy)
+        .map(_.body) shouldBe Right("ok")
+    }
+  }
 }

@@ -3,7 +3,7 @@ package org.llm4s.mcp
 
 import org.llm4s.error.{ CancelledError, SimpleError, TimeoutError }
 import org.llm4s.types.Result
-import org.llm4s.util.DurationRounding
+import org.llm4s.util.{ Deadlines, DurationRounding }
 import org.slf4j.{ Logger, LoggerFactory }
 import upickle.default._
 
@@ -118,7 +118,7 @@ private[mcp] object StdioTransportImpl {
     if (survivors.nonEmpty)
       logger.debug(s"StdioTransport($name) stopping ${survivors.size} process(es) the server started")
     survivors.foreach(handle => Try(handle.destroy()))
-    val deadline = Deadline.now + grace
+    val deadline = Deadlines.after(grace)
     (if (exited) survivors else process.toHandle +: survivors).foreach { handle =>
       if (!waitFor(handle, deadline.timeLeft)) {
         logger.debug(s"StdioTransport($name) killing process ${handle.pid()}, still running after termination")
