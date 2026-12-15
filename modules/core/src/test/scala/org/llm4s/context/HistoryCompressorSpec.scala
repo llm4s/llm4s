@@ -150,6 +150,26 @@ class HistoryCompressorSpec extends AnyFlatSpec with Matchers {
     summaries.length should be >= 1
   }
 
+  it should "measure the cap on the digests' own text, not on the marker, notice and tags around them" in {
+    val messages = Seq(
+      UserMessage("Question 1 about the refund policy"),
+      AssistantMessage("Answer 1: refunds within 30 days"),
+      UserMessage("Question 2"),
+      AssistantMessage("Answer 2")
+    )
+    def digestOf(cap: Int): Message =
+      HistoryCompressor.compressToDigest(messages, counter, capTokens = cap, keepLastK = 1).toOption.get.head
+
+    val unconsolidated = digestOf(10000)
+    val ownText        = HistorySummaryMarker.unwrap(unconsolidated.content)
+    val ownTokens      = counter.countMessage(SystemMessage(ownText))
+    counter.countMessage(unconsolidated) should be > ownTokens
+
+    // A cap the digest's own text fits but its wrapped message does not: kept as it is, not consolidated.
+    digestOf(ownTokens) shouldBe unconsolidated
+    HistorySummaryMarker.unwrap(digestOf(ownTokens - 1).content) should startWith("Block1: ")
+  }
+
   // ============ Edge Cases ============
 
   "HistoryCompressor" should "handle empty message list" in {

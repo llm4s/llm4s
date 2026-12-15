@@ -168,7 +168,7 @@ private[llm4s] object Fencing {
   private def tagStart(label: String): Pattern =
     Pattern.compile(
       "<(?=\\s*/?\\s*" + Pattern.quote(label) + ")",
-      Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
+      Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE | Pattern.UNICODE_CHARACTER_CLASS
     )
 }
 
