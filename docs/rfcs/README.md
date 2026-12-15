@@ -83,6 +83,7 @@ An accepted RFC can be amended by a later pull request; a change of direction is
 | [0011](0011-tracer-parts-and-agent-content) | What a tracer wraps, and whose content an event carries: `Tracing.parts`, `TraceEvent.agentContent` | Implemented in 1.1.0 | [#3459](https://github.com/llm4s/llm4s/issues/3459) |
 | [0012](0012-agui-protocol) | AG-UI protocol support: `Agent.pending`, `Suspension.taskCalls` and an `Agent.stream` overload in the frozen `llm4s-agent`, all `@Experimental`; the new Experimental module `llm4s-agent-agui` | Accepted; partly in 1.1.0 | [#2451](https://github.com/llm4s/llm4s/issues/2451); design [#3449](https://github.com/llm4s/llm4s/pull/3449) |
 | [0013](0013-llm4s-eval) | `llm4s-eval`: a new Experimental module, the `Scorer` and `Target` SPI, and run-record format 1; `org.llm4s.eval.dataset` moves in at Beta | Accepted; partly in 1.1.0 | [#3431](https://github.com/llm4s/llm4s/issues/3431); design [#3445](https://github.com/llm4s/llm4s/pull/3445) |
+| [0015](0015-live-event-relay) | A relay for live events across instances: the `LiveRelay` SPI, a `relay` parameter on `GraphRuntime` and a `ReadWriter` for `LiveEvent` in the frozen `llm4s-agent`, all `@Experimental` | Proposed | [#3458](https://github.com/llm4s/llm4s/issues/3458); design [#3534](https://github.com/llm4s/llm4s/pull/3534) |
 
 Rows 0002 to 0006 were decided before this process existed. They are listed so that the log is complete from the
 start; each links to where the decision was made and has no file of its own. Write one only if the decision is
