@@ -118,6 +118,7 @@ lines = [
     % version,
     "tags: [release]",
     "version: %s" % version,
+    "type: community",
     "---",
     "",
     "<!-- DRAFT from CHANGELOG.md by scripts/new-release-post.sh: rewrite the summary, keep the lists short. -->",

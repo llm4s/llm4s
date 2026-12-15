@@ -194,7 +194,29 @@ class UrlLoaderSpec extends AnyFlatSpec with Matchers {
     }
   }
 
-  it should "send the caller's User-Agent instead of its own" in {
+  it should "load a page whose Content-Type has no media type, and the URLs after it (#3936)" in {
+    withServer("/semi" -> Reply(200, "plain body", Map("Content-Type" -> ";")), "/next" -> Reply(200, "next")) {
+      server =>
+        val urls = Seq(";", ";;", " ; charset=utf-8").map(_ => s"${server.baseUrl}/semi") :+ s"${server.baseUrl}/next"
+        val results = UrlLoader(urls).withUrlPolicy(loopbackPolicy).load().toList
+        results.map(_.getClass.getSimpleName) shouldBe List.fill(4)("Success")
+        results.collect { case s: LoadResult.Success => s.document.content } shouldBe
+          List("plain body", "plain body", "plain body", "next")
+    }
+  }
+
+  "UrlLoader.textOf" should "read a Content-Type with no media type as text, as an empty one (#3936)" in {
+    withServer("/p" -> Reply(200, "body")) { server =>
+      val resp = internal.PinnedHttpClient
+        .get(s"${server.baseUrl}/p", Seq.empty, 5.seconds, loopbackPolicy)
+        .fold(e => fail(e.message), identity)
+      Seq(";", ";;", " ;charset=utf-8", "", "TEXT/plain; charset=utf-8").foreach { ct =>
+        withClue(s"Content-Type '$ct': ")(UrlLoader.textOf(resp, ct) shouldBe Right("body"))
+      }
+    }
+  }
+
+  "UrlLoader with a UrlPolicy" should "send the caller's User-Agent instead of its own" in {
     withServer("/p" -> Reply(200, "x")) { server =>
       UrlLoader.withUserAgent(Seq(s"${server.baseUrl}/p"), "mine/2").withUrlPolicy(loopbackPolicy).load().next()
       server.requests.map(_.userAgent) shouldBe Seq(Some("mine/2"))

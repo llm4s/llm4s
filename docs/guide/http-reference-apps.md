@@ -6,6 +6,7 @@ search_title: "Serve an LLM agent over HTTP in Scala"
 parent: Production
 nav_order: 3
 grand_parent: User Guide
+type: guide
 ---
 
 # Serving an Agent over HTTP

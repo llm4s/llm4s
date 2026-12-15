@@ -716,4 +716,21 @@ class AgentWorkerStopSpec
       EntryOutcome.Cancelled(CancelReason.Requested(Some("mine")))
     )
   }
+
+  "AgentWorker.shutdown" should "drain on an interrupted thread, cancelling a run past its grace, and keep the interrupt" in {
+    val store   = InMemoryCheckpointer()
+    val entered = new Semaphore(0)
+    val client  = new FnClient((n, c) => if (n == 1) blocked(entered) else echoing(n, c))
+    val worker  = workerOf(store, agentOver(store, client))
+    val first   = submit(store, thread(), "first").value.entryId
+    worker.start()
+    entered.acquire()
+
+    Thread.currentThread().interrupt()
+    val report      = CancelledError.catchInterrupt(worker.shutdown())
+    val interrupted = Thread.interrupted()
+    report shouldBe Right(DrainReport(Vector.empty, Vector(first), Vector.empty))
+    interrupted shouldBe true
+    worker.currentState shouldBe WorkerState.Stopped
+  }
 }

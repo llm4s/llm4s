@@ -7,6 +7,8 @@ parent: Try It With No API Key
 nav_order: 4
 grand_parent: Getting Started
 cites_closed_issues: [2296]
+type: start
+module: llm4s-repl
 ---
 
 # Try llm4s in the REPL

@@ -6,6 +6,8 @@ search_title: "Use LLM4S with Spring Boot: LLM client starter"
 parent: Java and Kotlin
 nav_order: 407
 grand_parent: User Guide
+type: guide
+module: llm4s-spring-boot-starter
 ---
 
 # Using LLM4S with Spring Boot

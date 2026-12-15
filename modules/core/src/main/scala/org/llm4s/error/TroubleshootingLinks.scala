@@ -11,7 +11,7 @@ package org.llm4s.error
 private[llm4s] object TroubleshootingLinks:
 
   /** The published First-Run Troubleshooting page. */
-  val PageUrl: String = "https://llm4s.org/getting-started/troubleshooting"
+  val PageUrl: String = "https://llm4s.org/1.1/getting-started/troubleshooting/"
 
   /** The page's source in the repository, whose `{#id}` anchors the entries name. */
   val PageSource: String = "docs/getting-started/troubleshooting.md"
@@ -36,7 +36,7 @@ private[llm4s] object TroubleshootingLinks:
   val DoctorCommand: String = """sbt "Test/runMain org.llm4s.doctor.DoctorCli""""
 
   /** The doctor's page on the published documentation, with the Maven, Gradle and no-project commands. */
-  val DoctorPageUrl: String = "https://llm4s.org/reference/doctor"
+  val DoctorPageUrl: String = "https://llm4s.org/1.1/reference/doctor/"
 
   /** The line a configuration error ends with. */
   val DoctorLine: String =

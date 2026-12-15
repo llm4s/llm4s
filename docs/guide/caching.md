@@ -6,6 +6,7 @@ search_title: "Cache LLM responses and embeddings in Scala"
 parent: Calling Models
 nav_order: 112
 grand_parent: User Guide
+type: guide
 ---
 
 # Caching Responses and Embeddings

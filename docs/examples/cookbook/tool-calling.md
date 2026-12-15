@@ -6,6 +6,7 @@ search_title: "LLM tool calling in Scala: an agent with two tools"
 parent: Cookbook
 grand_parent: Examples
 nav_order: 5
+type: recipe
 ---
 
 # Call tools from an agent

@@ -96,11 +96,13 @@ class WebhookEndpointSpec extends AnyFlatSpec with TestTimeLimit with Matchers w
     val endpoint = WebhookEndpoint.of("https://hooks.example.com/x", secret).value
     val none     = endpoint.withSecrets(Vector.empty).left.value
     none shouldBe a[ValidationError]
+    none.asInstanceOf[ValidationError].field shouldBe "secrets"
     none.message should include("at least one secret")
 
     val short = Secret("whsec_" + Base64.getEncoder.encodeToString("short-secret".getBytes(StandardCharsets.UTF_8)))
     val bad   = endpoint.withSecrets(Vector(secret, short)).left.value
     bad shouldBe a[ValidationError]
+    bad.asInstanceOf[ValidationError].field shouldBe "secrets"
     bad.message should include("secret 2")
     (bad.message should not).include(short.reveal.stripPrefix("whsec_"))
   }

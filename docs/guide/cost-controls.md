@@ -6,6 +6,8 @@ search_title: "Control thinking and reasoning effort in Scala"
 parent: Calling Models
 nav_order: 111
 grand_parent: User Guide
+type: guide
+module: llm4s-core
 ---
 
 # Cost controls

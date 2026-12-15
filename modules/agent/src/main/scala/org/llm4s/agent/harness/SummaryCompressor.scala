@@ -2,7 +2,7 @@ package org.llm4s.agent.harness
 
 import org.llm4s.agent.graph.middleware.ModelContext
 import org.llm4s.annotation.Experimental
-import org.llm4s.context.{ ConversationTokenCounter, HistoryCompressor }
+import org.llm4s.context.{ ConversationTokenCounter, HistoryCompressor, HistorySummaryMarker }
 import org.llm4s.error.ValidationError
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model.{
@@ -68,8 +68,6 @@ object SummaryCompressor:
     )
     new Model(client, options, maxInputTokens)
 
-  private val DigestHeader = "[HISTORY_SUMMARY]"
-
   /** The most characters the marker on a cut transcript line takes. */
   private val CutMarkerChars = 48
 
@@ -117,8 +115,9 @@ object SummaryCompressor:
       HistoryCompressor
         .compressToDigest(messages.map(textOnly), counter, capTokens = maxTokens, keepLastK = 0)
         .map(_.map {
-          case SystemMessage(c) if c.startsWith(DigestHeader) => c.stripPrefix(DigestHeader).trim
-          case kept                                           => rendered(kept)
+          case digest: SystemMessage if HistorySummaryMarker.isDigest(digest) =>
+            HistorySummaryMarker.unwrap(digest.content).trim
+          case kept => rendered(kept)
         })
         .map(_.filter(_.nonEmpty).mkString("\n"))
 
@@ -285,7 +284,7 @@ object SummaryCompressor:
       (Option(a.content).filter(_.nonEmpty).toVector ++ calls).mkString("assistant: ", " ", "")
     case t: ToolMessage => s"tool result for ${t.toolCallId}: ${withMedia(t.parts)}"
     case u: UserMessage => s"user: ${withMedia(u.parts)}"
-    case other          => s"${other.role.toString.toLowerCase}: ${other.content}"
+    case other          => s"${other.role.toString.toLowerCase(java.util.Locale.ROOT)}: ${other.content}"
 
   /** `message` with each media part named by its kind in its text: what a digest can record of it. */
   private def textOnly(message: Message): Message = message match

@@ -7,6 +7,8 @@ parent: RAG and Data
 nav_order: 302
 grand_parent: User Guide
 has_children: true
+type: guide
+module: [llm4s-vectorstore-elasticsearch, llm4s-vectorstore-redis, llm4s-rag-testkit]
 ---
 
 # Vector Store

@@ -6,6 +6,8 @@ search_title: "Permission-based RAG with access control in Scala"
 parent: RAG and Data
 nav_order: 305
 grand_parent: User Guide
+type: guide
+module: llm4s-rag
 ---
 
 # Permission-Based RAG

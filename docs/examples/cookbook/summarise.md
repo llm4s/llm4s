@@ -6,6 +6,7 @@ search_title: "Summarise long documents with an LLM in Scala"
 parent: Cookbook
 grand_parent: Examples
 nav_order: 3
+type: recipe
 ---
 
 # Summarise a long document

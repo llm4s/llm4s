@@ -7,6 +7,8 @@ nav_order: 5
 parent: Durable Checkpointers
 grand_parent: Agents
 cites_issues: [3242]
+type: guide
+module: llm4s-agent
 ---
 
 # Checkpoint Encryption

@@ -1,10 +1,11 @@
 ---
 layout: page
 title: Tutorials
-nav_order: 3.5
+nav_order: 6
 has_children: true
 description: "Long-form LLM4S tutorials: build one application step by step, with exercises that a test suite checks and code you can run without an API key."
 search_title: "LLM4S tutorials: build an LLM app in Scala step by step"
+type: tutorial
 ---
 
 # Tutorials

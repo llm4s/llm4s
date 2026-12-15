@@ -4,6 +4,10 @@ description: A grandchild page in the navigation, with a label and a heading id.
 sidebar:
   label: Memory
   order: 1
+  badge:
+    text: New in 1.1
+    variant: tip
+newIn: New in 1.1
 head:
   - tag: meta
     attrs:

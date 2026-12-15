@@ -6,6 +6,8 @@ search_title: "Ollama local models provider reference (LLM4S)"
 parent: Providers
 grand_parent: Reference
 nav_order: 16
+type: reference
+module: llm4s-ollama
 ---
 
 # Ollama

@@ -89,10 +89,16 @@ class AnswerRelevancy(
     } yield MetricResult(
       metricName = name,
       score = math.max(0.0, math.min(1.0, score)),
-      details = Map(
-        "generatedQuestions" -> generatedQuestions,
-        "similarities"       -> similarities,
-        "numQuestions"       -> generatedQuestions.size
+      details = JudgeValues.withCoverage(
+        Map(
+          "generatedQuestions" -> generatedQuestions,
+          "similarities"       -> similarities,
+          "numQuestions"       -> generatedQuestions.size
+        ),
+        // what was asked for and each embedding's length, the question's first, so a reader can check every generated
+        // question was embedded once, like the question (#3431 slice f)
+        "requestedQuestions"  -> numGeneratedQuestions,
+        "embeddingDimensions" -> (originalEmbedding +: generatedEmbeddings).map(_.size)
       )
     )
   }

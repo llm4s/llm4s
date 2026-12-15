@@ -1,6 +1,6 @@
 package org.llm4s.agent.graph.postgres
 
-import org.llm4s.agent.service.Schedule
+import org.llm4s.agent.service.{ Schedule, ScheduleStore }
 import org.llm4s.agent.testkit.{ ManualClock, ScheduleStoreContract }
 import org.llm4s.it.tags.Docker
 import org.scalatest.{ BeforeAndAfterAll, Outcome }
@@ -44,6 +44,8 @@ class PostgresScheduleStoreContractSpec extends AnyFlatSpec with ScheduleStoreCo
   }
 
   protected def newStores(clock: Clock): ScheduleStoreContract.Stores = open(clock)
+
+  override protected def dueReadBound: Option[Int] = Some(ScheduleStore.DuePages)
 
   override protected def reopen(
     stores: ScheduleStoreContract.Stores,

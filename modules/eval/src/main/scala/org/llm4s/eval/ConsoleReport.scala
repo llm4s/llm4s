@@ -23,7 +23,7 @@ object ConsoleReport {
 
     line(
       s"llm4s-eval: ${h.dataset.name} (${h.dataset.cases} cases, version ${h.dataset.version.value.take(12)}) " +
-        s"on ${h.target.name} ${h.target.version}"
+        s"on ${h.target.name} ${h.target.version}" + (if (h.repeats > 1) s", ${h.repeats} repeats" else "")
     )
     line(h.outcome match {
       case RunOutcome.Complete        => "outcome: complete"
@@ -69,11 +69,19 @@ object ConsoleReport {
     val problems = run.cases.flatMap { c =>
       c.error.map(e => s"  ${c.exampleId.value}: $e").toVector ++
         c.scores.toVector.sortBy(_._1).flatMap { case (name, perRepeat) =>
-          perRepeat.zipWithIndex.collect {
-            case (Left(e), _) => s"  ${c.exampleId.value} $name: error: $e"
-            case (Right(s), _) if s.passed.contains(false) =>
-              s"  ${c.exampleId.value} $name: fail${s.reason.fold("")(r => s": $r")}"
+          val problems = perRepeat.map {
+            case Left(e)                              => Some(s"error: $e")
+            case Right(s) if s.passed.contains(false) => Some(s"fail${s.reason.fold("")(r => s": $r")}")
+            case Right(_)                             => None
           }
+          // one problem on every repeat (a case scorer's is written into each) is listed once; others name their repeat
+          if (perRepeat.size > 1 && problems.forall(_.isDefined) && problems.distinct.size == 1)
+            problems.head.map(p => s"  ${c.exampleId.value} $name: $p (every repeat)").toVector
+          else
+            problems.zipWithIndex.collect { case (Some(p), r) =>
+              val repeat = if (perRepeat.size > 1) s" repeat $r" else ""
+              s"  ${c.exampleId.value} $name$repeat: $p"
+            }
         }
     }
     if (problems.nonEmpty) {

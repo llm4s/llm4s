@@ -6,6 +6,7 @@ grand_parent: Tutorials
 nav_order: 7
 description: "Support assistant tutorial, part 7: serve the LLM4S agent over HTTP, trace its runs, count its replies in Prometheus metrics, and deploy it as a service."
 search_title: "Support assistant tutorial 7: serve and observe an agent"
+type: tutorial
 ---
 
 # Part 7: serving and observing it

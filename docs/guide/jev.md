@@ -5,6 +5,8 @@ description: "Use llm4s-jev, a client for TypeSafe's Jev System One model: send 
 parent: Media, Speech and Decisions
 nav_order: 5
 grand_parent: User Guide
+type: guide
+module: llm4s-jev
 ---
 
 # Jev, TypeSafe's decision model

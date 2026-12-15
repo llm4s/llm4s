@@ -3,8 +3,9 @@ layout: page
 title: Getting Started
 description: "Get started with LLM4S in five steps: install it, make a first call, configure a provider, try it with no API key, and pick what to build next."
 search_title: "Get started with LLM4S: Scala LLM framework for the JVM"
-nav_order: 2
+nav_order: 4
 has_children: true
+type: start
 ---
 
 # Getting Started

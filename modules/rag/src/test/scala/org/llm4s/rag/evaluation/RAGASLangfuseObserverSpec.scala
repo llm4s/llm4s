@@ -2,9 +2,14 @@ package org.llm4s.rag.evaluation
 
 import com.sun.net.httpserver.HttpServer
 import org.llm4s.error.{ ConfigurationError, LLMError, UnknownError }
-import org.llm4s.llmconnect.config.LangfuseConfig
+import org.llm4s.llmconnect.EmbeddingClient
+import org.llm4s.llmconnect.config.{ EmbeddingModelConfig, LangfuseConfig }
+import org.llm4s.llmconnect.model.{ EmbeddingRequest, EmbeddingResponse }
+import org.llm4s.llmconnect.provider.EmbeddingProvider
+import org.llm4s.rag.evaluation.metrics.{ AnswerRelevancy, ContextPrecision, ContextRecall, Faithfulness }
 import org.llm4s.security.Secret
 import org.llm4s.trace.{ DefaultLangfuseBatchSender, LangfuseBatchSender, LangfuseHttpApiCaller }
+import org.llm4s.types.ProviderModelTypes.ModelName
 import org.llm4s.types.Result
 import org.scalatest.{ EitherValues, LoneElement }
 import org.scalatest.flatspec.AnyFlatSpec
@@ -262,6 +267,107 @@ class RAGASLangfuseObserverSpec extends AnyFlatSpec with Matchers with LoneEleme
     )
     scores.last("name").str shouldBe "avg_ragas_score"
     scores.foreach(_("traceId").str shouldBe trace.traceId)
+  }
+
+  // ---- each built-in metric's score comment is the one it had before #3431 slice (f) added detail keys ----
+
+  /** The comment the observer made before slice (f), from a details map: its first three entries, shortened. */
+  private def preSliceComment(details: Map[String, Any]): String =
+    details
+      .take(3)
+      .map { case (k, v) => s"$k: ${org.llm4s.llmconnect.utils.CodePointBoundary.take(v.toString, 50)}" }
+      .mkString(", ")
+
+  private def sample = EvalSample(
+    question = "What is the capital of France?",
+    answer = "Paris is the capital of France. It has 2 million people.",
+    contexts = Seq("Paris is the capital of France.", "Lyon is a city in France."),
+    groundTruth = Some("Paris is the capital of France. Paris is in Europe.")
+  )
+
+  private given org.llm4s.model.ModelRegistryService = org.llm4s.model.ModelRegistryTestSupport.defaultService()
+
+  private def threeEmbeddings: EmbeddingClient = {
+    val calls = new java.util.concurrent.atomic.AtomicInteger
+    EmbeddingClient(new EmbeddingProvider {
+      def embed(request: EmbeddingRequest): Result[EmbeddingResponse] =
+        Right(
+          EmbeddingResponse(embeddings =
+            if (calls.getAndIncrement() == 0) Seq(Seq(1.0, 0.0, 0.0))
+            else Seq(Seq(1.0, 0.0, 0.0), Seq(0.0, 1.0, 0.0), Seq(1.0, 1.0, 0.0))
+          )
+        )
+    })
+  }
+
+  /**
+   * Each built-in metric, run on a scripted judge, with its detail keys before slice (f) in the order origin/main's
+   * `Map(...)` literal listed them (`details = Map(...)` in each metric's `evaluate`), and, where the reviewer's table
+   * lists them, the keys its comment showed then. The expected comment is built from the pre-slice map, never from the
+   * observer.
+   */
+  private def metricsBeforeSlice: Seq[(String, () => MetricResult, Seq[String], Option[Seq[String]])] = Seq(
+    (
+      "Faithfulness",
+      () =>
+        Faithfulness(
+          RagEvalFixtures.inTurn(
+            Right("""["Paris is the capital of France", "Paris has 2 million people"]"""),
+            Right("""[{"claim": "Paris is the capital of France", "supported": true, "evidence": "ctx 1"},
+                    | {"claim": "Paris has 2 million people", "supported": false}]""".stripMargin)
+          )
+        ).evaluate(sample).value,
+      Seq("totalClaims", "supportedClaims", "unsupportedClaims", "unverifiedClaims", "partial", "claimVerifications"),
+      None
+    ),
+    (
+      "ContextPrecision",
+      () =>
+        ContextPrecision(
+          RagEvalFixtures.inTurn(Right("""[{"index": 0, "relevant": true}, {"index": 1, "relevant": false}]"""))
+        ).evaluate(sample).value,
+      Seq("relevancePerPosition", "relevantCount", "totalContexts"),
+      Some(Seq("relevancePerPosition", "relevantCount", "totalContexts"))
+    ),
+    (
+      "AnswerRelevancy",
+      () =>
+        AnswerRelevancy(
+          RagEvalFixtures.inTurn(Right("""["What is France's capital?", "How big is Paris?", "Where is Paris?"]""")),
+          threeEmbeddings,
+          EmbeddingModelConfig(ModelName("e"), 3)
+        ).evaluate(sample).value,
+      Seq("generatedQuestions", "similarities", "numQuestions"),
+      Some(Seq("generatedQuestions", "similarities", "numQuestions"))
+    ),
+    (
+      "ContextRecall",
+      () =>
+        ContextRecall(
+          RagEvalFixtures.inTurn(
+            Right("""["Paris is the capital of France", "Paris is in Europe"]"""),
+            Right("""[{"fact": "Paris is the capital of France", "covered": true, "source": 1},
+                    | {"fact": "Paris is in Europe", "covered": false, "source": null}]""".stripMargin)
+          )
+        ).evaluate(sample).value,
+      Seq("totalFacts", "coveredFacts", "missingFacts", "factAttributions"),
+      Some(Seq("totalFacts", "coveredFacts", "missingFacts"))
+    )
+  )
+
+  metricsBeforeSlice.foreach { case (metricName, run, keysBefore, commentKeysBefore) =>
+    it should s"comment on $metricName's score as it did before slice (f) added detail keys (review of #3899)" in {
+      val metric                   = run()
+      val before: Map[String, Any] = Map.from(keysBefore.map(k => k -> metric.details(k)))
+      commentKeysBefore.foreach(keys => before.take(3).keys.toSeq shouldBe keys)
+
+      val sender = new RecordingBatchSender
+      observer(sender).logEvaluation(result.copy(metrics = Seq(metric)), traceId = Some("t-1"))
+
+      sender.sentScores.head("comment").str shouldBe preSliceComment(before)
+      // what RAGASEvaluationExample prints: the first three details
+      metric.details.take(3).keys.toSeq shouldBe before.take(3).keys.toSeq
+    }
   }
 
   "RAGASLangfuseObserver" should "pass the configured URL and keys to the sender for every request" in {

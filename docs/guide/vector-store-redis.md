@@ -6,6 +6,8 @@ search_title: "Redis and Valkey vector store for Scala RAG"
 nav_order: 5
 parent: Vector Store
 grand_parent: RAG and Data
+type: guide
+module: llm4s-vectorstore-redis
 ---
 
 # Redis and Valkey

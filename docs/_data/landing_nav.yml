@@ -1,4 +1,4 @@
-# Navigation of the landing layout (_layouts/landing.html): the top bar and the footer columns.
+# Navigation of the landing pages: the top bar and the footer columns.
 # The documentation pages keep just-the-docs' sidebar, built from each page's nav_order.
 
 main:

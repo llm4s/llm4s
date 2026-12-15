@@ -5,6 +5,7 @@ parent: Scala AI
 nav_order: 3
 description: "Retrieval-augmented generation in Scala with llm4s-rag: ingest documents, embed, store in memory or pgvector, retrieve, answer with sources and evaluate."
 search_title: "RAG in Scala: ingest, embed, retrieve, evaluate"
+type: evaluate
 ---
 
 # RAG in Scala

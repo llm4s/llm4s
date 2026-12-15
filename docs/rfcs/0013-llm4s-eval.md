@@ -6,6 +6,9 @@ parent: RFCs
 grand_parent: Reference
 nav_exclude: true
 cites_issues: all
+type: project
+module: llm4s-eval
+since: 1.1.0
 ---
 
 # RFC 0013: llm4s-eval

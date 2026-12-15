@@ -7,6 +7,8 @@ parent: Calling Models
 nav_order: 102
 grand_parent: User Guide
 cites_closed_issues: [1133]
+type: guide
+module: [llm4s-anthropic, llm4s-bedrock, llm4s-gemini, llm4s-ollama, llm4s-openai, llm4s-openai-compatible, llm4s-perplexity, llm4s-watsonx, llm4s-azure-identity]
 ---
 
 # Providers Guide

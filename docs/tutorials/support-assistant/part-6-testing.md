@@ -6,6 +6,7 @@ grand_parent: Tutorials
 nav_order: 6
 description: "Support assistant tutorial, part 6: test the LLM4S agent offline with a scripted fake model from llm4s-testkit, then score its answers with a judge model."
 search_title: "Support assistant tutorial 6: testing an LLM agent"
+type: tutorial
 ---
 
 # Part 6: testing it

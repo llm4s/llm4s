@@ -7,6 +7,8 @@ nav_order: 7
 parent: Agents
 grand_parent: User Guide
 cites_open_issues: [2452]
+type: guide
+module: llm4s-agent
 ---
 
 # Delegation to subagents

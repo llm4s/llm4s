@@ -6,6 +6,8 @@ search_title: "Google Gemini provider reference (LLM4S)"
 parent: Providers
 grand_parent: Reference
 nav_order: 3
+type: reference
+module: llm4s-gemini
 ---
 
 # Google Gemini

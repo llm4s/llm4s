@@ -6,6 +6,7 @@ search_title: "Use LLM4S from Gradle (Java and Kotlin)"
 parent: Build Tools
 nav_order: 3
 grand_parent: Getting Started
+type: start
 ---
 
 # Gradle Integration

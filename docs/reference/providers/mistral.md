@@ -6,6 +6,8 @@ search_title: "Mistral provider reference (LLM4S)"
 parent: Providers
 grand_parent: Reference
 nav_order: 11
+type: reference
+module: llm4s-openai-compatible
 ---
 
 # Mistral

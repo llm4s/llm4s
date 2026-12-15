@@ -4,7 +4,7 @@
 //
 //   node search/scaladoc-index.ts --scaladoc <dir> [--out <dir>]
 //
-//   --scaladoc  the `sbt docs/doc` output, as the site serves it at /scaladoc/ (pages.yml: docs/_site/scaladoc)
+//   --scaladoc  the `sbt docs/doc` output, as the site serves it at /scaladoc/ (pages.yml: the Pages artifact's scaladoc/)
 //   --out       where the index is written (default: <scaladoc>/pagefind, served at /scaladoc/pagefind/)
 //
 // The records are scripts/add-scaladoc-to-search.py's (`--records`), the entries the live site adds to its own index:

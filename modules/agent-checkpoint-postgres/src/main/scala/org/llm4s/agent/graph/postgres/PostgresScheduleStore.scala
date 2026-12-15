@@ -150,15 +150,18 @@ final private[postgres] class PostgresScheduleStore(store: PostgresCheckpointer)
 
   /**
    * The due rows, read in pages of `limit` in the due order, each page after the last row of the one before, until
-   * `limit` of them read back or none are left. A row that does not read back goes to `unreadable` (up to `limit` of
-   * them) and never counts against `limit`: the SQL's LIMIT sizes a page, never the answer, so rows that cannot be
-   * read never keep a readable schedule behind them from firing.
+   * `limit` of them read back, none are left, or [[ScheduleStore.DuePages]] pages are read. A row that does not read
+   * back goes to `unreadable` (up to `limit` of them) and never counts against `limit`: the SQL's LIMIT sizes a page,
+   * never the answer, so rows that cannot be read never keep a readable schedule behind them from firing, until the
+   * bound ends the read: then the schedules behind them wait for those rows to be deleted or repaired, and one warning
+   * says so.
    */
   private def dueRows(c: Connection, at: Instant, limit: Int): (Vector[Schedule], Vector[UnreadableSchedule]) =
     @tailrec def from(
       after: Option[Raw],
       read: Vector[Schedule],
-      unread: Vector[UnreadableSchedule]
+      unread: Vector[UnreadableSchedule],
+      pages: Int
     ): (Vector[Schedule], Vector[UnreadableSchedule]) =
       val rows = after match
         case None       => query(c, Sql.dueSchedules(t), at, limit)(raw)
@@ -172,8 +175,24 @@ final private[postgres] class PostgresScheduleStore(store: PostgresCheckpointer)
               (r, u :+ UnreadableSchedule(tenantOf(row.scope), ScheduleId.unsafe(row.id), problem))
             case Left(_) => (r, u)
       }
-      if r.size >= limit || rows.size < limit then (r, u) else from(rows.lastOption, r, u)
-    if limit == 0 then (Vector.empty, Vector.empty) else from(None, Vector.empty, Vector.empty)
+      if r.size >= limit || rows.size < limit then (r, u)
+      else if pages >= ScheduleStore.DuePages then
+        warnBounded(pages, limit, r.size)
+        (r, u)
+      else from(rows.lastOption, r, u, pages + 1)
+    if limit == 0 then (Vector.empty, Vector.empty) else from(None, Vector.empty, Vector.empty, 1)
+
+  /**
+   * One warning when the bound ended a read that came up short: `pages` full pages of `limit` rows held only `readable`
+   * schedules that can be read, so due schedules behind the unreadable rows are not firing. Counts only: never a row's
+   * content or input.
+   */
+  private def warnBounded(pages: Int, limit: Int, readable: Int): Unit =
+    PostgresScheduleStore.logger.warn(
+      s"Stopped reading due schedules after $pages pages of $limit rows, the most one read takes, with $readable " +
+        s"that can be read and ${pages * limit - readable} that cannot: due schedules behind them are not firing " +
+        s"until the unreadable rows, reported in `unreadable` ($limit at most per call), are deleted or repaired"
+    )
 
   /** The schedule `row` holds, or why it cannot be read back; never logged, as the caller counts it. */
   private def readBack(row: Raw): Either[String, Schedule] =
@@ -312,6 +331,8 @@ final private[postgres] class PostgresScheduleStore(store: PostgresCheckpointer)
     results.foldLeft[Result[Vector[A]]](Right(Vector.empty))((acc, r) => acc.flatMap(as => r.map(as :+ _)))
 
 private[postgres] object PostgresScheduleStore:
+
+  private val logger = org.slf4j.LoggerFactory.getLogger(classOf[PostgresScheduleStore])
 
   /** The columns of a schedule's row, in the order [[raw]] reads and [[fields]] (then the four times) writes them. */
   val Columns: String =

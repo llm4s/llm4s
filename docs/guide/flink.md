@@ -6,6 +6,7 @@ search_title: "Call LLMs from Apache Flink 2.x with LLM4S"
 parent: RAG and Data
 nav_order: 311
 grand_parent: User Guide
+type: guide
 ---
 
 # Using LLM4S from Apache Flink

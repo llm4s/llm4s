@@ -16,6 +16,7 @@ line `(not compile-checked)`. `--check` fails when a file is missing or empty, w
 not exist, and when a Scala block of an unchecked page lacks the marker. Standard library only.
 """
 import argparse
+import json
 import os
 import re
 import sys
@@ -191,7 +192,14 @@ def mark_unchecked(body):
     return "\n".join(out) + "\n"
 
 
+# source ("docs/<rel>") -> the page's URL in the latest version, from --path-map (site/build.sh's path-map.json): the
+# versioned site's addresses (#3785). Empty without the option: the unversioned addresses, which redirect to them.
+PATH_MAP = {}
+
+
 def page_url(rel, meta):
+    if "docs/" + rel in PATH_MAP:
+        return SITE + PATH_MAP["docs/" + rel]
     if meta.get("permalink"):
         return SITE + meta["permalink"]
     p = rel[:-3]
@@ -375,9 +383,12 @@ def main():
     ap.add_argument("--snippets", default="project/DocSnippets.scala")
     ap.add_argument("--lenient", action="store_true", help="skip a listed page or folder that does not exist")
     ap.add_argument("--check", metavar="DIR")
+    ap.add_argument("--path-map", help="path-map.json of the version the pages are served in, for their URLs")
     a = ap.parse_args()
     global LENIENT
     LENIENT = a.lenient
+    if a.path_map:
+        PATH_MAP.update((p["source"], p["url"]) for p in json.loads(Path(a.path_map).read_text(encoding="utf-8"))["pages"])
     if a.check:
         errs = check(a.check, a.docs, a.snippets)
         for e in errs:
