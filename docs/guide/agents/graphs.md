@@ -418,6 +418,8 @@ blocking `agent.run`.
 
 - [Several agents in one graph](../../examples/cookbook/multi-agent-graph): specialists in parallel and an editor
   behind a static join, runnable with no API key
+- [`OfflineGraphRuntimeExample`](/examples/#offline-graph-runtime): this page's word count, a retried and cached
+  node and `toMermaid`, runnable with no API key
 - [Human review](human-review): breakpoints and approvals
 - [Durable checkpointers](durable-checkpointers): stores, recovery after a crash, history, fork and retention
 - [Streaming events](streaming): event types, replay and subscriptions across runtimes
