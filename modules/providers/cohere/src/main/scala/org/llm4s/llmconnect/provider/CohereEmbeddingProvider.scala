@@ -158,13 +158,20 @@ object CohereEmbeddingProvider extends EmbeddingProviderDescriptor {
     Batch(floats.map(_.arr.map(_.num).toVector).toSeq, billed)
   }
 
-  /** The `Retry-After` of a 429 when it is a positive number of seconds (an HTTP date is ignored). */
+  /**
+   * The `Retry-After` of a 429 when it is a positive number of seconds (an HTTP date is ignored), and no longer than a
+   * `FiniteDuration` holds: a larger one is ignored too, as `HttpHeaders.retryAfter` ignores it, where `.seconds`
+   * threw out of `embed` (#4041).
+   */
   private def retryAfter(response: Llm4sHttpResponse): Option[FiniteDuration] =
     response
       .header("retry-after")
       .flatMap(s => Try(s.trim.toLong).toOption)
-      .filter(_ > 0)
+      .filter(s => s > 0 && s <= MaxRetryAfterSeconds)
       .map(_.seconds)
+
+  /** The most whole seconds a `FiniteDuration` (nanosecond-backed) holds. */
+  private val MaxRetryAfterSeconds = Long.MaxValue / 1000000000L
 
   private def create(
     cfg: EmbeddingProviderConfig,
