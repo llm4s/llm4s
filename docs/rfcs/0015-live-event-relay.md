@@ -15,7 +15,7 @@ module: llm4s-agent
 - **Status:** Proposed
 - **Author(s):** @Somay-kousis
 - **Tracking issue:** [#3458](https://github.com/llm4s/llm4s/issues/3458)
-- **Pull request:** to be filled in when opened; the design is [#3534](https://github.com/llm4s/llm4s/pull/3534),
+- **Pull request:** [#4006](https://github.com/llm4s/llm4s/pull/4006); the design is [#3534](https://github.com/llm4s/llm4s/pull/3534),
   [`docs/superpowers/specs/2026-12-03-live-event-relay-design.md`][design]
 
 ## Summary
@@ -463,7 +463,7 @@ Checked against main at 717cba7ab:
 
 - **AG-UI U4 shipped the queued follow mode on the store, not on a subscription.** The [design]'s decision 6 assumed
   the follow mode would subscribe through `GraphRuntime.subscribe` on a runtime with a relay and needed no new type.
-  It is `AguiRun.follow(agent, submitter, entryId, ...)` (`AguiRun.scala:85-94`), which pages `RunSubmitter.follow`
+  It is `AguiRun.follow(agent, submitter, entryId, ...)` (`AguiRun.scala:89-98`), which pages `RunSubmitter.follow`
   (`RunSubmitter.scala:239`), and the agent's runtime is `private[agent]` (`Agent.scala:52`). So slice R4 must give
   the follow mode a subscription: an `AguiRun.follow` overload that takes the relayed `GraphRuntime` (the AG-UI module
   is Experimental, so no RFC), not a read of `Agent.runtime`, which RFC 0012 rejected as unguarded.
