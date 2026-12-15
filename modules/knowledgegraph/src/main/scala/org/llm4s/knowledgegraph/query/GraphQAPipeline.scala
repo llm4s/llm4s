@@ -6,6 +6,7 @@ import org.llm4s.knowledgegraph.storage.{ Direction, GraphStore }
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model.{ CompletionOptions, Conversation, SystemMessage, UserMessage }
 import org.llm4s.types.Result
+import org.llm4s.util.Margin.margin
 import org.slf4j.LoggerFactory
 
 /**
@@ -253,12 +254,12 @@ class GraphQAPipeline(
     val pathsSection = if (pathsIn.nonEmpty) s"\nPaths:\n${pathsIn.mkString("\n")}" else ""
 
     val context =
-      s"""Entities:
+      margin"""Entities:
          |${nodesIn.mkString("\n")}
          |
          |Relationships:
          |${edgesIn.mkString("\n")}
-         |$pathsSection""".stripMargin
+         |$pathsSection"""
     // fit keeps a prefix of each list, so the shown elements are the same-length prefixes
     val shown = queryResult.copy(
       nodes = queryResult.nodes.take(nodesIn.size),
