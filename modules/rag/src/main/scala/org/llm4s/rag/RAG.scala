@@ -2614,18 +2614,39 @@ object RAG {
   ): Result[RAG] =
     assemble(config, embeddingClient, embeddingModel, resolveRerankerConfig, None)
 
+  /** Not part of the API: the above with the Cohere reranker supplied, so a test can watch it close (#3997). */
+  private[rag] def buildWithEmbeddings(
+    config: RAGConfig,
+    embeddingClient: EmbeddingClient,
+    embeddingModel: EmbeddingModelConfig,
+    resolveRerankerConfig: () => Result[Option[RerankProviderConfig]],
+    cohereReranker: RerankProviderConfig => Reranker
+  ): Result[RAG] =
+    assemble(config, embeddingClient, embeddingModel, resolveRerankerConfig, None, cohereReranker)
+
+  private val defaultCohereReranker: RerankProviderConfig => Reranker = cfg => RerankerFactory.cohere(cfg)
+
   private def assemble(
     config: RAGConfig,
     embeddingClient: EmbeddingClient,
     embeddingModelConfig: EmbeddingModelConfig,
     resolveRerankerConfig: () => Result[Option[RerankProviderConfig]],
-    existingSearcher: Option[HybridSearcher]
+    existingSearcher: Option[HybridSearcher],
+    cohereReranker: RerankProviderConfig => Reranker = defaultCohereReranker
   ): Result[RAG] = {
     val chunker = createChunker(config, embeddingClient, embeddingModelConfig)
     // a test's searcher is the pipeline's to close, as before
     existingSearcher.fold(createBackend(config))(s => Right(Backend(s, () => s.close()))).flatMap { backend =>
       // a later step that fails closes the stores this build opened, rather than leaking its pool (#3003)
-      assembleWith(config, embeddingClient, embeddingModelConfig, resolveRerankerConfig, chunker, backend).left
+      assembleWith(
+        config,
+        embeddingClient,
+        embeddingModelConfig,
+        resolveRerankerConfig,
+        chunker,
+        backend,
+        cohereReranker
+      ).left
         .map { error =>
           if (existingSearcher.isEmpty) scala.util.Try(backend.closeOwned())
           error
@@ -2639,10 +2660,26 @@ object RAG {
     embeddingModelConfig: EmbeddingModelConfig,
     resolveRerankerConfig: () => Result[Option[RerankProviderConfig]],
     chunker: DocumentChunker,
-    backend: Backend
+    backend: Backend,
+    cohereReranker: RerankProviderConfig => Reranker
+  ): Result[RAG] =
+    createReranker(config, resolveRerankerConfig, cohereReranker).flatMap { reranker =>
+      // a later step that fails closes the reranker's HTTP client too, since no RAG is returned to close it (#3997)
+      assembleAround(config, embeddingClient, embeddingModelConfig, chunker, backend, reranker).left.map { error =>
+        reranker.foreach(r => scala.util.Try(r.close()))
+        error
+      }
+    }
+
+  private def assembleAround(
+    config: RAGConfig,
+    embeddingClient: EmbeddingClient,
+    embeddingModelConfig: EmbeddingModelConfig,
+    chunker: DocumentChunker,
+    backend: Backend,
+    reranker: Option[Reranker]
   ): Result[RAG] =
     for {
-      reranker    <- createReranker(config, resolveRerankerConfig)
       registry    <- createRegistry(config)
       newGraphRAG <- createGraphRAG(config)
       rag = new RAG(
@@ -2950,7 +2987,8 @@ object RAG {
 
   private def createReranker(
     config: RAGConfig,
-    resolveRerankerConfig: () => Result[Option[RerankProviderConfig]]
+    resolveRerankerConfig: () => Result[Option[RerankProviderConfig]],
+    cohereReranker: RerankProviderConfig => Reranker
   ): Result[Option[Reranker]] =
     config.rerankingStrategy match {
       case RerankingStrategy.None =>
@@ -2959,7 +2997,7 @@ object RAG {
         resolveRerankerConfig().flatMap {
           case Some(cfg) =>
             // the strategy's model, as withCohereReranking(model) asked, not the resolved config's (#3003)
-            Right(Some(RerankerFactory.cohere(cfg.withModel(model))))
+            Right(Some(cohereReranker(cfg.withModel(model))))
           case None =>
             Left(
               ConfigurationError(
