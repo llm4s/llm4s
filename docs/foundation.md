@@ -1,9 +1,10 @@
 ---
 layout: landing
 title: Foundation
-nav_order: 13
+nav_order: 18
 description: "Support the LLM4S Foundation: what funding pays for, how individuals, companies, grant makers and universities can give or partner, and how money is handled."
 permalink: /foundation/
+type: community
 ---
 
 <section class="lp-hero lp-hero--page" aria-labelledby="foundation-hero">

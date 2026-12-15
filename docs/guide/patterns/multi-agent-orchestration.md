@@ -6,6 +6,8 @@ search_title: "Multi-agent orchestration patterns for Scala LLM apps"
 parent: Agents
 grand_parent: User Guide
 nav_order: 8
+type: guide
+module: llm4s-agent
 ---
 
 # Multi-Agent Orchestration

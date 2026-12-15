@@ -158,7 +158,7 @@ class GraphQAPipelineTest extends AnyFunSuite with Matchers with MockFactory {
     result should be(a[Left[_, _]])
   }
 
-  test("buildContext should format nodes and edges correctly") {
+  test("selectContext should format nodes and edges correctly") {
     val llmClient = mock[LLMClient]
     val store     = buildTestStore()
     val pipeline  = new GraphQAPipeline(llmClient, store)
@@ -171,7 +171,7 @@ class GraphQAPipelineTest extends AnyFunSuite with Matchers with MockFactory {
       edges = Seq(Edge("alice", "acme", "WORKS_FOR"))
     )
 
-    val context = pipeline.buildContext(queryResult)
+    val context = pipeline.selectContext(queryResult)._1
 
     context should include("[Person]")
     context should include("alice")
@@ -179,7 +179,7 @@ class GraphQAPipelineTest extends AnyFunSuite with Matchers with MockFactory {
     context should include("WORKS_FOR")
   }
 
-  test("buildContext should include paths when present") {
+  test("selectContext should include paths when present") {
     val llmClient = mock[LLMClient]
     val store     = buildTestStore()
     val pipeline  = new GraphQAPipeline(llmClient, store)
@@ -190,7 +190,7 @@ class GraphQAPipelineTest extends AnyFunSuite with Matchers with MockFactory {
       paths = Seq(List(Edge("a", "b", "R1"), Edge("b", "c", "R2")))
     )
 
-    val context = pipeline.buildContext(queryResult)
+    val context = pipeline.selectContext(queryResult)._1
 
     context should include("Path 1")
   }

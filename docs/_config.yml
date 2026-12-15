@@ -1,56 +1,22 @@
-# Site settings
+# What the docs site's converter (site/convert, site/landing) and the docs checks under scripts/ read. The site is
+# built by Starlight from site/; this file is no longer a Jekyll configuration, and keeps its name because every
+# released ref's docs/ has one.
 title: LLM4S
 description: >-
   LLM4S - Large Language Models for Scala. A comprehensive, type-safe framework
   for building LLM-powered applications with multi-provider support, agents,
   tools, and observability.
 baseurl: ""
-# Post dates and their /news/YYYY/MM/DD/ URLs are read in UTC, whatever the build machine's time zone (#2319).
-timezone: Etc/UTC
 url: "https://llm4s.org"
 logo: "/image_assets/llm4s_logo.png"
 
-# Author: jekyll-seo-tag's `author` meta tag, twitter:creator (a handle, so `twitter` is set) and the JSON-LD author (#2316)
-author:
-  name: LLM4S Foundation
-  type: Organization
-  url: https://llm4s.org/foundation/
-  twitter: llm4sfoundation
-  email: hello@llm4s.org
-
-# Build settings
-markdown: kramdown
-theme: just-the-docs
-plugins:
-  - jekyll-feed
-  - jekyll-sitemap
-  - jekyll-seo-tag
-  - jekyll-redirect-from
-
-# jekyll-feed (#2319): /feed.xml carries every post in docs/_posts, newest first; `tags: true` adds one feed per tag a
-# post uses, at /feed/by_tag/<tag>.xml (release, community, guides), and none for a tag no post has yet.
-feed:
-  tags: true
-
-# Code block settings
-enable_copy_code_button: true
-
-# Kramdown settings
-kramdown:
-  input: GFM
-  syntax_highlighter: rouge
-  syntax_highlighter_opts:
-    block:
-      line_numbers: true
-
-# Defaults
+# Share cards
 defaults:
   # The share card (og:image, twitter:image) of every page, and one per landing page and docs section below: rendered
   # by scripts/render-social-images.sh from docs/image_assets/social/ (#2316). The alt text says what the card says.
   - scope:
       path: ""
     values:
-      layout: "default"
       image:
         path: /image_assets/social/default.png
         width: 1200
@@ -112,35 +78,10 @@ defaults:
         width: 1200
         height: 630
         alt: "LLM4S Reference: API stability, compatibility, security and the roadmap. llm4s.org"
-  # Keep the generated API docs and the slide decks out of sitemap.xml (#2318). The Scaladoc has its own
-  # scaladoc-sitemap.xml, written by scripts/generate-scaladoc-sitemap.sh in the Pages workflow.
-  - scope:
-      path: "scaladoc"
-    values:
-      sitemap: false
-  - scope:
-      path: "image_assets"
-    values:
-      sitemap: false
-  # News posts (#2319): docs/_posts/YYYY-MM-DD-<slug>.md, served at /news/YYYY/MM/DD/<slug>/ and listed on /news/
-  # and in feed.xml. scripts/check-docs-site-links.sh resolves post URLs with this same pattern.
-  - scope:
-      path: ""
-      type: "posts"
-    values:
-      layout: "post"
-      permalink: /news/:year/:month/:day/:title/
 
-# Exclude from processing
+# Not pages of the site.
 exclude:
-  - Gemfile
-  - Gemfile.lock
-  - node_modules
-  - vendor/
-  - .sass-cache/
-  - .jekyll-cache/
-  - gemfiles/
-  # Internal records and repository-only files: no front matter, so Jekyll would copy them as raw files.
+  # Internal records and repository-only files, with no front matter.
   - design/
   - superpowers/
   - README.md
@@ -149,20 +90,7 @@ exclude:
   - community/launch-1.0.md
 
 # Social links
-github_username: llm4s
 discord_invite: https://discord.gg/4uvTPn6qww
-
-# Google Analytics (optional - add when ready)
-# google_analytics: UA-XXXXXXXXX-X
-
-# SEO settings
-# Search Console / Bing verification (#2318, a maintainer step): add the tokens from each tool here, e.g.
-# webmaster_verifications:
-#   google: <token>
-#   bing: <token>
-twitter:
-  username: llm4sfoundation
-  card: summary_large_image
 
 social:
   name: LLM4S
@@ -175,52 +103,3 @@ social:
     - https://bsky.app/profile/llm4s-foundation.bsky.social
     - https://mastodon.social/@llm4s_foundation/
     - https://www.instagram.com/llm4s/
-
-# ----- just-the-docs theme settings -----
-
-# Aux links (appear in header). _includes/components/aux_nav.html opens only the external ones in a new tab and
-# shows "Sponsor" as a button.
-aux_links:
-  "Sponsor":
-    - "/foundation/"
-  "GitHub":
-    - "https://github.com/llm4s/llm4s"
-  "Discord":
-    - "https://discord.gg/4uvTPn6qww"
-
-aux_links_new_tab: true
-
-# Enable "Edit this page on GitHub" link
-gh_edit_link: true
-gh_edit_link_text: "Edit this page on GitHub"
-gh_edit_repository: "https://github.com/llm4s/llm4s"
-gh_edit_branch: "main"
-gh_edit_source: "docs"
-gh_edit_view_mode: "edit"
-
-# Footer content
-footer_content: >-
-  LLM4S is released under the <a href="https://github.com/llm4s/llm4s/blob/main/LICENSE">MIT License</a>.
-  Version: <code>{{ site.data.project.version }}</code>
-
-# Enable last modified date on pages
-last_edit_timestamp: true
-last_edit_time_format: "%b %e %Y at %I:%M %p"
-
-# Search settings
-search_enabled: true
-search:
-  heading_level: 2
-  previews: 3
-  preview_words_before: 5
-  preview_words_after: 10
-  tokenizer_separator: /[\s/]+/
-  rel_url: true
-  button: false
-
-# Color scheme (light/dark)
-color_scheme: light
-
-# Back to top link
-back_to_top: true
-back_to_top_text: "Back to top"

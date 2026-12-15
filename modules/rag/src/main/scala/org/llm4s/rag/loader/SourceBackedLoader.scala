@@ -147,7 +147,7 @@ final case class SourceBackedLoader(
       ref.etag.map("etag" -> _)
 
   private def detectHints(ref: DocumentRef, format: DocumentFormat): Option[DocumentHints] = {
-    val ext = ref.extension.getOrElse("").toLowerCase
+    val ext = ref.extension.getOrElse("").toLowerCase(java.util.Locale.ROOT)
 
     // Detect hints based on file extension or format
     ext match {

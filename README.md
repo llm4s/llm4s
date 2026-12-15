@@ -79,13 +79,13 @@ LLM4S provides a simple, robust, and scalable framework for building LLM applica
 
 ## Current Status
 
-The latest published release is [v1.0.0](https://github.com/llm4s/llm4s/releases/tag/v1.0.0), for Scala 3.7.1 and JDK 21. From 1.0.0 llm4s follows semantic versioning: the seven frozen modules (`llm4s-core`, `llm4s-agent`, `llm4s-openai`, `llm4s-openai-compatible`, `llm4s-anthropic`, `llm4s-gemini` and `llm4s-ollama`) are source and binary compatible across 1.x, checked by MiMa on every pull request, and a frozen API is removed only in a major release, after a deprecation. Every other module is Beta or Experimental and may change in a minor release, with a migration note; in `llm4s-agent` a small `@Stable` core is frozen and the rest of the runtime is Experimental. See the [compatibility policy](https://llm4s.org/reference/compatibility-policy) and the [support policy](https://llm4s.org/reference/support-policy).
+The latest published release is [v1.1.0](https://github.com/llm4s/llm4s/releases/tag/v1.1.0), for Scala 3.7.1 and JDK 21. From 1.0.0 llm4s follows semantic versioning: the seven frozen modules (`llm4s-core`, `llm4s-agent`, `llm4s-openai`, `llm4s-openai-compatible`, `llm4s-anthropic`, `llm4s-gemini` and `llm4s-ollama`) are source and binary compatible across 1.x, checked by MiMa on every pull request, and a frozen API is removed only in a major release, after a deprecation. Every other module is Beta or Experimental and may change in a minor release, with a migration note; in `llm4s-agent` a small `@Stable` core is frozen and the rest of the runtime is Experimental. See the [compatibility policy](https://llm4s.org/1.1/reference/compatibility-policy/) and the [support policy](https://llm4s.org/1.1/reference/support-policy/).
 
 The framework already provides multi-provider clients, agents and tool calling, RAG and vector stores, memory, guardrails, tracing and metrics, reliability wrappers, workspace isolation, MCP support, and image and speech APIs.
 
-Since 0.5.0, llm4s ships as separate modules. RAG, knowledge graph, memory, MCP, shared media types, image, and speech have been carved out of `llm4s-core` into focused modules with smaller dependency footprints, and providers register through an SPI. Provider clients have moved into modules of their own - `llm4s-ollama`, `llm4s-gemini`, `llm4s-anthropic`, `llm4s-openai`, `llm4s-openai-compatible` (DeepSeek, Z.ai, OpenRouter, Mistral, Cohere and any OpenAI-compatible endpoint) and `llm4s-voyage` - and `llm4s-core` holds none. Langfuse tracing, the trace collector and store, and `CostTracker` are in `llm4s-observability`, and Prometheus metrics in `llm4s-observability-prometheus`, leaving `llm4s-core` with only the tracing and metrics contracts, console and no-op tracing, and no observability dependency. The agent runtime is in `llm4s-agent` and the built-in tools in `llm4s-agent-tools`, so `llm4s-core` is now a small spine; its API review finished in 0.7.0, the release the compatibility baseline was set at ([#1281](https://github.com/llm4s/llm4s/issues/1281)). Upgrading from a 0.x release? Start with [Migrating from 0.x to 1.0](https://llm4s.org/migrations/0x-to-1x); from 0.4.x, with [Upgrading from 0.4.1 to 0.5.0](https://llm4s.org/migrations/0-4-1-to-0-5-0). See the [1.0 scope](https://llm4s.org/reference/v1-scope) and [migration guide](https://github.com/llm4s/llm4s/blob/main/docs/reference/migration.md) for module maturity and upgrade details.
+Since 0.5.0, llm4s ships as separate modules. RAG, knowledge graph, memory, MCP, shared media types, image, and speech have been carved out of `llm4s-core` into focused modules with smaller dependency footprints, and providers register through an SPI. Provider clients have moved into modules of their own - `llm4s-ollama`, `llm4s-gemini`, `llm4s-anthropic`, `llm4s-openai`, `llm4s-openai-compatible` (DeepSeek, Z.ai, OpenRouter, Mistral, Cohere and any OpenAI-compatible endpoint) and `llm4s-voyage` - and `llm4s-core` holds none. Langfuse tracing, the trace collector and store, and `CostTracker` are in `llm4s-observability`, and Prometheus metrics in `llm4s-observability-prometheus`, leaving `llm4s-core` with only the tracing and metrics contracts, console and no-op tracing, and no observability dependency. The agent runtime is in `llm4s-agent` and the built-in tools in `llm4s-agent-tools`, so `llm4s-core` is now a small spine; its API review finished in 0.7.0, the release the compatibility baseline was set at ([#1281](https://github.com/llm4s/llm4s/issues/1281)). Upgrading from a 0.x release? Start with [Migrating from 0.x to 1.0](https://llm4s.org/1.1/migrations/0x-to-1x/). See the [1.0 scope](https://llm4s.org/1.1/reference/v1-scope/) and [migration guide](https://github.com/llm4s/llm4s/blob/main/docs/reference/migration.md) for module maturity and upgrade details.
 
-The work that led to 1.0 was stable API boundaries, provider capability parity and contract tests, Java/Kotlin/Spring/Gradle interoperability, security hardening, deterministic CI, production observability and cost controls, runnable documentation, and maintained reference applications. See the [roadmap](https://llm4s.org/reference/roadmap) for where each stands.
+The work that led to 1.0 was stable API boundaries, provider capability parity and contract tests, Java/Kotlin/Spring/Gradle interoperability, security hardening, deterministic CI, production observability and cost controls, runnable documentation, and maintained reference applications. See the [roadmap](https://llm4s.org/1.1/reference/roadmap/) for where each stands.
 
 ## Why Scala for LLMs?
 
@@ -96,9 +96,9 @@ The work that led to 1.0 was stable API boundaries, provider capability parity a
 - **Performance**: JVM speed with functional elegance.
 - **Ecosystem Interoperability**: Seamless integration with enterprise JVM systems and cloud-native tooling.
 
-Choosing between JVM libraries? [Comparing LLM4S](https://llm4s.org/guide/comparison) sets LLM4S beside LangChain4j,
+Choosing between JVM libraries? [Comparing LLM4S](https://llm4s.org/1.1/guide/comparison/) sets LLM4S beside LangChain4j,
 Spring AI, Koog and Embabel, with a source and a date for every claim, and
-[Migrating from LangChain4j](https://llm4s.org/guide/migrating-from-langchain4j) maps its concepts to LLM4S.
+[Migrating from LangChain4j](https://llm4s.org/1.1/guide/migrating-from-langchain4j/) maps its concepts to LLM4S.
 
 ## Features
 
@@ -167,14 +167,14 @@ To get started with the LLM4S project, check out this teaser talk presented by *
 
 ### Use LLM4S in your project
 
-LLM4S is on Maven Central; the current release is **1.0.0**, for Scala 3.7.x (built with 3.7.1) on JDK 21.
+LLM4S is on Maven Central; the current release is **1.1.0**, for Scala 3.7.x (built with 3.7.1) on JDK 21.
 `llm4s-core` holds no provider client, so add the module of the provider you call next to it:
 
 ```scala
 // build.sbt
 ThisBuild / scalaVersion := "3.7.1"
 
-val llm4sVersion = "1.0.0"
+val llm4sVersion = "1.1.0"
 
 libraryDependencies ++= Seq(
   "org.llm4s" %% "llm4s-core"   % llm4sVersion,
@@ -184,9 +184,9 @@ libraryDependencies ++= Seq(
 
 Providers are named sections in your `application.conf` (see [Setup your LLM Environment](#setup-your-llm-environment)).
 To start from a generated project instead, use the [starter kit](#usage-using-starter-kit-llm4sg8). The
-[installation guide](https://llm4s.org/getting-started/installation) has Maven, Gradle, the BOM (`llm4s-bom`) and
-every optional module; the [Scala CLI quick start](https://llm4s.org/getting-started/scala-cli) makes a first call
-from a single file, and [first steps](https://llm4s.org/getting-started/first-example) walks through the API.
+[installation guide](https://llm4s.org/1.1/getting-started/installation/) has Maven, Gradle, the BOM (`llm4s-bom`) and
+every optional module; the [Scala CLI quick start](https://llm4s.org/1.1/getting-started/scala-cli/) makes a first call
+from a single file, and [first steps](https://llm4s.org/1.1/getting-started/first-example/) walks through the API.
 The sections below, from pre-commit hooks to the containerised demo, are for working on LLM4S itself.
 
 ### Setting Up Pre-commit Hooks
@@ -342,7 +342,7 @@ Our goal is to build a production-grade, type-safe AI application framework for 
 
 ### Detailed Roadmap
 
-**For the current roadmap, see the [LLM4S Roadmap](https://llm4s.org/reference/roadmap).**
+**For the current roadmap, see the [LLM4S Roadmap](https://llm4s.org/1.1/reference/roadmap/).**
 
 The roadmap covers:
 - **Current Capability Map**: What exists today and what still needs hardening
@@ -354,7 +354,7 @@ The roadmap covers:
 
 | Goal | Current state | Next focus |
 |------|---------------|------------|
-| Single API access to multiple LLM providers | Implemented across many providers; a [capability and tested-versions matrix](https://llm4s.org/reference/compatibility-matrix) generated from the code | Contract tests, parity for streaming/tools/structured output/timeouts/cost |
+| Single API access to multiple LLM providers | Implemented across many providers; a [capability and tested-versions matrix](https://llm4s.org/1.1/reference/compatibility-matrix/) generated from the code | Contract tests, parity for streaming/tools/structured output/timeouts/cost |
 | Tooling for LLM applications | Tool calling, built-in tools, RAG, retrieval, evaluation, tracing, metrics, and reliability primitives exist | Stable APIs, security policies, runnable docs, and production examples |
 | Agentic framework | Single-agent workflows, handoffs, memory, guardrails, streaming events, async tools, reasoning modes, and serialization exist | API freeze, replay/debugging, maintained reference apps |
 | RAG and retrieval | Vector stores, hybrid search, reranking, permission-aware RAG, RAGAS-style evaluation, and benchmarking exist | Cost/latency tracking, deployment patterns, compile-tested golden paths |
@@ -388,7 +388,7 @@ val result = for {
 
 Ready-made tools (date and time, calculator, HTTP, web search, files, shell) are in `llm4s-agent-tools`, and MCP
 servers' tools come in through `llm4s-mcp`. Tools run in your JVM; for code a model writes, the optional workspace
-modules run it in a Docker container instead. See [Custom tools](https://llm4s.org/guide/custom-tools).
+modules run it in a Docker container instead. See [Custom tools](https://llm4s.org/1.1/guide/custom-tools/).
 
 ## Comprehensive Tracing & Observability
 
@@ -456,7 +456,7 @@ sbt new llm4s/llm4s.g8 \
 --name=<your.project.name> \
 --package=<your.organization> \
 --version=<your.project.version> \
---llm4s_version=1.0.0 \
+--llm4s_version=1.1.0 \
 --scala_version=3.7.1 \
 --munit_version=1.1.1 \
 --force
@@ -661,7 +661,7 @@ See the talks being given by maintainers and open source developers globally and
 
 Stay updated with talks, workshops, and presentations about **LLM4S** happening globally. These sessions dive into the architecture, features, and future plans of the project.
 
-The [Events page on llm4s.org](https://llm4s.org/events/) shows what's coming up next, including the next Dev Hour.
+The [Events page on llm4s.org](https://llm4s.org/1.1/events/) shows what's coming up next, including the next Dev Hour.
 
 <p align="center">
   <img src="docs/image_assets/talks/LondonScalaTalks_2025_Rory_szork_demo.jpeg" alt="London Scala Talks 2025 – Rory Szork Demo Slide" width="400" style="margin-right: 10px;"/>
@@ -953,7 +953,6 @@ Want to connect with maintainers? The LLM4S project is maintained by:
 - [CHANGELOG.md](CHANGELOG.md) — full release history from v0.1.0 to present, following [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) format
 - [Migration guides](docs/migrations/) — step-by-step upgrade instructions between versions
   - [0.x → 1.0 consolidated guide](docs/migrations/0x-to-1x.md) — how to upgrade to 1.0 from any 0.x release
-  - [v0.2.9 → v0.3.0](docs/migrations/v0.2.9-to-v0.3.0.md) — migrate throwing APIs to type-safe `Result[T]`
 
 ## License
 

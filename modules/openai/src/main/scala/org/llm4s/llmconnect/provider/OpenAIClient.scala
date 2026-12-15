@@ -528,9 +528,10 @@ final class OpenAIClient private[provider] (
       case Right(response) =>
         // a filtered reply fails before any chunk, as `complete` fails on it
         val result = convertFromOpenAIFormat(response).flatMap(c => filteredReply(c.withAdjustments(adjustments)))
-        result.foreach(emitCompletionAsChunks(_, onChunk))
-        recordExchange(startedAt, Some(requestBody), Some(serialize(response)), result)
-        result
+        // a consumer's failure is this call's failure; the exchange is recorded either way, the call being billed
+        val delivered = result.flatMap(c => call("delivery")(emitCompletionAsChunks(c, onChunk)).map(_ => c))
+        recordExchange(startedAt, Some(requestBody), Some(serialize(response)), delivered)
+        delivered
     }
 
   /**
@@ -615,9 +616,13 @@ final class OpenAIClient private[provider] (
   ): Unit = {
     // after a content-filter finish nothing more is delivered; the stream is read on for its usage
     if (state.filtered.isEmpty) known(chunk._choices()).flatMap(_.asScala.headOption).foreach { choice =>
-      val delta      = known(choice._delta())
-      val calls      = delta.map(d => streamingToolCalls(d, toolCalls)).getOrElse(Seq.empty)
-      val contentOpt = delta.flatMap(d => known(d._content()))
+      val delta = known(choice._delta())
+      val calls = delta.map(d => streamingToolCalls(d, toolCalls)).getOrElse(Seq.empty)
+      // a refusal is the model's answer, as on the Responses API
+      val contentOpt = delta.flatMap { d =>
+        val content = known(d._content())
+        content.filter(_.nonEmpty).orElse(known(d._refusal())).orElse(content)
+      }
       val finishReason =
         known(choice._finishReason()).map(_.asString()).filter(_.nonEmpty).map(ChatCompletionsFinishReason(_))
       val chunkId = known(chunk._id()).getOrElse("")
@@ -1093,7 +1098,9 @@ final class OpenAIClient private[provider] (
     toolCalls: Seq[ToolCall],
     finishReason: FinishReason
   ): Completion = {
-    val content = message.flatMap(m => known(m._content())).getOrElse("")
+    // a refusal (`content: null`, `refusal: "..."`) is the model's answer, as on the Responses API
+    val content =
+      message.flatMap(m => known(m._content()).filter(_.nonEmpty).orElse(known(m._refusal()))).getOrElse("")
     val assistantMessage =
       AssistantMessage(text = if (content.isEmpty) None else Some(content), toolCalls = toolCalls)
 

@@ -165,6 +165,56 @@ class MarkdownChunkerSpec extends AnyFlatSpec with Matchers {
     chunks.head.content should include("val x = 1")
   }
 
+  // the letters and digits of `text`, each with how many times it appears
+  private def letters(text: String): Map[Char, Int] =
+    text.filter(_.isLetterOrDigit).groupBy(identity).view.mapValues(_.length).toMap
+
+  it should "read a line that starts with inline triple-backtick code as text, not a fence (#3947)" in {
+    val text   = "```npm install``` then run it.\n\nNext paragraph here."
+    val chunks = chunker.chunk(text, ChunkingConfig())
+    letters(chunks.map(_.content).mkString) shouldBe letters(text)
+    chunks.map(_.content).mkString should include("```npm install``` then run it.")
+    chunks.foreach(_.metadata.isCodeBlock shouldBe false)
+  }
+
+  it should "not turn the prose after such a line into a code block (#3947)" in {
+    val text =
+      "```x``` is the flag.\n\nPlain prose follows here.\n\n```bash\nls -la\n```\n\nClosing words."
+    val chunks = chunker.chunk(text, ChunkingConfig(targetSize = 30, maxSize = 60, overlap = 0, minChunkSize = 0))
+    letters(chunks.map(_.content).mkString) shouldBe letters(text)
+    val code = chunks.filter(_.metadata.isCodeBlock)
+    code.map(_.content) shouldBe Seq("```bash\nls -la\n```")
+    code.map(_.metadata.language) shouldBe Seq(Some("bash"))
+  }
+
+  it should "keep a fence's whole info string, with its first word as the language (#3947)" in {
+    val text   = "Intro.\n\n```scala title=Example.scala\nval x = 1\n```\n\nOutro."
+    val chunks = chunker.chunk(text, ChunkingConfig(minChunkSize = 0))
+    letters(chunks.map(_.content).mkString) shouldBe letters(text)
+    val code = chunks.filter(_.metadata.isCodeBlock)
+    code.map(_.content) shouldBe Seq("```scala title=Example.scala\nval x = 1\n```")
+    code.map(_.metadata.language) shouldBe Seq(Some("scala"))
+  }
+
+  it should "keep the whole info string on every part of a code block it splits (#3947)" in {
+    val text   = "```scala title=Big.scala\n" + (1 to 40).map(i => s"val v$i = $i").mkString("\n") + "\n```"
+    val chunks = chunker.chunk(text, ChunkingConfig(targetSize = 100, maxSize = 120, overlap = 0, minChunkSize = 0))
+    chunks.size should be > 1
+    chunks.foreach { c =>
+      c.content should startWith("```scala title=Big.scala\n")
+      c.content.length should be <= 120
+      c.metadata.language shouldBe Some("scala")
+    }
+  }
+
+  it should "still open a tilde fence whose info string holds a backtick, fenced again with its language (#3947)" in {
+    val text   = "Intro.\n\n~~~py `x`\nprint(1)\n~~~\n\nOutro."
+    val chunks = chunker.chunk(text, ChunkingConfig(minChunkSize = 0))
+    val code   = chunks.filter(_.metadata.isCodeBlock)
+    code.map(_.content) shouldBe Seq("```py\nprint(1)\n```")
+    code.map(_.metadata.language) shouldBe Seq(Some("py"))
+  }
+
   it should "preserve list structure" in {
     val text = """# Shopping List
                  |

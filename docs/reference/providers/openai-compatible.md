@@ -6,6 +6,8 @@ search_title: "OpenAI-compatible endpoints in LLM4S: recipes"
 parent: Providers
 grand_parent: Reference
 nav_order: 15
+type: reference
+module: llm4s-openai-compatible
 ---
 
 # OpenAI-compatible endpoints
@@ -214,7 +216,7 @@ DeepSeek, Z.ai, OpenRouter, Mistral and Cohere have.
 [Adding an OpenAI-compatible provider](https://github.com/llm4s/llm4s/blob/main/CONTRIBUTING.md#adding-an-openai-compatible-provider-a-dialect)
 in the contributing guide walks through the hooks, a worked example, registration, the tests to
 write and the docs to update; see also
-[Adding a provider](../../reference/migration#adding-a-provider) for the descriptor.
+[Adding a provider](https://github.com/llm4s/llm4s/blob/v1.1.0/docs/reference/migration.md#adding-a-provider) for the descriptor.
 
 ## Hosted APIs
 
@@ -348,7 +350,7 @@ vendors' models:
 orcarouter-main {
   provider = "openai-compatible"
   baseUrl = "https://api.orcarouter.ai/v1"
-  model = "openai/gpt-4o-mini"
+  model = "openai/gpt-5.6-luna"
   apiKey = ${?ORCAROUTER_API_KEY}   # keys start with sk-orca-
 }
 ```
@@ -370,9 +372,9 @@ models:
 uberllm-main {
   provider = "openai-compatible"
   baseUrl = "https://api.uberllm.dev/v1"
-  model = "openai/gpt-4o-mini"
+  model = "openai/gpt-5.6-luna"
   apiKey = ${?UBERLLM_API_KEY}   # keys start with ull_
-  contextWindow = 128000         # the model's context_length in GET /v1/models
+  contextWindow = 922000         # the model's context_length in GET /v1/models
 }
 ```
 

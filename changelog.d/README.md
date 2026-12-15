@@ -37,9 +37,11 @@ breaking: `llm4s-foo` (Experimental): what breaks ([migration](docs/reference/mi
 
 - Each entry starts `- **Added**`, `**Changed**`, `**Removed**` or `**Fixed**`, is at most 2 lines (a continuation
   line is indented two spaces) and 900 characters, and links its issue. Detail goes in the docs and the migration guide.
-- The front matter is optional: `breaking:` adds a line under `### Breaking changes`, which also links its note's
+- The front matter is optional: `breaking:` adds a line under `### Breaking changes`. Start it with the module(s) it
+  breaks, each marked `(Beta)` or `(Experimental)` unless it is one of the seven frozen modules: `assemble` lists the
+  lines that touch a frozen module first, under **Frozen modules**, then the rest by area. The line also links its note's
   entry in `docs/reference/migration.md`. The note itself goes on the next release's upgrade page under
-  `docs/migrations/` (now `1-0-to-1-1.md`, or `1-0-to-1-1-rag-and-memory.md` for RAG and memory), as a `###` heading
+  `docs/migrations/` (now `1-1-to-1-2.md`), as a `###` heading
   with an explicit `{#id}`, and its entry, an `<a id>` with that id linking to the note's `https://llm4s.org/migrations/...#id` URL (so the link
   works from GitHub too), goes in `migration.md`.
 - Relative links are written from the repository root, as in `CHANGELOG.md`, and must name a file that exists.

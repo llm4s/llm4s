@@ -481,6 +481,21 @@ dependency*: the three operations needed fit in about 100 lines, and the module 
   out run leaves its checkpoint `Running`; the next input meets `AguiOptions.onIncomplete` (decision 7).
 - **A followed queued run** (settled point 1) has durable events only: `RUN_STARTED`, `CUSTOM` and state deltas,
   then the closing snapshot and terminal event, read from the closing checkpoint.
+  As built (U4): `AguiRun.follow(agent, submitter, entryId, scope)` follows a queue entry through
+  `RunSubmitter.follow`, which reads the store and so works from any instance, with no change to `llm4s-agent`. Its
+  `runId` label is the entry id and `RUN_STARTED` carries no llm4s run id (an entry can take several attempts). The
+  terminal event comes from the entry's outcome and closing checkpoint: a cancelled or interrupted entry is
+  `cancelled`, a timed-out run `llm4s:timed_out`, a guardrail block `llm4s:blocked`, other failures `llm4s:failed`,
+  and a `Done` entry the status its checkpoint records, or its pending interrupts. The run belongs to the queue: a
+  client that leaves stops the following, never the run. `RUN_FINISHED` has no `usage`. A `Done` entry whose closing
+  checkpoint was pruned ends without it: completed, `RUN_FINISHED` `success` with no `result` and no
+  `MESSAGES_SNAPSHOT` (an empty one would clear the client's list); suspended, `RUN_ERROR` `llm4s:history_pruned`,
+  since its interrupts cannot be offered and the run did not fail. A suspended entry whose closing checkpoint is kept
+  but is no longer the thread's latest, and whose latest checkpoint no longer holds the same parked interrupts (a
+  later turn answered some or all of them), ends `RUN_ERROR` `llm4s:superseded` (follow-up to #3855); one a state
+  update kept them on is still offered them, and only the interrupts the entry's checkpoint parked are offered. A
+  partial resume by a non-AG-UI caller reads as superseded; AG-UI's own resume refuses partial answers. A store error
+  while reading the thread for that check stays `llm4s:failed`.
 
 **Reasoning.** The content rule is about what is stored; an AG-UI response is a live channel to the caller who asked,
 under the run's tenant, which is what live events already are. Nothing in the mapping needs the log to hold more.

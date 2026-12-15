@@ -7,11 +7,13 @@ parent: RFCs
 grand_parent: Reference
 nav_exclude: true
 cites_issues: all
+type: project
+since: 1.1.0
 ---
 
 # RFC 0011: What a tracer wraps, and whose content an event carries
 
-- **Status:** Proposed; the pull request that proposes it also implements it, for review as one change
+- **Status:** Implemented in 1.1.0 ([#3465](https://github.com/llm4s/llm4s/pull/3465))
 - **Author(s):** llm4s maintainers
 - **Tracking issue:** [#3459](https://github.com/llm4s/llm4s/issues/3459)
 - **Pull request:** [#3465](https://github.com/llm4s/llm4s/pull/3465), which follows [#3461](https://github.com/llm4s/llm4s/pull/3461)

@@ -234,6 +234,18 @@ class GraphQueryFixesSpec extends AnyFunSuite with Matchers {
     (answerPrompt should not).include("x" * 101)
   }
 
+  test("a property value cut at maxPropertyChars never splits a surrogate pair (#3909)") {
+    val value  = "x" * 99 + "\uD83D\uDE00" + "tail" // the emoji's two units straddle the 100th character
+    val s      = store(Seq(person("p1", "P1", "bio" -> ujson.Str(value))), Nil)
+    val llm    = new ScriptedLLM("[]", "answer")
+    val config = GraphQAConfig(useRanking = false, maxPropertyChars = 100, includeCitations = false)
+    new GraphQAPipeline(llm, s, config).askWithQuery("?", GraphQuery.FindNodes(label = Some("Person"))).isRight shouldBe
+      true
+    val answerPrompt = llm.prompts.last
+    answerPrompt should include("x" * 99 + "... [6 more chars]")
+    (answerPrompt should not).include("\uD83D")
+  }
+
   test("maxContextTokens bounds the context (#2975)") {
     val s   = store((1 to 50).map(i => person(s"p$i", s"Person number $i")), Nil)
     val llm = new ScriptedLLM("[]", "answer")

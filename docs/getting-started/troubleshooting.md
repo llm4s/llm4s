@@ -5,6 +5,7 @@ description: "Fix the problems met when an LLM4S program fails on its first run:
 search_title: "LLM4S first-run errors and fixes: missing API key and more"
 parent: Getting Started
 nav_order: 10
+type: reference
 ---
 
 # First-Run Troubleshooting
@@ -13,7 +14,7 @@ The problems people most often meet when an LLM4S program does not work the firs
 cause and the fix. The message texts below are the ones the code produces (the class that builds each is named), so
 you can search this page for the text you see.
 
-Each of these messages ends with a link to its entry here, such as `See https://llm4s.org/getting-started/troubleshooting#missing-api-key`, and a
+Each of these messages ends with a link to its entry here, such as `See https://llm4s.org/1.1/getting-started/troubleshooting/#missing-api-key`, and a
 configuration error also with the doctor's command. The anchors (`#missing-api-key`) are fixed: they do not change
 when an entry is renumbered or its heading reworded.
 
@@ -52,8 +53,8 @@ Two tools help before you read on:
 ```text
 Provider 'openai-main' (provider = openai) is missing required fields:
   - apiKey: set OPENAI_API_KEY, or set apiKey under llm4s.providers.openai-main in application.conf
-See https://llm4s.org/getting-started/troubleshooting#missing-api-key
-Run the doctor to check your whole setup: sbt "Test/runMain org.llm4s.doctor.DoctorCli" with llm4s-doctor as a test dependency (https://llm4s.org/reference/doctor)
+See https://llm4s.org/1.1/getting-started/troubleshooting/#missing-api-key
+Run the doctor to check your whole setup: sbt "Test/runMain org.llm4s.doctor.DoctorCli" with llm4s-doctor as a test dependency (https://llm4s.org/1.1/reference/doctor/)
 ```
 
 An embeddings block without a key fails the same way, with `Missing openai embeddings apiKey: set OPENAI_API_KEY, ...`.
@@ -72,8 +73,8 @@ uses that instead. A variable exported in one terminal is not seen by an IDE run
 
 ```text
 No default provider configured under llm4s.defaultProvider
-See https://llm4s.org/getting-started/troubleshooting#no-default-provider
-Run the doctor to check your whole setup: sbt "Test/runMain org.llm4s.doctor.DoctorCli" with llm4s-doctor as a test dependency (https://llm4s.org/reference/doctor)
+See https://llm4s.org/1.1/getting-started/troubleshooting/#no-default-provider
+Run the doctor to check your whole setup: sbt "Test/runMain org.llm4s.doctor.DoctorCli" with llm4s-doctor as a test dependency (https://llm4s.org/1.1/reference/doctor/)
 ```
 
 **Cause.** `Llm4sConfig.defaultProvider()` loads the section that `llm4s.defaultProvider` names, and the key is
@@ -88,8 +89,8 @@ or load a section by name with `Llm4sConfig.provider(ProviderName("<name>"))`.
 
 ```text
 Configured provider 'openai-main' was not found
-See https://llm4s.org/getting-started/troubleshooting#provider-not-found
-Run the doctor to check your whole setup: sbt "Test/runMain org.llm4s.doctor.DoctorCli" with llm4s-doctor as a test dependency (https://llm4s.org/reference/doctor)
+See https://llm4s.org/1.1/getting-started/troubleshooting/#provider-not-found
+Run the doctor to check your whole setup: sbt "Test/runMain org.llm4s.doctor.DoctorCli" with llm4s-doctor as a test dependency (https://llm4s.org/1.1/reference/doctor/)
 ```
 
 **Cause.** `llm4s.defaultProvider` (or the name you passed to `Llm4sConfig.provider(...)`) names a section that
@@ -103,8 +104,8 @@ does not exist, for example through a typo, or a `-Dllm4s.defaultProvider=...` o
 
 ```text
 Provider 'openai' is not registered. Registered providers: none. If you expected 'openai', add the dependency that supplies it, or register it explicitly with ProviderRegistry.of(...). Discovery scanned 0 modules; 0 failed.
-See https://llm4s.org/getting-started/troubleshooting#provider-not-registered
-Run the doctor to check your whole setup: sbt "Test/runMain org.llm4s.doctor.DoctorCli" with llm4s-doctor as a test dependency (https://llm4s.org/reference/doctor)
+See https://llm4s.org/1.1/getting-started/troubleshooting/#provider-not-registered
+Run the doctor to check your whole setup: sbt "Test/runMain org.llm4s.doctor.DoctorCli" with llm4s-doctor as a test dependency (https://llm4s.org/1.1/reference/doctor/)
 ```
 
 When the id came from a config section, the message also says which key it came from. The first line ends with a
@@ -127,8 +128,8 @@ or it cannot read the block at all (a `ConfigurationError`):
 
 ```text
 Failed to load raw providers config via PureConfig: <what is wrong, and where>
-See https://llm4s.org/getting-started/troubleshooting#application-conf-not-loaded
-Run the doctor to check your whole setup: sbt "Test/runMain org.llm4s.doctor.DoctorCli" with llm4s-doctor as a test dependency (https://llm4s.org/reference/doctor)
+See https://llm4s.org/1.1/getting-started/troubleshooting/#application-conf-not-loaded
+Run the doctor to check your whole setup: sbt "Test/runMain org.llm4s.doctor.DoctorCli" with llm4s-doctor as a test dependency (https://llm4s.org/1.1/reference/doctor/)
 ```
 
 A section that cannot be read on its own fails only a load of that section, with
@@ -168,7 +169,7 @@ as in [First Example](first-example).
 **Symptom** (a `NetworkError` from a chat call, or the doctor's "Local server" step failing):
 
 ```text
-POST http://localhost:11434/api/chat: connection failed: ConnectException. Start the server with `ollama serve`, and check the section's baseUrl. See https://llm4s.org/getting-started/troubleshooting#ollama-not-running
+POST http://localhost:11434/api/chat: connection failed: ConnectException. Start the server with `ollama serve`, and check the section's baseUrl. See https://llm4s.org/1.1/getting-started/troubleshooting/#ollama-not-running
 ```
 
 The doctor's step says `GET http://localhost:11434/api/tags: connection failed: ConnectException` instead.
@@ -186,7 +187,7 @@ section's `baseUrl` (the samples bind it to `OLLAMA_BASE_URL`). `curl http://loc
 **Symptom** (a `ServiceError` with HTTP 404 from a chat call):
 
 ```text
-Service error from ollama: model "llama3" not found, try pulling it first (HTTP 404). Pull it with `ollama pull llama3`, or set the section's model to one `ollama list` shows. See https://llm4s.org/getting-started/troubleshooting#ollama-model-missing
+Service error from ollama: model "llama3" not found, try pulling it first (HTTP 404). Pull it with `ollama pull llama3`, or set the section's model to one `ollama list` shows. See https://llm4s.org/1.1/getting-started/troubleshooting/#ollama-model-missing
 ```
 
 or, from the doctor run with `--local`:
@@ -222,7 +223,7 @@ See the [v1 scope](/reference/v1-scope) for the support statement.
 **Symptom** (an `AuthenticationError`):
 
 ```text
-Authentication failed for openai: <the provider's own message>. Check that the key is this provider's, and that its project or organisation has access to the model. See https://llm4s.org/getting-started/troubleshooting#authentication-failed
+Authentication failed for openai: <the provider's own message>. Check that the key is this provider's, and that its project or organisation has access to the model. See https://llm4s.org/1.1/getting-started/troubleshooting/#authentication-failed
 ```
 
 A provider that answers 403 through an SDK that does not type it (Anthropic) gives a `ServiceError`,
@@ -240,7 +241,7 @@ came from (never the value). See [Provider mismatch](configuration#problem-provi
 **Symptom** (a `RateLimitError`):
 
 ```text
-Rate limited by openai. Retry after 20s. Lower the request concurrency, or wrap the client in ReliableClient to retry and throttle. See https://llm4s.org/getting-started/troubleshooting#rate-limited
+Rate limited by openai. Retry after 20s. Lower the request concurrency, or wrap the client in ReliableClient to retry and throttle. See https://llm4s.org/1.1/getting-started/troubleshooting/#rate-limited
 ```
 
 `Retry after 20s` appears only when the provider sent a `Retry-After` header.
@@ -275,7 +276,7 @@ client retries a timed-out call on its own: wrap it in [`ReliableClient`](../gui
 **Symptom** (a `ServiceError` with HTTP 404):
 
 ```text
-Service error from openai: The model `gpt-5-mini-typo` does not exist or you do not have access to it. (HTTP 404). Check the section's model name and baseUrl; Llm4sConfig.listModels() lists the models the provider offers. See https://llm4s.org/getting-started/troubleshooting#model-not-found
+Service error from openai: The model `gpt-5-mini-typo` does not exist or you do not have access to it. (HTTP 404). Check the section's model name and baseUrl; Llm4sConfig.listModels() lists the models the provider offers. See https://llm4s.org/1.1/getting-started/troubleshooting/#model-not-found
 ```
 
 **Cause.** The provider has no model of that name, or the section's `baseUrl` points at the wrong path, so the

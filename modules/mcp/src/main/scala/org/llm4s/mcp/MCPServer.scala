@@ -207,27 +207,34 @@ class MCPServer(
   /**
    * Stops the server.
    *
+   * Called on an interrupted thread, it stops at once, without waiting for in-flight exchanges, and returns with the
+   * interrupt still set.
+   *
    * @param delay the longest to wait for in-flight exchanges to finish before closing; the
    *              underlying `HttpServer` counts it in whole seconds, so it is rounded up
    */
   def stop(delay: FiniteDuration = Duration.Zero): Unit = synchronized {
+    // Taken off the thread while stopping and set again after: left on it, it was lost, or thrown out of stop() before
+    // the server was down. An interrupted caller does not wait for in-flight exchanges.
+    var interrupted = Thread.interrupted()
     server.foreach { s =>
       logger.info("Stopping MCPServer...")
-      // Close all open SSE connections gracefully
-      sseConnections.values().forEach(conn => Try(conn.queue.put(None)))
+      // Close all open SSE connections gracefully (unbounded queues: offer neither blocks nor throws)
+      sseConnections.values().forEach(conn => conn.queue.offer(None): Unit)
       sseConnections.clear()
-      s.stop(DurationRounding.ceilSecondsInt(delay))
+      s.stop(if (interrupted) 0 else DurationRounding.ceilSecondsInt(delay))
       if (executorService != null) {
         executorService.shutdown()
-        Try {
-          if (!executorService.awaitTermination(delay.toMillis + 5000L, TimeUnit.MILLISECONDS)) {
-            executorService.shutdownNow()
-          }
-        }.recover { case _: InterruptedException => executorService.shutdownNow() }
+        val finished =
+          !interrupted && CancelledError
+            .catchInterrupt(executorService.awaitTermination(delay.toMillis + 5000L, TimeUnit.MILLISECONDS))
+            .fold(_ => { interrupted = true; false }, identity)
+        if (!finished) executorService.shutdownNow(): Unit
         executorService = null
       }
       server = None
     }
+    if (interrupted) Thread.currentThread().interrupt()
   }
 
   /** The clock sessions expire by; a spec replaces it. */
@@ -1192,5 +1199,7 @@ object MCPServer {
 
   /** Whether a `Content-Type` header declares JSON: `application/json`, with any parameters. */
   private[mcp] def isJson(contentType: String): Boolean =
-    Option(contentType).exists(_.split(';')(0).trim.equalsIgnoreCase("application/json"))
+    // the text before the first `;`: `split(';')(0)` throws on a header with no media type (`;`), as `split` drops the
+    // empty strings it would hold, and the request was answered 500 instead of 415 (#3937)
+    Option(contentType).exists(_.takeWhile(_ != ';').trim.equalsIgnoreCase("application/json"))
 }

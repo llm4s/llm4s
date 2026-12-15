@@ -6,11 +6,14 @@ parent: RFCs
 grand_parent: Reference
 nav_exclude: true
 cites_issues: all
+type: project
+module: llm4s-agent-agui
+since: 1.1.0
 ---
 
 # RFC 0012: AG-UI protocol support
 
-- **Status:** Accepted (2026-12-02)
+- **Status:** Accepted (2026-12-02); partly implemented in 1.1.0, the remaining slices tracked on [#2451](https://github.com/llm4s/llm4s/issues/2451)
 - **Author(s):** @Somay-kousis, at the maintainers' request on #3449
 - **Tracking issue:** [#2451](https://github.com/llm4s/llm4s/issues/2451)
 - **Pull request:** [#3466](https://github.com/llm4s/llm4s/pull/3466); the design is

@@ -16,16 +16,12 @@ import org.llm4s.llmconnect.model.{
 import org.llm4s.media.MediaSource
 import org.llm4s.toolapi.ToolFunction
 
-import java.nio.charset.StandardCharsets
-import java.security.MessageDigest
-
 /** The hashes and minimal forms `llm4s-eval` pins in a run record, each over [[CanonicalJson]]. */
 private[eval] object Hashing {
 
-  def sha256Hex(bytes: Array[Byte]): String =
-    MessageDigest.getInstance("SHA-256").digest(bytes).map(b => f"${b & 0xff}%02x").mkString
+  def sha256Hex(bytes: Array[Byte]): String = org.llm4s.util.Hex.sha256(bytes)
 
-  def sha256Hex(text: String): String = sha256Hex(text.getBytes(StandardCharsets.UTF_8))
+  def sha256Hex(text: String): String = org.llm4s.util.Hex.sha256(text)
 
   def sha256Hex(json: ujson.Value): String = sha256Hex(CanonicalJson.write(json))
 

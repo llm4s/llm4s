@@ -7,6 +7,7 @@ parent: Production
 nav_order: 2
 grand_parent: User Guide
 cites_closed_issues: [2115, 2273, 2313]
+type: guide
 ---
 
 # Enterprise Reference Architecture
@@ -135,7 +136,7 @@ llm4s.providers {
   azure-private {
     provider       = "azure"
     endpoint       = "https://contoso-llm.openai.azure.com"   # resolves to the private endpoint inside the VNet
-    model          = "gpt-4o"                                 # the deployment name
+    model          = "gpt-5.6-terra"                          # the deployment name
     authentication = "entra-id"                               # managed identity: no key at all (llm4s-azure-identity)
   }
 

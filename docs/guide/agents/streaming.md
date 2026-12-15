@@ -7,6 +7,8 @@ nav_order: 4
 parent: Agents
 grand_parent: User Guide
 cites_closed_issues: [1920]
+type: guide
+module: llm4s-agent
 ---
 
 # Streaming Events

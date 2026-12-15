@@ -8,8 +8,6 @@ import org.llm4s.util.Redaction
 import org.postgresql.PGConnection
 import org.slf4j.LoggerFactory
 
-import java.nio.charset.StandardCharsets
-import java.security.MessageDigest
 import java.sql.Connection
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.{ ConcurrentHashMap, Semaphore, TimeUnit }
@@ -263,13 +261,7 @@ private[postgres] object ChangeNotifier:
   /** The statement a commit sends its notification with, inside its transaction, so it is delivered only on commit. */
   val NotifySql: String = "SELECT pg_notify(?, ?)"
 
-  private def digest(value: String): String =
-    MessageDigest
-      .getInstance("SHA-256")
-      .digest(value.getBytes(StandardCharsets.UTF_8))
-      .take(8)
-      .map(b => f"${b & 0xff}%02x")
-      .mkString
+  private def digest(value: String): String = org.llm4s.util.Hex.sha256(value).take(16)
 
   private def abort(c: Connection): Unit =
     Try(c.abort(command => command.run())): Unit

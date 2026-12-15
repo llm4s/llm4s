@@ -659,7 +659,7 @@ object MCPClientImpl {
     }
     val fields = toolJson.objOpt.map(o => DefinitionFields.flatMap(k => o.get(k).map(k -> canonical(_)))).getOrElse(Nil)
     val bytes  = ujson.write(ujson.Obj.from(fields)).getBytes(java.nio.charset.StandardCharsets.UTF_8)
-    java.security.MessageDigest.getInstance("SHA-256").digest(bytes).map("%02x".format(_)).mkString
+    org.llm4s.util.Hex.sha256(bytes)
   }
 
   /** The most `tools/list` pages read from one server, a bound on a server that pages for ever (#3075). */

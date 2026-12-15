@@ -9,7 +9,7 @@ import org.llm4s.types.Result
 /**
  * Score two RAG answers with RAGAS Faithfulness and Context Precision, without a model or an API key.
  *
- * The judge is a [[ScriptedClient]] that returns the replies a model would give, so the scores are the same on every
+ * The judge is a `ScriptedClient` that returns the replies a model would give, so the scores are the same on every
  * run. For real scores, pass an `LLMClient` for your provider to the same two metrics.
  *
  * The second sample scores lower on both:

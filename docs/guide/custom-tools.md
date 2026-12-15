@@ -6,6 +6,8 @@ search_title: "Build custom LLM tools in Scala with ToolBuilder"
 parent: Tools and MCP
 nav_order: 2
 grand_parent: User Guide
+type: guide
+module: llm4s-core
 ---
 
 # Build Your Own Tool

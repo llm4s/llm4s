@@ -6,6 +6,8 @@ search_title: "IBM watsonx.ai provider reference (LLM4S)"
 parent: Providers
 grand_parent: Reference
 nav_order: 7
+type: reference
+module: llm4s-watsonx
 ---
 
 # IBM watsonx.ai

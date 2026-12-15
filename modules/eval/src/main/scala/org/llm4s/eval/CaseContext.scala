@@ -8,8 +8,10 @@ import org.llm4s.trace.{ NoOpTracing, Tracing }
  * What a target and its scorers get for one case of a run.
  *
  * @param exampleId the case
- * @param repeat    which repeat of the case this is, from 0
- * @param seed      the case's seed, drawn from the run's seed and the case's id, so concurrency never changes it
+ * @param repeat    which repeat of the case this is, from 0 (see `EvalOptions.repeats`)
+ * @param seed      this repeat's seed, drawn from the run's seed, the case's id and the repeat, so concurrency never
+ *                  changes it: repeat 0's is the first 8 bytes of the sha-256 of `"<run seed>\u0000<example id>"`, and
+ *                  repeat `r`'s of `"<run seed>\u0000<example id>\u0000<r>"`
  * @param meter     the case meter: records the calls made for this case, for attribution only (see [[Meter]])
  * @param tracing   the run's tracing
  */

@@ -335,7 +335,9 @@ class MultiDocumentGraphBuilder(
   /**
    * Writes to the store, if there is one, every node and edge the documents in `documentIds` contributed, with its
    * sources, and the ends of those edges (#2979). An element the store already holds keeps the sources and the
-   * properties it has there, the new ones added, so a write never drops another document's provenance.
+   * properties it has there, the new ones added, so a write never drops another document's provenance. A stored
+   * element with no recorded provenance was written by hand and is left exactly as it is (#2980): stamping it would
+   * let a later `removeDocument` delete it. Entity linking may still attach a document's edges to such a node.
    */
   private def persist(extraction: GraphExtraction, documentIds: Set[String]): Result[Unit] =
     store.fold[Result[Unit]](Right(())) { target =>
@@ -352,11 +354,15 @@ class MultiDocumentGraphBuilder(
       else
         for {
           nodes <- each(nodeIds.flatMap(stamped.nodes.get)) { node =>
-            target.getNode(node.id).map(stored => stored.fold(node)(MultiDocumentGraphBuilder.combined(_, node)))
+            target
+              .getNode(node.id)
+              .map(stored => stored.fold(node)(MultiDocumentGraphBuilder.keepingUntracked(_, node)))
           }
           stored <- each(edges.map(_.source).distinct)(id => target.getNeighbors(id, Direction.Outgoing))
-          storedEdges   = stored.flatten.map(p => p.edge.key -> p.edge).toMap
-          combinedEdges = edges.map(e => storedEdges.get(e.key).fold(e)(MultiDocumentGraphBuilder.combined(_, e)))
+          storedEdges = stored.flatten.map(p => p.edge.key -> p.edge).toMap
+          combinedEdges = edges.map(e =>
+            storedEdges.get(e.key).fold(e)(MultiDocumentGraphBuilder.keepingUntracked(_, e))
+          )
           _ <- target.upsertAll(Graph(nodes.map(n => n.id -> n).toMap, combinedEdges))
         } yield ()
     }
@@ -435,6 +441,12 @@ private[knowledgegraph] object MultiDocumentGraphBuilder {
       fresh.copy(properties = stored.properties ++ fresh.properties),
       DocumentProvenance.sources(stored) ++ DocumentProvenance.sources(fresh)
     )
+
+  private def keepingUntracked(stored: Node, fresh: Node): Node =
+    if (DocumentProvenance.isTracked(stored.properties)) combined(stored, fresh) else stored
+
+  private def keepingUntracked(stored: Edge, fresh: Edge): Edge =
+    if (DocumentProvenance.isTracked(stored.properties)) combined(stored, fresh) else stored
 
   /** A stored edge with a new version written over it, as [[combined]] combines nodes. */
   def combined(stored: Edge, fresh: Edge): Edge =

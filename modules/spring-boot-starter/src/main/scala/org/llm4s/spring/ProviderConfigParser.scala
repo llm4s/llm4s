@@ -18,7 +18,7 @@ object ProviderConfigParser {
     LlmResult.failure(ConfigurationError(message, List(key)))
 
   def parse(properties: Llm4sProperties): LlmResult[ProviderConfig] = {
-    val provider = text(properties.provider).toLowerCase
+    val provider = text(properties.provider).toLowerCase(java.util.Locale.ROOT)
     val model    = text(properties.model)
 
     if (provider.isEmpty) {

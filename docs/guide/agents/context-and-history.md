@@ -5,6 +5,8 @@ description: "Keep an LLM4S agent's conversation within the model's context wind
 nav_order: 16
 parent: Agents
 grand_parent: User Guide
+type: guide
+module: llm4s-agent
 ---
 
 # Context and Conversation History

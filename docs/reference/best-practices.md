@@ -7,6 +7,7 @@ description: "Each OpenSSF Best Practices passing criterion, marked Met, Unmet o
 search_title: "LLM4S and the OpenSSF Best Practices passing criteria"
 cites_open_issues: [2307]
 cites_closed_issues: [1408, 1465]
+type: evaluate
 ---
 
 # OpenSSF Best Practices: passing-level evidence
@@ -49,7 +50,7 @@ The unmet criteria and the other things to fix are in [Follow-ups](#follow-ups).
 | `sites_https` | MUST | Met | llm4s.org serves HTTPS and redirects HTTP to it (301); GitHub and Maven Central are HTTPS only. |
 | `discussion` | MUST | Met | GitHub issues and pull requests are public, searchable and need only a browser; the [Discord](https://discord.gg/4uvTPn6qww) server also has a browser client. |
 | `english` | SHOULD | Met | All documentation, issues and code comments are in English. |
-| `maintained` | MUST | Met | Commits land on `main` most days, and 0.5.0 and 0.5.1 were released in October 2026 and 0.6.0, 0.7.0 and 1.0.0 in November 2026 ([releases](https://github.com/llm4s/llm4s/releases)). |
+| `maintained` | MUST | Met | Commits land on `main` most days, and 0.5.0 and 0.5.1 were released in October 2026 0.6.0, 0.7.0 and 1.0.0 in November 2026, and 1.1.0 in December 2026 ([releases](https://github.com/llm4s/llm4s/releases)). |
 
 ## Change control
 
@@ -148,7 +149,7 @@ Met, but worth fixing before a reviewer reads them:
 - **State the initial-response target.** `vulnerability_report_response` asks for a first response within 14 days;
   SECURITY.md promises none. Stating "within 14 days" makes the answer something a reviewer can check.
 - **The Scorecard *Vulnerabilities* check** also counts advisories in two lock files that are not published:
-  `docs/Gemfile.lock` and `modules/it/mcp-reference-server/package-lock.json` ([Security Reference](security#8-supply-chain-of-the-build-openssf-scorecard)).
+  `site/frozen/Gemfile.lock` and `modules/it/mcp-reference-server/package-lock.json` ([Security Reference](security#8-supply-chain-of-the-build-openssf-scorecard)).
 
 Maintainer actions to get the badge:
 

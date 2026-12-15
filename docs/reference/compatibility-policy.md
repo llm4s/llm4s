@@ -6,6 +6,7 @@ search_title: "LLM4S compatibility and deprecation policy"
 parent: Reference
 nav_order: 14
 cites_closed_issues: [1126, 1493, 1582, 2785]
+type: upgrade
 ---
 
 # Compatibility and Deprecation Policy

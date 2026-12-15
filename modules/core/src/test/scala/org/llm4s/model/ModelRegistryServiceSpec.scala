@@ -63,6 +63,16 @@ class ModelRegistryServiceSpec extends AnyFlatSpec with Matchers:
         metadata.mode shouldBe ModelMode.Chat
         metadata.contextWindow shouldBe Some(200000)
 
+  // LiteLLM lists these two as `alias_of` entries, which the registry does not resolve
+  it should "apply embedded overrides so the Perplexity decider aliases keep their provider and price" in:
+    Seq("perplexity/pplx-decider-latest", "perplexity/pplx-decider-flash-latest").foreach { id =>
+      val metadata = defaultServiceResult().flatMap(_.lookup(ModelName(id)))
+      withClue(id) {
+        metadata.map(_.provider) shouldBe Right(ProviderId("perplexity"))
+        metadata.map(_.pricing.inputCostPerToken.isDefined) shouldBe Right(true)
+      }
+    }
+
   it should "load a registry service from a configured URL" in:
     val json =
       """{

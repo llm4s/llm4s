@@ -6,6 +6,7 @@ search_title: "Images, speech and Jev decisions in Scala with LLM4S"
 parent: User Guide
 nav_order: 350
 has_children: true
+type: guide
 ---
 
 # Media, Speech and Decisions

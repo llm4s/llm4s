@@ -1,12 +1,15 @@
 ---
 layout: page
 title: Evaluation
-description: "Run a prompt, a function or an agent over a golden set with llm4s-eval, score answers with checks, judges or embeddings, cache them and keep a diffable record."
+description: "Run a prompt, a function, an agent or a RAG pipeline over a golden set with llm4s-eval, score answers with checks, judges or RAGAS, and keep a diffable record."
 search_title: "Evaluate LLM prompts in Scala with llm4s-eval"
 parent: Testing and Evaluation
 nav_order: 3
 grand_parent: User Guide
-cites_issues: [3431]
+cites_issues: [428, 3431]
+type: guide
+module: llm4s-eval
+since: 1.1.0
 ---
 
 # Evaluation
@@ -21,7 +24,7 @@ cases, scores each output with **scorers**, and returns a **run record** you can
 in [RFC 0013](https://github.com/llm4s/llm4s/blob/main/docs/rfcs/0013-llm4s-eval.md); the epic is
 [#3431](https://github.com/llm4s/llm4s/issues/3431). This page covers the runner, the scorers (checks, LLM judges and
 embedding similarity), agents and their trajectories, the output cache, offline replay, the record, and baselines
-that fail CI on a regression. RAG comes in a later release.
+that fail CI on a regression. A RAG pipeline, scored with the RAGAS metrics, is under [RAG pipelines](#rag-pipelines).
 
 1. TOC
 {:toc}
@@ -54,7 +57,7 @@ val capitals = Dataset[String, String](
 )
 
 val meter = new Meter
-val target = Target.prompt[String]("capital-prompt", "1", Eval.meter(client, meter), ModelName("gpt-4o-mini"),
+val target = Target.prompt[String]("capital-prompt", "1", Eval.meter(client, meter), ModelName("gpt-5.6-luna"),
   CompletionOptions()) { country =>
   Conversation(Seq(SystemMessage("Answer with the capital city only."), UserMessage(s"What is the capital of $country?")))
 }
@@ -168,8 +171,8 @@ val helpfulness = Rubric("helpfulness", "Does the answer settle the customer's q
 val polite      = Rubric("polite", "Is the answer polite?", JudgeScale.PassFail)
 
 val judged = Seq(
-  JudgeScorer.graded(client, ModelName("gpt-4o"), helpfulness), // named judge.helpfulness
-  JudgeScorer.graded(client, ModelName("gpt-4o"), polite)       // named judge.polite
+  JudgeScorer.graded(client, ModelName("gpt-6-luna"), helpfulness), // named judge.helpfulness
+  JudgeScorer.graded(client, ModelName("gpt-6-luna"), polite)       // named judge.polite
 )
 ```
 
@@ -195,7 +198,7 @@ import java.nio.file.Paths
 val versus = EvalRun
   .read(Paths.get("target/eval/support-v3.json"))
   .map(baseline =>
-    JudgeScorer.pairwise(client, ModelName("gpt-4o"), Rubric("helpfulness", "Which answer helps more?",
+    JudgeScorer.pairwise(client, ModelName("gpt-6-luna"), Rubric("helpfulness", "Which answer helps more?",
       JudgeScale.PassFail), EvalRun.baselineOutput(baseline))
   )
 ```
@@ -285,6 +288,80 @@ long-term and semantic memory recall across threads: evaluate an agent with no m
 outputs are not cached by default (below). The [agent evaluation recipe](../examples/cookbook/agent-eval) is a
 complete program.
 
+## RAG pipelines
+
+`RagTarget`, `RagasScorer` and `RagDataset`, in `org.llm4s.rag.evaluation` (`llm4s-rag`), evaluate a RAG pipeline
+with the [RAGAS metrics](rag-evaluation): the case's input is the question, its reference output the ground truth,
+and the target's output a `RagOutput`, the answer and the contexts it was generated from.
+
+```scala
+import org.llm4s.eval.{ Eval, EvalOptions, Meter }
+import org.llm4s.rag.RAG
+import org.llm4s.rag.evaluation.{ RagDataset, RagTarget, RagasScorer, TestDataset }
+import org.llm4s.rag.evaluation.metrics.{ ContextRecall, Faithfulness }
+import org.llm4s.types.ProviderModelTypes.ModelName
+
+val meter = new Meter
+val judge = Eval.meter(judgeClient, meter)
+
+val ragRun = for {
+  golden <- TestDataset.fromJsonFile("eval/rag-golden.json")
+  cases  <- RagDataset.fromTestDataset(golden)
+  run <- Eval.run(
+    cases,
+    RagTarget("support-rag", "7", rag),
+    Seq(
+      RagasScorer(Faithfulness(judge), ModelName("gpt-4o-mini")),
+      RagasScorer(ContextRecall(judge), ModelName("gpt-4o-mini"))
+    ),
+    EvalOptions().withMeter(meter).withMaxCalls(500L)
+  )
+} yield run
+```
+
+**Meter the pipeline and the judges.** Build the `RAG` over metered clients, `.withLLM(Eval.meter(client, meter))`
+and an embedding client over `Eval.meter(provider, meter)`, build every RAGAS metric over `Eval.meter(judgeClient,
+meter)` (and `AnswerRelevancy`'s embedding client the same way), and pass the meter with `withMeter`. Then
+`maxCalls` and `maxCost` count every retrieval embedding, answer and judge call. Neither the target nor the scorer can
+see those calls themselves, so without a run meter the limits miss them.
+
+**A failure is never a score.** A pipeline that returns a `Left`, throws, runs past `caseTimeout` or gives no answer
+(empty or blank) is the case's error: it is missing for every metric, never an empty answer a metric then scores. A
+RAGAS metric that fails is an error for that metric, counted under `errors` and left out of the mean, never a zero or a
+pass: a judge or embedding call that failed, a reply it could not read, a metric that does not apply (Faithfulness on
+an answer that makes no claim), a metric that throws, and a case the metric cannot read. That last one covers a blank
+answer, where Faithfulness alone would score 1.0, and, for `ContextPrecision` and `ContextRecall`, which need ground
+truth, a case with no reference or a blank one, refused before any judge call. **A RAGAS result is a score only when the
+metric read one verdict on every unit it covers**: each claim of the answer (Faithfulness), each fact of the reference
+(ContextRecall), each retrieved context (ContextPrecision) and each generated question (AnswerRelevancy). Units are
+read by place, as the metrics read them, so a judge that echoes a claim loosely (no period, a list number, other
+words) is fine. A reply with too few or too many rows, a verdict that is missing or reads neither way (`"partially"`,
+`"unclear"`), a row that is no object, contexts not each judged once, a covered fact attributed to a context that does
+not exist, and an embedding that is empty, zero, not finite or of another length make the metric's result an error; the
+metric alone would score most of them 0. An interrupt, the case's timeout included, is a cancellation. A blank context
+is the target's error, Unicode spaces included. A pipeline that retrieved nothing and still answered is a result: its
+contexts are empty, and Faithfulness, ContextPrecision and ContextRecall score it 0 with no call. Two things are not
+caught, because they are how the metrics read a reply: a row about the wrong unit at the right place, and a
+ContextPrecision row whose index is under another key, which it reads as its position.
+
+| Piece | What it does | Named |
+|---|---|---|
+| `RagTarget(name, version, rag, queryOptions)` | `rag.queryWithAnswer` per case; the contexts' content in rank order | the target's name |
+| `RagTarget.of(name, version)(question => Result[RagOutput])` | any pipeline, llm4s's or not | the target's name |
+| `RagasScorer(metric)`, `RagasScorer(metric, judgeModel)` | one RAGAS metric; its fingerprint always names a judge (model `unspecified` in the first form), so a baseline may not hold its errors; with the judge's model, a changed judge also makes the metric incomparable | `ragas.faithfulness`, `ragas.context_recall`, ... |
+| `RagDataset.fromTestDataset(dataset)` | a `TestDataset` as cases; each sample's contexts and answer kept in the case's metadata (`RagDataset.contexts(example)`), the dataset's own metadata in its description (`RagDataset.datasetMetadata`) | ids from the sample's `id` metadata, else `q-` and a hash of the trimmed question |
+
+Pass the judge's model to `RagasScorer`, so a changed judge shows. A `TestDataset` that cannot be a dataset (a blank
+name, no sample) or holds a row that cannot be a case (a blank question or ground truth, missing contexts, two samples
+with one id) fails the conversion with every bad sample listed.
+
+**Mixed ground truth needs two runs.** A case `ContextPrecision` or `ContextRecall` refuses for want of a reference is
+an error of a judge scorer, and a baseline may hold none, since the record keeps an error's message, not its kind. A
+dataset mixing cases with and without ground truth therefore never makes a baseline under those two metrics: run the
+cases with ground truth under them, and every case under `Faithfulness` and `AnswerRelevancy`. A RAG pipeline's prompt is invisible to llm4s, so its outputs are
+cached only with `cacheOpaqueTargets`: bump `version` whenever the documents, prompt, models or config change. RAGAS
+scores are not kept in the output cache.
+
 ## Caching outputs and judge scores
 
 With `EvalOptions().withOutputCache(path)`, a run keeps each answer and each judge or embedding score in that
@@ -368,10 +445,11 @@ Open both cassette clients before either sends, as here. The cassette reaches pr
 | Option | Default | What it does |
 |---|---|---|
 | `concurrency` | 4 | Cases run at once |
-| `caseTimeout` | 2 minutes | One case's target and scorers together; past it the case is recorded as timed out and its thread interrupted (code that ignores interrupts keeps running) |
-| `maxCalls` | none | No new case starts once this many calls are recorded |
-| `maxCost` | none | No new case starts once this cost in USD is reached |
-| `seed` | 0 | Each case's seed (`CaseContext.seed`) is drawn from it and the case's id |
+| `caseTimeout` | 2 minutes | One repeat of a case, its target and scorers together; past it the case is recorded as timed out and its thread interrupted (code that ignores interrupts keeps running) |
+| `repeats` | 1 | How many times each case runs, up to 100 ([below](#repeats-and-self-consistency)) |
+| `maxCalls` | none | No new case or repeat starts once this many calls are recorded |
+| `maxCost` | none | No new case or repeat starts once this cost in USD is reached |
+| `seed` | 0 | Each repeat's seed (`CaseContext.seed`) is drawn from it, the case's id and the repeat |
 | `outputCache` | none | A directory that keeps answers and judge scores for the next run |
 | `cacheOpaqueTargets` | false | Also cache targets whose prompt llm4s cannot see, such as `Target.fn` |
 | `meter` | none | The run meter the limits read |
@@ -385,6 +463,83 @@ The limits count what a **run meter** sees. Create one `Meter`, wrap every clien
 the limits read only what the targets record per case. A failed call counts as a call. A call with no price
 (`Completion.estimatedCost` empty) cannot be checked against `maxCost`, so the first one ends a `maxCost` run
 `Partial("cost unknown")`: use `maxCalls` for a model llm4s has no price for.
+
+## Repeats and self-consistency
+
+A model can answer the same question differently from one run to the next. `EvalOptions().withRepeats(n)` runs each
+case `n` times, one repeat after another, so a run shows how stable each answer is, and the means and intervals rest
+on more than one sample per case:
+
+```scala
+import org.llm4s.eval.{ Eval, EvalOptions, Scorers, SelfConsistency }
+
+val stable = Eval.run(
+  capitals,
+  target,
+  Seq(Scorers.exactMatch[String], SelfConsistency.jaccard[String, String](passAt = Some(0.6))),
+  EvalOptions().withRepeats(5)
+)
+```
+
+- **Each repeat is its own run of the target**, with its own `CaseContext.repeat` (from 0) and seed. `caseTimeout`
+  bounds one repeat, not the whole case, and `maxCalls` and `maxCost` are checked before every repeat: a case a limit
+  stops part way is listed as `not run`, with no outputs, never as a case with fewer repeats. Repeats count from 0, as
+  `CaseContext.repeat` does.
+- **The record lists outputs and scores per repeat.** A metric's mean is over every repeat, and a case passes a
+  pass/fail metric only if every repeat passed, so the pass rate is over cases. A repeat a scorer erred on makes the
+  case an error for that metric: out of its pass rate and its `n`.
+- **A case keeps its outputs only when every repeat gave one.** If a repeat fails or times out, the case is recorded
+  with that repeat's error (`repeat 2: ...`), no later repeat runs, and the case counts as missing for every metric.
+  The record names only that first failed repeat: the later ones never ran, so whether they would have failed too is
+  not known.
+- **The output cache keeps each repeat apart**: for a target it caches, going from 3 repeats to 5 runs only repeats 3
+  and 4. Judge scores are cached by output, so with a cache, repeats that gave the same answer share one graded judge
+  call (a pairwise judge draws its order from each repeat's seed, so it shares only when the order matches too).
+- `EvalRun.baselineOutput`, the baseline a pairwise judge reads, picks repeat 0.
+
+**Self-consistency** ([#428](https://github.com/llm4s/llm4s/issues/428)) scores how alike a case's repeats are, a
+first warning of an answer the model is making up. Each case gets one score, the mean over every pair of its outputs,
+written into each repeat's slot; with `passAt`, a case at or above it passes as consistent:
+
+- `SelfConsistency.jaccard(passAt)`, named `consistency.jaccard`: the words both outputs use over the words either
+  uses, lowercased, each word counted once. Free and deterministic. An answer that adds a claim to another scores
+  lower, which a plain overlap of the shorter answer would miss. Words come from the JDK's word `BreakIterator`, so a
+  word keeps its accents, vowel signs and an inner apostrophe, hyphen, point or comma (`it's`, `x-ray`, `3,000`), and
+  punctuation is no word, nor is a number character that is not a decimal digit (`〇`, `½`, `Ⅻ`). Thai is split into
+  words by the JDK's dictionary; Chinese and Japanese, which the iterator leaves one clause to a token, are compared
+  character by character. Other scripts written without spaces (Lao, Khmer, Burmese) are compared by whole clauses, so
+  use the embedding variant for them.
+- `SelfConsistency.embedding(provider, model, passAt)`, named `consistency.embedding.` and the model's name: the cosine
+  of the outputs' embeddings, mapped to [0, 1] as `EmbeddingSimilarity` does. One embedding call per case; pass
+  `Eval.meter(provider, meter)` for the limits to count it. A failed call, a vector of zeros or a component that is
+  not finite is an error; any other vector is scored by its direction, however large or small its components.
+
+With `repeats = 1` either is an error on every case ("needs repeats >= 2"), never a score of 1. A case where any
+repeat failed is left out of the self-consistency mean, as of every mean: it has no outputs, and shows under
+`missing`. So a model that sometimes fails outright does not lower the consistency score; read `missing` beside it. A scorer of your own
+that reads all of a case's outputs implements `CaseScorer` and its `scoreCase(example, outputs, context)`. Give a case
+scorer to `Eval.run` as it is or through `on`: a wrapper that is not a `CaseScorer`, such as `Trajectory.onAnswer`,
+hands it one output at a time, so it errs on every repeat. For an agent's answers, use
+`SelfConsistency.jaccard[String, String]().on[AgentOutcome](_.answer.getOrElse(""))`, beside
+`Trajectory.status(OutcomeStatus.Completed)`. That view reads a turn that did not complete as an empty answer, so two
+unfinished repeats score 1.0 as consistent: the status metric is what fails them, so keep it in the run and read the
+two together. (Turning an unfinished turn into an error needs an `onAnswer` that stays a `CaseScorer`, which llm4s-eval
+does not have yet.)
+
+Baselines keep their rule with repeats: a judge that erred on one repeat of one case keeps the run from being a
+baseline, and counts that case as bad in the check. With more repeats a flaky judge does this more often; run again
+with an `outputCache`, which asks only for what erred, or allow it with `Threshold.MaxErrors`.
+
+## Tracing
+
+Pass a `Tracing` to `Eval.run` and the run shows in the console, Langfuse or OpenTelemetry like any other llm4s work:
+a `CustomEvent` named `llm4s.eval.case` for each case once it is recorded (its repeats, outputs, cache hits, error,
+and per metric the mean, errors and pass), and one named `llm4s.eval.run` at the end (dataset, outcome, totals and
+each metric's summary). The events carry no output text; a case's error is sent as given, and a target's error can
+quote what the model said. A tracing that returns a `Left` or throws an exception is logged and never fails the run.
+Case events are sent as each case finishes, so a run that ends in a `Left` (an output writer's fatal error, an
+interrupt) has sent the events of the cases it finished and no `llm4s.eval.run` event. The
+calls a target or judge makes are traced by their client, as `TracingLLMClient` does today.
 
 ## The run record
 

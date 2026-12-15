@@ -636,6 +636,16 @@ class OpenAICompatibleClient private[provider] (
     } yield parsedCompletion(json, choice, message, toolCalls, finishReason)
   }
 
+  /**
+   * The text of a `message` or `delta`: its `content`, else its `refusal` (OpenAI's, which gateways serving OpenAI
+   * models pass on), the model's answer as `OpenAIClient` reads it.
+   */
+  private def replyText(reply: ujson.Value): Option[String] = {
+    val content = reply.obj.get("content").flatMap(dialect.decodeContent)
+    // an empty `content` stays as it was read when there is no refusal
+    content.filter(_.nonEmpty).orElse(reply.obj.get("refusal").flatMap(_.strOpt)).orElse(content)
+  }
+
   private def parsedCompletion(
     json: ujson.Value,
     choice: ujson.Value,
@@ -643,7 +653,7 @@ class OpenAICompatibleClient private[provider] (
     toolCalls: Seq[ToolCall],
     finishReason: FinishReason
   ): Completion = {
-    val content = message.obj.get("content").flatMap(dialect.decodeContent)
+    val content = replyText(message)
     // a malformed usage report (`"usage": {}`) is dropped, as on a stream, not a failure of a delivered answer (#3130)
     val usage        = json.obj.get("usage").flatMap(u => Try(parseUsage(u)).toOption.flatten)
     val thinkingText = dialect.thinking(message).orElse(dialect.thinking(choice)).filter(_.nonEmpty)
@@ -754,7 +764,7 @@ class OpenAICompatibleClient private[provider] (
       case None => Seq.empty
       case Some(choice) =>
         val delta        = choice.obj.getOrElse("delta", ujson.Obj())
-        val content      = delta.obj.get("content").flatMap(dialect.decodeContent)
+        val content      = replyText(delta)
         val finishReason = ChatCompletionsFinishReason.of(choice)
         val thinking     = dialect.thinking(delta)
         val chunkId      = json.obj.get("id").flatMap(_.strOpt).getOrElse("")

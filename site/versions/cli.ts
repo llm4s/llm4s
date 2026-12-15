@@ -1,7 +1,7 @@
 // The versioned docs site (#3783), from site/versions.yml:
 //
-//   node versions/cli.ts list [--kind starlight|jekyll]
-//       one line per version: version, ref, base (tab-separated)
+//   node versions/cli.ts list [--kind starlight|jekyll] [--latest yes]
+//       one line per version: version, ref, base (tab-separated); --latest yes: only the latest one
 //   node versions/cli.ts build --kind starlight [--ref <version>=<ref>]... [--strict <version>]...
 //       site/build.sh <ref> <base> for each Starlight version, with DOCS_PREVIEW from the file. --ref builds a version
 //       from another ref (CI builds `next` from the pull request's HEAD); --strict forces that version's strict page map.
@@ -9,7 +9,7 @@
 //       out/built/ (deleted before its build starts); exits 1 naming the failures.
 //   node versions/cli.ts build --kind jekyll --bundle-dir <dir>
 //       each frozen version: the ref's docs/ extracted into .work/frozen-<version>, built there by `bundle exec jekyll
-//       build` with <dir>/Gemfile's bundle (docs/ in CI, whose gems setup-ruby installed) and baseurl <base>, then
+//       build` with <dir>/Gemfile's bundle (site/frozen in CI, whose gems setup-ruby installed) and baseurl <base>, then
 //       frozen (noindex, no edit links, root-relative links kept in the version, Scaladoc and llms.txt links to the
 //       live site's); recorded in out/built/ the same way
 //   node versions/cli.ts json [--include <v,v> | --built yes]
@@ -20,6 +20,9 @@
 //       fonts and PDFs go to the shared pool <dir>/_assets/, one file per content, and its references are rewritten to
 //       it (versions/assets.ts). Refuses, writing nothing, when <dir> already has one of those paths or /_assets/, or
 //       when a reference would point at a missing file
+//   node versions/cli.ts root --into <dir>
+//       after merge, at the cutover (#3785): writes what is served outside the versions (versions/root.ts): / and
+//       every unversioned URL as a redirect into the latest version, 404.html, robots.txt, sitemap.xml and the feeds
 //
 // The output root is SITE_OUT (default site/out), as for build.sh. Exits 2 on a usage error or an invalid versions.yml.
 import { spawnSync } from 'node:child_process';
@@ -29,6 +32,8 @@ import { fileURLToPath } from 'node:url';
 import { realResolve, safeRemove, safeWrite } from '../convert/src/safe-fs.ts';
 import { builtVersions, clearBuilt, FROZEN_CONFIG, freezeJekyll, isSafeRef, pagesWithEditLinks, mergeInto, readVersions, recordBuilt, releaseOf, versionsJson } from './versions.ts';
 import type { Kind, Versions } from './versions.ts';
+import { writeRoot } from './root.ts';
+import type { PathMap } from './root.ts';
 
 const SITE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const FILE = process.env.SITE_VERSIONS ?? path.join(SITE, 'versions.yml');
@@ -178,7 +183,8 @@ try {
 switch (command) {
   case 'list': {
     const kind = one(args, 'kind');
-    for (const x of versions.versions.filter((y) => !kind || y.kind === kind)) process.stdout.write(`${x.version}\t${x.ref}\t${x.base}\n`);
+    const latest = one(args, 'latest') === 'yes';
+    for (const x of versions.versions.filter((y) => (!kind || y.kind === kind) && (!latest || y.latest))) process.stdout.write(`${x.version}\t${x.ref}\t${x.base}\n`);
     break;
   }
   case 'build': {
@@ -237,6 +243,25 @@ switch (command) {
     process.stdout.write(`merged ${include.join(', ')}, /_assets/ and versions.json into ${into}\n`);
     break;
   }
+  case 'root': {
+    const into = one(args, 'into');
+    if (!into) usage('--into <the Pages site folder, after merge> is required');
+    const latest = versions.versions.find((x) => x.latest && x.kind === 'starlight');
+    if (!latest) usage('the latest version must be a Starlight one');
+    // The latest version's path map first: `next` only adds the pages the latest release does not have.
+    const order = [latest, ...versions.versions.filter((x) => x.kind === 'starlight' && x !== latest)];
+    const maps = order
+      .map((x) => path.join(OUT, 'reports', x.version, 'path-map.json'))
+      .filter((f, i) => i === 0 || fs.existsSync(f))
+      .map((f) => JSON.parse(fs.readFileSync(f, 'utf8')) as PathMap);
+    const problems = writeRoot(versions, path.resolve(into), maps, path.join(SITE, '.work', latest.version, 'docs'));
+    if (problems.length) {
+      process.stderr.write(`versions: the root is incomplete: ${problems.length} problem(s):\n  ${problems.join('\n  ')}\n`);
+      process.exit(1);
+    }
+    process.stdout.write(`wrote the root of ${into}: / and the unversioned URLs redirect to ${latest.base}\n`);
+    break;
+  }
   default:
-    usage('command must be list, build, json or merge');
+    usage('command must be list, build, json, merge or root');
 }

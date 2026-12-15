@@ -7,6 +7,7 @@ nav_order: 7
 has_children: true
 permalink: /rfcs/
 cites_issues: all
+type: project
 ---
 
 # RFCs: proposing a change to the public API
@@ -79,10 +80,11 @@ An accepted RFC can be amended by a later pull request; a change of direction is
 | [0008](0008-generation-controls) | Generation controls and reported adjustments: `thinking`, `promptCache`, `Completion.adjustments` | Implemented (0.7.0; follow-ups open) | [#2115](https://github.com/llm4s/llm4s/issues/2115); PRs [#2532](https://github.com/llm4s/llm4s/pull/2532), [#2617](https://github.com/llm4s/llm4s/pull/2617), [#2666](https://github.com/llm4s/llm4s/pull/2666), [#2706](https://github.com/llm4s/llm4s/pull/2706), [#2699](https://github.com/llm4s/llm4s/pull/2699), [#2710](https://github.com/llm4s/llm4s/pull/2710) |
 | [0009](0009-model-call-contract) | The model call contract: a `FinishReason` on every `Completion`, stream endings, tool-call arguments | Implemented (0.7.0) | [#2613](https://github.com/llm4s/llm4s/issues/2613); PRs [#2681](https://github.com/llm4s/llm4s/pull/2681), [#2688](https://github.com/llm4s/llm4s/pull/2688), [#2700](https://github.com/llm4s/llm4s/pull/2700), [#2691](https://github.com/llm4s/llm4s/pull/2691), [#2702](https://github.com/llm4s/llm4s/pull/2702), [#2687](https://github.com/llm4s/llm4s/pull/2687) |
 | [0010](0010-audio-and-large-media) | Audio content and media over 5 MiB: `ContentPart.Audio` in a 1.x minor release; large media by reference | Accepted (amended 2026-12-06: audio in 1.x) | [#3154](https://github.com/llm4s/llm4s/issues/3154) |
-| [0011](0011-tracer-parts-and-agent-content) | What a tracer wraps, and whose content an event carries: `Tracing.parts`, `TraceEvent.agentContent` | Proposed (implemented in the proposing pull request) | [#3459](https://github.com/llm4s/llm4s/issues/3459) |
-| [0012](0012-agui-protocol) | AG-UI protocol support: `Agent.pending`, `Suspension.taskCalls` and an `Agent.stream` overload in the frozen `llm4s-agent`, all `@Experimental`; the new Experimental module `llm4s-agent-agui` | Accepted | [#2451](https://github.com/llm4s/llm4s/issues/2451); design [#3449](https://github.com/llm4s/llm4s/pull/3449) |
-| [0013](0013-llm4s-eval) | `llm4s-eval`: a new Experimental module, the `Scorer` and `Target` SPI, and run-record format 1; `org.llm4s.eval.dataset` moves in at Beta | Accepted | [#3431](https://github.com/llm4s/llm4s/issues/3431); design [#3445](https://github.com/llm4s/llm4s/pull/3445) |
+| [0011](0011-tracer-parts-and-agent-content) | What a tracer wraps, and whose content an event carries: `Tracing.parts`, `TraceEvent.agentContent` | Implemented in 1.1.0 | [#3459](https://github.com/llm4s/llm4s/issues/3459) |
+| [0012](0012-agui-protocol) | AG-UI protocol support: `Agent.pending`, `Suspension.taskCalls` and an `Agent.stream` overload in the frozen `llm4s-agent`, all `@Experimental`; the new Experimental module `llm4s-agent-agui` | Accepted; partly in 1.1.0 | [#2451](https://github.com/llm4s/llm4s/issues/2451); design [#3449](https://github.com/llm4s/llm4s/pull/3449) |
+| [0013](0013-llm4s-eval) | `llm4s-eval`: a new Experimental module, the `Scorer` and `Target` SPI, and run-record format 1; `org.llm4s.eval.dataset` moves in at Beta | Accepted; partly in 1.1.0 | [#3431](https://github.com/llm4s/llm4s/issues/3431); design [#3445](https://github.com/llm4s/llm4s/pull/3445) |
 | [0014](0014-a2a-protocol) | A2A protocol support: the new Experimental module `llm4s-agent-a2a`, an agent served over A2A 1.0's JSON-RPC binding | Proposed (implemented in the proposing pull request) | [#2450](https://github.com/llm4s/llm4s/issues/2450); PR [#3554](https://github.com/llm4s/llm4s/pull/3554) |
+| [0015](0015-live-event-relay) | A relay for live events across instances: the `LiveRelay` SPI, a `relay` parameter on `GraphRuntime` and a `ReadWriter` for `LiveEvent` in the frozen `llm4s-agent`, all `@Experimental` | Proposed | [#3458](https://github.com/llm4s/llm4s/issues/3458); design [#3534](https://github.com/llm4s/llm4s/pull/3534) |
 
 Rows 0002 to 0006 were decided before this process existed. They are listed so that the log is complete from the
 start; each links to where the decision was made and has no file of its own. Write one only if the decision is

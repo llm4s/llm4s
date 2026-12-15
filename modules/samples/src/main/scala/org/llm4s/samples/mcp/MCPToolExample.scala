@@ -6,15 +6,14 @@ import org.llm4s.toolapi.tools._
 import org.slf4j.LoggerFactory
 
 /**
- * Example demonstrating basic MCP tool usage with automatic fallback
- *
- * This example shows how to use MCP tools directly via the tool registry.
- * The client automatically detects the best transport protocol with fallback.
+ * MCP tool usage over Streamable HTTP (2025-06-18) with automatic fallback to HTTP+SSE (2024-11-05): connects to
+ * `DemonstrationMCPServer`, discovers its tools through an `MCPToolRegistry`, and calls them directly alongside a
+ * local tool for comparison. No stdio transport is used.
  *
  * Start the MCPServer first: sbt "samples/runMain org.llm4s.samples.mcp.DemonstrationMCPServer"
  * Then run: sbt "samples/runMain org.llm4s.samples.mcp.MCPToolExample"
  *
- * @needs service the demonstration MCP server, started first in another terminal (`sbt "samples/runMain org.llm4s.samples.mcp.DemonstrationMCPServer"`)
+ * @needs service `DemonstrationMCPServer` running first in another terminal (`sbt "samples/runMain org.llm4s.samples.mcp.DemonstrationMCPServer"`)
  */
 object MCPToolExample {
   private val logger = LoggerFactory.getLogger(getClass)

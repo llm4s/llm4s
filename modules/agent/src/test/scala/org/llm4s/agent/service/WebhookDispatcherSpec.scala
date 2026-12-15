@@ -6,7 +6,7 @@ import ch.qos.logback.core.read.ListAppender
 import com.sun.net.httpserver.HttpServer
 import org.llm4s.agent.AgentId
 import org.llm4s.agent.graph.{ CheckpointStatus, TenantId, ThreadId }
-import org.llm4s.error.{ NetworkError, ProcessingError, TimeoutError }
+import org.llm4s.error.{ CancelledError, NetworkError, ProcessingError, TimeoutError }
 import org.llm4s.http.{
   HttpNetworkSettings,
   HttpProxy,
@@ -31,7 +31,7 @@ import java.nio.charset.StandardCharsets
 import java.time.{ Instant, ZoneOffset, ZonedDateTime }
 import java.time.format.DateTimeFormatter
 import java.util.Base64
-import java.util.concurrent.{ ConcurrentLinkedQueue, CopyOnWriteArrayList }
+import java.util.concurrent.{ ConcurrentLinkedQueue, CopyOnWriteArrayList, CountDownLatch, TimeUnit }
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.locks.ReentrantLock
 import javax.crypto.Mac
@@ -511,6 +511,31 @@ class WebhookDispatcherSpec
     val own = new WebhookDispatcher(f.outbox, endpointsOf())
     own.ownsClient shouldBe true
     own.shutdown()
+    own.clientClosed shouldBe true
+  }
+
+  it should "close the client it made on a shutdown from an interrupted thread, and keep the interrupt" in {
+    val f       = Fixture(always(200), endpointsOf())
+    val taking  = new CountDownLatch(1)
+    val release = new CountDownLatch(1)
+    val stuck = new WebhookOutbox:
+      export f.outbox.{ delivery, redeliver, depth, reclaim, settle }
+      def take(holder: String, ttl: FiniteDuration, limit: Int): Result[Vector[LeasedDelivery]] =
+        taking.countDown()
+        release.await()
+        Right(Vector.empty)
+    val settings = WebhookSettings.default.withPollInterval(10.millis).withAttemptTimeout(100.millis)
+    val own      = new WebhookDispatcher(stuck, endpointsOf(), settings)
+    own.start()
+    taking.await(10, TimeUnit.SECONDS) shouldBe true // the take loop is alive, inside a take, as the stop joins it
+
+    Thread.currentThread().interrupt()
+    val outcome     = CancelledError.catchInterrupt(own.shutdown())
+    val interrupted = Thread.interrupted()
+    release.countDown()
+
+    outcome shouldBe Right(())
+    interrupted shouldBe true
     own.clientClosed shouldBe true
   }
 

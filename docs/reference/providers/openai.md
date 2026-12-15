@@ -7,6 +7,8 @@ parent: Providers
 grand_parent: Reference
 nav_order: 1
 cites_closed_issues: [2900]
+type: reference
+module: llm4s-openai
 ---
 
 # OpenAI
@@ -167,8 +169,8 @@ search, code interpreter, computer use) are not available through this client on
 
 ## Available Models
 
-General models such as `gpt-4o`, `gpt-4o-mini` and `gpt-4.1`, and reasoning models: the gpt-5 family (`gpt-5`,
-`gpt-5-mini`, `gpt-5.1`, ...) and the o-series (`o3`, `o4-mini`). See
+The current models are the gpt-6 family (`gpt-6-luna`, `gpt-6.1-terra`, `gpt-6.2-sol`, ...) and the gpt-5.6 models
+(`gpt-5.6-luna`, `gpt-5.6-terra`, `gpt-5.6-sol`), all of them reasoning models. See
 [OpenAI's model list](https://platform.openai.com/docs/models).
 
 ## Reasoning models

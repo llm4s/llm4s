@@ -2,7 +2,7 @@ package org.llm4s.agent.guardrails.rag
 
 import org.llm4s.annotation.Experimental
 import org.llm4s.agent.graph.middleware.ModelContext
-import org.llm4s.agent.guardrails.GuardrailAction
+import org.llm4s.agent.guardrails.{ GuardrailAction, JudgeFence }
 import org.llm4s.error.ValidationError
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model._
@@ -170,8 +170,9 @@ class SourceAttributionGuardrail(
     context: RAGContext,
     client: LLMClient
   ): Result[SourceAttributionResult] = {
-    val systemPrompt = buildSystemPrompt()
-    val userPrompt   = buildUserPrompt(output, context)
+    val fence        = JudgeFence.around((output +: context.sources) ++ context.retrievedChunks)
+    val systemPrompt = buildSystemPrompt() + "\n\n" + fence.notice
+    val userPrompt   = buildUserPrompt(output, context, fence)
 
     val conversation = Conversation(
       Seq(
@@ -214,11 +215,11 @@ class SourceAttributionGuardrail(
       |- Use phrases like "according to...", "the source states...", "[Source: ...]"
       |- Clearly connect claims to source material""".stripMargin
 
-  private def buildUserPrompt(output: String, context: RAGContext): String = {
+  private def buildUserPrompt(output: String, context: RAGContext, fence: JudgeFence): String = {
     val sourcesInfo = if (context.sources.nonEmpty) {
       val sourceList = context.sources.zipWithIndex
         .map { case (src, i) =>
-          s"  ${i + 1}. $src"
+          s"  ${i + 1}.\n${fence.wrap(src)}"
         }
         .mkString("\n")
       s"Available sources:\n$sourceList"
@@ -228,7 +229,7 @@ class SourceAttributionGuardrail(
 
     val chunksPreview = context.retrievedChunks.zipWithIndex
       .map { case (chunk, i) =>
-        s"[Chunk ${i + 1}]: ${chunk.take(200)}${if (chunk.length > 200) "..." else ""}"
+        s"[Chunk ${i + 1}]:\n${fence.wrap(chunk.take(200) + (if (chunk.length > 200) "..." else ""))}"
       }
       .mkString("\n")
 
@@ -238,9 +239,7 @@ class SourceAttributionGuardrail(
        |$chunksPreview
        |
        |Response to evaluate:
-       |\"\"\"
-       |$output
-       |\"\"\"
+       |${fence.wrap(output)}
        |
        |Evaluate whether this response properly attributes information to the sources.""".stripMargin
   }

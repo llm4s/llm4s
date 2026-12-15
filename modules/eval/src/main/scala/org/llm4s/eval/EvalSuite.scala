@@ -102,12 +102,7 @@ object EvalSuite {
    * the test name as [[fileName]] maps it, joined by `+`, which no part can hold.
    */
   private[eval] def filesOf(suiteId: String, name: String): String = {
-    val hash = java.security.MessageDigest
-      .getInstance("SHA-256")
-      .digest(suiteId.getBytes(java.nio.charset.StandardCharsets.UTF_8))
-      .take(4)
-      .map(b => f"${b & 0xff}%02x")
-      .mkString
+    val hash = org.llm4s.util.Hex.sha256(suiteId).take(8)
     s"${fileName(suiteId)}+$hash+${fileName(name)}"
   }
 

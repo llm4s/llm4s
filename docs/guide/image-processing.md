@@ -6,6 +6,8 @@ search_title: "Image processing and vision in Scala with LLM4S"
 parent: Media, Speech and Decisions
 nav_order: 2
 grand_parent: User Guide
+type: guide
+module: llm4s-image
 ---
 
 # Image Processing and Vision

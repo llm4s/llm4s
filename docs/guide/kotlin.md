@@ -6,6 +6,8 @@ search_title: "Call LLMs from Kotlin with LLM4S: coroutines, Flow, agents"
 parent: Java and Kotlin
 nav_order: 413
 grand_parent: User Guide
+type: guide
+module: llm4s-kotlin-api
 ---
 
 # Kotlin
@@ -95,7 +97,7 @@ import kotlin.time.Duration.Companion.seconds
 
 val openAi = Llm4s.openAi {
     apiKey = System.getenv("OPENAI_API_KEY")
-    model = "gpt-4o-mini"
+    model = "gpt-5.6-luna"
     requestTimeout = 30.seconds
 }
 

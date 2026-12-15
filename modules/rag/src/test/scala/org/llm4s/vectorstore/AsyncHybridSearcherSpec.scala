@@ -132,6 +132,33 @@ class AsyncHybridSearcherSpec extends AnyWordSpec with Matchers with BeforeAndAf
       result.toOption.get shouldBe empty
     }
 
+    "searchWithReranking returns topK results when topK is above rerankTopK" in {
+      val queryEmbedding = Array(0.85f, 0.15f, 0.0f)
+      val keepOrder = new Reranker {
+        override def rerank(request: RerankRequest): Result[RerankResponse] =
+          Right(
+            RerankResponse(
+              request.documents.zipWithIndex
+                .map { case (doc, idx) => RerankResult(index = idx, score = 1.0 - (idx * 0.1), document = doc) }
+                .take(request.topK.getOrElse(request.documents.size))
+            )
+          )
+      }
+
+      Seq(None, Some(keepOrder)).foreach { reranker =>
+        val result = await(
+          searcher.searchWithReranking(
+            queryEmbedding,
+            "Scala programming",
+            topK = 3,
+            rerankTopK = 1,
+            reranker = reranker
+          )
+        )
+        result.map(_.size) shouldBe Right(3)
+      }
+    }
+
     "searchWithReranking without reranker returns top results" in {
       val queryEmbedding = Array(0.85f, 0.15f, 0.0f)
 

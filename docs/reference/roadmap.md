@@ -7,6 +7,7 @@ parent: Reference
 nav_order: 5
 cites_open_issues: [874]
 cites_closed_issues: [1126, 1127, 1133, 1242, 1266, 1281, 2273, 2290]
+type: evaluate
 ---
 
 # LLM4S Roadmap
@@ -19,15 +20,15 @@ LLM4S has broad, working framework functionality today: multi-provider clients (
 
 | | |
 |---|---|
-| **Latest release tag** | v1.0.0 (2026-11-25) · see the [CHANGELOG](https://github.com/llm4s/llm4s/blob/main/CHANGELOG.md) |
-| **Release sequence** | 0.4.x: coordinate rename and fixes (**done**) → **0.5.0**: modularisation complete, separate artifacts published (**done**), → **0.6.0**: subagents, production agent adapters, the Kotlin API (**done**) → **0.7.0**: designs final, the release the MiMa baseline is set at for the seven frozen modules (**done**) → **1.0.0**: the compatibility promise, semantic versioning from here (**done**). Releases are few: each one costs part of the Sonatype quota |
-| **Main branch** | Work after 1.0.0; see the CHANGELOG's `Unreleased` section |
-| **Artifacts** | `org.llm4s:llm4s-*`. The pre-0.4.0 coordinates (`org.llm4s:core`, …) stop at 0.3.4; see the [migration guide](migration#artifact-coordinate-rename-v040) |
+| **Latest release tag** | v1.1.0 (2026-12-13) · see the [CHANGELOG](https://github.com/llm4s/llm4s/blob/main/CHANGELOG.md) |
+| **Release sequence** | 0.4.x: coordinate rename and fixes (**done**) → **0.5.0**: modularisation complete, separate artifacts published (**done**), → **0.6.0**: subagents, production agent adapters, the Kotlin API (**done**) → **0.7.0**: designs final, the release the MiMa baseline is set at for the seven frozen modules (**done**) → **1.0.0**: the compatibility promise, semantic versioning from here (**done**) → **1.1.0**: the first 1.x minor (**done**). Releases are few: each one costs part of the Sonatype quota |
+| **Main branch** | Work after 1.1.0; see the CHANGELOG's `Unreleased` section |
+| **Artifacts** | `org.llm4s:llm4s-*`. The pre-0.4.0 coordinates (`org.llm4s:core`, …) stop at 0.3.4; see the [migration guide](https://github.com/llm4s/llm4s/blob/v1.1.0/docs/reference/migration.md#artifact-coordinate-rename-v040) |
 | **Stability** | 1.0: the seven frozen modules are source and binary compatible across 1.x; each package's tier is on [1.0 Scope](v1-scope) |
 | **Scala support** | Scala 3.7.1 only. Scala 2.13 builds are deferred to after 1.0 ([#874](https://github.com/llm4s/llm4s/issues/874)); Calling LLM4S from Scala 2.13 through the TASTy reader is best effort: CI probes it, but it is not a supported configuration and there are no 2.13 artifacts ([the TASTy reader guide](../getting-started/scala-2-13)). |
 | **Java support** | JDK 21 is required (and the only JDK CI runs); see [1.0 Scope](v1-scope#scala-and-jdk-support) |
 | **Target** | The stable modules of v1.0, hardened further in 1.x minors |
-| **Timeline** | 2026 H2 stabilization phases; v1.0.0 was released on 2026-11-25 |
+| **Timeline** | 2026 H2 stabilization phases; v1.0.0 was released on 2026-11-25 and v1.1.0 on 2026-12-13 |
 | **Mentorship** | LFX Mentorship 2026 · European Summer of Code 2026 · GSoC 2026 |
 
 ## Maturity Legend

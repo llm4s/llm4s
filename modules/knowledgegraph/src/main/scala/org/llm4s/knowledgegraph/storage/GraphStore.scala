@@ -334,7 +334,7 @@ trait GraphStore {
 
   /**
    * Removes a document by the provenance its elements record (#2979): every node and edge whose
-   * [[org.llm4s.knowledgegraph.DocumentProvenance.SourcesKey]] lists `documentId` loses it, and an element it was the
+   * `DocumentProvenance.SourcesKey` lists `documentId` loses it, and an element it was the
    * last source of is deleted. Deleting a node deletes the edges it ends, as [[deleteNode]] does. An element with no
    * recorded provenance is never touched, and a kept element's properties stay as they are: provenance is recorded
    * per element, not per property.

@@ -1,7 +1,7 @@
 package org.llm4s.vectorstore.redis
 
 import org.llm4s.types.ProviderModelTypes.ProviderId
-import org.llm4s.util.Redaction
+import org.llm4s.util.{ DurationRounding, Redaction }
 import org.llm4s.error.{
   AuthenticationError,
   ConfigurationError,
@@ -111,7 +111,8 @@ private[redis] object JedisConnection {
 
   /** The Jedis client settings for `config`: timeouts, TLS, database, and the user and password it holds. */
   private[redis] def clientConfig(config: RedisConfig): redis.clients.jedis.JedisClientConfig = {
-    val millis = config.timeout.toMillis.toInt
+    // rounded up: Jedis and the socket read 0 as no timeout, so a timeout under 1 ms must not become 0 (#3935)
+    val millis = DurationRounding.ceilMillisInt(config.timeout)
     val base = DefaultJedisClientConfig
       .builder()
       .protocol(RedisProtocol.RESP2)

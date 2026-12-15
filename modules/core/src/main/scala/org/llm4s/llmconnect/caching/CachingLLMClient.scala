@@ -45,9 +45,10 @@ import org.slf4j.LoggerFactory
  * - `streamComplete` requests bypass the cache entirely.
  * - A conversation with an image or a document part bypasses it too: the prompt is embedded as
  *   text, so two requests differing only in their media would otherwise share an answer.
- * - A conversation with a tool turn (an assistant message with tool calls, or a tool message) bypasses
- *   it: only user and system text is embedded, so each step of a tool loop would otherwise be served
- *   the first step's tool-call completion.
+ * - A conversation with an assistant or tool message bypasses it: only user and system text is embedded,
+ *   so two conversations that differ only in what the model said earlier would otherwise share an answer,
+ *   and each step of a tool loop would be served the first step's tool-call completion. So the cache serves
+ *   first turns (system and user messages only), not the later turns of a multi-turn conversation.
  * - Cache is in-memory and lost on restart.
  * - Cache lookup involves a linear scan (O(n)) of all entries to calculate cosine similarity.
  *   Performance may degrade with very large `maxSize`.
@@ -93,21 +94,20 @@ final class CachingLLMClient private (
     conversation: Conversation,
     options: CompletionOptions = CompletionOptions()
   ): Result[Completion] =
-    if (Message.hasMedia(conversation.messages) || hasToolTurn(conversation.messages))
+    if (Message.hasMedia(conversation.messages) || hasModelTurn(conversation.messages))
       baseClient.complete(conversation, options)
     else completeCached(conversation, options)
 
-  // The prompt embeds user and system text only, so a tool loop's steps would all look like its first.
-  private def hasToolTurn(messages: Seq[Message]): Boolean =
+  // The prompt embeds user and system text only, so conversations that differ in an assistant turn, and the
+  // steps of a tool loop, would all look alike.
+  private def hasModelTurn(messages: Seq[Message]): Boolean =
     messages.exists {
-      case am: AssistantMessage => am.toolCalls.nonEmpty
-      case _: ToolMessage       => true
-      case _                    => false
+      case _: AssistantMessage | _: ToolMessage => true
+      case _                                    => false
     }
 
   private def completeCached(conversation: Conversation, options: CompletionOptions): Result[Completion] = {
-    // SECURITY: Only include User and System messages in the embedding prompt; assistant text is left out.
-    // A conversation with tool calls or tool output never gets here.
+    // Only User and System messages are embedded: a conversation with an assistant or tool message never gets here.
     val promptText = conversation.messages
       .collect {
         case m: UserMessage   => s"${m.role}: ${m.content}"

@@ -7,6 +7,8 @@ parent: Java and Kotlin
 nav_order: 410
 grand_parent: User Guide
 cites_open_issues: [1463]
+type: guide
+module: llm4s-java-api
 ---
 
 # Using LLM4S with Micronaut
@@ -37,7 +39,7 @@ You need **JDK 21 or newer** and **Gradle 8.11 or newer**. The sample's default 
 ```bash
 ollama pull llama3.2
 cd modules/samples/micronaut-java
-gradle run -Pllm4sVersion=1.0.0
+gradle run -Pllm4sVersion=1.1.0
 ```
 
 Then ask it something, once as a whole reply and once streamed:

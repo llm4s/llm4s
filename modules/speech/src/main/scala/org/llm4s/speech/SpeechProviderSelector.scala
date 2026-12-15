@@ -44,7 +44,7 @@ object SpeechProviderSelector {
    * @return Right(TextToSpeech) on success, Left(ConfigurationError) for unknown provider
    */
   def getTTSClient(cfg: TTSConfig): Result[TextToSpeech] =
-    cfg.provider.toLowerCase match {
+    cfg.provider.toLowerCase(java.util.Locale.ROOT) match {
       case "openai"     => Right(new OpenAITTSClient(cfg))
       case "elevenlabs" => Right(new ElevenLabsTTSClient(cfg))
       case "azure"      => Right(new AzureTTSClient(cfg))
@@ -66,7 +66,7 @@ object SpeechProviderSelector {
    * @return Right(SpeechToText) on success, Left(ConfigurationError) for unknown provider
    */
   def getSTTClient(cfg: STTConfig): Result[SpeechToText] =
-    cfg.provider.toLowerCase match {
+    cfg.provider.toLowerCase(java.util.Locale.ROOT) match {
       case "openai" => Right(new OpenAISTTClient(cfg))
       case "azure"  => Right(new AzureSTTClient(cfg))
       case unknown =>
@@ -86,7 +86,7 @@ object SpeechProviderSelector {
   def parseModelSpec(modelSpec: String): Result[(String, String)] =
     modelSpec.split("/", 2).toList match {
       case provider :: model :: Nil if provider.trim.nonEmpty && model.trim.nonEmpty =>
-        Right((provider.trim.toLowerCase, model.trim))
+        Right((provider.trim.toLowerCase(java.util.Locale.ROOT), model.trim))
       case _ =>
         Left(
           ConfigurationError(

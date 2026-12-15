@@ -27,14 +27,14 @@ import scala.concurrent.duration.*
  *     WebhookOutboxContract.Stores(store, store.runQueue, store.webhookOutbox)
  * }}}
  *
- * The cases: the delivery a close writes, read back with the entry's ids and its payload; a take leasing due deliveries
- * with a fresh token, counting the attempt first, at most `limit` of them; lease expiry by the store's clock and
- * takeover with a greater token; a settle under a lease that is no longer current refused
- * ([[org.llm4s.agent.service.QueueError.DeliveryLeaseLost]]), and one under the current lease accepted even once it
- * expired; `Delivered`, `Retry` (due again `after` from the settle, by the store's clock) and `Dead` (the give-up:
- * never taken again); `redeliver` of a dead delivery under the same id; tenant scoping of `delivery` and `redeliver`;
- * `depth`; reclamation of settled deliveries by age, never a pending one; and two takes raced at once, from as many
- * outboxes over the storage ([[sibling]]), leasing disjoint deliveries.
+ * The cases: the delivery a close writes, read back with the entry's ids and its payload; a second close of the entry
+ * refused, leaving that delivery as it was; a take leasing due deliveries with a fresh token, counting the attempt
+ * first, at most `limit` of them; lease expiry by the store's clock and takeover with a greater token; a settle under a
+ * lease that is no longer current refused ([[org.llm4s.agent.service.QueueError.DeliveryLeaseLost]]), and one under the
+ * current lease accepted even once it expired; `Delivered`, `Retry` (due again `after` from the settle, by the store's
+ * clock) and `Dead` (the give-up: never taken again); `redeliver` of a dead delivery under the same id; tenant scoping
+ * of `delivery` and `redeliver`; `depth`; reclamation of settled deliveries by age, never a pending one; and two takes
+ * raced at once, from as many outboxes over the storage ([[sibling]]), leasing disjoint deliveries.
  *
  * Lease expiry and attempt times are judged by the store's clock. By default the store must use the `clock` it is
  * given, and the suite moves a [[ManualClock]]; a store that judges time by a database server's clock overrides
@@ -159,6 +159,36 @@ trait WebhookOutboxContract extends AnyFlatSpecLike with Matchers with EitherVal
     data("runIds").arr.map(_.str).toVector shouldBe entry.attempts.map(_.runId.value)
     data("outcome") shouldBe EntryOutcome.toJson(EntryOutcome.Failed(FailureReason.RunFailed("boom")))
     data("closedAtSeq").num shouldBe entry.closedAtSeq.value.toDouble
+  }
+
+  it should "keep a payload whose text is not ASCII, or holds an unpaired surrogate, as the close built it" in {
+    val c = Case()
+    Vector("na\u00efve \u2013 \u65e5\u672c\u8a9e \uD83D\uDE00", "cut short \uD83D").foreach { text =>
+      // an unvalidated cancel note or error message: the close, and with it the queue, must not fail on it (#3917)
+      val entry = c.closed(outcome = EntryOutcome.Failed(FailureReason.RunFailed(text)))
+      val built = WebhookPayload.of(c.deliveryOf(entry).id, entry)
+      built("data")("outcome") shouldBe EntryOutcome.toJson(EntryOutcome.Failed(FailureReason.RunFailed(text)))
+      c.deliveryOf(entry).payload shouldBe built
+      // the body a dispatcher signs and sends is rendered from the payload read back, whatever the store's escaping
+      ujson.write(c.takeOne(entry).delivery.payload) shouldBe ujson.write(built)
+    }
+  }
+
+  it should "keep an entry's one delivery as it was when a second close of the entry is refused" in {
+    val c      = Case()
+    val thread = ThreadId(s"outbox-contract-${unique()}")
+    c.queue.submit(Submission(thread, c.agent, QueuedInput.query("hello")).withWebhook(hook)).value
+    val lease = c.queue.take(TakeRequest("worker", Set(c.agent), ttl)).value.value.lease
+    c.queue.recordAttempt(lease, RunId(s"run-${unique()}")).value
+    val outcome   = EntryOutcome.Done(Some("c-1"), Some(CheckpointStatus.Completed))
+    val entry     = c.queue.close(lease, outcome).value
+    val delivered = c.outbox.settle(c.takeOne(entry).lease, DeliveryResult.Delivered).value
+    c.advance(1.second)
+    // refused by the queue, whatever the outcome, so no store is asked for a second delivery
+    c.queue.close(lease, EntryOutcome.Failed(FailureReason.RunFailed("late"))).refused shouldBe
+      QueueError.EntryClosed(entry.id, outcome)
+    c.deliveryOf(entry) shouldBe delivered
+    c.outbox.take("dispatcher-2", ttl, 10_000).value.filter(_.delivery.entryId == entry.id) shouldBe empty
   }
 
   it should "lease a due delivery to one holder with a fresh token, counting the attempt before anything is sent" in {

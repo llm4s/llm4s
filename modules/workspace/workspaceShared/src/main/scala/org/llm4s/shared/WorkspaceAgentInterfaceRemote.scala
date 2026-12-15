@@ -248,7 +248,7 @@ object WorkspaceAgentInterfaceRemote {
               cmd.commandId,
               s"Error processing command: ${Option(e.getMessage).getOrElse(e.getClass.getSimpleName)}",
               "EXECUTION_FAILED",
-              Some(e.getStackTrace.mkString("\n"))
+              None // no stack trace: the response reaches the model (#3926)
             ),
           identity
         )

@@ -6,6 +6,8 @@ search_title: "LLM thinking in conversation history (LLM4S)"
 parent: Providers
 grand_parent: Reference
 nav_order: 20
+type: reference
+module: llm4s-core
 ---
 
 # Thinking in conversation history

@@ -213,7 +213,7 @@ class LangfuseTracing(
     )
 
     val messages = run.messages.zipWithIndex.map { case (message, index) =>
-      val role = message.getClass.getSimpleName.replace("Message", "").toLowerCase
+      val role = message.getClass.getSimpleName.replace("Message", "").toLowerCase(java.util.Locale.ROOT)
       Observation(
         runSpan.context.spanFor(s"message:${runSpan.context.spanId}:$index"),
         Some(runSpan.context.spanId),
@@ -495,7 +495,9 @@ object LangfuseTracing {
    */
   /** A model call's request messages as Langfuse shows a generation's input: role and content, in order. */
   private[trace] def messagesJson(messages: Seq[org.llm4s.llmconnect.model.Message]): ujson.Value =
-    ujson.Arr.from(messages.map(m => ujson.Obj("role" -> m.role.toString.toLowerCase, "content" -> m.content)))
+    ujson.Arr.from(
+      messages.map(m => ujson.Obj("role" -> m.role.toString.toLowerCase(java.util.Locale.ROOT), "content" -> m.content))
+    )
 
   private[trace] def runMetadata(run: TraceEvent.AgentRunEnded): ujson.Obj = {
     val metadata = ujson.Obj(

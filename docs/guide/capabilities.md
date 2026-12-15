@@ -6,6 +6,8 @@ search_title: "Capability-typed LLM clients in Scala 3"
 parent: Calling Models
 nav_order: 110
 grand_parent: User Guide
+type: guide
+module: llm4s-capabilities
 ---
 
 # Capability-Typed Clients
@@ -45,7 +47,7 @@ def caption(c: Capable[Vision], image: ContentPart.Image): Result[String] =
 def altText(client: LLMClient, image: ContentPart.Image)(using ModelRegistryService): Result[String] =
   for {
     capable <- client
-      .requireCapabilities[Vision & Tools](ProviderId("openai"), ModelName("gpt-4o")) // checked once, here
+      .requireCapabilities[Vision & Tools](ProviderId("openai"), ModelName("gpt-6-luna")) // checked once, here
     alt <- caption(capable, image) // compiles: Vision & Tools is a Vision
   } yield alt
 ```
@@ -53,7 +55,7 @@ def altText(client: LLMClient, image: ContentPart.Image)(using ModelRegistryServ
 `Capable` is covariant, so a `Capable[Vision & Tools]` is a `Capable[Vision]` and a `Capable[Tools]`. A client
 checked only for tools is not one with vision, and passing it is a compile error
 (`Found: Capable[Tools], Required: Capable[Vision]`). A set that holds anything other than the markers, or no
-set at all (`client.requireCapabilities(ProviderId("openai"), ModelName("gpt-4o"))`), does not compile either.
+set at all (`client.requireCapabilities(ProviderId("openai"), ModelName("gpt-6-luna"))`), does not compile either.
 
 The operations a capability allows are methods of `Capable`, thin layers over `LLMClient.complete`:
 
@@ -72,16 +74,16 @@ The operations a capability allows are methods of `Capable`, thin layers over `L
 type is a `ModelRef` of the capabilities that data marks the model as having, and `requireCapabilities` takes it:
 
 ```scala
-val gpt4o = model"openai/gpt-4o" // ModelRef[Vision & Tools & ParallelTools & StructuredOutput & PromptCaching & SystemMessages]
+val luna = model"openai/gpt-6-luna" // ModelRef[Vision & Tools & ParallelTools & StructuredOutput & Reasoning & PromptCaching & SystemMessages]
 
 def structured(client: LLMClient)(using ModelRegistryService): Result[Capable[Vision & StructuredOutput]] =
-  client.requireCapabilities[Vision & StructuredOutput](gpt4o) // checked again, at run time
+  client.requireCapabilities[Vision & StructuredOutput](luna) // checked again, at run time
 ```
 
 A model the data does not know does not compile, and the error suggests the closest one it does:
-`model"openai/gpt-4oo"` fails with `unknown model openai/gpt-4oo in the bundled model data; did you mean
-openai/gpt-4o?`. Assigning `model"openai/o3-mini"` to a `ModelRef[Vision]` does not compile either, since the data
-does not mark o3-mini as seeing images. `requireCapabilities(ref)` checks the literal's whole set;
+`model"openai/gpt-6-lunaa"` fails with `unknown model openai/gpt-6-lunaa in the bundled model data; did you mean
+openai/gpt-6-luna?`. Assigning `model"openai/gpt-audio-1.5"` to a `ModelRef[Vision]` does not compile either,
+since the data does not mark gpt-audio-1.5 as seeing images. `requireCapabilities(ref)` checks the literal's whole set;
 `requireCapabilities[C](ref)` checks only `C`, which must be part of it.
 
 ## The run-time check is the authoritative one
@@ -107,7 +109,7 @@ def local(client: LLMClient): Capable[Vision] =
 
 ## A runnable sample
 
-`org.llm4s.samples.capability.CapabilityTypedClientExample` checks gpt-4o against the bundled data, captions an
+`org.llm4s.samples.capability.CapabilityTypedClientExample` checks gpt-6-luna against the bundled data, captions an
 image and extracts a structured caption from a scripted client, so it runs offline:
 
 ```bash

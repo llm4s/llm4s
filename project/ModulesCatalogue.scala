@@ -54,7 +54,7 @@ object ModulesCatalogue {
   final case class Meta(area: String, guide: String, since: String, usage: Usage = Usage.Library)
 
   /** The `since` of a module no release has published yet: the next minor release. */
-  val NextRelease = "1.1.0"
+  val NextRelease = "1.2.0"
 
   /** Compares two `X.Y.Z` versions numerically. */
   def versionLessOrEqual(a: String, b: String): Boolean = {
@@ -126,7 +126,7 @@ object ModulesCatalogue {
       "llm4s-agent-memory"              -> Meta("Agents and tools", "guide/agents/memory", "0.5.0"),
       "llm4s-agent-checkpoint-sqlite"   -> Meta("Agents and tools", "guide/agents/durable-checkpointers", "0.5.0"),
       "llm4s-agent-checkpoint-postgres" -> Meta("Agents and tools", "guide/agents/durable-checkpointers", "0.6.0"),
-      "llm4s-agent-agui"                -> Meta("Agents and tools", "rfcs/0012-agui-protocol", NextRelease),
+      "llm4s-agent-agui"                -> Meta("Agents and tools", "rfcs/0012-agui-protocol", "1.1.0"),
       "llm4s-agent-a2a"                 -> Meta("Agents and tools", "guide/agents/a2a", NextRelease),
       "llm4s-tapir"                     -> Meta("Agents and tools", "guide/tapir-tools", "0.6.0"),
       "llm4s-mcp"                       -> Meta("Agents and tools", "guide/mcp", "0.5.0"),
@@ -138,17 +138,17 @@ object ModulesCatalogue {
       "llm4s-memory"                    -> Meta("RAG, memory and knowledge graphs", "guide/agents/memory", "0.5.0"),
       "llm4s-memory-postgres" -> Meta("RAG, memory and knowledge graphs", "reference/postgres-memory-store", "0.5.0"),
       "llm4s-knowledgegraph"  -> Meta("RAG, memory and knowledge graphs", "guide/knowledge-graph", "0.5.0"),
-      "llm4s-knowledgegraph-neo4j"    -> Meta("RAG, memory and knowledge graphs", "guide/knowledge-graph", "0.4.0"),
-      "llm4s-knowledgegraph-postgres" -> Meta("RAG, memory and knowledge graphs", "guide/knowledge-graph", NextRelease),
-      "llm4s-eval"                    -> Meta("RAG, memory and knowledge graphs", "guide/evaluation", NextRelease),
-      "llm4s-schema-derivation"       -> Meta("Typed APIs", "guide/derived-schemas", "0.5.0"),
-      "llm4s-schema-iron"             -> Meta("Typed APIs", "guide/derived-schemas", "0.6.0"),
-      "llm4s-prompt"                  -> Meta("Typed APIs", "guide/prompts", "0.6.0"),
-      "llm4s-capabilities"            -> Meta("Typed APIs", "guide/capabilities", "0.6.0"),
-      "llm4s-image"                   -> Meta("Images and speech", "guide/image-generation", "0.5.0"),
-      "llm4s-speech"                  -> Meta("Images and speech", "guide/speech", "0.5.0"),
-      "llm4s-observability"           -> Meta("Observability", "guide/observability/", "0.5.0"),
-      "llm4s-observability-otel"      -> Meta("Observability", "guide/observability/", "0.4.0"),
+      "llm4s-knowledgegraph-neo4j"     -> Meta("RAG, memory and knowledge graphs", "guide/knowledge-graph", "0.4.0"),
+      "llm4s-knowledgegraph-postgres"  -> Meta("RAG, memory and knowledge graphs", "guide/knowledge-graph", "1.1.0"),
+      "llm4s-eval"                     -> Meta("RAG, memory and knowledge graphs", "guide/evaluation", "1.1.0"),
+      "llm4s-schema-derivation"        -> Meta("Typed APIs", "guide/derived-schemas", "0.5.0"),
+      "llm4s-schema-iron"              -> Meta("Typed APIs", "guide/derived-schemas", "0.6.0"),
+      "llm4s-prompt"                   -> Meta("Typed APIs", "guide/prompts", "0.6.0"),
+      "llm4s-capabilities"             -> Meta("Typed APIs", "guide/capabilities", "0.6.0"),
+      "llm4s-image"                    -> Meta("Images and speech", "guide/image-generation", "0.5.0"),
+      "llm4s-speech"                   -> Meta("Images and speech", "guide/speech", "0.5.0"),
+      "llm4s-observability"            -> Meta("Observability", "guide/observability/", "0.5.0"),
+      "llm4s-observability-otel"       -> Meta("Observability", "guide/observability/", "0.4.0"),
       "llm4s-observability-prometheus" -> Meta("Observability", "guide/observability/", "0.5.0"),
       "llm4s-observability-micrometer" -> Meta("Observability", "guide/observability/micrometer", "0.5.0"),
       "llm4s-effect"                   -> Meta("Effect systems and streaming", "guide/cats-effect", "0.5.0"),
@@ -163,8 +163,8 @@ object ModulesCatalogue {
       "llm4s-spring-ai"                -> Meta("Java, Kotlin and Spring", "guide/spring-ai", "0.6.0"),
       "llm4s-testkit"                  -> Meta("Testing", "guide/testing-with-the-testkit", "0.5.0", Test),
       "llm4s-provider-testkit"         -> Meta("Testing", "guide/writing-a-provider", "0.5.0", Test),
-      "llm4s-rag-testkit"              -> Meta("Testing", "guide/vector-store", NextRelease, Test),
-      "llm4s-memory-testkit"           -> Meta("Testing", "guide/agents/memory", NextRelease, Test),
+      "llm4s-rag-testkit"              -> Meta("Testing", "guide/vector-store", "1.1.0", Test),
+      "llm4s-memory-testkit"           -> Meta("Testing", "guide/agents/memory", "1.1.0", Test),
       "llm4s-agent-testkit"            -> Meta("Testing", "guide/agents/contract-suites", "0.5.0", Test),
       "llm4s-doctor"                   -> Meta("Tooling and build", "reference/doctor", "0.6.0", Test),
       "llm4s-repl"                     -> Meta("Tooling and build", "getting-started/repl", "0.6.0"),

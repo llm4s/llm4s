@@ -2,7 +2,7 @@ package org.llm4s.agent.guardrails.rag
 
 import org.llm4s.annotation.Experimental
 import org.llm4s.agent.graph.middleware.ModelContext
-import org.llm4s.agent.guardrails.GuardrailAction
+import org.llm4s.agent.guardrails.{ GuardrailAction, JudgeFence }
 import org.llm4s.error.ValidationError
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model._
@@ -181,8 +181,9 @@ class ContextRelevanceGuardrail(
    * Evaluate the relevance of each chunk to the query.
    */
   private def evaluateRelevance(context: RAGContext, client: LLMClient): Result[ContextRelevanceResult] = {
-    val systemPrompt = buildSystemPrompt()
-    val userPrompt   = buildUserPrompt(context)
+    val fence        = JudgeFence.around(context.query +: context.retrievedChunks)
+    val systemPrompt = buildSystemPrompt() + "\n\n" + fence.notice
+    val userPrompt   = buildUserPrompt(context, fence)
 
     val conversation = Conversation(
       Seq(
@@ -218,14 +219,15 @@ class ContextRelevanceGuardrail(
       |- 0.1-0.3: Tangentially related but not useful
       |- 0.0: Completely irrelevant to the query""".stripMargin
 
-  private def buildUserPrompt(context: RAGContext): String = {
+  private def buildUserPrompt(context: RAGContext, fence: JudgeFence): String = {
     val chunksFormatted = context.retrievedChunks.zipWithIndex
       .map { case (chunk, i) =>
-        s"[Chunk ${i + 1}]\n${chunk.take(500)}${if (chunk.length > 500) "..." else ""}"
+        s"[Chunk ${i + 1}]\n${fence.wrap(chunk.take(500) + (if (chunk.length > 500) "..." else ""))}"
       }
       .mkString("\n\n")
 
-    s"""User Query: ${context.query}
+    s"""User Query:
+       |${fence.wrap(context.query)}
        |
        |Retrieved Chunks:
        |$chunksFormatted

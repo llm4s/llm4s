@@ -5,6 +5,7 @@ description: "The LLM4S model registry: context windows, prices and capabilities
 search_title: "LLM4S model registry: context windows and pricing"
 parent: Reference
 nav_order: 21
+type: reference
 ---
 
 # Model Metadata

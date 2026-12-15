@@ -335,7 +335,7 @@ object RAGASLangfuseObserver {
         .toRight(
           ConfigurationError(
             s"RAGASLangfuseObserver needs a Langfuse $name key: set llm4s.tracing.langfuse.${name}Key " +
-              s"(LANGFUSE_${name.toUpperCase}_KEY)"
+              s"(LANGFUSE_${name.toUpperCase(java.util.Locale.ROOT)}_KEY)"
           )
         )
     for {

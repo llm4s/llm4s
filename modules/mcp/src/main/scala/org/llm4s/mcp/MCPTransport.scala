@@ -262,6 +262,13 @@ private[mcp] object MCPTransportImpl {
       params = Some(ujson.Obj("requestId" -> ujson.Str(requestId), "reason" -> ujson.Str(reason)))
     )
 
+  /**
+   * Waits up to `millis` for `thread` to end, keeping an interrupt of this thread set rather than throwing it (#4001).
+   * Not `Try`, which rethrows `InterruptedException`.
+   */
+  def joinKeepingInterrupt(thread: Thread, millis: Long): Unit =
+    CancelledError.catchInterrupt(thread.join(millis)).left.foreach(_ => Thread.currentThread().interrupt())
+
   /** `timeout` with its message replaced, its type kept: the client cancels a request that timed out (#3402). */
   def retitled(timeout: TimeoutError, message: String): TimeoutError =
     TimeoutError(message, timeout.timeoutDuration, timeout.operation, timeout.cause, timeout.context)

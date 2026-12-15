@@ -8,6 +8,7 @@ nav_order: 605
 grand_parent: User Guide
 cites_open_issues: [695]
 cites_closed_issues: [2284]
+type: guide
 ---
 
 # Replacing a Python Sidecar

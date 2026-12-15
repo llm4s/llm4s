@@ -6,6 +6,8 @@ search_title: "Error handling in Scala LLM apps: Result and LLMError"
 parent: Calling Models
 nav_order: 103
 grand_parent: User Guide
+type: guide
+module: llm4s-core
 ---
 
 # Error Handling with Result
@@ -171,7 +173,7 @@ service status to `ServiceError`, and any other client failure to `NetworkError`
 **The next step, in the message.** A 401 or 403, a 429 or a 404 from `HttpErrorMapper` or the Anthropic client ends
 its message with one sentence saying what to do and a link to its entry in
 [First-Run Troubleshooting](/getting-started/troubleshooting), for example
-`... See https://llm4s.org/getting-started/troubleshooting#rate-limited`. The first-run configuration errors (a
+`... See https://llm4s.org/1.1/getting-started/troubleshooting/#rate-limited`. The first-run configuration errors (a
 missing API key, no default provider, an unknown section, a provider that is not registered, an unreadable
 `application.conf`) end with their link and the [doctor](/reference/doctor)'s command. Only the text changes: match on
 the error's type and fields, never on its message.
@@ -352,6 +354,12 @@ val result = reliable.complete(conversation)
 It retries what every retry in the library retries (an error that is `isRetryable`; see
 [section 4](#4-error-types-and-when-each-is-raised)). An error whose provider gave a `retryAfter` waits that long, and
 a `RateLimitError` without one waits `RetryPolicy.DefaultRateLimitDelay` (30 seconds).
+A `retryAfter` of up to two minutes is always waited, so a provider's usual `Retry-After: 60` is a wait and a retry.
+One longer than two minutes, and than the policy's own longest delay (`exponentialBackoff`'s `maxDelay`;
+`linearBackoff`'s `baseDelay * maxAttempts`; `fixedDelay`'s `delay`), is not
+waited: the call ends at once with that error, still carrying its `retryAfter`, so one `Retry-After: 86400` cannot
+hold a thread for a day and the caller decides what to do with the wait. Under a `deadline` too short for the wait, a
+rate limit, or an error with a `retryAfter`, is returned as itself, not as a `TimeoutError`.
 Every other wait is the policy's: `RetryPolicy.exponentialBackoff` (`baseDelay`, doubled after each attempt, up to `maxDelay`),
 `linearBackoff`, `fixedDelay`, or your own with `RetryPolicy.custom`.
 
@@ -370,6 +378,12 @@ The same wrapper stops calling a provider that keeps failing. After `failureThre
 resets the count) its circuit opens, and further calls fail fast with a `CircuitOpenError` without reaching the
 provider, until `recoveryTimeout` has passed and a single probe call is let through. A `CircuitOpenError` is not
 retried.
+
+A failure is an error that says the provider is in trouble or out of reach, a rejected credential included
+(`AuthenticationError`). An error that says the *request* was wrong counts as neither a success nor a failure, so one
+caller's bad requests do not open the circuit for everyone sharing the client: a `ValidationError`, a
+`ContextLengthError`, a `ModelNotFoundError`, a `ServiceError` with status 400, 413 or 422, and a
+`ContentFilteredError`. So do a cancellation and the client's own rate limit.
 
 `ReliableClient` retries model calls. For an operation of your own, a `RetryPolicy` gives the same rule and the
 same waits: `policy.isRetryable(error)` and `policy.delayFor(attemptNumber, error)`.

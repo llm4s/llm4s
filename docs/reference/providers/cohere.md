@@ -6,6 +6,8 @@ search_title: "Cohere chat provider reference (LLM4S)"
 parent: Providers
 grand_parent: Reference
 nav_order: 12
+type: reference
+module: llm4s-openai-compatible
 ---
 
 # Cohere

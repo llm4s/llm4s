@@ -71,7 +71,7 @@ object PositionalPatternsGainFields {
     "org/llm4s/agent/memory/ConsolidationConfig"                -> 3,
     "org/llm4s/agent/harness/memory/MemoryRecall"               -> 4,
     "org/llm4s/agent/harness/memory/MemoryConsolidation"        -> 3,
-    "org/llm4s/rag/RAGConfig"                                   -> 33,
+    "org/llm4s/rag/RAGConfig"                                   -> 34,
     "org/llm4s/rag/loader/DirectoryLoader"                      -> 9,
     "org/llm4s/rag/RAGAnswerResult"                             -> 8,
     "org/llm4s/chunking/ChunkMetadata"                          -> 7,
@@ -219,7 +219,7 @@ object PositionalPatternsGainFields {
    * `OpenAIConfig` gained `api`, `reasoningSummary` and `keepReasoning`, `ModelMetadata` `supportedEndpoints` (#2900),
    * `MemoryBounds` `owner`, `PostgresMemoryStore.Config` `tenant` and `embeddingDimensions` (#3032, #3034, #3037),
    * `ConsolidationConfig` `maxMemoriesScanned`, `MemoryRecall` `excludeCurrentThread` and `scope`, `MemoryConsolidation`
-   * `interval` (#3040), `RAGConfig` `legFailurePolicy` (#2995), `embeddingBatching` (#3001) and `answerContext` (#3024), `RAGAnswerResult`
+   * `interval` (#3040), `RAGConfig` `legFailurePolicy` (#2995), `embeddingBatching` (#3001), `answerContext` (#3024) and `graphExtraction` (#2980), `RAGAnswerResult`
    * `citations`, `droppedForBudget` and `droppedAsDuplicates` (#3024), `EvalResult` `failedMetrics` and
    * `EvalSummary` `failures` (#3017), `Commit` `id`
    * (#3262), `ClaimRequest` `id` (#3338), `RunResumedDetails` `skipped` and `edited` (#1749), `Suspension` `taskCalls` (#2451), `WriteConfig` `blockedPaths` and `blockedNames` (#3055), `DateTimeResult` `rfc3339` and `epochSeconds`

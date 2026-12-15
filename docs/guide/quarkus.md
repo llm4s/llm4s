@@ -8,6 +8,7 @@ nav_order: 409
 grand_parent: User Guide
 cites_open_issues: [1463, 2280, 2725]
 cites_closed_issues: [1496]
+type: guide
 ---
 
 # Using LLM4S with Quarkus
