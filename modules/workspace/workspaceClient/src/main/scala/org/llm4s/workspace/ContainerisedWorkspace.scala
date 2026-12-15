@@ -963,6 +963,20 @@ object ContainerisedWorkspace {
   /** A command sent and its response's future, with the connection it went on, which fails it when it closes. */
   final private case class Pending(client: WebSocketClient, future: CompletableFuture[WorkspaceAgentResponse])
 
+  /**
+   * The longest a `docker` command other than `docker run` may take (#4025): `stop` (which waits 5 seconds for the
+   * runner), `rm -f`, `port`, `inspect` and `logs` all answer in moments from a healthy daemon, and a hung one must
+   * not block [[ContainerisedWorkspace.stopContainer]], and so the JVM's exit through its shutdown hook, forever.
+   */
+  private[workspace] val CommandTimeout: FiniteDuration = 1.minute
+
+  /**
+   * How long `args` may take: no limit for `docker run`, which may first pull the image, however long that takes
+   * (`ContainerOptions.startupTimeout` counts from its return), else [[CommandTimeout]].
+   */
+  private[workspace] def timeoutFor(args: Seq[String]): Option[FiniteDuration] =
+    if (args.lift(1).contains("run")) None else Some(CommandTimeout)
+
   /** How the client runs the `docker` CLI: its exit code, standard output and standard error. */
   private[workspace] trait DockerCli {
     def run(args: Seq[String], environment: Map[String, String]): Try[(Int, String, String)]
@@ -974,7 +988,18 @@ object ContainerisedWorkspace {
     object Process extends DockerCli {
       private val logger = LoggerFactory.getLogger(getClass)
 
-      def run(args: Seq[String], environment: Map[String, String]): Try[(Int, String, String)] = Try {
+      def run(args: Seq[String], environment: Map[String, String]): Try[(Int, String, String)] =
+        runFor(args, environment, timeoutFor(args))
+
+      /**
+       * `args` run as [[run]] does, killed when it is still running after `timeout` (#4025): the result is then a
+       * `Failure` holding a `TimeoutException`. `None` waits for as long as it takes.
+       */
+      private[workspace] def runFor(
+        args: Seq[String],
+        environment: Map[String, String],
+        timeout: Option[FiniteDuration]
+      ): Try[(Int, String, String)] = Try {
         val pb = new java.lang.ProcessBuilder(args.asJava)
         environment.foreach { case (k, v) => pb.environment().put(k, v) }
         val process = pb.start()
@@ -992,7 +1017,15 @@ object ContainerisedWorkspace {
           }
         }
 
-        val exitCode = process.waitFor()
+        val finished = timeout.fold { process.waitFor(); true }(t => process.waitFor(t.toNanos, TimeUnit.NANOSECONDS))
+        if (!finished) {
+          // the output readers end once the killed process's streams close
+          process.destroyForcibly(): Unit
+          throw new java.util.concurrent.TimeoutException(
+            s"${args.take(2).mkString(" ")} did not finish within ${timeout.getOrElse(Duration.Zero)}; killed"
+          )
+        }
+        val exitCode = process.exitValue()
         val stdout   = Await.result(stdoutF, 30.seconds)
         val stderr   = Await.result(stderrF, 30.seconds)
 
