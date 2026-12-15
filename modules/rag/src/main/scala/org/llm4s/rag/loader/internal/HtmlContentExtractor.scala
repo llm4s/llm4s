@@ -270,7 +270,7 @@ object HtmlContentExtractor {
         if (text.trim.nonEmpty) sb.append(text) else if (text.nonEmpty) sb.append(' ')
 
       case child: Element =>
-        child.tagName().toLowerCase match {
+        child.tagName().toLowerCase(java.util.Locale.ROOT) match {
           case "h1" | "h2" | "h3" | "h4" | "h5" | "h6" =>
             sb.append("\n\n").append(child.text().trim).append("\n\n")
 

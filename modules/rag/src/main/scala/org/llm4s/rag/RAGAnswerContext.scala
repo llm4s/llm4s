@@ -194,7 +194,7 @@ private[rag] object AnswerContexts {
     conversation: Conversation
   )
 
-  private def normalised(text: String): String = text.toLowerCase.trim.replaceAll("\\s+", " ")
+  private def normalised(text: String): String = text.toLowerCase(java.util.Locale.ROOT).trim.replaceAll("\\s+", " ")
 
   /** `contexts` without the repeats `mode` drops, the higher-ranked kept; then the dropped ones. */
   def deduplicate(

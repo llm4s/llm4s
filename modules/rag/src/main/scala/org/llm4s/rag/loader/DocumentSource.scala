@@ -32,7 +32,7 @@ final case class DocumentRef(
   def extension: Option[String] = {
     val lastDot = path.lastIndexOf('.')
     if (lastDot >= 0 && lastDot < path.length - 1) {
-      Some(path.substring(lastDot + 1).toLowerCase)
+      Some(path.substring(lastDot + 1).toLowerCase(java.util.Locale.ROOT))
     } else {
       None
     }

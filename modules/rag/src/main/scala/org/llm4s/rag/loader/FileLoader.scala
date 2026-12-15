@@ -121,7 +121,7 @@ final case class FileLoader(
   }
 
   private def detectHints(file: File): DocumentHints = {
-    val ext = getExtension(file.getName).toLowerCase
+    val ext = getExtension(file.getName).toLowerCase(java.util.Locale.ROOT)
     ext match {
       case "md" | "markdown"                                                               => DocumentHints.markdown
       case "scala" | "java" | "py" | "js" | "ts" | "go" | "rs" | "c" | "cpp" | "h" | "hpp" => DocumentHints.code
