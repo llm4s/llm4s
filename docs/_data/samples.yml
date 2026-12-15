@@ -1564,6 +1564,15 @@ categories:
         needs_detail: ""
         modules: ["llm4s-effect"]
         run: "sbt \"samples/runMain org.llm4s.samples.catseffect.CatsEffectAgentExample\""
+      - name: "OfflineAgentStreamIOExample"
+        anchor: "offlineagentstreamioexample"
+        main: "org.llm4s.samples.catseffect.OfflineAgentStreamIOExample"
+        source: "modules/samples/src/main/scala/org/llm4s/samples/catseffect/OfflineAgentStreamIOExample.scala"
+        description: "An agent turn as an fs2 stream with no API key or network: `LLMClientIO` over `llm4s-testkit`'s scripted client, which streams its reply eight characters at a time."
+        needs: "none"
+        needs_detail: ""
+        modules: ["llm4s-effect", "llm4s-testkit"]
+        run: "sbt \"samples/runMain org.llm4s.samples.catseffect.OfflineAgentStreamIOExample\""
   - name: "ZIO"
     folder: "zio"
     anchor: "zio-examples"
@@ -1610,6 +1619,15 @@ categories:
         needs_detail: ""
         modules: ["llm4s-pekko"]
         run: "sbt \"samples/runMain org.llm4s.samples.pekko.AgentStreamPekkoExample\""
+      - name: "OfflineAgentStreamPekkoExample"
+        anchor: "offlineagentstreampekkoexample"
+        main: "org.llm4s.samples.pekko.OfflineAgentStreamPekkoExample"
+        source: "modules/samples/src/main/scala/org/llm4s/samples/pekko/OfflineAgentStreamPekkoExample.scala"
+        description: "An agent turn as an Apache Pekko Streams `Source` with no API key or network: `LLMClientPekko` over `llm4s-testkit`'s scripted client, which streams its reply eight characters at a time."
+        needs: "none"
+        needs_detail: ""
+        modules: ["llm4s-pekko", "llm4s-testkit"]
+        run: "sbt \"samples/runMain org.llm4s.samples.pekko.OfflineAgentStreamPekkoExample\""
   - name: "Kafka"
     folder: "kafka"
     anchor: "kafka-examples"
