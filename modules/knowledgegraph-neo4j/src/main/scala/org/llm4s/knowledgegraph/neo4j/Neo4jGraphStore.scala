@@ -481,7 +481,7 @@ final class Neo4jGraphStore private (
                 Some(EdgePattern(rec.get("source").asString(), relType, rec.get("target").asString()))
               } else None
             }
-            .take(maxEntries + 1)
+            .take(Neo4jGraphStore.oneMore(maxEntries))
             .toVector
           val patterns = found.take(maxEntries)
 
@@ -763,4 +763,10 @@ object Neo4jGraphStore {
 
   /** A backtick-quoted Cypher name: any string, a backtick in it doubled (#2970). */
   private[neo4j] def quote(name: String): String = "`" + name.replace("`", "``") + "`"
+
+  /**
+   * How many to read to tell whether `n` were cut: `n + 1`, or `n` itself at `Int.MaxValue`, where `n + 1` would wrap to
+   * a negative count and read nothing (#4023).
+   */
+  private[neo4j] def oneMore(n: Int): Int = if (n < Int.MaxValue) n + 1 else n
 }
