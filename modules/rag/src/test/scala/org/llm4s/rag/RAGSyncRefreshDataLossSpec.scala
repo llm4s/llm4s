@@ -160,6 +160,16 @@ class RAGSyncRefreshDataLossSpec extends AnyFlatSpec with Matchers {
         stats.failures.map(_.error) shouldBe Seq(readError)
       }
 
+    it should "name an unreadable document by the loader's documentId when it gives one" in
+      withRag() { rag =>
+        val stats = refresh(
+          rag,
+          scripted(LoadResult.Failure("docs/doc-2.txt", readError, documentId = Some("doc-2")))
+        ).toOption.get
+
+        stats.failures.map(_.documentId) shouldBe Seq(Some("doc-2"))
+      }
+
     it should "report a document that fails to index, and still index the others" in
       withFailingRag { rag =>
         val result = refresh(

@@ -697,7 +697,9 @@ final class RAG private (
    * `Left`), and the index then holds what was ingested before it.
    *
    * Without `failFast`, every document that failed to read or to index is reported in the returned
-   * [[org.llm4s.rag.loader.SyncStats SyncStats]] (`failed` and `failures`), as [[sync]] reports its own (#3939).
+   * [[org.llm4s.rag.loader.SyncStats SyncStats]] (`failed` and `failures`) (#3939). Unlike [[sync]], which keeps an
+   * unreadable document's indexed version, refresh drops it from the index and counts it as failed. Its failure names
+   * the loader's `documentId`, or the source when the loader gives none.
    * A document that was indexed but whose version could not be registered is reported as failed too, and is not
    * counted as added: the next [[sync]] ingests it again.
    *
@@ -711,13 +713,18 @@ final class RAG private (
       results <- readForRefresh(loader)
       _       <- registry.clear()
       _       <- clearStores()
-      stats   <- ingestResults(results.iterator, failOnRegister = true)
+      stats <- ingestResults(
+        results.iterator.filterNot(_.isInstanceOf[LoadResult.Failure]),
+        failOnRegister = true
+      )
     } yield RAG.syncStats(
       added = stats.successful,
       updated = 0,
       deleted = 0,
       unchanged = 0,
-      failures = stats.errors.map { case (source, error) => RAG.syncFailure("refresh", Some(source), error) }
+      failures = results.collect { case failure: LoadResult.Failure =>
+        RAG.syncFailure("refresh", failure.documentId.orElse(Some(failure.source)), failure.error)
+      } ++ stats.errors.map { case (docId, error) => RAG.syncFailure("refresh", Some(docId), error) }
     )
 
   /**
