@@ -42,7 +42,7 @@ sealed interface RagAnswerEvent {
 /**
  * Kotlin coroutine wrapper around `llm4s-java-rag`'s [JRag] (#2742): [ask] as a suspend function, and [askStream] as a
  * cold [Flow] of [RagAnswerEvent]s. Build and fill the pipeline with `JRag.builder()` as the
- * [Java RAG guide](https://llm4s.org/guide/java-rag) shows - its `llm` also takes an [LLMClientKt] - then wrap it with
+ * [Java RAG guide](https://llm4s.org/1.1/guide/java-rag/) shows - its `llm` also takes an [LLMClientKt] - then wrap it with
  * [asKotlin]:
  *
  * ```kotlin

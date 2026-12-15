@@ -360,6 +360,113 @@ class PrometheusMetricsSpec extends AnyWordSpec with Matchers {
 
   // Helper methods for extracting metric values
 
+  "PrometheusMetrics label caps" should {
+    def cost(metrics: PrometheusMetrics, provider: String, model: String): Double =
+      getMetricValue(metrics.registry, "llm4s_cost_usd_total", Map("provider" -> provider, "model" -> model))
+
+    "record the first 64 providers as given and any further provider as other" in {
+      val metrics = PrometheusMetrics.create()
+
+      (1 to 64).foreach(i => metrics.recordCost(s"provider-$i", "gpt", 1.0))
+      metrics.recordCost("provider-65", "gpt", 1.0)
+      metrics.recordCost("provider-66", "gpt", 2.0)
+
+      cost(metrics, "provider-1", "gpt") shouldBe 1.0
+      cost(metrics, "provider-64", "gpt") shouldBe 1.0
+      cost(metrics, "provider-65", "gpt") shouldBe 0.0
+      cost(metrics, "other", "gpt") shouldBe 3.0
+    }
+
+    "record the first 256 models as given and any further model as other" in {
+      val metrics = PrometheusMetrics.create()
+
+      (1 to 256).foreach(i => metrics.recordCost("openai", s"model-$i", 1.0))
+      metrics.recordCost("openai", "model-257", 4.0)
+
+      cost(metrics, "openai", "model-256") shouldBe 1.0
+      cost(metrics, "openai", "model-257") shouldBe 0.0
+      cost(metrics, "openai", "other") shouldBe 4.0
+    }
+
+    "keep a value admitted before the cap recording under its own series after it" in {
+      val metrics = PrometheusMetrics.create()
+
+      (1 to 64).foreach(i => metrics.recordCost(s"provider-$i", "gpt", 1.0))
+      metrics.recordCost("provider-65", "gpt", 1.0)
+      metrics.recordCost("provider-1", "gpt", 5.0)
+
+      cost(metrics, "provider-1", "gpt") shouldBe 6.0
+      cost(metrics, "other", "gpt") shouldBe 1.0
+    }
+
+    "cap the provider on every recording method, as one set" in {
+      val metrics = PrometheusMetrics.create()
+      (1 to 64).foreach(i => metrics.recordCost(s"provider-$i", "gpt", 1.0))
+
+      metrics.observeRequest("provider-65", "gpt", Outcome.Error(ErrorKind.RateLimit), 1.second)
+      metrics.addTokens("provider-66", "gpt", 3L, 4L)
+
+      getMetricValue(
+        metrics.registry,
+        "llm4s_requests_total",
+        Map("provider" -> "other", "model" -> "gpt", "status" -> "error_rate_limit")
+      ) shouldBe 1.0
+      getMetricValue(metrics.registry, "llm4s_errors_total", Map("provider" -> "other")) shouldBe 1.0
+      getMetricValue(
+        metrics.registry,
+        "llm4s_tokens_total",
+        Map("provider" -> "other", "model" -> "gpt", "type" -> "input")
+      ) shouldBe 3.0
+      getMetricValue(
+        metrics.registry,
+        "llm4s_tokens_total",
+        Map("provider" -> "other", "model" -> "gpt", "type" -> "output")
+      ) shouldBe 4.0
+    }
+
+    "never create more series than the caps allow, however many names a caller passes" in {
+      val metrics = PrometheusMetrics.create()
+
+      (1 to 1000).foreach(i => metrics.recordCost(s"provider-$i", "gpt", 1.0))
+      (1 to 1000).foreach(i => metrics.recordCost("openai", s"model-$i", 1.0))
+
+      // First loop: providers 1-64 and `other`, each with model "gpt": 65 series. Second loop: the provider set is
+      // full, so "openai" is `other`; the model set holds "gpt", so models 1-255 are admitted and the rest are
+      // `other`: 255 + 1 more. 321 series for 2000 names (an uncapped collector has 2000).
+      seriesCount(metrics.registry, "llm4s_cost_usd_total") shouldBe 321
+    }
+
+    "record a null or blank provider or model as unknown" in {
+      val metrics = PrometheusMetrics.create()
+
+      metrics.recordCost(null, "  ", 2.0)
+      metrics.recordCost("", null, 3.0)
+
+      cost(metrics, "unknown", "unknown") shouldBe 5.0
+    }
+
+    "keep the caps per collector, with no state shared between two" in {
+      val first  = PrometheusMetrics.create()
+      val second = PrometheusMetrics.create()
+
+      (1 to 65).foreach(i => first.recordCost(s"provider-$i", "gpt", 1.0))
+      second.recordCost("provider-65", "gpt", 1.0)
+
+      cost(first, "other", "gpt") shouldBe 1.0
+      cost(second, "provider-65", "gpt") shouldBe 1.0
+    }
+  }
+
+  private def seriesCount(registry: PrometheusRegistry, name: String): Int =
+    registry
+      .scrape()
+      .stream()
+      .iterator()
+      .asScala
+      .find(_.getMetadata.getName == name.stripSuffix("_total"))
+      .map(_.getDataPoints.size())
+      .getOrElse(0)
+
   private def getMetricValue(registry: PrometheusRegistry, name: String, labels: Map[String, String]): Double = {
     // Prometheus 1.x automatically strips _total suffix from counter names
     val lookupName = name.stripSuffix("_total")

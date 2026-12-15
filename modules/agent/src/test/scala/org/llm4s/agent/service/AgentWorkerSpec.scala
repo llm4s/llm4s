@@ -942,11 +942,19 @@ class AgentWorkerSpec
   // ---- a slot's run thread and the loops (#3240) ----
 
   it should "give a slot back when its run thread dies of a fatal throwable, so the next entry runs (#3240)" in {
-    val store = InMemoryCheckpointer()
+    val store    = InMemoryCheckpointer()
+    val overflow = new StackOverflowError("a guardrail's regex on a long input")
+    val runner   = new AtomicReference[Thread]()
+    val died     = new AtomicReference[Throwable]()
     val overflowing = new org.llm4s.agent.guardrails.InputGuardrail {
       val name: String = "Overflowing"
       def validate(value: String): Result[String] =
-        if (value == "boom") throw new StackOverflowError("a guardrail's regex on a long input") else Right(value)
+        if (value == "boom") {
+          // The overflow ends the run thread: record it there rather than print it to stderr (#3908)
+          Thread.currentThread().setUncaughtExceptionHandler((_, e) => died.set(e))
+          runner.set(Thread.currentThread())
+          throw overflow
+        } else Right(value)
     }
     val agent =
       Agent
@@ -960,6 +968,8 @@ class AgentWorkerSpec
     val next = submit(store, thread())
     closed(store, next).outcome.value shouldBe a[EntryOutcome.Done]
     store.runQueue.entry(None, boom).value.isOpen shouldBe true
+    runner.get.join(java.time.Duration.ofSeconds(30)) shouldBe true
+    (died.get should be).theSameInstanceAs(overflow)
   }
 
   // ---- retries (#3257) ----

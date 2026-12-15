@@ -46,8 +46,9 @@ Java, and observability.
 
 | You are on | Read | What changed |
 |---|---|---|
+| 1.1.x | [1.1 → 1.2](1-1-to-1-2) | 1.2 is not released yet: the notes for what has merged since 1.1.0, none so far |
 | 1.0.x | [1.0 → 1.1](1-0-to-1-1), and [1.0 → 1.1: RAG and memory](1-0-to-1-1-rag-and-memory) | No `@Stable` API breaks in 1.x: behaviour changes, deprecations, and changes to Beta and Experimental modules; `openai` sections move to the Responses API |
-| 0.7.0 | [0.7.0 → 1.0.0](0-7-0-to-1-0), then the 1.0 → 1.1 pages | The stability release: an error's `provider` is a `ProviderId`, a cut-off `withOutput` answer ends `Truncated`, Anthropic's `max_tokens` default follows the model |
+| 0.7.0 | [0.7.0 → 1.0.0](0-7-0-to-1-0), then the pages above | The stability release: an error's `provider` is a `ProviderId`, a cut-off `withOutput` answer ends `Truncated`, Anthropic's `max_tokens` default follows the model |
 | 0.6.x or earlier | [Migrating from 0.x to 1.0](0x-to-1x), then every page above | The API was not stable before 1.0: one Scalafix rule per starting release, and no page per 0.x release |
 
 On any 0.x release, [Migrating from 0.x to 1.0](0x-to-1x) is the path to 1.0.0 in one page, with the one-line

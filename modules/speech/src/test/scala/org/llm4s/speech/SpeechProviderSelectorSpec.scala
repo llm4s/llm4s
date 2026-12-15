@@ -170,4 +170,16 @@ class SpeechProviderSelectorSpec extends AnyFlatSpec with Matchers {
     result.isLeft shouldBe true
     result.left.toOption.get shouldBe a[ConfigurationError]
   }
+
+  "SpeechProviderSelector" should "read a provider name with a capital I under a Turkish default locale (#3974)" in {
+    val previous = java.util.Locale.getDefault
+    try {
+      java.util.Locale.setDefault(java.util.Locale.forLanguageTag("tr"))
+      SpeechProviderSelector.getTTSClient(openAiTTSCfg.copy(provider = "OpenAI")).map(_.name) shouldBe Right(
+        "openai-tts"
+      )
+      SpeechProviderSelector.getSTTClient(openAiSTTCfg.copy(provider = "OPENAI")).isRight shouldBe true
+      SpeechProviderSelector.parseModelSpec("OpenAI/tts-1") shouldBe Right(("openai", "tts-1"))
+    } finally java.util.Locale.setDefault(previous)
+  }
 }

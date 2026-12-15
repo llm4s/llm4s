@@ -48,7 +48,7 @@ class TaskBudgetSpec extends AnyFlatSpec with Matchers with EitherValues {
     val cases = Seq(
       TaskBudget().withMaxSteps(0)            -> "maxSteps must be positive, was 0",
       TaskBudget().withTimeout(Duration.Zero) -> "timeout must be positive, was 0 days",
-      TaskBudget().withTimeout(-1.second)     -> "timeout must be positive, was -1 second",
+      TaskBudget().withTimeout(-1.second)     -> "timeout must be positive, was -1 seconds",
       TaskBudget().withMaxTokens(0L)          -> "maxTokens must be positive, was 0",
       TaskBudget().withMaxConcurrency(0)      -> "maxConcurrency must be positive, was 0"
     )
@@ -56,7 +56,7 @@ class TaskBudgetSpec extends AnyFlatSpec with Matchers with EitherValues {
       val error = budget.validated("r").left.value
       withClue(budget.toString) {
         error shouldBe a[ValidationError]
-        error.message should include(s"subagent 'r': $problem")
+        error.message should endWith(s"subagent 'r': $problem")
       }
     }
   }

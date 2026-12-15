@@ -69,28 +69,38 @@ class ContextPrecision(llmClient: LLMClient) extends RAGASMetric {
         }
 
         for {
-          relevanceScores <- assessRelevance(sample.question, sample.contexts, gt)
-          score = calculateAveragePrecision(relevanceScores)
+          assessed <- assessRelevance(sample.question, sample.contexts, gt)
+          (relevanceScores, judgedIndices, readable) = assessed
+          score                                      = calculateAveragePrecision(relevanceScores)
         } yield MetricResult(
           metricName = name,
           score = math.max(0.0, math.min(1.0, score)),
-          details = Map(
-            "relevancePerPosition" -> relevanceScores,
-            "relevantCount"        -> relevanceScores.count(_ == 1.0),
-            "totalContexts"        -> relevanceScores.size
+          details = JudgeValues.withCoverage(
+            Map(
+              "relevancePerPosition" -> relevanceScores,
+              "relevantCount"        -> relevanceScores.count(_ == 1.0),
+              "totalContexts"        -> relevanceScores.size
+            ),
+            // the context indices the judge's reply gave, in its order, as read (a missing one falls back to not
+            // relevant above), so a reader can check each context was judged once (#3431 slice f)
+            "judgedIndices" -> judgedIndices,
+            // per row read, whether it was an object whose `relevant` was a verdict at all (a missing or unreadable one
+            // is scored as not relevant)
+            "readableVerdicts" -> readable
           )
         )
     }
 
   /**
    * Assess relevance of each context to the question/ground truth.
-   * Returns a sequence of relevance scores (0.0 or 1.0) in the same order as contexts.
+   * Returns a sequence of relevance scores (0.0 or 1.0) in the same order as contexts, the indices the reply gave, and
+   * per row whether its verdict was readable.
    */
   private def assessRelevance(
     question: String,
     contexts: Seq[String],
     groundTruth: String
-  ): Result[Seq[Double]] = {
+  ): Result[(Seq[Double], Seq[Int], Seq[Boolean])] = {
     val systemPrompt =
       """You are an expert at assessing document relevance.
         |Given a question, its ground truth answer, and a list of contexts,
@@ -166,7 +176,10 @@ Respond with ONLY a JSON array:"""
   /**
    * Parse relevance assessments from LLM response.
    */
-  private def parseRelevances(response: String, expectedCount: Int): Result[Seq[Double]] =
+  private def parseRelevances(
+    response: String,
+    expectedCount: Int
+  ): Result[(Seq[Double], Seq[Int], Seq[Boolean])] =
     Judge
       .readArray(response, "relevances")
       .flatMap { arr =>
@@ -174,9 +187,14 @@ Respond with ONLY a JSON array:"""
         // with no index takes its position
         val read = arr.zipWithIndex.map { case (v, pos) =>
           val obj = v.objOpt.getOrElse(collection.mutable.LinkedHashMap.empty[String, ujson.Value])
-          obj.get("index").flatMap(JudgeValues.int).getOrElse(pos) -> obj.get("relevant").exists(JudgeValues.bool)
+          (
+            obj.get("index").flatMap(JudgeValues.int).getOrElse(pos),
+            obj.get("relevant").exists(JudgeValues.bool),
+            v.objOpt.isDefined && JudgeValues.verdict(obj.get("relevant")).isDefined
+          )
         }
-        val indices = read.map(_._1)
+        val readable = read.map(_._3)
+        val indices  = read.map(_._1)
         // shifted only on unambiguous one-based evidence: no 0, every index in 1..n, and n itself, which a zero-based
         // reply cannot hold. A zero-based reply that leaves out context 0 is read as it is, the missing one falling back
         // to not relevant. Anything else out of range is a parse failure, not a silently wrong ranking
@@ -186,14 +204,20 @@ Respond with ONLY a JSON array:"""
             indices.forall(i => i >= 1 && i <= expectedCount)
           ) 1
           else 0
-        val shifted = read.map((i, r) => (i - shift, r))
+        val shifted = read.map((i, r, _) => (i - shift, r))
         shifted.find((i, _) => i < 0 || i >= expectedCount) match {
           case Some((i, _)) =>
             Left(EvaluationError.parseError(s"relevance index ${i + shift} is outside 0..${expectedCount - 1}"))
           case None =>
             val relevanceMap = shifted.map((i, r) => i -> (if (r) 1.0 else 0.0)).toMap
             // Return relevances in order, defaulting to 0.0 for missing indices
-            Right((0 until expectedCount).map(i => relevanceMap.getOrElse(i, 0.0)))
+            Right(
+              (
+                (0 until expectedCount).map(i => relevanceMap.getOrElse(i, 0.0)),
+                shifted.map(_._1).toSeq,
+                readable.toSeq
+              )
+            )
         }
       }
       .left

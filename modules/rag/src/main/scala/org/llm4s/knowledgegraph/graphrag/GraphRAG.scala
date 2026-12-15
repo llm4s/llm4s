@@ -2,7 +2,7 @@ package org.llm4s.knowledgegraph.graphrag
 
 import org.llm4s.error.{ ConfigurationError, ProcessingError, ValidationError }
 import org.llm4s.knowledgegraph.storage.GraphStore
-import org.llm4s.knowledgegraph.{ Edge, Graph, Node, PromptFence }
+import org.llm4s.knowledgegraph.{ Edge, Graph, Node, PromptFence, TextCut }
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model.{ CompletionOptions, Conversation, SystemMessage, UserMessage }
 import org.llm4s.rag.BoundedParallel
@@ -1218,6 +1218,7 @@ private[graphrag] object GraphRAG {
       .sortBy(e => math.max(depths.getOrElse(e.source, 0), depths.getOrElse(e.target, 0)))
       .take(MaxPromptEdges)
 
-  private def truncate(s: String, max: Int): String =
-    if (s.length <= max) s else s.take(max) + "..."
+  /** `s` cut to `max` characters, marked with `...`, never between the halves of a surrogate pair (#3909). */
+  private[graphrag] def truncate(s: String, max: Int): String =
+    if (s.length <= max) s else TextCut.prefix(s, max) + "..."
 }

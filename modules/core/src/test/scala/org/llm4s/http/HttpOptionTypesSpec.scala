@@ -49,6 +49,11 @@ class HttpOptionTypesSpec extends AnyFlatSpec with Matchers {
       case other            => fail(s"expected bytes, got $other")
     }
     inMemory.withPath(other).content shouldBe Content.File(other)
+    val replaced = "{\"b\":2}".getBytes(UTF_8)
+    inMemory.withBytes(replaced).content match {
+      case b: Content.Bytes => b.bytes.toSeq shouldBe replaced.toSeq
+      case other            => fail(s"expected bytes, got $other")
+    }
     (inMemory.name, inMemory.filename, inMemory.contentType) shouldBe ((
       onDisk.name,
       onDisk.filename,

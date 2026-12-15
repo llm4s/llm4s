@@ -53,6 +53,33 @@ class PostgresCheckpointerUnitSpec extends AnyFlatSpec with Matchers with Either
     an[IllegalArgumentException] should be thrownBy PostgresCheckpointerConfig.default.withSchema("No")
   }
 
+  it should "accept each bound's edge and refuse the value past it, migrationTimeout included (#3881)" in {
+    val max      = Int.MaxValue.toLong.millis
+    val pastMax  = (Int.MaxValue.toLong + 1).millis
+    val c        = PostgresCheckpointerConfig.default
+    val migrated = c.withMigrationTimeout(20.minutes)
+    migrated.migrationTimeout shouldBe 20.minutes
+    migrated shouldBe PostgresCheckpointerConfig(migrationTimeout = 20.minutes)
+    an[IllegalArgumentException] should be thrownBy c.withMigrationTimeout(Duration.Zero)
+
+    PostgresCheckpointerConfig.of(migrationTimeout = max).value.migrationTimeout shouldBe max
+    PostgresCheckpointerConfig.of(migrationTimeout = pastMax).left.value.message should
+      include(s"migrationTimeout must be at most ${Int.MaxValue} milliseconds")
+    PostgresCheckpointerConfig.of(callTimeout = max).value.callTimeout shouldBe max
+    PostgresCheckpointerConfig.of(connectionTimeout = max).value.connectionTimeout shouldBe max
+
+    PostgresCheckpointerConfig.of(connectionTimeout = 250.millis).value.connectionTimeout shouldBe 250.millis
+    PostgresCheckpointerConfig.of(connectionTimeout = 249.millis).left.value.message should
+      include("connectionTimeout must be at least 250 milliseconds")
+
+    PostgresCheckpointerConfig.of(maxPoolSize = 1).value.maxPoolSize shouldBe 1
+    val most = PostgresCheckpointerConfig.MaxPoolSize
+    PostgresCheckpointerConfig.of(maxPoolSize = most).value.maxPoolSize shouldBe most
+    PostgresCheckpointerConfig.of(maxPoolSize = most + 1).left.value.message should
+      include(s"maxPoolSize must be at most $most, was ${most + 1}")
+    an[IllegalArgumentException] should be thrownBy c.withMaxPoolSize(most + 1)
+  }
+
   // ---- the schema ----
 
   "The migration plan" should "apply each missing step in turn, nothing at the current version, and refuse a newer one" in {

@@ -1,7 +1,7 @@
 package org.llm4s.knowledgegraph.query
 
 import org.llm4s.context.tokens.{ Tokenizer, TokenizerId }
-import org.llm4s.knowledgegraph.{ DocumentProvenance, Graph, Node, PromptFence }
+import org.llm4s.knowledgegraph.{ DocumentProvenance, Graph, Node, PromptFence, TextCut }
 import org.llm4s.knowledgegraph.storage.{ Direction, GraphStore }
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model.{ CompletionOptions, Conversation, SystemMessage, UserMessage }
@@ -206,7 +206,10 @@ class GraphQAPipeline(
       case other        => other.toString
     }
     if (text.length <= config.maxPropertyChars) text
-    else text.take(math.max(0, config.maxPropertyChars)) + s"... [${text.length - config.maxPropertyChars} more chars]"
+    else {
+      val kept = TextCut.prefix(text, config.maxPropertyChars)
+      kept + s"... [${text.length - kept.length} more chars]"
+    }
   }
 
   /** The human-readable context string for the LLM and the nodes, edges and paths it shows, after the token budget. */
