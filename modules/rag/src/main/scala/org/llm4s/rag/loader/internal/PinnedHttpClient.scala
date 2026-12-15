@@ -2,7 +2,7 @@ package org.llm4s.rag.loader.internal
 
 import org.llm4s.error.NetworkError
 import org.llm4s.rag.loader.UrlPolicy
-import org.llm4s.util.{ DurationRounding, Redaction }
+import org.llm4s.util.{ Deadlines, DurationRounding, Redaction }
 
 import java.io.{ BufferedInputStream, ByteArrayOutputStream, InputStream }
 import java.net.{ InetAddress, InetSocketAddress, Socket, URI }
@@ -53,7 +53,7 @@ private[loader] object PinnedHttpClient {
    * per-read `timeout`, so a server sending a byte just inside each read timeout cannot hold the loader forever
    * (#3012).
    */
-  def defaultDeadline(timeout: FiniteDuration): FiniteDuration = timeout * 4
+  def defaultDeadline(timeout: FiniteDuration): FiniteDuration = Deadlines.scaled(timeout, 4)
 
   /**
    * `GET url`, following up to `maxRedirects` redirects, each checked by `policy` before it is requested.
@@ -294,7 +294,7 @@ private[loader] object PinnedHttpClient {
   final private class BoundedInputStream(in: InputStream, deadline: Long, maxBytes: Long) extends InputStream {
     private var count = 0L
     private def check(read: Int): Int = {
-      if (System.nanoTime() > deadline) throw new java.net.SocketTimeoutException("The response took too long")
+      if (Deadlines.passed(deadline)) throw new java.net.SocketTimeoutException("The response took too long")
       if (read > 0) count += read
       // the head counts too: headers and body together stay within the limit, plus room for the head itself
       if (count > maxBytes + MaxLineLength * 4L)

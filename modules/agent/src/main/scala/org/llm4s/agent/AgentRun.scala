@@ -1,5 +1,7 @@
 package org.llm4s.agent
 
+import org.llm4s.util.Deadlines
+
 import org.llm4s.annotation.{ Experimental, Stable }
 import org.llm4s.agent.delegation.{ DelegatedQuestion, DelegatedRequest }
 import org.llm4s.agent.graph.*
@@ -201,7 +203,7 @@ final class AgentRun private[agent] (
           case Left(_)     => Thread.currentThread().interrupt() // stop waiting; the outcome is still returned
           case Right(true) => next(rest)
           case Right(false) =>
-            if !scope.isEnded && System.nanoTime() >= deadline then
+            if !scope.isEnded && Deadlines.passed(deadline) then
               AgentRun.logger.warn(
                 s"A listener of run ${runId.value} on ${threadId.value} did not return from the run's last event within ${AgentRun.Drain}; await returns without it"
               )

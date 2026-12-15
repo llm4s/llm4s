@@ -4,7 +4,7 @@ package org.llm4s.mcp
 import org.llm4s.error.{ CancelledError, LLMError, SimpleError, TimeoutError }
 import org.llm4s.http.{ HttpFailures, HttpMethod, HttpRequest, Llm4sHttpClient, StreamingHttpResponse }
 import org.llm4s.types.Result
-import org.llm4s.util.{ DurationRounding, Redaction }
+import org.llm4s.util.{ Deadlines, DurationRounding, Redaction }
 import org.slf4j.LoggerFactory
 import upickle.default._
 
@@ -158,7 +158,7 @@ class SSETransportImpl(
               val answer = JsonRpcReplies.answerToServerRequest(id, method).render()
               // Posted off the reader thread, which must keep reading the stream the server may be writing to
               val _ = Thread.ofVirtual().name(s"SSETransport-$name-answer").start { () =>
-                post(this, answer, Deadline.now + timeout).left.foreach { error =>
+                post(this, answer, Deadlines.after(timeout)).left.foreach { error =>
                   logger.warn(s"SSETransport($name) could not answer the server's $method: ${error.message}")
                 }
               }
@@ -345,7 +345,7 @@ class SSETransportImpl(
   override def sendRequest(request: JsonRpcRequest): Result[JsonRpcResponse] =
     CancelledError.attempt("mcp.sse.request") {
       logger.debug(s"SSETransport($name) sending request: method=${request.method}, id=${request.id}")
-      val deadline = Deadline.now + timeout
+      val deadline = Deadlines.after(timeout)
       streamFor(Some(request), deadline).flatMap { s =>
         val reply = new CompletableFuture[ujson.Value]()
         s.pending.put(request.id, reply)
@@ -396,7 +396,7 @@ class SSETransportImpl(
   override def sendNotification(notification: JsonRpcNotification): Result[Unit] =
     CancelledError.attempt("mcp.sse.notification") {
       logger.debug(s"SSETransport($name) sending notification: method=${notification.method}")
-      val deadline = Deadline.now + timeout
+      val deadline = Deadlines.after(timeout)
       streamFor(None, deadline).flatMap(s => post(s, write(notification), deadline)).left.map {
         case cancelled: CancelledError => cancelled
         case error =>

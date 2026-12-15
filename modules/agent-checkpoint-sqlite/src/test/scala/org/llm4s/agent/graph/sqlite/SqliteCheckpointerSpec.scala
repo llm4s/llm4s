@@ -1642,4 +1642,32 @@ class SqliteCheckpointerSpec extends AnyFlatSpec with Matchers with EitherValues
     ) shouldBe
       "c1"
   }
+
+  // A timeout as long as a FiniteDuration holds is "no timeout": the System.nanoTime deadline it gives wraps past
+  // Long.MaxValue, so it must be compared by subtraction, never as `now < deadline`.
+  private def forever: FiniteDuration = FiniteDuration(Long.MaxValue, NANOSECONDS)
+
+  "A busy retry" should "keep retrying under a timeout as long as a FiniteDuration holds" in {
+    var calls = 0
+    val busy  = new java.sql.SQLException("[SQLITE_BUSY] The database file is locked", "", 5)
+    SqliteCheckpointer.retryingBusy(System.nanoTime() + forever.toNanos, () => ()) {
+      calls += 1
+      if calls < 3 then throw busy else "done"
+    } shouldBe "done"
+    calls shouldBe 3
+  }
+
+  "The SQLite run queue" should "wait for an open entry under a timeout as long as a FiniteDuration holds" in {
+    import org.llm4s.agent.service.*
+    val store = SqliteCheckpointer.open(SqliteFiles.fresh()).value
+    try {
+      val agent  = org.llm4s.agent.AgentId.unsafe("forever")
+      val id     = store.runQueue.submit(Submission(ThreadId("forever"), agent, QueuedInput.query("q"))).value.entryId
+      val ended  = new LinkedBlockingQueue[org.llm4s.types.Result[QueueEntry]]()
+      val waiter = Thread.ofVirtual().start(() => ended.offer(store.runQueue.awaitClosed(None, id, forever)): Unit)
+      ended.poll(500, TimeUnit.MILLISECONDS) shouldBe null // the entry is still open, so the wait goes on
+      waiter.interrupt()
+      ended.poll(10, TimeUnit.SECONDS).left.value shouldBe a[CancelledError]
+    } finally store.close()
+  }
 }
