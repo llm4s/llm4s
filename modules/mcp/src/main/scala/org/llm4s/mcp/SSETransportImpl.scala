@@ -95,10 +95,7 @@ class SSETransportImpl(
     def close(): Unit = {
       closing = true
       body.close()
-      Try(reader.join(1000)).failed.foreach {
-        case _: InterruptedException => Thread.currentThread().interrupt()
-        case _                       => ()
-      }
+      MCPTransportImpl.joinKeepingInterrupt(reader, 1000)
       end("Transport closing")
     }
 

@@ -243,7 +243,7 @@ class StdioTransportImpl(
 
     /** What has been collected of the server's stderr, bounded, for an error; waits briefly for its last words. */
     def stderrText(): String = {
-      if (!process.isAlive) joinQuietly(stderrThread, 1000)
+      if (!process.isAlive) MCPTransportImpl.joinKeepingInterrupt(stderrThread, 1000)
       val text = stderrLock.synchronized(stderrBuffer.toString)
       PayloadLog.preview(StdioTransportImpl.lastLines(text, PayloadLog.MaxChars)).trim
     }
@@ -264,10 +264,10 @@ class StdioTransportImpl(
       // that another thread is blocked in waits for that thread.
       Seq(readerThread -> process.getInputStream, stderrThread -> process.getErrorStream).foreach {
         case (thread, stream) =>
-          joinQuietly(thread, 1000)
+          MCPTransportImpl.joinKeepingInterrupt(thread, 1000)
           if (thread.isAlive) {
             Try(stream.close())
-            joinQuietly(thread, 1000)
+            MCPTransportImpl.joinKeepingInterrupt(thread, 1000)
           }
       }
       // A thread still blocked in a read (a grandchild that escaped the tree holds the pipe open) is abandoned: it is a
@@ -385,13 +385,6 @@ class StdioTransportImpl(
       thread
     }
   }
-
-  // Waits up to `millis` for `thread` to end, keeping an interrupt of this thread set
-  private def joinQuietly(thread: Thread, millis: Long): Unit =
-    Try(thread.join(millis)).failed.foreach {
-      case _: InterruptedException => Thread.currentThread().interrupt()
-      case _                       => ()
-    }
 
   /**
    * The running process for `message`, started if there is none or the last one has exited; serialised, so two calls
