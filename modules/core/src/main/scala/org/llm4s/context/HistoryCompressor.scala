@@ -131,8 +131,9 @@ object HistoryCompressor {
     val recentMessages: Seq[Message] =
       (keptOlder ++ recent).flatMap(_.messages)
 
-    // If multiple digest messages exceed cap, consolidate them into one within cap.
-    val digestTotalTokens = digestMessages.map(tokenCounter.countMessage).sum
+    // If the digests exceed the cap, consolidate them into one within it. The cap is measured on the digests'
+    // own text, as consolidateDigests measures it, not on the marker, notice and tags every digest is wrapped in.
+    val digestTotalTokens = olderDigests.map(d => tokenCounter.countMessage(SystemMessage(d.content))).sum
     val finalDigestMsgs: Seq[Message] =
       if (digestTotalTokens <= capTokens) digestMessages
       else {

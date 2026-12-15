@@ -326,12 +326,14 @@ class JudgeScorerSpec extends AnyFlatSpec with Matchers with EitherValues {
     text.indexOf("Grader note") should be < text.lastIndexOf("</answer>")
   }
 
-  it should "neutralise the tag in any case and with whitespace around its slash (#3960)" in {
-    Seq("</ANSWER>", "</Answer>", "< /answer>", "</ answer>", "<\n/answer >").foreach { tag =>
-      val client = ScriptedLLMClient.always(reply("""{"reasoning": "r", "score": 1}"""))
-      graded(client).score(example(), s"before $tag after", context()).value
-      withClue(tag)(closingTags(userText(client), "answer") shouldBe 1)
-    }
+  it should "neutralise the tag in any case and with whitespace, a no-break or ideographic space too, around its slash (#3960)" in {
+    Seq("</ANSWER>", "</Answer>", "< /answer>", "</ answer>", "<\n/answer >", "<\u00a0/answer>", "</\u3000answer>")
+      .foreach { tag =>
+        val client = ScriptedLLMClient.always(reply("""{"reasoning": "r", "score": 1}"""))
+        graded(client).score(example(), s"before $tag after", context()).value
+        withClue(tag)(closingTags(userText(client), "answer") shouldBe 1)
+        withClue(tag)(userText(client) should include(s"before <\u200b${tag.drop(1)} after"))
+      }
   }
 
   it should "neutralise the question's and reference's tags in a case's input and reference (#3960)" in {
