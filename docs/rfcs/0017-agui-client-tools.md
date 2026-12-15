@@ -15,7 +15,7 @@ module: llm4s-agent
 - **Status:** Proposed
 - **Author(s):** @Somay-kousis
 - **Tracking issue:** [#3457](https://github.com/llm4s/llm4s/issues/3457)
-- **Pull request:** this one; the design is [#3536](https://github.com/llm4s/llm4s/pull/3536),
+- **Pull request:** [#4009](https://github.com/llm4s/llm4s/pull/4009); the design is [#3536](https://github.com/llm4s/llm4s/pull/3536),
   [`docs/superpowers/specs/2026-12-03-agui-client-tools-design.md`][design]
 
 ## Summary
