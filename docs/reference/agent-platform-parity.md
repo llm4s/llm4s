@@ -5,9 +5,9 @@ description: "How the LLM4S agent runtime compares with LangGraph Platform and D
 search_title: "LLM4S vs LangGraph Platform and Deep Agents"
 parent: Reference
 nav_order: 23
-cites_open_issues: [2446, 2447, 2448, 2450, 2452, 3431, 3457, 3458, 3712]
+cites_open_issues: [2446, 2447, 2448, 2450, 2452, 3457, 3458, 3712]
 cites_issues: [2451, 2454]
-cites_closed_issues: [876, 2129, 2449, 2453, 2771]
+cites_closed_issues: [876, 2129, 2449, 2453, 2771, 3431]
 type: evaluate
 ---
 
@@ -73,7 +73,7 @@ marked *deferred* are the Stage 5 spec's Decision 11 ("deferred, as later issues
 | Metrics | Prometheus `GET /metrics`; Datadog ([metrics](https://docs.langchain.com/langsmith/self-hosted-agent-server-metrics)) | Inherits | Runs, claims, commits, child tasks, queue and sweep metrics through Prometheus or Micrometer | Parity |
 | Cron / scheduled runs | Thread-bound or stateless cron jobs, in UTC; a stateless job's thread deleted when its run completes, by default ([cron](https://docs.langchain.com/langsmith/cron-jobs)) | Inherits | `RunScheduler` over schedules in the store: five-field cron in a time zone with DST defined; each fire time claimed once across instances and re-driven under one submission key when its claimant dies; `FireOnce` or `Skip(lateAfter)` after an outage; the queue's busy-thread policy; fresh threads kept `keepFor` (7 days), then deleted once no entry on them is open; a webhook per schedule; inputs sealed by `EncryptingScheduleStore`; every fire time recorded ([guide](../guide/agents/multiple-machines#scheduled-runs)) | Parity, and more (experimental, [#2446](https://github.com/llm4s/llm4s/issues/2446)); no HTTP API for schedules (the server's), no one-shot or end-dated schedules |
 | Webhooks on completion | `webhook` URL on runs and crons; no stated retry or signature, a query-string token suggested; nothing for a run cancelled while pending ([webhooks](https://docs.langchain.com/langsmith/use-webhooks)) | Inherits | A submission names an endpoint its tenant's resolver knows (`RunSubmitter(webhooks = ...)`); a delivery written in the transaction that closes the entry, on every close path; `WebhookDispatcher` sends it at least once from any instance, signed as Standard Webhooks, with backoff and a bounded give-up; no message content in the payload ([guide](../guide/agents/multiple-machines#webhooks-on-run-completion)) | Parity, and more (experimental, [#2447](https://github.com/llm4s/llm4s/issues/2447)); a per-submission URL is not offered; tenant-registered URLs need a host allowlist until [#3712](https://github.com/llm4s/llm4s/issues/3712); the answer in the payload is not offered |
-| Evaluation | LangSmith datasets and experiments; trajectory evaluators in `agentevals` ([trajectory evals](https://docs.langchain.com/langsmith/trajectory-evals)) | The same tooling | None in the runtime | **Stage 6**: agent evaluation ([#3431](https://github.com/llm4s/llm4s/issues/3431)) |
+| Evaluation | LangSmith datasets and experiments; trajectory evaluators in `agentevals` ([trajectory evals](https://docs.langchain.com/langsmith/trajectory-evals)) | The same tooling | `llm4s-eval` (experimental): datasets run over a prompt, a function, an agent or a RAG pipeline; deterministic, LLM-judge, embedding, trajectory and self-consistency scorers; repeats, and run records compared with a baseline that can fail CI ([guide](../guide/evaluation)) | Parity for evaluation in code ([#3431](https://github.com/llm4s/llm4s/issues/3431)); no hosted UI for datasets and experiments, no online evaluation of production traffic, no human annotation |
 
 ## Serving and deployment
 
@@ -100,6 +100,5 @@ marked *deferred* are the Stage 5 spec's Decision 11 ("deferred, as later issues
 
 On durable execution and scale-out, llm4s matches LangGraph Platform's capabilities with one database and no Redis,
 and is a library you run rather than a server you license. The gaps are the server product (HTTP API, auth,
-protocol endpoints: a separate project), platform conveniences the spec deferred (cron, versioned
-assistants, A2A, AG-UI's frontend tools, async subagents, compensating actions),
-`rollback` on cancel and double texting, and evaluation, which is Stage 6.
+protocol endpoints: a separate project), A2A, AG-UI's frontend tools, background subagents, the rest of versioned
+assistants, and `rollback` on cancel and double texting. Evaluation is `llm4s-eval`, a library too.
