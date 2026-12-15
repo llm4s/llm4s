@@ -192,7 +192,7 @@ private[eval] object Runner {
     var next      = 0
     // Set by a case that ends with a fatal error (an output writer's, say): the run will be a `Left`, so no case starts
     // after it and pays for calls whose results are thrown away. Set before the case's slot is released; a fatal error
-    // of the tracing is set when it happens, so a case may have started by then.
+    // of the tracing is set when it lands, so the cases started before then still run: paid calls, results dropped.
     val fatal = new AtomicReference[Option[Throwable]](None)
     // Set by a case a limit stopped between two of its repeats: no case starts after it, and the run is partial.
     val stoppedInCase = new AtomicReference[Option[String]](None)

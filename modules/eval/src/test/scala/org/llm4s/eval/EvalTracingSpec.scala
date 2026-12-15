@@ -174,9 +174,10 @@ class EvalTracingSpec extends AnyFlatSpec with Matchers with EitherValues {
     tracing.custom(1).timestamp.isAfter(taken.get.get) shouldBe false
   }
 
-  // "Tracing": a fatal error, such as a backend's missing class, is not caught. The run is then a `Left`, so the cases
-  // not yet started must not run (and pay): far fewer than all 500 do, though one may start before the error lands.
-  it should "end the run as a Left and start no further case when the tracing throws a fatal error" in {
+  // "Tracing": a fatal error, such as a backend's missing class, is not caught. The run is then a `Left`, so no case
+  // starts once the error has landed. Any started before that still run, paid calls whose results are dropped; this
+  // backend throws at once, so far fewer than all 500 do.
+  it should "end the run as a Left and start no case once a fatal error of the tracing has landed" in {
     val broken = new Tracing {
       def traceEvent(event: TraceEvent): Result[Unit] = throw new NoClassDefFoundError("backend linkage")
     }
