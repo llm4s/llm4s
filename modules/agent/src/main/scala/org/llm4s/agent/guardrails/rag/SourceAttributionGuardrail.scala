@@ -229,7 +229,7 @@ class SourceAttributionGuardrail(
 
     val chunksPreview = context.retrievedChunks.zipWithIndex
       .map { case (chunk, i) =>
-        s"[Chunk ${i + 1}]:\n${fence.wrap(chunk.take(200) + (if (chunk.length > 200) "..." else ""))}"
+        s"[Chunk ${i + 1}]:\n${fence.wrap(JudgeFence.excerpt(chunk, 200))}"
       }
       .mkString("\n")
 
