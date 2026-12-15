@@ -6,6 +6,8 @@ search_title: "Call LLMs from Kotlin with LLM4S: coroutines, Flow, agents"
 parent: Java and Kotlin
 nav_order: 413
 grand_parent: User Guide
+type: guide
+module: llm4s-kotlin-api
 ---
 
 # Kotlin

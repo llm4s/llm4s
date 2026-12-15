@@ -5,6 +5,7 @@ parent: Scala AI
 nav_order: 2
 description: "Build an AI agent in Scala with LLM4S: a tool the model can call, input guardrails and streamed events, in one compiled example, then where to go next."
 search_title: "Build AI agents in Scala: tools, guardrails, streaming"
+type: evaluate
 ---
 
 # Build AI agents in Scala

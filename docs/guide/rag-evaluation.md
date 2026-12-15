@@ -7,6 +7,8 @@ parent: RAG and Data
 nav_order: 307
 grand_parent: User Guide
 cites_issues: [3018]
+type: guide
+module: llm4s-rag
 ---
 
 # RAG Evaluation & Benchmarking
@@ -29,6 +31,10 @@ Building a RAG (Retrieval-Augmented Generation) system is just the beginning. Th
 
 1. **RAGAS Evaluator** - Measure retrieval and generation quality with industry-standard metrics
 2. **Benchmarking Harness** - Systematically compare different RAG configurations
+
+To score a pipeline over a golden set with a baseline that fails CI on a regression, run the same metrics through
+`llm4s-eval`: `RagTarget` and `RagasScorer` (see [Evaluation, RAG pipelines](evaluation#rag-pipelines)). The evaluator
+below scores samples you already have.
 
 Both are in `llm4s-rag` (`org.llm4s.rag.evaluation` and `org.llm4s.rag.benchmark`):
 

@@ -5,6 +5,8 @@ description: "Call a model with LLM4S: clients and providers, errors and reliabi
 parent: User Guide
 nav_order: 100
 has_children: true
+type: guide
+module: llm4s-core
 ---
 
 # Calling Models

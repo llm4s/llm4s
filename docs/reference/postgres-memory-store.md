@@ -5,6 +5,8 @@ description: "PostgresMemoryStore for LLM4S agents: durable memories with metada
 search_title: "Postgres memory store for LLM agents in Scala"
 nav_order: 10
 parent: Reference
+type: reference
+module: llm4s-memory-postgres
 ---
 
 # Postgres Memory Store

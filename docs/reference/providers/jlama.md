@@ -6,6 +6,8 @@ search_title: "Jlama in-process provider reference (LLM4S)"
 parent: Providers
 grand_parent: Reference
 nav_order: 17
+type: reference
+module: llm4s-jlama
 ---
 
 # Jlama

@@ -6,6 +6,8 @@ search_title: "Model Context Protocol (MCP) client and server in Scala"
 parent: Tools and MCP
 nav_order: 4
 grand_parent: User Guide
+type: guide
+module: llm4s-mcp
 ---
 
 # MCP client and server

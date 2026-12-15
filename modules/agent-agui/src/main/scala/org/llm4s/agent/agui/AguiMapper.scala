@@ -244,6 +244,17 @@ final class AguiMapper(
       ended = true
       close() :+ AguiEvent.RunError(message, Some(code))
 
+  /**
+   * Ends a run that completed but whose closing checkpoint can no longer be read (pruned): `RUN_FINISHED` `success`
+   * with no `result`, since the answer cannot be read, and no `MESSAGES_SNAPSHOT`, since an empty one would clear the
+   * client's list. Nothing before [[started]] or after the terminal event, as for [[finished]].
+   */
+  private[agui] def completedUnread(): Vector[AguiEvent] =
+    if ended || !begun then Vector.empty
+    else
+      ended = true
+      close() :+ AguiEvent.RunFinished(threadId.value, runId, None, AguiOutcome.Success, Vector.empty)
+
   /** Whether the run's terminal event has been answered: a `RUN_ERROR`, or [[finished]]'s. */
   private[agui] def isEnded: Boolean = ended
 
@@ -391,7 +402,11 @@ final class AguiMapper(
 @Experimental
 object AguiMapper:
 
-  /** The `RUN_ERROR` codes the mapper writes. */
+  /**
+   * The `RUN_ERROR` codes the mapper and [[AguiRun]] write: `llm4s:failed` for a run that failed or a store error, the
+   * others for the one case each names. `llm4s:history_pruned` and `llm4s:superseded` are `AguiRun.follow`'s, for a
+   * suspended entry whose interrupts cannot be offered though the run did not fail.
+   */
   object Codes:
     val Failed: String       = "llm4s:failed"
     val Blocked: String      = "llm4s:blocked"
@@ -413,6 +428,11 @@ object AguiMapper:
     val ThreadBusy: String          = "llm4s:thread_busy"
     val CancelTimeout: String       = "llm4s:cancel_timeout"
 
+    // AguiRun.follow's, for a suspended entry whose interrupts cannot be offered though the run did not fail: its
+    // closing checkpoint was pruned, or a later turn on its thread answered some or all of them
+    val HistoryPruned: String = "llm4s:history_pruned"
+    val Superseded: String    = "llm4s:superseded"
+
   /**
    * `CUSTOM` `llm4s.live_gap`: live events were lost; the closing `MESSAGES_SNAPSHOT` repairs the text. Its value is
    * always `{dropped, lagging}`: `{dropped: n, lagging: false}` when the subscription's queue dropped `n` live events,
@@ -432,6 +452,12 @@ object AguiMapper:
 
   /** The message an error is shown with unless `AguiOptions.exposeErrors` is set. */
   val FailedMessage: String = "the run failed"
+
+  /** The message of `RUN_ERROR` [[Codes.HistoryPruned]]. */
+  val HistoryPrunedMessage: String = "the run's history was pruned"
+
+  /** The `RUN_ERROR` message of [[Codes.Superseded]]: a later turn answered some or all of a followed entry's interrupts. */
+  val SupersededMessage: String = "a later turn answered some or all of its interrupts"
 
   private val logger = org.slf4j.LoggerFactory.getLogger(classOf[AguiMapper])
 

@@ -11,6 +11,8 @@ cites_issues: [459]
 redirect_from:
   - /getting-started/testing-guide
   - /getting-started/testing-guide.html
+type: guide
+module: llm4s-testkit
 ---
 
 # Testing LLM Code

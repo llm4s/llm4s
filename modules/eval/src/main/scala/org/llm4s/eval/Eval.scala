@@ -25,17 +25,25 @@ object Eval {
    * Runs `target` on every case of `dataset`, scores each output with every scorer, and returns the run's record.
    *
    * Refused as a `Left` before any call: a scorer name outside `[a-z0-9_.-]+` or used twice, a dataset with a repeated
-   * example id, and options it cannot run with (`concurrency` below 1, a `caseTimeout` of zero, a negative limit). A
-   * failure after that is in the record, never a `Left`: a target's error is the case's error, a scorer's is an error
-   * score, and a case past `caseTimeout` is interrupted and recorded as timed out. Cases start in id order; when
-   * `maxCalls` or `maxCost` is reached no new case starts, cases in flight finish, and the run ends
-   * [[RunOutcome.Partial]] with the cases it did not start listed as not run.
+   * example id, and options it cannot run with (`concurrency` below 1, a `caseTimeout` of zero, a negative limit,
+   * `repeats` outside 1 to `EvalOptions.MaxRepeats`). A failure after that is in the record, never a `Left`: a target's
+   * error is the case's error, a scorer's is an error score, and a repeat past `caseTimeout` is interrupted and recorded as timed out. Cases start in id order, and run
+   * `EvalOptions.repeats` times each, one repeat after another; when `maxCalls` or `maxCost` is reached no new case or
+   * repeat starts, repeats in flight finish, and the run ends [[RunOutcome.Partial]] with the cases it did not finish
+   * listed as not run. A case keeps its outputs only when every repeat produced one; otherwise the first repeat without
+   * one is its error. A [[CaseScorer]] scores each case once, across its repeats.
+   *
+   * Each case is traced as a `TraceEvent.CustomEvent` named `llm4s.eval.case` once it is recorded, whatever its repeats,
+   * and the run as `llm4s.eval.run` at the end: counts, scores and totals, never an output. A tracing that returns a
+   * `Left` or throws an exception is logged and never fails the run. Case events go out as each case finishes, so a run
+   * that ends in a `Left` (an output writer's fatal error, an interrupt) has sent its finished cases' events and no run
+   * event.
    *
    * @param dataset the cases; `Writer[I]` and `Writer[R]` compute its [[DatasetVersion]]
    * @param target  what runs on each case; `ReadWriter[O]` writes its output to the record
    * @param scorers the metrics
-   * @param options concurrency, timeout, limits, seed, run meter and labels
-   * @param tracing handed to every case in its [[CaseContext]]
+   * @param options concurrency, timeout, limits, seed, repeats, run meter and labels
+   * @param tracing handed to every case in its [[CaseContext]], and sent the run's events
    */
   def run[I: Writer, R: Writer, O: ReadWriter](
     dataset: Dataset[I, R],

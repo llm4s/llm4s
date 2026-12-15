@@ -6,6 +6,8 @@ search_title: "Document loaders for Scala RAG: files, URLs, web crawler, S3"
 parent: RAG and Data
 nav_order: 303
 grand_parent: User Guide
+type: guide
+module: llm4s-rag
 ---
 
 # Document Loaders

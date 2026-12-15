@@ -6,6 +6,7 @@ search_title: "LLM tools and MCP in Scala with LLM4S"
 parent: User Guide
 nav_order: 250
 has_children: true
+type: guide
 ---
 
 # Tools and MCP

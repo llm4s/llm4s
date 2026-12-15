@@ -36,11 +36,14 @@ class OfflineLLMJudgeGuardrailExampleSpec extends AnyFlatSpec with Matchers with
     result.judgeCallCount shouldBe 3
   }
 
-  it should "send the fixed answer inside triple quotes in each judge request" in {
-    result.runs.foreach { run =>
+  it should "send the fixed answer inside a fence with a random token in each judge request" in {
+    val fenced = ("<data-([0-9a-f]{32})>\n" + java.util.regex.Pattern.quote(Answer) + "\n</data-\\1>").r
+    val tokens = result.runs.map { run =>
       val call = run.judgeCalls.loneElement
       call.messages.map(_.role) shouldBe Seq(MessageRole.System, MessageRole.User)
-      call.lastUserText.getOrElse(fail("judge request has no user message")) should include(s"\"\"\"\n$Answer\n\"\"\"")
+      val user = call.lastUserText.getOrElse(fail("judge request has no user message"))
+      fenced.findFirstMatchIn(user).getOrElse(fail(s"the answer is not fenced in: $user")).group(1)
     }
+    tokens.distinct should have size tokens.size.toLong
   }
 }

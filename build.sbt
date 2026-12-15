@@ -294,7 +294,6 @@ lazy val commonSettings = Seq(
   // `appLogging` adds them to the unpublished applications. `monocle` (imported nowhere) and
   // `fansi` (only core's `assistant` uses it) were dropped from this list at the same time.
   libraryDependencies ++= Seq(
-    Deps.cats,
     Deps.upickle,
     Deps.slf4jApi,
     Deps.scalatest               % Test,
@@ -977,6 +976,7 @@ lazy val llm4sEffect = (project in file("modules/llm4s-effect"))
     // Floor is the measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(65),
     libraryDependencies ++= Seq(
+      Deps.cats,
       Deps.catsEffect,
       Deps.fs2,
       Deps.scalatest % Test
@@ -1170,6 +1170,7 @@ lazy val llm4sEval = (project in file("modules/eval"))
     Compile / mainClass             := None,
     Compile / discoveredMainClasses := Seq.empty,
     libraryDependencies ++= Seq(
+      Deps.cats,
       Deps.ujson,
       Deps.scalatest % "optional"
     )
@@ -1404,6 +1405,7 @@ lazy val mcp = (project in file("modules/mcp"))
     Compile / mainClass                       := None,
     Compile / discoveredMainClasses           := Seq.empty,
     libraryDependencies ++= Seq(
+      Deps.cats,
       Deps.ujson,
       Deps.scalatest % Test,
       Deps.scalamock % Test,
@@ -1449,6 +1451,7 @@ lazy val speech = (project in file("modules/speech"))
     Compile / mainClass             := None,
     Compile / discoveredMainClasses := Seq.empty,
     libraryDependencies ++= Seq(
+      Deps.cats,
       // Declared together on purpose - see the note above: JNA is a version pin, not an
       // addition, and removing it downgrades rather than removes.
       Deps.vosk,
@@ -1483,6 +1486,7 @@ lazy val image = (project in file("modules/image"))
     Compile / mainClass             := None,
     Compile / discoveredMainClasses := Seq.empty,
     libraryDependencies ++= Seq(
+      Deps.cats,
       Deps.ujson,
       Deps.scalatest            % Test,
       Deps.scalamock            % Test,
@@ -2140,6 +2144,8 @@ lazy val deployService = (project in file("modules/deploy-service"))
     agentCheckpointSqlite,
     agentCheckpointPostgres,
     observabilityPrometheus,
+    // POST /agui/threads/{threadId} and GET /agui/runs/{entryId}: the AG-UI example routes (#2451, slice U4)
+    agentAgui,
     providerTestkit % Test
   )
   .enablePlugins(JavaAppPackaging, DockerPlugin)
@@ -2198,6 +2204,7 @@ lazy val examplesHttp = (project in file("modules/examples-http"))
     run / fork         := true,
     run / connectInput := true,
     libraryDependencies ++= Seq(
+      Deps.cats,
       Deps.catsEffect,
       Deps.fs2,
       Deps.http4sEmberServer,
@@ -2294,6 +2301,8 @@ lazy val samples = (project in file("modules//samples"))
     secretsAws   % Test,
     // Test scope: docs/reference/doctor.md's `Doctor.run` snippet is compiled (#2283).
     doctor % Test,
+    // Test scope: docs/guide/agents/ag-ui.md's snippets are compiled (#2451).
+    agentAgui % Test,
     // Test scope: docs/guide/reference-architecture.md's gateway policy is compiled and checked against the
     // enterprise overlay's application.conf (#2315), whose gateway section is driven against provider-testkit's
     // local server.
@@ -2320,6 +2329,7 @@ lazy val samples = (project in file("modules//samples"))
     // Test scope unless noted: `JsonLibrariesGuideSpec` runs the recipes of docs/guide/json-libraries.md against the
     // real libraries. Samples are unpublished, so none of these reaches a user's classpath or a frozen module.
     libraryDependencies ++= Seq(
+      Deps.cats,
       Deps.circeCore  % Test,
       Deps.ujsonCirce % Test,
       Deps.playJson   % Test,
@@ -2498,6 +2508,7 @@ lazy val observability = (project in file("modules/observability"))
   .settings(
     name := "llm4s-observability",
     commonSettings,
+    libraryDependencies += Deps.cats,
     // Measured 94.52% statement coverage (`sbt "coverage; observability/test;
     // observability/coverageReport"`) on the code as carved out of core. Floor is the measured
     // value rounded down to the nearest 5. Never lower it.
@@ -2615,6 +2626,7 @@ lazy val agent = (project in file("modules/agent"))
     Compile / mainClass             := None,
     Compile / discoveredMainClasses := Seq.empty,
     libraryDependencies ++= Seq(
+      Deps.cats,
       Deps.ujson,
       Deps.fansi,
       Deps.ox,
@@ -2738,7 +2750,7 @@ lazy val agentMemory = (project in file("modules/agent-memory"))
 // `llm4s-agent-agui` (#2451, design docs/superpowers/specs/2026-12-01-agui-protocol-design.md, RFC 0012): AG-UI
 // protocol support, so a front end that speaks AG-UI drives an llm4s agent. Experimental, as it follows the protocol
 // in minor releases. Depends on `llm4s-agent` only (ujson comes through it): no HTTP library and no AG-UI SDK, so
-// every server can use it; the route lives in the server (`modules/deploy-service` in a later slice). Test scope:
+// every server can use it; the route lives in the server (`modules/deploy-service` has the example routes). Test scope:
 // the agent's test fixtures, and a JSON Schema validator that checks the events against AG-UI's published 1.0 schema.
 lazy val agentAgui = (project in file("modules/agent-agui"))
   .dependsOn(agent % "compile->compile;test->test")
@@ -2997,6 +3009,7 @@ lazy val it = (project in file("modules/it"))
     // noticed rather than by quietly running nothing.
     Test / test := (Test / test).dependsOn(itTierCheck).evaluated,
     libraryDependencies ++= Seq(
+      Deps.cats         % Test,
       Deps.scalatest    % Test,
       Deps.fs2Kafka     % Test,
       Deps.kafkaClients % Test
@@ -3256,6 +3269,7 @@ lazy val javaRag = (project in file("modules/java-rag"))
     Compile / mainClass             := None,
     Compile / discoveredMainClasses := Seq.empty,
     libraryDependencies ++= Seq(
+      Deps.cats      % Test,
       Deps.scalatest % Test
     )
   )

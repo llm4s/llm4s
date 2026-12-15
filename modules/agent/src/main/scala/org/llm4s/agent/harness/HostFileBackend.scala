@@ -1143,12 +1143,7 @@ object HostFileBackend:
       .toUpperCase(java.util.Locale.ROOT)
       .toLowerCase(java.util.Locale.ROOT)
 
-  private[harness] def digestOf(s: String): String =
-    java.security.MessageDigest
-      .getInstance("SHA-256")
-      .digest(s.getBytes(StandardCharsets.UTF_8))
-      .map(b => f"${b & 0xff}%02x")
-      .mkString
+  private[harness] def digestOf(s: String): String = org.llm4s.util.Hex.sha256(s)
 
   // ---- the single-writer lock
 

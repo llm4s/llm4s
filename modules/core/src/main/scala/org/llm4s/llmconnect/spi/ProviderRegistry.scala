@@ -137,7 +137,7 @@ final class ProviderRegistry private (
     ConfigurationError(
       TroubleshootingLinks.configuration(
         s"$what '${id.asString}'$origin is not registered. " +
-          s"Registered ${what.toLowerCase}s: $known. " +
+          s"Registered ${what.toLowerCase(java.util.Locale.ROOT)}s: $known. " +
           s"If you expected '${id.asString}', add the dependency that supplies it, " +
           s"or register it explicitly with $remedy." + scan,
         TroubleshootingLinks.Entry.ProviderNotRegistered

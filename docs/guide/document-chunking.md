@@ -6,6 +6,8 @@ search_title: "Document chunking for RAG in Scala"
 nav_order: 9
 parent: Vector Store
 grand_parent: RAG and Data
+type: guide
+module: llm4s-rag
 ---
 
 # Document Chunking

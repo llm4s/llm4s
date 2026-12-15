@@ -6,6 +6,8 @@ search_title: "pgvector vector store for Scala RAG"
 nav_order: 1
 parent: Vector Store
 grand_parent: RAG and Data
+type: guide
+module: llm4s-rag
 ---
 
 # PostgreSQL with pgvector

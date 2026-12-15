@@ -1,6 +1,6 @@
 /* The landing pages (#3782): home, Learn, Showcase, News, Foundation and Why LLM4S, rendered from their docs/ source
    by landing/render.ts inside `.llm4s-landing`. Their markup is the Jekyll landing layout's (lp-* classes); this is a
-   restrained restyle of docs/_sass/custom/custom.scss in Starlight's colours and type, readable in both themes. */
+   restrained restyle of the Jekyll site's custom.scss (docs/_sass, at v1.0.0) in Starlight's colours and type, readable in both themes. */
 
 .llm4s-landing {
   --lp-gap: 1.25rem;

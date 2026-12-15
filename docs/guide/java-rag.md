@@ -6,6 +6,8 @@ search_title: "RAG from Java with LLM4S: ingest and ask questions"
 parent: Java and Kotlin
 nav_order: 403
 grand_parent: User Guide
+type: guide
+module: llm4s-java-rag
 ---
 
 # RAG from Java

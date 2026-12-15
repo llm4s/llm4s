@@ -1,16 +1,15 @@
 #!/usr/bin/env bash
 # Writes scaladoc-sitemap.xml for the built site: one <url> per Scaladoc package, class, trait, object and enum page
-# under <site>/scaladoc/ (#2318). sitemap.xml (jekyll-sitemap) lists the guide pages only, so a crawler is not told
+# under <site>/scaladoc/ (#2318). The versions' own sitemaps list the guide pages only, so a crawler is not told
 # that 95% of the site is generated API docs. Member anchors (#foo) are fragments, not files, so they never appear.
 # No <lastmod>: every Scaladoc file changes on each deploy, so a date would say nothing about the content.
 #
-# Usage: scripts/generate-scaladoc-sitemap.sh [SITE_DIR] [SITE_URL]     (defaults: docs/_site, https://llm4s.org)
-# Run after `jekyll build`; the output is SITE_DIR/scaladoc-sitemap.xml. Exits 1 when there is no Scaladoc, and 1 when
+# Usage: scripts/generate-scaladoc-sitemap.sh SITE_DIR [SITE_URL]     (SITE_URL defaults to https://llm4s.org)
+# SITE_DIR is the folder served at the site's root (pages.yml's Pages artifact); the output is SITE_DIR/scaladoc-sitemap.xml. Exits 1 when there is no Scaladoc, and 1 when
 # there are more than 50,000 pages (the sitemap protocol's limit per file).
 set -euo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SITE_DIR="${1:-$REPO_ROOT/docs/_site}"
+SITE_DIR="${1:?usage: generate-scaladoc-sitemap.sh SITE_DIR [SITE_URL]}"
 SITE_URL="${2:-https://llm4s.org}"
 exec python3 - "$SITE_DIR" "$SITE_URL" <<'PYEOF'
 import os

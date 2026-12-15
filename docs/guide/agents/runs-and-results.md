@@ -5,6 +5,8 @@ description: "What an LLM4S agent run returns: AgentResult and its status, typed
 nav_order: 13
 parent: Agents
 grand_parent: User Guide
+type: guide
+module: llm4s-agent
 ---
 
 # Runs, Results and Threads

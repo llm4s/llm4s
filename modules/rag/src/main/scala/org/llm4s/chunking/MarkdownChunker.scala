@@ -32,8 +32,9 @@ class MarkdownChunker extends DocumentChunker {
 
   // A fenced code block as CommonMark has it (#3010): up to three spaces of indent, then three or more backticks or
   // tildes and an optional info string; it closes on a fence of the same character, at least as long, with nothing
-  // after it but spaces.
-  private val codeBlockStart: Regex = """^ {0,3}(`{3,}|~{3,})\s*([^`\s]*).*$""".r
+  // after it but spaces. A backtick fence's info string holds no backtick (CommonMark 4.5), so a line such as
+  // "```npm install``` then run it." is a paragraph with inline code, not a fence (#3947).
+  private val codeBlockStart: Regex = """^ {0,3}(?:(`{3,})([^`]*)|(~{3,})(.*))$""".r
 
   override def chunk(text: String, config: ChunkingConfig): Seq[DocumentChunk] = {
     if (text.isEmpty) {
@@ -69,6 +70,7 @@ class MarkdownChunker extends DocumentChunker {
     var inCodeBlock                       = false
     var fence                             = ""
     var codeBlockLanguage: Option[String] = None
+    var codeBlockInfo: Option[String]     = None
     var codeBlockContent                  = new StringBuilder()
     var codeStart                         = 0
     var codeContentStart                  = 0
@@ -107,11 +109,13 @@ class MarkdownChunker extends DocumentChunker {
             language = codeBlockLanguage,
             start = codeStart,
             end = lineStart + line.length,
-            contentStart = if (codeBlockContent.isEmpty) lineStart else codeContentStart
+            contentStart = if (codeBlockContent.isEmpty) lineStart else codeContentStart,
+            info = codeBlockInfo
           )
           codeBlockContent = new StringBuilder()
           inCodeBlock = false
           codeBlockLanguage = None
+          codeBlockInfo = None
         } else {
           if (codeBlockContent.nonEmpty) codeBlockContent.append("\n")
           else codeContentStart = lineStart
@@ -124,8 +128,11 @@ class MarkdownChunker extends DocumentChunker {
             // Save any accumulated content before code block
             flushProse()
             inCodeBlock = true
-            fence = m.group(1)
-            codeBlockLanguage = Option(m.group(2)).filter(_.nonEmpty)
+            fence = Option(m.group(1)).getOrElse(m.group(3))
+            // the whole info string is kept, to fence the block again with it; the language is its first word
+            val info = Option(m.group(2)).getOrElse(m.group(4)).trim
+            codeBlockInfo = Option.when(info.nonEmpty)(info)
+            codeBlockLanguage = info.split("\\s+").headOption.filter(w => w.nonEmpty && !w.contains('`'))
             codeStart = lineStart
 
           case None =>
@@ -163,7 +170,8 @@ class MarkdownChunker extends DocumentChunker {
         language = codeBlockLanguage,
         start = codeStart,
         end = codeContentStart + codeBlockContent.length,
-        contentStart = codeContentStart
+        contentStart = codeContentStart,
+        info = codeBlockInfo
       )
     } else flushProse()
 
@@ -193,7 +201,7 @@ class MarkdownChunker extends DocumentChunker {
 
     for (section <- sections) {
       val sectionText = if (section.isCodeBlock) {
-        s"```${section.language.getOrElse("")}\n${section.content}\n```"
+        s"```${section.fenceLabel.getOrElse("")}\n${section.content}\n```"
       } else {
         section.content
       }
@@ -300,7 +308,7 @@ class MarkdownChunker extends DocumentChunker {
       // the fence with its language, else a bare fence, else none: a fence that leaves no room for content would
       // push every part past maxSize (#3009)
       val close  = "\n```"
-      val fences = section.language.map(l => s"```$l\n").toSeq :+ "```\n"
+      val fences = (section.fenceLabel.toSeq ++ section.language).distinct.map(l => s"```$l\n") :+ "```\n"
       fences.find(open => maxSize - open.length - close.length >= 1) match {
         case Some(open) =>
           forceChunkText(section.content, maxSize - open.length - close.length)
@@ -323,8 +331,17 @@ private case class MarkdownSection(
   language: Option[String],
   start: Int,
   end: Int,
-  contentStart: Int
-)
+  contentStart: Int,
+  info: Option[String] = None
+) {
+
+  /**
+   * What a code block is fenced again with: its whole info string (`scala title=Example.scala`), so none of it is lost
+   * (#3947), else its language. An info string with a backtick, which only a tilde fence can have, would stop a
+   * backtick fence being one, so it falls back to the language.
+   */
+  def fenceLabel: Option[String] = info.filterNot(_.contains('`')).orElse(language)
+}
 
 private object MarkdownSection {
   def apply(

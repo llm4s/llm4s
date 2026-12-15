@@ -10,6 +10,7 @@ redirect_from:
   - /reference/merge-queue.html
 cites_closed_issues: [1638, 3183]
 cites_issues: [3185, 3186, 3190]
+type: project
 ---
 
 # Protecting `main` from merge skew

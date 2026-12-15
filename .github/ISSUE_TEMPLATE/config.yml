@@ -25,7 +25,7 @@ contact_links:
     about: Learn how to contribute to LLM4S
   
   - name: 🏢 Evaluating llm4s for your organisation?
-    url: https://llm4s.org/reference/enterprise-evaluation
+    url: https://llm4s.org/1.1/reference/enterprise-evaluation/
     about: Answers to an open-source intake questionnaire, each linked to its evidence, with the known gaps
 
   - name: 🙋 Getting help

@@ -100,7 +100,7 @@ for (const asset of [...usedAssets].sort()) {
   }
 }
 
-// The facts Head.astro's structured data states, read from docs/ at this ref as Jekyll's structured-data.html reads them.
+// The facts Head.astro's structured data states, read from docs/ at this ref as the Jekyll site's structured-data.html read them.
 const cfg = site.config as Record<string, unknown>;
 const data = ctx.liquid.site.data as Record<string, Record<string, unknown> | undefined>;
 const social = (cfg.social as { links?: unknown } | undefined)?.links;

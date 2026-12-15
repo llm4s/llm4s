@@ -158,8 +158,12 @@ final class SQLiteVectorStore private (
           val candidates = ArrayBuffer.empty[VectorRecord]
           while (rs.next()) candidates += rowToRecord(rs)
           candidates
+            // vectors with no direction to compare (a zero vector, as pgvector's NaN distance, #3006) score 0
             .map(record =>
-              ScoredRecord(record, VectorScores.fromCosine(cosineSimilarity(queryVector, record.embedding)))
+              ScoredRecord(
+                record,
+                SearchScores.cosine(queryVector, record.embedding).fold(0.0)(VectorScores.fromCosine)
+              )
             )
             // ties in id order, so which of two equal scores survives the cut is not arbitrary
             .sortBy(r => (-r.score, r.record.id))
@@ -454,26 +458,6 @@ final class SQLiteVectorStore private (
     case b: Boolean => stmt.setBoolean(index, b)
     case null       => stmt.setNull(index, java.sql.Types.NULL)
     case other      => stmt.setString(index, other.toString)
-  }
-
-  private def cosineSimilarity(a: Array[Float], b: Array[Float]): Double = {
-    if (a.length != b.length || a.isEmpty) return Double.NaN
-
-    var dotProduct = 0.0
-    var normA      = 0.0
-    var normB      = 0.0
-
-    var i = 0
-    while (i < a.length) {
-      dotProduct += a(i) * b(i)
-      normA += a(i) * a(i)
-      normB += b(i) * b(i)
-      i += 1
-    }
-
-    val denominator = math.sqrt(normA) * math.sqrt(normB)
-    // a zero vector has no direction: NaN, which VectorScores scores 0, as pgvector's NaN distance is (#3006)
-    if (denominator == 0.0) Double.NaN else dotProduct / denominator
   }
 }
 

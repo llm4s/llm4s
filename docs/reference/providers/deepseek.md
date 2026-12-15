@@ -6,6 +6,8 @@ search_title: "DeepSeek provider reference (LLM4S)"
 parent: Providers
 grand_parent: Reference
 nav_order: 8
+type: reference
+module: llm4s-openai-compatible
 ---
 
 # DeepSeek

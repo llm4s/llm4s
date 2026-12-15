@@ -6,6 +6,7 @@ search_title: "LLM4S cookbook: Scala recipes for LLM apps"
 parent: Examples
 nav_order: 1
 has_children: true
+type: recipe
 ---
 
 # Cookbook

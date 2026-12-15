@@ -7,6 +7,8 @@ nav_order: 11
 parent: Agents
 grand_parent: User Guide
 has_children: true
+type: guide
+module: [llm4s-agent-checkpoint-postgres, llm4s-agent-checkpoint-sqlite]
 ---
 
 # Durable Checkpointers
@@ -196,5 +198,5 @@ Moved: <a id="testing-it-with-the-contract-suite"></a>[Testing it with the contr
   design of claims and fencing; [§4.19](https://github.com/llm4s/llm4s/blob/main/docs/design/typed-agent-runtime/4.19-stage-2-slice-3-checkpoint-history-fork-and-retention.md), history,
   fork, `updateState` and retention; and [§4.21](https://github.com/llm4s/llm4s/blob/main/docs/design/typed-agent-runtime/4.21-stage-2-slice-6-live-subscriptions-across-runtimes.md),
   subscriptions across runtimes.
-- [Migration guide](../../reference/migration#stage-2-migration-durable-execution): what changed for code that
+- [Migration guide](https://github.com/llm4s/llm4s/blob/v1.1.0/docs/reference/migration.md#stage-2-migration-durable-execution): what changed for code that
   implemented `Checkpointer` or built a `Commit`.

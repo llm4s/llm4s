@@ -39,7 +39,7 @@ the positional patterns of the classes that gained fields.
   cancellation, pinned tool definitions and per-server tool prefixes.
 - **Observability and security:** `TRACING_MODE=file`, opt-in content capture for agent runs
   ([RFC 0011](docs/rfcs/0011-tracer-parts-and-agent-content.md)), Vault and AWS Secrets Manager keys for a named
-  provider section, and some 270 fixes, many from a review of the workspace runner, the built-in tools, the loaders
+  provider section, and some 280 fixes, many from a review of the workspace runner, the built-in tools, the loaders
   and the secret providers.
 
 1.1.x is the supported line; 1.0.x gets critical security fixes until 2027-03-13
@@ -63,6 +63,13 @@ the positional patterns of the classes that gained fields.
 - `llm4s-agent`: past the thread's 20 MiB of inline media the oldest media is evicted, not the incoming message's ([migration](docs/reference/migration.md#agent-media-a-tools-image-on-a-text-only-provider-the-oldest-media-evicted-first-3141-3142)) [#3142](https://github.com/llm4s/llm4s/issues/3142).
 - `llm4s-agent` (behaviour behind the `@Stable` `Agent.run`): imported `history` is admitted by the input guardrails, and a refused history import ends `Blocked` with no thread created ([migration](docs/reference/migration.md#guardrails-see-and-keep-every-rewrite-and-fail-closed-3231-3232-3233-3234-3235)) [#3235](https://github.com/llm4s/llm4s/issues/3235).
 - Layered redaction (`llm4s-core`, and the Beta `llm4s-observability-otel`): redacted error messages, exchange-log bodies and debug logs read differently (JSON masked by key at any depth, free text by B2's coarse contract), every tracer scrubs each credential llm4s holds from every trace event field, and OpenTelemetry no longer masks content heuristically ([migration](docs/reference/migration.md#redaction-is-layered-json-is-read-as-json-free-text-by-a-stated-contract-1965), [traces](docs/reference/migration.md#traces-scrub-every-credential-llm4s-holds-and-only-those-1965)) [#1965](https://github.com/llm4s/llm4s/issues/1965).
+- `llm4s-core`: `CachingLLMClient` no longer caches a conversation that holds an assistant message ([migration](docs/reference/migration.md#cachingllmclient-bypasses-the-cache-for-a-conversation-with-an-assistant-message-3915)) [#3915](https://github.com/llm4s/llm4s/issues/3915).
+- `llm4s-core`: `ReliableClient`'s circuit no longer counts a `ValidationError`, `ContextLengthError`, `ModelNotFoundError` or a 400, 413 or 422 `ServiceError` as a failure ([migration](docs/reference/migration.md#reliableclient-keeps-caller-side-errors-off-the-circuit-and-does-not-wait-out-a-long-retry-after-3921-3925)) [#3921](https://github.com/llm4s/llm4s/issues/3921).
+- `llm4s-core`: `ReliableClient` returns the error, unslept, when the server's `Retry-After` exceeds two minutes and the retry policy's longest delay, and returns a rate limit, not a `TimeoutError`, when the wait does not fit the deadline ([migration](docs/reference/migration.md#reliableclient-keeps-caller-side-errors-off-the-circuit-and-does-not-wait-out-a-long-retry-after-3921-3925)) [#3925](https://github.com/llm4s/llm4s/issues/3925).
+- `llm4s-openai`: a faked Chat Completions stream whose `onChunk` throws returns a `Left` instead of throwing ([migration](docs/reference/migration.md#openai-chat-completions-a-refusal-is-the-answer-and-a-faked-stream-reports-a-failed-listener-3922-3923)) [#3922](https://github.com/llm4s/llm4s/issues/3922).
+- `llm4s-openai`, `llm4s-openai-compatible`: a Chat Completions refusal is the completion's content, not an empty answer ([migration](docs/reference/migration.md#openai-chat-completions-a-refusal-is-the-answer-and-a-faked-stream-reports-a-failed-listener-3922-3923)) [#3923](https://github.com/llm4s/llm4s/issues/3923).
+- `llm4s-agent`: guardrails refuse more: `ToolGuardrailMiddleware` on JSON strings holding escapes, strict `GroundingGuardrail` below its threshold or without a claims line; judge prompts changed ([migration](docs/reference/migration.md#tool-guardrails-see-json-strings-unescaped-judges-fence-their-input-strict-grounding-holds-its-threshold-3930)) [#3930](https://github.com/llm4s/llm4s/issues/3930).
+- `llm4s-core` and every module that imports no cats: cats-core is no longer a dependency; a build that used cats only through one of them declares it ([migration](docs/reference/migration.md#llm4s-core-no-longer-depends-on-cats-core-3928)) [#3928](https://github.com/llm4s/llm4s/issues/3928).
 
 **Beta and Experimental modules**
 
@@ -234,6 +241,8 @@ the positional patterns of the classes that gained fields.
 - `llm4s-speech`, `llm4s-image`, `llm4s-jev` (Beta): `TTSConfig`, `STTConfig`, the image and vision configs and `JevConfig` gain an `apiKeyProvider` field ([migration](docs/reference/migration.md#secret-stores-rotating-keys-stale-on-error-a-vault-token-function-speech-image-and-jev-keys-rotate-3103-3104-3105-3107-3108)) [#3107](https://github.com/llm4s/llm4s/issues/3107).
 - `llm4s-agent` run queue (Experimental): `QueuedInput.admitted` stores the new `QueuedInput.Admitted` kind, and a `Start`'s admission mark is ignored ([migration](docs/reference/migration.md#run-queue-outcomes-retries-crashes-and-admitted-inputs-3255-3256-3257-3258-3287)) [#3258](https://github.com/llm4s/llm4s/issues/3258).
 - `llm4s-agent-testkit` (Beta): `CheckpointerContract` cancels a reopen or sibling case whose hook returns the same instance, unless the spec sets the new `durable = false` ([migration](docs/reference/migration.md#checkpointercontract-cancels-a-durable-case-its-hooks-cannot-test-3278)) [#3278](https://github.com/llm4s/llm4s/issues/3278).
+- `llm4s-rag` (Beta): `RAG.clear()` also clears the document registry, a reranked search fetches at least `topK` candidates, and an unchanged document two sources list moves to the one that synced it last ([migration](docs/reference/migration.md#ragclear-resets-the-registry-reranked-search-honours-topk-and-a-shared-document-follows-its-latest-source-3914-3919-3920)) [#3914](https://github.com/llm4s/llm4s/issues/3914).
+- `llm4s-java-api` (Beta): `LlmException`'s accessors read the provider error a graph error wraps, so an agent's failure is no longer `OTHER` ([migration](docs/reference/migration.md#the-java-facades-llmexception-reads-the-provider-error-inside-an-agents-failure-3918)) [#3918](https://github.com/llm4s/llm4s/issues/3918).
 
 ### Core
 
@@ -259,6 +268,16 @@ the positional patterns of the classes that gained fields.
   Compose and Kubernetes service names, which `java.net.URI` reads no host from ([#3632](https://github.com/llm4s/llm4s/issues/3632)).
 - **Fixed** `ContextStep.compressionRatio` and `ManagedConversation.overallCompressionRatio` are 1.0 when the count before is 0, instead of `NaN` or infinity, so `summary` says "100% remaining" rather than "0% remaining"
   ([#3635](https://github.com/llm4s/llm4s/issues/3635)).
+- **Fixed** `CachingLLMClient` serving one multi-turn conversation another's answer: a conversation with any `AssistantMessage` bypasses the cache
+  ([#3915](https://github.com/llm4s/llm4s/issues/3915); [Caching](docs/guide/caching.md#what-is-and-is-not-compared)).
+- **Fixed** `ReliableClient` leaving its circuit half-open for good when a probe threw (a client, retry policy or metrics collector that throws): the
+  permit is handed back and the throw counts as a failure ([#3916](https://github.com/llm4s/llm4s/issues/3916)).
+- **Fixed** `ReliableClient` opening its circuit for every caller on caller-side errors (validation, context length, unknown model): they count as
+  neither success nor failure ([#3921](https://github.com/llm4s/llm4s/issues/3921); [Error handling](docs/guide/error-handling.md)).
+- **Fixed** `ReliableClient` sleeping for any `Retry-After` a server sent: a delay past two minutes (or the policy's longest, if longer) is returned with
+  the error, and a rate limit the deadline cannot wait out is no longer a `TimeoutError` ([#3925](https://github.com/llm4s/llm4s/issues/3925); [Error handling](docs/guide/error-handling.md)).
+- **Removed** the cats-core dependency from `llm4s-core` and from each module that does not use cats; `llm4s-agent`, `llm4s-eval`,
+  `llm4s-image`, `llm4s-mcp`, `llm4s-observability`, `llm4s-speech` and `llm4s-effect` still declare it ([#3928](https://github.com/llm4s/llm4s/issues/3928)).
 
 ### Providers
 
@@ -309,6 +328,8 @@ the positional patterns of the classes that gained fields.
 - **Fixed** `llm4s-ollama` sending requests to `//api/chat`, `//api/show`, `//api/embeddings` and `//api/tags` when the base URL ends in `/`
   (`OLLAMA_BASE_URL=http://localhost:11434/`): trailing slashes are dropped before the path is added ([#3647](https://github.com/llm4s/llm4s/issues/3647)).
 - **Fixed** a provider error message shortened to 256 characters no longer splits an emoji, which left a lone surrogate in the error ([#3844](https://github.com/llm4s/llm4s/issues/3844)).
+- **Fixed** `OpenAIClient`'s faked Chat Completions stream returns a `Left` when `onChunk` throws, and records the exchange ([#3922](https://github.com/llm4s/llm4s/issues/3922)).
+- **Fixed** a Chat Completions refusal (`content: null`, `refusal`) is read as the answer by `OpenAIClient` and the openai-compatible client, on `complete` and on a stream ([#3923](https://github.com/llm4s/llm4s/issues/3923)).
 
 ### Observability
 
@@ -465,6 +486,7 @@ the positional patterns of the classes that gained fields.
 - **Fixed** `ThreadPage.of` refusing a `limit` below 1 with an `IllegalArgumentException` that names it, instead of
   a `NoSuchElementException` for 0 ([#3620](https://github.com/llm4s/llm4s/issues/3620)).
 - **Fixed** a structured-output answer echoed back to the model, or a reported problem, no longer has an emoji cut in half at its length limit ([#3845](https://github.com/llm4s/llm4s/issues/3845)).
+- **Fixed** `PostgresCheckpointer`'s run queue could never close an entry submitted with a webhook when its outcome (a cancel note, a run's error message) held an unpaired surrogate: the close was refused and retried on every take, blocking the thread's queue. The delivery's stored payload escapes non-ASCII text, in the SQLite store too, which had replaced the surrogate with `?`; the delivered body and its signature are unchanged ([#3917](https://github.com/llm4s/llm4s/issues/3917)).
 
 ### Agent harness
 
@@ -513,6 +535,8 @@ the positional patterns of the classes that gained fields.
 - **Fixed** a workspace write the runner reports committed is durable: the staged file is forced to storage before it is renamed over the target, and the directory after ([#3414](https://github.com/llm4s/llm4s/issues/3414)).
 - **Added** an offline LLM-as-judge guardrail sample that uses scripted replies to demonstrate passing, below-threshold, and unreadable scores ([#3516](https://github.com/llm4s/llm4s/issues/3516)).
 - **Added** an `--offline` mode to `DeepResearchExample` for running the SQLite stop-and-recover demo without an API key or network access ([#3660](https://github.com/llm4s/llm4s/issues/3660)).
+- **Added** an offline sample. Shows how layered `AGENTS.md` files reach the model, including missing and truncated files, in `InstructionMemoryOfflineExample` ([#3607](https://github.com/llm4s/llm4s/issues/3607)).
+- **Fixed** the workspace runner answered an unexpected failure of a file operation with a Java stack trace as the error's `details`, which reached the model: the trace goes to the runner's log, and `details` is empty. Reading or modifying a file the runner's user cannot open is refused `READ_ERROR`, without the file's absolute path ([#3926](https://github.com/llm4s/llm4s/issues/3926)).
 
 ### Memory
 
@@ -778,6 +802,8 @@ the positional patterns of the classes that gained fields.
   array of strings, as `DatasetFile` refuses it, instead of importing `""` values and dropping tags ([#3642](https://github.com/llm4s/llm4s/issues/3642)).
 - **Fixed** `BenchmarkExample` and `BenchmarkRunnerCli` (samples) print the benchmark report: they logged it at
   `debug`, which the samples' logging configuration hides ([#3849](https://github.com/llm4s/llm4s/issues/3849); [Guide](docs/guide/rag-evaluation.md#understanding-the-output)).
+- **Fixed** `RAG.clear()` clears the document registry, so the next `sync` indexes every document again; `searchWithReranking` returns `topK` results when `topK` is above `rerankTopK`; and a document two sources list follows the source that synced it last
+  ([#3914](https://github.com/llm4s/llm4s/issues/3914), [#3919](https://github.com/llm4s/llm4s/issues/3919), [#3920](https://github.com/llm4s/llm4s/issues/3920); [Guide](docs/guide/document-loaders.md)).
 
 ### Speech & image
 
@@ -854,6 +880,8 @@ the positional patterns of the classes that gained fields.
   ([#3409](https://github.com/llm4s/llm4s/issues/3409); [Guide](docs/guide/java.md#an-agent-turn)).
 - **Added** `JAgent.run(threadId, query, history)` and `stream(threadId, query, history, listener)` import a saved conversation, as `Agent.run` does, and so do `AgentKt`'s; the Kotlin `agent { }` block sets `maxSteps`, `checkpointer` and `tracing`, as `JAgentBuilder` does
   ([#3410](https://github.com/llm4s/llm4s/issues/3410); [Guide](docs/guide/java.md#an-agent-block)).
+- **Fixed** `LlmException.getKind`, `getRetryAfter`, `getStatusCode`, `getRequestId` and `getCause` read the provider error inside
+  an agent run's `GraphError.NodeFailed`, `ToolFailed` or `StateUpdateFailed`; `error`, the message and `isRetryable` are unchanged ([#3918](https://github.com/llm4s/llm4s/issues/3918)).
 
 ### Streaming integrations
 
@@ -887,6 +915,10 @@ the positional patterns of the classes that gained fields.
   only `QueuedInput.admitted`'s new `Admitted` kind is trusted ([#3258](https://github.com/llm4s/llm4s/issues/3258)).
 - **Fixed** the endpoint `HttpRequest.toString` prints and a `NetworkError` or `TimeoutError` carries no longer keeps the `user:password@` of a URL `java.net.URI` cannot parse or reports without a host, such as one whose host name has an underscore
   ([#3486](https://github.com/llm4s/llm4s/issues/3486)).
+- **Fixed** the workspace runner's read-only command policy refuses three forms it allowed: `git branch` with a `--list` / `-l` that another option takes as its value (it created a branch), `uniq --c in out` (BSD `uniq` reads `--count` and writes `out`), and `find` with `-L` in a cluster with BSD's `-f`, which follows links
+  out of the workspace. A `find` value starting `-L` is now written `'[-]L...'` ([#3929](https://github.com/llm4s/llm4s/issues/3929)).
+- **Fixed** three guardrail gaps: `ToolGuardrailMiddleware` guards a JSON result's and a call's strings as written, not only as JSON escapes them; the LLM judges fence the text they judge with a per-call random token; strict `GroundingGuardrail` also needs the score to reach its threshold
+  ([#3930](https://github.com/llm4s/llm4s/issues/3930); [Guide](docs/guide/agents/guardrails.md#individual-rag-guardrails)).
 
 ### Testkits
 
@@ -942,6 +974,8 @@ the positional patterns of the classes that gained fields.
   named provider sections, modules and tiers, tools, `Agent` and the graph runtime, streaming and tracing - every block compiled ([#3777](https://github.com/llm4s/llm4s/issues/3777)).
 - **Changed** the Agents, Durable Checkpointers, Monitoring and Vector Store guides into an overview page each with child pages; old section
   links still resolve, and the Monitoring guide's Scala blocks are now compiled ([#3778](https://github.com/llm4s/llm4s/issues/3778)).
+- **Fixed** `MCPToolExample` gallery entry: clarifies Streamable HTTP with fallback to HTTP+SSE (no stdio), and
+  `DemonstrationMCPServer` must be running first ([#3656](https://github.com/llm4s/llm4s/issues/3656)).
 
 ### Build & tooling
 

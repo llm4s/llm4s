@@ -5,6 +5,8 @@ description: "Check an LLM4S setup in one run: JDK version, application.conf, AP
 search_title: "LLM4S doctor: check your Scala LLM setup"
 parent: Reference
 nav_order: 19
+type: reference
+module: llm4s-doctor
 ---
 
 # Doctor: check your whole setup in one run

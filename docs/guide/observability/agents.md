@@ -6,6 +6,7 @@ search_title: "Trace and monitor LLM agent runs in Scala"
 parent: Monitoring
 grand_parent: Production
 nav_order: 5
+type: guide
 ---
 
 # Agent tracing and metrics

@@ -5,6 +5,8 @@ description: "Add LLM4S to an sbt, Maven, Gradle, Scala CLI or Mill build: JDK 2
 search_title: "Install LLM4S: add the Scala LLM library to sbt"
 parent: Getting Started
 nav_order: 1
+type: start
+module: llm4s-bom
 ---
 
 # Installation

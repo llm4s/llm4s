@@ -6,6 +6,8 @@ search_title: "Z.ai GLM provider reference (LLM4S)"
 parent: Providers
 grand_parent: Reference
 nav_order: 10
+type: reference
+module: llm4s-openai-compatible
 ---
 
 # Z.ai

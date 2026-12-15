@@ -6,6 +6,8 @@ search_title: "Citations and grounding sources in LLM4S"
 parent: Providers
 grand_parent: Reference
 nav_order: 21
+type: reference
+module: llm4s-core
 ---
 
 # Citations and grounding sources

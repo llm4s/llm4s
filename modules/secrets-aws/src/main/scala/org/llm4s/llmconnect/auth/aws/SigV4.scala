@@ -2,7 +2,6 @@ package org.llm4s.llmconnect.auth.aws
 
 import java.net.URI
 import java.nio.charset.StandardCharsets
-import java.security.MessageDigest
 import java.time.format.DateTimeFormatter
 import java.time.{ Instant, ZoneOffset }
 import java.util.HexFormat
@@ -24,7 +23,7 @@ private[aws] object SigV4:
   /** `20150830T123600Z`: the `X-Amz-Date` form of `at`. */
   def amzDate(at: Instant): String = amzDateFmt.format(at)
 
-  def sha256Hex(bytes: Array[Byte]): String = hex.formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
+  def sha256Hex(bytes: Array[Byte]): String = org.llm4s.util.Hex.sha256(bytes)
 
   private def hmac(key: Array[Byte], data: String): Array[Byte] =
     val mac = Mac.getInstance("HmacSHA256")
@@ -61,7 +60,7 @@ private[aws] object SigV4:
 
   /** The `;`-joined, lower-cased, sorted names of `headers` and `host`. */
   def signedHeaders(headers: Map[String, String]): String =
-    (headers.keySet.map(_.toLowerCase) + "host").toSeq.sorted.mkString(";")
+    (headers.keySet.map(_.toLowerCase(java.util.Locale.ROOT)) + "host").toSeq.sorted.mkString(";")
 
   /** The hex signature of a request whose headers, other than `Host`, are `headers` (`X-Amz-Date` among them). */
   def signatureOf(
@@ -96,6 +95,8 @@ private[aws] object SigV4:
       .sorted
       .map((k, v) => s"$k=$v")
       .mkString("&")
-    val all = headers.map((k, v) => k.toLowerCase -> v.trim.replaceAll(" +", " ")) + ("host" -> hostOf(uri))
+    val all = headers.map((k, v) =>
+      k.toLowerCase(java.util.Locale.ROOT) -> v.trim.replaceAll(" +", " ")
+    ) + ("host" -> hostOf(uri))
     val canonicalHeaders = all.toSeq.sortBy(_._1).map((k, v) => s"$k:$v\n").mkString
     Seq(method, path, query, canonicalHeaders, signedHeaders(headers), sha256Hex(payload)).mkString("\n")

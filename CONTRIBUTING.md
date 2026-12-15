@@ -20,7 +20,7 @@ If you forget, sign off your most recent commit with:
 git commit --amend -s --no-edit
 ```
 
-Pull requests are checked for DCO sign-off automatically in CI. The [Legal and IP FAQ](https://llm4s.org/reference/legal-faq) explains what the sign-off certifies and what the project has not decided.
+Pull requests are checked for DCO sign-off automatically in CI. The [Legal and IP FAQ](https://llm4s.org/1.1/reference/legal-faq/) explains what the sign-off certifies and what the project has not decided.
 
 ## Getting Started as a Contributor
 
@@ -496,13 +496,27 @@ sbt scalafmtAll       # Format code
   whose state the text does not rely on; `cites_issues: all` for a release post, a migration guide or an RFC).
   `scripts/check-cited-issues.sh` fails an undeclared link, and weekly CI fails a page whose open issue has closed.
 - **Description:** every page has a `description` of 50 to 170 characters (`scripts/check-doc-seo.sh`).
+- **Type, module, since** (`scripts/check-doc-front-matter.sh`, #3779):
+  - `type:` on every page, by what the page does: `start` (nothing to a first call), `tutorial` (one app, one
+    storyline), `guide` (explains a feature or module), `recipe` (one task, under ~150 lines), `reference` (looked
+    up), `upgrade` (a breaking change or deprecation), `evaluate` (helps a team decide to adopt), `project` (for
+    people changing LLM4S) or `community` (people, events, news posts).
+  - `module:` names the published artifact(s) the page documents, `llm4s-rag` or `[llm4s-rag, llm4s-rag-testkit]`,
+    from `docs/_data/modules.yml`; every published module is some page's. A hub page that only mentions modules has none.
+  - `since: X.Y.Z` is the release that first shipped what the page documents; leave it out for anything 1.0.0 had.
+    A page about a new, unreleased module needs it. The new site labels a page "New in X.Y" while its `since` is newer
+    than the release the version documents.
+  - `nav_order` is an integer. A page has at most 800 lines, and a group of `site/ia/page-map.json` at most 12
+    pages: `scripts/doc-long-pages.txt` and `scripts/doc-nav-groups.txt` list today's exceptions, and only shrink. A
+    group's number there is a ceiling, not a count, and `*` marks a collection (Cookbook, Upgrading) with none, so
+    a new recipe or release page does not edit the list.
 
 ### Checked code blocks
 
 The fenced ```` ```scala ```` blocks of the pages listed in `DocSnippets.pages` (`project/DocSnippets.scala`)
 compile as test sources of `samples`, so `sbt samples/Test/compile` (and `sbt test`) fails when a snippet no longer
 matches the code. Which pages are checked, and the order to convert the rest in, is on the
-[conversion plan](https://llm4s.org/contribute/doc-snippets-plan) (`docs/contribute/doc-snippets-plan.md`).
+[conversion plan](https://llm4s.org/1.1/contribute/doc-snippets-plan/) (`docs/contribute/doc-snippets-plan.md`).
 
 - **Add a page:** add its path, relative to `docs/`, to `DocSnippets.pages`, then run `sbt samples/Test/compile`
   and fix what fails. A block that uses an API that no longer exists is a documentation bug: rewrite it to the

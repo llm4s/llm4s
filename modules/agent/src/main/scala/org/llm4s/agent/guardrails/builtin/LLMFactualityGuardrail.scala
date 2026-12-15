@@ -1,7 +1,7 @@
 package org.llm4s.agent.guardrails.builtin
 
 import org.llm4s.annotation.Experimental
-import org.llm4s.agent.guardrails.LLMGuardrail
+import org.llm4s.agent.guardrails.{ JudgeFence, LLMGuardrail }
 import org.llm4s.llmconnect.LLMClient
 
 /**
@@ -61,13 +61,15 @@ class LLMFactualityGuardrail(
   override val threshold: Double = 0.7
 ) extends LLMGuardrail {
 
+  // The reference may be retrieved text: fenced, as the answer is, so that it cannot pose as criteria.
+  private val fence = JudgeFence.around(Seq(referenceContext))
+
   val evaluationPrompt: String =
     s"""Rate the factual accuracy of this content based on the reference context below.
        |
        |Reference Context:
-       |\"\"\"
-       |$referenceContext
-       |\"\"\"
+       |${fence.wrap(referenceContext)}
+       |${fence.notice}
        |
        |Evaluation criteria:
        |- Score 1.0 if all claims are supported by the reference context

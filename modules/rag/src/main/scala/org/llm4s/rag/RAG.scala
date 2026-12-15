@@ -506,6 +506,8 @@ final class RAG private (
     val failures                       = Vector.newBuilder[SyncFailure]
     var listingError: Option[LLMError] = None
     val results                        = loader.loadChanged(isCurrent)
+    // read once, and only if a document is unchanged
+    lazy val owned = registry.documentIds(sourceId)
 
     // Process documents from the loader, stopping at a listing failure
     while (listingError.isEmpty && results.hasNext) results.next() match {
@@ -535,9 +537,10 @@ final class RAG private (
                 case Some(failure) => failures += failure
               }
 
-            case Right(Some(_)) =>
-              // Unchanged
+            case Right(Some(existingVersion)) =>
+              // Unchanged: nothing to ingest, but the document now belongs to this source (#3920)
               unchanged += 1
+              failures ++= claimUnchanged(doc.id, Some(existingVersion), sourceId, owned, "sync")
 
             case Left(error) =>
               // Registry error: the document was listed, so it is kept, and the failure reported (#3002)
@@ -549,6 +552,7 @@ final class RAG private (
         // Already at the version the loader listed, so not read (#3027): listed, so kept by the deletion pass
         seenIds += documentId
         unchanged += 1
+        failures ++= claimUnchanged(documentId, None, sourceId, owned, "sync")
 
       case failure: LoadResult.Failure =>
         // Listed but unreadable: not ingested, and not deleted by the deletion pass
@@ -629,6 +633,30 @@ final class RAG private (
       }
     }
   }
+
+  /**
+   * Moves an unchanged document to `sourceId`, the source that listed it last, so that only this source's sync deletes
+   * it (#3920). `owned` is what the source held when the sync began: a document in it is left alone, so a sync of one
+   * source writes nothing here, and the document itself is never read (#3027). `version` is the registered one, looked
+   * up when the caller does not have it. An unreadable `owned` moves nothing: the deletion pass reports that error.
+   */
+  private def claimUnchanged(
+    docId: String,
+    version: Option[DocumentVersion],
+    sourceId: String,
+    owned: Result[Set[String]],
+    operation: String
+  ): Option[SyncFailure] =
+    owned match {
+      case Right(ids) if !ids.contains(docId) =>
+        version
+          .fold(registry.getVersion(docId))(v => Right(Some(v)))
+          .flatMap(_.fold[Result[Unit]](Right(()))(registry.register(docId, _, sourceId)))
+          .left
+          .toOption
+          .map(RAG.syncFailure(operation, Some(docId), _))
+      case _ => None
+    }
 
   /**
    * Ingests `doc` and registers `version` for it; the failure, logged, when either fails (#3002). A document that
@@ -956,6 +984,9 @@ final class RAG private (
         var unchanged = unchangedIds.size
         val seenIds   = scala.collection.mutable.Set[String]() ++= unchangedIds
         val failures  = Vector.newBuilder[SyncFailure]
+        // read once, and only if a document is unchanged
+        lazy val owned = registry.documentIds(sourceId)
+        unchangedIds.foreach(id => failures ++= claimUnchanged(id, None, sourceId, owned, "syncAsync"))
 
         changeResults.foreach {
           case ProcessDoc(doc, NewDoc) =>
@@ -978,6 +1009,7 @@ final class RAG private (
           case ProcessDoc(doc, UnchangedDoc) =>
             seenIds += doc.id
             unchanged += 1
+            failures ++= claimUnchanged(doc.id, None, sourceId, owned, "syncAsync")
 
           case ProcessDoc(doc, KeptDoc(error)) =>
             seenIds += doc.id
@@ -2019,7 +2051,7 @@ final class RAG private (
   // ========== Lifecycle API ==========
 
   /**
-   * Clear all indexed data.
+   * Clear all indexed data, and the document registry with it, so that the next [[sync]] indexes every document again.
    *
    * On a RAG with a [[org.llm4s.rag.permissions.SearchIndex SearchIndex]] it returns a `ConfigurationError` and
    * deletes nothing: with a `PgSearchIndex` the pipeline's vector store is the index's own table, so clearing it
@@ -2041,7 +2073,8 @@ final class RAG private (
               "initializeSchema() to reset the whole index."
           )
         )
-      case None => clearStores()
+      // the registry first, as refresh does: left behind, it makes the next sync find every document unchanged (#3914)
+      case None => registry.clear().flatMap(_ => clearStores())
     }
 
   private def clearStores(): Result[Unit] =
