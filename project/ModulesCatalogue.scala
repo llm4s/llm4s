@@ -127,6 +127,7 @@ object ModulesCatalogue {
       "llm4s-agent-checkpoint-sqlite"   -> Meta("Agents and tools", "guide/agents/durable-checkpointers", "0.5.0"),
       "llm4s-agent-checkpoint-postgres" -> Meta("Agents and tools", "guide/agents/durable-checkpointers", "0.6.0"),
       "llm4s-agent-agui"                -> Meta("Agents and tools", "rfcs/0012-agui-protocol", "1.1.0"),
+      "llm4s-agent-a2a"                 -> Meta("Agents and tools", "guide/agents/a2a", NextRelease),
       "llm4s-tapir"                     -> Meta("Agents and tools", "guide/tapir-tools", "0.6.0"),
       "llm4s-mcp"                       -> Meta("Agents and tools", "guide/mcp", "0.5.0"),
       "llm4s-workspace-client"          -> Meta("Agents and tools", "reference/workspace-sandbox", "0.4.0"),

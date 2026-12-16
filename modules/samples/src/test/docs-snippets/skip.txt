@@ -384,3 +384,4 @@ guide/production-deployment.md | f716b8493d | with | import org.llm4s.error.Vali
 guide/production-deployment.md | 5f4f44c1c1 | with | import org.llm4s.types.HeadroomPercent
 guide/production-deployment.md | a4f1b048df | with | import org.llm4s.llmconnect.LLMClient; import org.llm4s.llmconnect.model.{ Completion, Conversation }; import org.llm4s.types.Result; type Cache[K, V] = scala.collection.mutable.Map[K, V]
 guide/production-deployment.md | 639a49f200 | with | val completion: org.llm4s.llmconnect.model.Completion = ???; val MODEL_INPUT_PRICE_PER_1K: Double = ???; val MODEL_OUTPUT_PRICE_PER_1K: Double = ???; val logger: org.slf4j.Logger = ???
+guide/agents/a2a.md | 34b90fe275 | skip | sbt build definition, not Scala source
