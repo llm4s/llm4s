@@ -82,6 +82,23 @@ class RagValidationGuideSpec extends AnyWordSpec with Matchers with EitherValues
     }
   }
 
+  // ---- Reciprocal Rank Fusion: invalid k
+
+  "an invalid RRF k" should {
+    "throw IllegalArgumentException from the constructor, and from the withRRF builders (#4084)" in {
+      val negative = the[IllegalArgumentException] thrownBy FusionStrategy.RRF(-1)
+      negative.getMessage should include("RRF k must be non-negative, got: -1")
+      an[IllegalArgumentException] should be thrownBy FusionStrategy.RRF(Int.MinValue)
+      an[IllegalArgumentException] should be thrownBy RAGConfig.default.withRRF(-1)
+      an[IllegalArgumentException] should be thrownBy HybridSearcher.Config.default.withRRF(-1)
+    }
+
+    "accept 0, which scores each hit 1 / rank" in {
+      FusionStrategy.RRF(0).k shouldBe 0
+      RAGConfig.default.withRRF(0).fusionStrategy shouldBe FusionStrategy.RRF(0)
+    }
+  }
+
   // ---- Invalid chunking settings
 
   private def chunkingConfig(size: Int, overlap: Int): Result[ChunkingConfig] =
