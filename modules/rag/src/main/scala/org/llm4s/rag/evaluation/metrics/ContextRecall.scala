@@ -114,9 +114,7 @@ class ContextRecall(llmClient: LLMClient) extends RAGASMetric {
 
     val userPrompt = s"""Extract all key facts from this ground truth answer:
 
-\"\"\"
-$groundTruth
-\"\"\"
+${JudgeValues.fence("ground_truth", groundTruth)}
 
 Respond with ONLY a JSON array of strings:"""
 
