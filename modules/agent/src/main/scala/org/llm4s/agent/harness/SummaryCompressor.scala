@@ -11,7 +11,6 @@ import org.llm4s.llmconnect.model.{
   Completion,
   CompletionOptions,
   Conversation,
-  FinishReason,
   Message,
   SystemMessage,
   ToolMessage,
@@ -59,9 +58,9 @@ object SummaryCompressor:
    * it). A transcript over `maxInputTokens` (four characters a token) is folded in chunks, one call each, each
    * extending the summary the last call produced; a single message larger than a chunk is cut, and says so.
    *
-   * A reply that is blank, or that was cut off at its token limit (`FinishReason.Length`), is refused with a
-   * `ValidationError`, so the summary so far is never replaced: the model step fails and commits nothing, and `recover`
-   * asks again. A model that is cut off every time fails every turn, so give it a `maxTokens` bound it can meet.
+   * A blank reply is refused with a `ValidationError`, so the summary so far is never replaced by nothing: the model
+   * step fails and commits nothing, and `recover` asks again. A reply cut off at its token limit is kept, cut to
+   * `maxTokens`.
    */
   def model(
     client: LLMClient,
@@ -232,18 +231,13 @@ object SummaryCompressor:
         .map(_.getOrElse(""))
 
     /**
-     * The reply's text, unless it is blank or was cut off at its token limit: either would replace the summary so far,
-     * and the middleware would send it in place of every message it covers (#4053). The model step then fails and
-     * commits nothing. Any other finish reason is accepted, as a client that cannot map its provider's reasons reports
-     * a natural stop as `FinishReason.Other` (Spring AI's does).
+     * The reply's text, unless it is blank: a blank reply would replace the summary so far, and the middleware would
+     * send it in place of every message it covers (#4053). The model step then fails and commits nothing. The finish
+     * reason is not read: a reply cut off at its token limit is cut to the bound like any other.
      */
     private def extended(completion: Completion): Result[String] =
       val text = completion.message.content.trim
       if text.isEmpty then Left(ValidationError("summary", "the model's summary was blank: the summary so far is kept"))
-      else if completion.finishReason == FinishReason.Length then
-        Left(
-          ValidationError("summary", "the model's summary was cut off at its token limit: the summary so far is kept")
-        )
       else Right(text)
 
     private def maxChars: Long = maxInputTokens.toLong * 4

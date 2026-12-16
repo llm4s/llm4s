@@ -443,22 +443,11 @@ class SummarizationMiddlewareSpec extends AnyFlatSpec with Matchers with EitherV
     }
   }
 
-  it should "refuse a reply cut off at its token limit, so a truncated summary is never kept (#4053)" in {
+  it should "accept a non-blank reply whatever finish reason its client reports, a cut-off one included" in {
     val context = new ModelContext(testRunContext(), ThreadState.empty(Map.empty), agentA)
-    val client =
-      ScriptedLLMClient.of(CompletionFixture.simple("Plan B; the invoice was").withFinishReason(FinishReason.Length))
-    val refused = SummaryCompressor
-      .model(client)
-      .compress(Some("Plan B."), Vector(UserMessage("u1")), 100, context)
-      .left
-      .value
-    refused.message should (include("token limit").and(include("kept")))
-  }
-
-  it should "accept a whole reply whatever other finish reason its client reports" in {
-    val context = new ModelContext(testRunContext(), ThreadState.empty(Map.empty), agentA)
+    // Length: cut off at its token limit, kept and clamped like any reply (#4053 refuses only a blank reply);
     // Unknown: the client read no reason; Other("STOP"): a client that cannot map its provider's reasons (Spring AI)
-    Seq(FinishReason.Unknown, FinishReason.Other("STOP")).foreach { reason =>
+    Seq(FinishReason.Length, FinishReason.Unknown, FinishReason.Other("STOP")).foreach { reason =>
       val client = ScriptedLLMClient.of(CompletionFixture.simple(" Plan B. ").withFinishReason(reason))
       withClue(s"$reason: ") {
         SummaryCompressor.model(client).compress(None, Vector(UserMessage("u1")), 100, context).value shouldBe "Plan B."
