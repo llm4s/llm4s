@@ -368,14 +368,14 @@ class VertexAIAuthProviderSpec extends AnyFlatSpec with Matchers with MockFactor
   }
 
   "CachedToken" should "not be expired when expiresAtMillis is in the future" in {
-    val future = System.currentTimeMillis() + 60000
+    val future = nowMillis() + 60000
     val token  = CachedToken("tok", future)
 
     token.isExpired shouldBe false
   }
 
   it should "be expired when expiresAtMillis is in the past" in {
-    val past  = System.currentTimeMillis() - 1
+    val past  = nowMillis() - 1
     val token = CachedToken("tok", past)
 
     token.isExpired shouldBe true
@@ -385,6 +385,11 @@ class VertexAIAuthProviderSpec extends AnyFlatSpec with Matchers with MockFactor
     val token = CachedToken("tok", Long.MaxValue)
 
     token.isExpired shouldBe false
+  }
+
+  it should "measure its life on the monotonic clock, which a wall-clock step does not move (#4056)" in {
+    // within a few seconds of System.nanoTime in milliseconds; the wall clock reads decades of milliseconds off it
+    math.abs(nowMillis() - System.nanoTime() / 1_000_000L) should be < 5_000L
   }
 
   // ---- #3126 ----

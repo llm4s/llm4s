@@ -124,7 +124,7 @@ class VertexAIAuthProvider(
           case Some(tok) =>
             logger.debug("[VertexAI] Using GOOGLE_ACCESS_TOKEN from environment")
             quotaProjectId = None
-            Right(CachedToken(tok, System.currentTimeMillis() + EnvTokenLife.toMillis))
+            Right(CachedToken(tok, nowMillis() + EnvTokenLife.toMillis))
           case None =>
             adcCredentialFilePath() match {
               case Some(path) => fromFile(path)
@@ -193,7 +193,7 @@ class VertexAIAuthProvider(
             val respJson  = ujson.read(response.body)
             val token     = respJson("access_token").str
             val expiresIn = Try(respJson("expires_in").num.toInt).getOrElse(3600)
-            val expiresAt = System.currentTimeMillis() + (expiresIn.toLong - 60) * 1000
+            val expiresAt = nowMillis() + (expiresIn.toLong - 60) * 1000
             CachedToken(token, expiresAt)
           }.toEither.left.map(_.toLLMError)
         } else {
@@ -291,7 +291,7 @@ class VertexAIAuthProvider(
             val respJson  = ujson.read(response.body)
             val token     = respJson("access_token").str
             val expiresIn = Try(respJson("expires_in").num.toInt).getOrElse(3600)
-            val expiresAt = System.currentTimeMillis() + (expiresIn.toLong - 60) * 1000
+            val expiresAt = nowMillis() + (expiresIn.toLong - 60) * 1000
             CachedToken(token, expiresAt)
           }.toEither.left.map(_.toLLMError)
         } else {
@@ -315,7 +315,7 @@ class VertexAIAuthProvider(
           val json      = ujson.read(response.body)
           val token     = json("access_token").str
           val expiresIn = Try(json("expires_in").num.toInt).getOrElse(3600)
-          val expiresAt = System.currentTimeMillis() + (expiresIn.toLong - 60) * 1000
+          val expiresAt = nowMillis() + (expiresIn.toLong - 60) * 1000
           CachedToken(token, expiresAt)
         }.toEither.left.map(_.toLLMError)
       case Right(response) =>
@@ -367,7 +367,14 @@ object VertexAIAuthProvider {
   /** How long a `GOOGLE_ACCESS_TOKEN` from the environment is used before the variable is read again. */
   private[provider] val EnvTokenLife: FiniteDuration = 5.minutes
 
+  /**
+   * The clock a cached token's life is measured on, in milliseconds. Monotonic (#4056): only the time since the token
+   * was fetched matters, and a wall clock stepped back would keep a token past its life.
+   */
+  private[provider] def nowMillis(): Long = System.nanoTime() / 1_000_000L
+
+  /** `expiresAtMillis` is on the [[nowMillis]] clock. */
   private[provider] case class CachedToken(token: String, expiresAtMillis: Long) {
-    def isExpired: Boolean = System.currentTimeMillis() >= expiresAtMillis
+    def isExpired: Boolean = nowMillis() >= expiresAtMillis
   }
 }
