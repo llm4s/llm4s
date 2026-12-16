@@ -8,6 +8,7 @@ grand_parent: Reference
 nav_exclude: true
 cites_issues: all
 type: project
+module: llm4s-agent
 ---
 
 # RFC 0016: An answer schema on ToolQuestion, sent as AG-UI's responseSchema
@@ -236,8 +237,8 @@ type of `llm4s-agent-agui` changes. The design's interrupts table (decision 4) i
   `ToolQuestion`'s public constructor and `copy` become private, a binary break of an `@Experimental` type.
 - **Source:** `ToolQuestion(q, a)` and `extends AgentTool.Asking[A, Q, Ans](spec)` compile as today. `new
   ToolQuestion(q, a)`, `toolQuestion.copy(...)`, and a positional pattern on `ToolQuestion` (two binders) or on
-  `ToolQuestionRequest` (seven) do not; both types get a `PositionalPatternsGainFields` entry (3 and 8) so
-  `Llm4sMigrateFrom_1_0` adds the binder.
+  `ToolQuestionRequest` (seven) do not. Both types go into `PositionalPatternsGainFields`, in `current` with their
+  new arities (3 and 8) and in `arity10` with their 1.0 ones (2 and 7), so `Llm4sMigrateFrom_1_0` adds the binder.
 - **Behaviour:** none for a tool that declares no schema. One that does gets the schema in its pending question, and
   an AG-UI client sees `responseSchema`. The schema is part of the stored question, so of its digest
   (`CompiledGraph.questionDigest`, `CompiledGraph.scala:881` and `:1182-1185`), which keys an answered resume's phase:

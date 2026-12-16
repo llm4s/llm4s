@@ -157,6 +157,10 @@ object HistoryDigestExample {
     AssistantMessage("Processing completed. Selected the optimal retry strategy based on error patterns.")
   )
 
+  /** A digest's text after its `<history>` line, past the marker and the notice in front of it. */
+  private def afterHistoryTag(content: String): String =
+    content.linesIterator.dropWhile(_ != "<history>").drop(1).mkString("\n")
+
   private def inspectDigestResult(messages: Seq[Message], tokenCounter: ConversationTokenCounter): DigestInspect = {
     val (digests, recent) = messages.partition(_.content.contains("[HISTORY_SUMMARY]"))
     DigestInspect(
@@ -165,7 +169,7 @@ object HistoryDigestExample {
       recentMsgs = recent.length,
       digestOnlyTokens = digests.map(tokenCounter.countMessage).sum,
       recentOnlyTokens = recent.map(tokenCounter.countMessage).sum,
-      firstDigestPreview = digests.headOption.map(_.content.take(180)).getOrElse("")
+      firstDigestPreview = digests.headOption.map(d => afterHistoryTag(d.content).take(180)).getOrElse("")
     )
   }
 

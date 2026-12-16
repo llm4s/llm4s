@@ -89,21 +89,21 @@ Detailed technical specifications:
 
 ## Building the Documentation Site
 
-The documentation uses **Jekyll** with **just-the-docs** theme on **GitHub Pages**.
+The site is built by [Starlight](https://starlight.astro.build/) from `site/`, which converts this folder at a git
+ref into one version of llm4s.org; `site/README.md` describes the versions and the deploy.
 
 ### Local Development
 
 ```bash
-cd docs
-bundle install
-bundle exec jekyll serve
-
-# View at http://localhost:4000
+cd site
+npm ci
+./build.sh . /next/                       # this working tree's docs/, into out/site/next/
+python3 -m http.server -d out/site 4321   # view at http://localhost:4321/next/
 ```
 
 ### Configuration
 
-- `_config.yml` - Jekyll configuration
+- `_config.yml` - the site's title, share cards and excluded paths, read by the converter and the docs checks
 - `_data/project.yml` - Version and project data
 - `index.md` - Homepage
 - `CNAME` - Custom domain (llm4s.org)
@@ -124,10 +124,10 @@ landing pages and the top-level docs sections each have their own; every other p
   It needs `rsvg-convert` (librsvg) or Chrome/Chromium (set `CHROME` to its path if it is not found).
 - `_config.yml` points the pages at the cards (`image:` in `defaults`, by path) and holds each card's alt text, which
   must say what the card says.
-- `_includes/structured-data.html` writes the Schema.org JSON-LD: `SoftwareSourceCode` on the home page (its version
-  is `latest_release`), `Organization` on `/foundation/` and a `BreadcrumbList` on each page with a `parent`.
-  `_plugins/structured_data.rb` removes jekyll-seo-tag's generic block where it would describe the same page twice.
-- `scripts/check-site-share-cards.sh docs/_site` checks the built site; the deploy (`pages.yml`) runs it.
+- `site/src/components/Head.astro` writes the Schema.org JSON-LD: `SoftwareSourceCode` on the home page (its version
+  is `latest_release`), `Organization` on `/foundation/` and a `BreadcrumbList` on each page of a tab.
+- `scripts/check-site-share-cards.sh --starlight` checks each built version; `docs-site.yml` and the deploy
+  (`pages.yml`) run it through `site/checks/run.sh`.
 
 ---
 

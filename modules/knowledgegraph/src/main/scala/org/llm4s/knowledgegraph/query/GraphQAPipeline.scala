@@ -6,6 +6,7 @@ import org.llm4s.knowledgegraph.storage.{ Direction, GraphStore }
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model.{ CompletionOptions, Conversation, SystemMessage, UserMessage }
 import org.llm4s.types.Result
+import org.llm4s.util.Margin.margin
 import org.slf4j.LoggerFactory
 
 /**
@@ -253,12 +254,12 @@ class GraphQAPipeline(
     val pathsSection = if (pathsIn.nonEmpty) s"\nPaths:\n${pathsIn.mkString("\n")}" else ""
 
     val context =
-      s"""Entities:
+      margin"""Entities:
          |${nodesIn.mkString("\n")}
          |
          |Relationships:
          |${edgesIn.mkString("\n")}
-         |$pathsSection""".stripMargin
+         |$pathsSection"""
     // fit keeps a prefix of each list, so the shown elements are the same-length prefixes
     val shown = queryResult.copy(
       nodes = queryResult.nodes.take(nodesIn.size),
@@ -419,7 +420,7 @@ private[query] object GraphQAPipeline {
   /** The nodes read per page while resolving mentions to nodes. */
   val EntityScanPageSize: Int = 1000
 
-  def normalize(s: String): String = s.trim.toLowerCase.replaceAll("\\s+", " ")
+  def normalize(s: String): String = s.trim.toLowerCase(java.util.Locale.ROOT).replaceAll("\\s+", " ")
 
   private val NameKeys = Set("name", "title")
 
@@ -427,8 +428,10 @@ private[query] object GraphQAPipeline {
     s"(^|[^\\p{L}\\p{N}])${java.util.regex.Pattern.quote(phrase)}([^\\p{L}\\p{N}]|$$)".r.findFirstIn(text).isDefined
 
   def matchScore(node: Node, mention: String): Option[Double] = {
-    val strings = node.properties.toSeq.collect { case (k, ujson.Str(v)) => k.toLowerCase -> normalize(v) }
-    val names   = strings.collect { case (k, v) if NameKeys.contains(k) => v }
+    val strings = node.properties.toSeq.collect { case (k, ujson.Str(v)) =>
+      k.toLowerCase(java.util.Locale.ROOT) -> normalize(v)
+    }
+    val names = strings.collect { case (k, v) if NameKeys.contains(k) => v }
     if (names.contains(mention)) Some(1.0)
     else if (strings.exists(_._2 == mention)) Some(0.8)
     else if (names.exists(n => wholeWords(n, mention))) Some(0.7)

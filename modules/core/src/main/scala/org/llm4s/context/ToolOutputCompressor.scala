@@ -387,7 +387,7 @@ object ToolOutputCompressor {
         s"Log output with $lineCount lines, $size bytes"
       case "error" =>
         val firstLine = content.split("\n").headOption.getOrElse("Error")
-        s"Error: ${firstLine.take(100)}, $size bytes"
+        s"Error: ${HistoryCompressor.clip(firstLine, 100)}, $size bytes"
       case _ =>
         s"${contentType.capitalize} content, $size bytes"
     }

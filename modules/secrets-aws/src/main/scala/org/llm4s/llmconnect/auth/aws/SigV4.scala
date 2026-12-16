@@ -60,7 +60,7 @@ private[aws] object SigV4:
 
   /** The `;`-joined, lower-cased, sorted names of `headers` and `host`. */
   def signedHeaders(headers: Map[String, String]): String =
-    (headers.keySet.map(_.toLowerCase) + "host").toSeq.sorted.mkString(";")
+    (headers.keySet.map(_.toLowerCase(java.util.Locale.ROOT)) + "host").toSeq.sorted.mkString(";")
 
   /** The hex signature of a request whose headers, other than `Host`, are `headers` (`X-Amz-Date` among them). */
   def signatureOf(
@@ -95,6 +95,8 @@ private[aws] object SigV4:
       .sorted
       .map((k, v) => s"$k=$v")
       .mkString("&")
-    val all = headers.map((k, v) => k.toLowerCase -> v.trim.replaceAll(" +", " ")) + ("host" -> hostOf(uri))
+    val all = headers.map((k, v) =>
+      k.toLowerCase(java.util.Locale.ROOT) -> v.trim.replaceAll(" +", " ")
+    ) + ("host" -> hostOf(uri))
     val canonicalHeaders = all.toSeq.sortBy(_._1).map((k, v) => s"$k:$v\n").mkString
     Seq(method, path, query, canonicalHeaders, signedHeaders(headers), sha256Hex(payload)).mkString("\n")

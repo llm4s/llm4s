@@ -9,6 +9,7 @@ import org.llm4s.llmconnect.model._
 import org.llm4s.types.Result
 import org.slf4j.LoggerFactory
 
+import org.llm4s.util.Margin.margin
 import org.llm4s.util.Redaction
 
 /**
@@ -222,17 +223,17 @@ class ContextRelevanceGuardrail(
   private def buildUserPrompt(context: RAGContext, fence: JudgeFence): String = {
     val chunksFormatted = context.retrievedChunks.zipWithIndex
       .map { case (chunk, i) =>
-        s"[Chunk ${i + 1}]\n${fence.wrap(chunk.take(500) + (if (chunk.length > 500) "..." else ""))}"
+        s"[Chunk ${i + 1}]\n${fence.wrap(JudgeFence.excerpt(chunk, 500))}"
       }
       .mkString("\n\n")
 
-    s"""User Query:
+    margin"""User Query:
        |${fence.wrap(context.query)}
        |
        |Retrieved Chunks:
        |$chunksFormatted
        |
-       |Evaluate the relevance of each chunk to the user's query.""".stripMargin
+       |Evaluate the relevance of each chunk to the user's query."""
   }
 
   /**

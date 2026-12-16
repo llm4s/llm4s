@@ -217,13 +217,13 @@ class EntityLinker(
    * is not the name "Alice") and merges with nothing (#2967).
    */
   private def nodeKey(node: Node): (String, Either[String, String]) =
-    (node.label.toLowerCase, givenName(node).toRight(node.id))
+    (node.label.toLowerCase(java.util.Locale.ROOT), givenName(node).toRight(node.id))
 
   /**
    * Normalizes a name for comparison: lowercase, trim, collapse whitespace.
    */
   private[extraction] def normalizeName(name: String): String =
-    name.trim.toLowerCase.replaceAll("\\s+", " ")
+    name.trim.toLowerCase(java.util.Locale.ROOT).replaceAll("\\s+", " ")
 
   /**
    * LLM-assisted disambiguation for ambiguous entity clusters: the candidates, capped, asked about in batches. A batch
@@ -282,7 +282,7 @@ class EntityLinker(
   private[extraction] def findDisambiguationCandidates(graph: Graph): List[(Node, Node)] = {
     val named = graph.nodes.values.toList.flatMap(n => givenName(n).map(name => (n, name, EntityLinker.words(name))))
     named
-      .groupBy(_._1.label.toLowerCase)
+      .groupBy(_._1.label.toLowerCase(java.util.Locale.ROOT))
       .toList
       .sortBy(_._1)
       .flatMap { case (_, nodes) =>

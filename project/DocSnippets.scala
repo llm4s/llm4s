@@ -37,6 +37,7 @@ object DocSnippets {
     "getting-started/local-jlama.md",
     "getting-started/ollama-quickstart.md",
     "getting-started/repl.md",
+    "guide/agents/a2a.md",
     "guide/agents/agent-tools.md",
     "guide/agents/checkpoint-encryption.md",
     "guide/agents/checkpoint-history.md",

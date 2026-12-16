@@ -17,9 +17,9 @@ import zio.durationInt
  * `llm4s-testkit` driving an [[AgentZ]] end to end: the model's side of a tool-call turn and the final answer are
  * the script, and the recorded calls show what the agent sent.
  *
- * The page `docs/guide/testing-with-the-testkit.md` shows this code ("From llm4s-effect and llm4s-zio"); its drift
- * test, `TestingWithTestkitGuideSpec` in `modules/samples`, fails if a block of the page is not found here or in the
- * other specs it reads. Change the page and this spec together.
+ * The page `docs/guide/testing-with-the-testkit.md` shows this code ("From llm4s-effect, llm4s-zio and llm4s-pekko");
+ * its drift test, `TestingWithTestkitGuideSpec` in `modules/samples`, fails if a block of the page is not found here or
+ * in the other specs it reads. Change the page and this spec together.
  */
 object ScriptedAgentZSpec extends ZIOSpecDefault {
 

@@ -540,6 +540,15 @@ categories:
         needs_detail: ""
         modules: ["llm4s-agent", "llm4s-agent-tools"]
         run: "sbt \"samples/runMain org.llm4s.samples.agent.ConversationPersistenceExample\""
+      - name: "ConversationPersistenceOfflineExample"
+        anchor: "offline-persistence"
+        main: "org.llm4s.samples.agent.ConversationPersistenceOfflineExample"
+        source: "modules/samples/src/main/scala/org/llm4s/samples/agent/ConversationPersistenceOfflineExample.scala"
+        description: "`ConversationPersistenceExample` with scripted models: no API key, no network and no file."
+        needs: "none"
+        needs_detail: ""
+        modules: ["llm4s-agent"]
+        run: "sbt \"samples/runMain org.llm4s.samples.agent.ConversationPersistenceOfflineExample\""
       - name: "HumanReviewOfflineExample"
         anchor: "humanreviewofflineexample"
         main: "org.llm4s.samples.agent.HumanReviewOfflineExample"
@@ -612,6 +621,15 @@ categories:
         needs_detail: ""
         modules: ["llm4s-agent"]
         run: "sbt \"samples/runMain org.llm4s.samples.agent.OfflineRunQueueExample\""
+      - name: "OfflineSubagentExample"
+        anchor: "offline-subagent"
+        main: "org.llm4s.samples.agent.OfflineSubagentExample"
+        source: "modules/samples/src/main/scala/org/llm4s/samples/agent/OfflineSubagentExample.scala"
+        description: "A lead agent delegating to a text subagent through the `task` tool, with a scripted model."
+        needs: "none"
+        needs_detail: ""
+        modules: ["llm4s-agent"]
+        run: "sbt \"samples/runMain org.llm4s.samples.agent.OfflineSubagentExample\""
       - name: "PermissionRulesExample"
         anchor: "permissionrulesexample"
         main: "org.llm4s.samples.agent.PermissionRulesExample"
@@ -648,6 +666,20 @@ categories:
         needs_detail: ""
         modules: ["llm4s-agent"]
         run: "sbt \"samples/runMain org.llm4s.samples.agent.TodoPlanOfflineExample\""
+  - name: "Graphs"
+    folder: "graph"
+    anchor: "graph-examples"
+    aliases: []
+    samples:
+      - name: "OfflineGraphRuntimeExample"
+        anchor: "offline-graph-runtime"
+        main: "org.llm4s.samples.graph.OfflineGraphRuntimeExample"
+        source: "modules/samples/src/main/scala/org/llm4s/samples/graph/OfflineGraphRuntimeExample.scala"
+        description: "The graph runtime with no model: a fan-out and a join, a retried node, a node cache and the Mermaid diagram."
+        needs: "none"
+        needs_detail: ""
+        modules: ["llm4s-agent"]
+        run: "sbt \"samples/runMain org.llm4s.samples.graph.OfflineGraphRuntimeExample\""
   - name: "Tools"
     folder: "toolapi"
     anchor: "tool-examples"
@@ -766,6 +798,15 @@ categories:
         needs_detail: ""
         modules: ["llm4s-agent"]
         run: "sbt \"samples/runMain org.llm4s.samples.guardrails.FactualityGuardrailExample\""
+      - name: "GuardrailReviewExample"
+        anchor: "guardrail-review"
+        main: "org.llm4s.samples.guardrails.GuardrailReviewExample"
+        source: "modules/samples/src/main/scala/org/llm4s/samples/guardrails/GuardrailReviewExample.scala"
+        description: "Lets a reviewer decide what happens to a query a guardrail refuses, with a scripted model."
+        needs: "none"
+        needs_detail: ""
+        modules: ["llm4s-agent"]
+        run: "sbt \"samples/runMain org.llm4s.samples.guardrails.GuardrailReviewExample\""
       - name: "JSONOutputValidationExample"
         anchor: "jsonoutputvalidationexample"
         main: "org.llm4s.samples.guardrails.JSONOutputValidationExample"
@@ -820,6 +861,15 @@ categories:
         needs_detail: ""
         modules: ["llm4s-agent"]
         run: "sbt \"samples/runMain org.llm4s.samples.guardrails.PromptInjectionExample\""
+      - name: "SecretLeakGuardrailExample"
+        anchor: "secret-leak-guardrail"
+        main: "org.llm4s.samples.guardrails.SecretLeakGuardrailExample"
+        source: "modules/samples/src/main/scala/org/llm4s/samples/guardrails/SecretLeakGuardrailExample.scala"
+        description: "`SecretLeakGuardrail` on both sides of an agent, with a scripted model."
+        needs: "none"
+        needs_detail: ""
+        modules: ["llm4s-agent"]
+        run: "sbt \"samples/runMain org.llm4s.samples.guardrails.SecretLeakGuardrailExample\""
   - name: "Handoffs"
     folder: "handoff"
     anchor: "handoff-examples"
@@ -893,6 +943,15 @@ categories:
         needs_detail: ""
         modules: ["llm4s-agent", "llm4s-memory", "llm4s-prompt"]
         run: "sbt \"samples/runMain org.llm4s.samples.memory.MemoryWithAgentExample\""
+      - name: "OfflineMemoryConsolidationExample"
+        anchor: "offlinememoryconsolidationexample"
+        main: "org.llm4s.samples.memory.OfflineMemoryConsolidationExample"
+        source: "modules/samples/src/main/scala/org/llm4s/samples/memory/OfflineMemoryConsolidationExample.scala"
+        description: "Consolidates old user facts with `LLMMemoryManager` and a scripted model, so it runs offline: the same output every time, with no API key or network access."
+        needs: "none"
+        needs_detail: ""
+        modules: ["llm4s-memory"]
+        run: "sbt \"samples/runMain org.llm4s.samples.memory.OfflineMemoryConsolidationExample\""
       - name: "SQLiteMemoryExample"
         anchor: "sqlitememoryexample"
         main: "org.llm4s.samples.memory.SQLiteMemoryExample"
@@ -984,6 +1043,15 @@ categories:
     anchor: "reasoning-examples"
     aliases: []
     samples:
+      - name: "OfflineReasoningExample"
+        anchor: "offlinereasoningexample"
+        main: "org.llm4s.samples.reasoning.OfflineReasoningExample"
+        source: "modules/samples/src/main/scala/org/llm4s/samples/reasoning/OfflineReasoningExample.scala"
+        description: "Offline counterpart to `ReasoningModesExample`: runs four reasoning calls against an in-process scripted `ThinkingModel` (`ReasoningEffort.High`, `Thinking.budget(2048)`, `Thinking.Adaptive` with `ReasoningEffort.Low`, and a streamed call emitting `thinkingDelta` chunks before `contentDelta` chunks), plus `Thinking.budget(0)` to show validation failure as a `Left`."
+        needs: "none"
+        needs_detail: ""
+        modules: ["llm4s-core"]
+        run: "sbt \"samples/runMain org.llm4s.samples.reasoning.OfflineReasoningExample\""
       - name: "ReasoningModesExample"
         anchor: "reasoningmodesexample"
         main: "org.llm4s.samples.reasoning.ReasoningModesExample"
@@ -1034,6 +1102,24 @@ categories:
         needs_detail: ""
         modules: ["llm4s-openai"]
         run: "sbt \"samples/runMain org.llm4s.samples.context.LlmDigestSqueezeExample\""
+      - name: "OfflineContextPipelineExample"
+        anchor: "offline-context-pipeline"
+        main: "org.llm4s.samples.context.OfflineContextPipelineExample"
+        source: "modules/samples/src/main/scala/org/llm4s/samples/context/OfflineContextPipelineExample.scala"
+        description: "Runs the whole `ContextManager` pipeline with no model."
+        needs: "none"
+        needs_detail: ""
+        modules: ["llm4s-testkit"]
+        run: "sbt \"samples/runMain org.llm4s.samples.context.OfflineContextPipelineExample\""
+      - name: "SummarizationOfflineExample"
+        anchor: "summarizationofflineexample"
+        main: "org.llm4s.samples.context.SummarizationOfflineExample"
+        source: "modules/samples/src/main/scala/org/llm4s/samples/context/SummarizationOfflineExample.scala"
+        description: "Shows how `SummarizationMiddleware` shortens the request sent to the model while the thread keeps the complete conversation across five turns."
+        needs: "none"
+        needs_detail: ""
+        modules: ["llm4s-agent"]
+        run: "sbt \"samples/runMain org.llm4s.samples.context.SummarizationOfflineExample\""
       - name: "TokenSample"
         anchor: "tokensample"
         main: "org.llm4s.samples.context.tokens.TokenSample"
@@ -1283,6 +1369,15 @@ categories:
         needs_detail: "Neo4j at `bolt://localhost:7687` with the password `password` (for example `docker run -p 7687:7687 -e NEO4J_AUTH=neo4j/password neo4j:5`), and a configured provider"
         modules: ["llm4s-knowledgegraph-neo4j"]
         run: "sbt \"samples/runMain org.llm4s.samples.knowledge.Neo4jKnowledgeGraphExample\""
+      - name: "OfflineGraphRAGExample"
+        anchor: "offlinegraphragexample"
+        main: "org.llm4s.samples.knowledge.OfflineGraphRAGExample"
+        source: "modules/samples/src/main/scala/org/llm4s/samples/knowledge/OfflineGraphRAGExample.scala"
+        description: "GraphRAG offline: communities, a global search and a local search over an in-memory graph, answered by a scripted model."
+        needs: "none"
+        needs_detail: "a scripted model, so no API key and no network"
+        modules: ["llm4s-rag"]
+        run: "sbt \"samples/runMain org.llm4s.samples.knowledge.OfflineGraphRAGExample\""
   - name: "MCP"
     folder: "mcp"
     anchor: "mcp-examples"
@@ -1374,6 +1469,15 @@ categories:
         needs_detail: ""
         modules: ["llm4s-agent-checkpoint-sqlite", "llm4s-agent-memory"]
         run: "sbt \"samples/runMain org.llm4s.samples.harness.ParallelDeepResearchExample\""
+      - name: "SkillsOfflineExample"
+        anchor: "skillsofflineexample"
+        main: "org.llm4s.samples.harness.SkillsOfflineExample"
+        source: "modules/samples/src/main/scala/org/llm4s/samples/harness/SkillsOfflineExample.scala"
+        description: "Lists [agent skills](../guide/agents/harness#skills) from an in-memory directory, skips a malformed skill and uses `read_file` to load the selected skill's instructions on demand."
+        needs: "none"
+        needs_detail: ""
+        modules: ["llm4s-agent"]
+        run: "sbt \"samples/runMain org.llm4s.samples.harness.SkillsOfflineExample\""
   - name: "Durable runs"
     folder: "durable"
     anchor: "durable-examples"
@@ -1402,6 +1506,20 @@ categories:
         needs_detail: ""
         modules: ["llm4s-eval", "llm4s-testkit"]
         run: "sbt \"samples/runMain org.llm4s.samples.eval.OfflineEvalExample\""
+  - name: "Testing"
+    folder: "testkit"
+    anchor: "testkit-examples"
+    aliases: []
+    samples:
+      - name: "CassetteReplayExample"
+        anchor: "cassette-replay"
+        main: "org.llm4s.samples.testkit.CassetteReplayExample"
+        source: "modules/samples/src/main/scala/org/llm4s/samples/testkit/CassetteReplayExample.scala"
+        description: "Records a provider call into a cassette file with `CassetteHttpClient`, then replays it."
+        needs: "none"
+        needs_detail: ""
+        modules: ["llm4s-openai-compatible", "llm4s-testkit"]
+        run: "sbt \"samples/runMain org.llm4s.samples.testkit.CassetteReplayExample\""
   - name: "Model metadata"
     folder: "model"
     anchor: "model-examples"
@@ -1564,6 +1682,15 @@ categories:
         needs_detail: ""
         modules: ["llm4s-effect"]
         run: "sbt \"samples/runMain org.llm4s.samples.catseffect.CatsEffectAgentExample\""
+      - name: "OfflineAgentStreamIOExample"
+        anchor: "offlineagentstreamioexample"
+        main: "org.llm4s.samples.catseffect.OfflineAgentStreamIOExample"
+        source: "modules/samples/src/main/scala/org/llm4s/samples/catseffect/OfflineAgentStreamIOExample.scala"
+        description: "An agent turn as an fs2 stream with no API key or network: `LLMClientIO` over `llm4s-testkit`'s scripted client, which streams its reply eight characters at a time."
+        needs: "none"
+        needs_detail: ""
+        modules: ["llm4s-effect", "llm4s-testkit"]
+        run: "sbt \"samples/runMain org.llm4s.samples.catseffect.OfflineAgentStreamIOExample\""
   - name: "ZIO"
     folder: "zio"
     anchor: "zio-examples"
@@ -1610,6 +1737,15 @@ categories:
         needs_detail: ""
         modules: ["llm4s-pekko"]
         run: "sbt \"samples/runMain org.llm4s.samples.pekko.AgentStreamPekkoExample\""
+      - name: "OfflineAgentStreamPekkoExample"
+        anchor: "offlineagentstreampekkoexample"
+        main: "org.llm4s.samples.pekko.OfflineAgentStreamPekkoExample"
+        source: "modules/samples/src/main/scala/org/llm4s/samples/pekko/OfflineAgentStreamPekkoExample.scala"
+        description: "An agent turn as an Apache Pekko Streams `Source` with no API key or network: `LLMClientPekko` over `llm4s-testkit`'s scripted client, which streams its reply eight characters at a time."
+        needs: "none"
+        needs_detail: ""
+        modules: ["llm4s-pekko", "llm4s-testkit"]
+        run: "sbt \"samples/runMain org.llm4s.samples.pekko.OfflineAgentStreamPekkoExample\""
   - name: "Kafka"
     folder: "kafka"
     anchor: "kafka-examples"

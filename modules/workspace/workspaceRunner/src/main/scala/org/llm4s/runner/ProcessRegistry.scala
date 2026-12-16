@@ -1,6 +1,7 @@
 // scalafix:off DisableSyntax.NoKeywordFinally
 package org.llm4s.runner
 
+import org.llm4s.error.CancelledError
 import org.llm4s.shared.WorkspaceAgentException
 import org.slf4j.LoggerFactory
 
@@ -266,6 +267,7 @@ final private[runner] class ProcessRegistry(
   /**
    * Kills `entry`, marked cancelled, and waits briefly for it to exit; `true` if it has. It stays tracked either way
    * until its `onExit`: one that survives the kill is still found by a later cancellation, disconnect or shutdown.
+   * Called on an interrupted thread, it waits the same way and returns with the interrupt still set.
    */
   def kill(entry: RunningCommand, asCancellation: Boolean = true): Boolean = {
     // a cancellation (by the client, a disconnect, shutdown) is reported as one; a timeout's kill is not
@@ -289,7 +291,13 @@ final private[runner] class ProcessRegistry(
     // gone only once the registry has released it: the parent, every descendant found and every orphan the exit swept
     // have exited (`released`), within the one wait. Every caller - a cancellation's acknowledgement, a timeout, a
     // disconnect - judges the outcome by this, never by the part of the tree it could see
-    val gone = Try(entry.released.get(killWait.toMillis, TimeUnit.MILLISECONDS)).isSuccess
+    // An interrupt of the caller is taken off for the wait and set again after it, never thrown: thrown, it stopped a
+    // killAll or killOwner at its first process, and the others were never killed (Try does not catch it).
+    val interrupted = Thread.interrupted()
+    val waited =
+      CancelledError.catchInterrupt(Try(entry.released.get(killWait.toMillis, TimeUnit.MILLISECONDS)).isSuccess)
+    if (interrupted || waited.isLeft) Thread.currentThread().interrupt()
+    val gone = waited.getOrElse(entry.released.isDone && !entry.released.isCompletedExceptionally)
     if (!gone) logger.warn(s"Command ${entry.commandId} did not terminate when killed; it stays tracked until it exits")
     gone
   }

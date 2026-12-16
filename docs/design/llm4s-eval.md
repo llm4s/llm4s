@@ -426,7 +426,7 @@ enum Threshold:
   case MaxDrop(metric: String, drop: Double)        // baseline mean - current mean
   case MinPassRate(metric: String, min: Double)
   case NoNewFailures(metric: String)                // a case that passed in the baseline fails now
-  case MaxErrors(metric: String, extra: Int)        // at most `extra` shared cases newly err or miss
+  case MaxErrors(metric: String, extra: Int)        // at most `extra` baseline cases are bad now (gone, no output, erring or missing score)
 
 object Regression:
   def check(current: EvalRun, baseline: EvalRun, thresholds: Seq[Threshold]): Verdict
@@ -472,7 +472,7 @@ class SupportBotEval extends AnyFunSuite with EvalSuite:
   evaluate("support bot")(
     dataset = DatasetFile.readJsonl[String, String](Paths.get("eval/support.jsonl"), "support"),
     target = Target.prompt("support", "v4", client, ModelName("gpt-5.6-luna"), options)(renderSupport),
-    scorers = Seq(Scorers.contains("refund"), JudgeScorer.graded(judge, helpfulness)),
+    scorers = Seq(Scorers.contains("refund"), JudgeScorer.graded(judge, ModelName("gpt-5.6-terra"), helpfulness)),
     baseline = Paths.get("src/test/resources/eval/baselines/support.json"),
     thresholds = Seq(Threshold.MaxDrop("judge.helpfulness", 0.05), Threshold.NoNewFailures("contains.refund"))
   )
@@ -663,8 +663,9 @@ Where the sections above are silent, or this slice changed them, slice (c) chose
   and answers are fenced in tags (`<question>`, `<reference_answer>`, `<answer>`, `<answer_a>`, `<answer_b>`) that the
   instructions call data; a case with no reference shows none. Any of those tags inside the text, in any case and with
   whitespace around its `/`, is neutralised by a zero-width space after the `<`, so an output cannot close its block
-  and address the judge (#3960); text without one is sent as it is. The prompt text is not pinned: the fingerprint's
-  version (`graded-1`, `pairwise-1`) changes when it does.
+  and address the judge (#3960); text without one is sent as it is. The run record does not pin the
+  prompt text: the fingerprint's version (`graded-1`, `pairwise-1`) changes when it does, and `JudgeScorerSpec` holds
+  the text of each version, so an edit without a bump fails there (#3697 review).
 - **Judge names and hashes.** Graded is `judge.<rubric>`, pairwise `pairwise.<rubric>`, so both fit in one run.
   `rubricHash` is the sha-256 of the canonical `{"criteria", "name", "scale"}`, a scale written `"pass_fail"` or
   `{"graded": n}`; pairwise, which ignores the scale, hashes `{"criteria", "name"}` only, so a scale change is not a
@@ -1127,8 +1128,9 @@ run with repeats fills the per-repeat shape slice (b) put in format 1, and `Eval
   error that quotes content carries it. A tracing that returns a `Left` or throws an exception is logged at WARN and
   never fails the run, as `AgentTracing` treats an agent run's tracing (both use `Try`); a fatal error, such as a
   `NoClassDefFoundError` from a backend missing a dependency, and an interrupt are not caught. Case events go out as
-  each case finishes, so a run that ends in a `Left` has sent its finished cases' events and no run event. No
-  `TraceEvent` case is added.
+  each case finishes, on up to `concurrency` threads of their own, so a slow backend holds no case's slot (#3971
+  review); the run waits for them before its own event. A run that ends in a `Left` sends no run event, and may drop
+  finished cases' events that a slow backend had not taken yet. No `TraceEvent` case is added.
 - **What a timeout records is read before the interrupt.** At a repeat's timeout the runner copies the output, the
   scores and the prompt hash, and only then interrupts the work; the case scorers' timeout copies their scores first
   too. Before, a target or scorer that returned as soon as it was interrupted could land its result between the

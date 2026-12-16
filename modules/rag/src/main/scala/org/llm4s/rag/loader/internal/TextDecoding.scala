@@ -30,10 +30,11 @@ private[llm4s] object TextDecoding {
 
   /** An HTML or XHTML Content-Type, or none at all over a body that starts as an HTML document does. */
   private def isHtml(contentType: String, bytes: Array[Byte]): Boolean =
-    Option(contentType).map(_.trim.toLowerCase).filter(_.nonEmpty) match {
+    Option(contentType).map(_.trim.toLowerCase(java.util.Locale.ROOT)).filter(_.nonEmpty) match {
       case Some(ct) => ct.startsWith("text/html") || ct.startsWith("application/xhtml+xml")
       case None =>
-        val head = new String(bytes, 0, math.min(bytes.length, 256), StandardCharsets.ISO_8859_1).trim.toLowerCase
+        val head = new String(bytes, 0, math.min(bytes.length, 256), StandardCharsets.ISO_8859_1).trim
+          .toLowerCase(java.util.Locale.ROOT)
         head.startsWith("<!doctype html") || head.startsWith("<html")
     }
 

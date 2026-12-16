@@ -94,7 +94,8 @@ class MCPToolRegistry(
   private val toolPins: ConcurrentHashMap[String, MCPClientImpl.ToolPins] = new ConcurrentHashMap()
 
   /** The clock the cache TTL and the failure backoff read; a spec replaces it. */
-  private[mcp] def nowMillis(): Long = System.currentTimeMillis()
+  // Monotonic (#4033): a tool list's age and a server's backoff are differences, which a wall-clock jump would distort
+  private[mcp] def nowMillis(): Long = System.nanoTime() / 1_000_000L
 
   logger.info(s"Initializing MCPToolRegistry with ${mcpServers.size} MCP servers and ${localTools.size} local tools")
   if (!initializeOnStartup) {

@@ -12,7 +12,7 @@ name: Docs site v2
 # `next` is built from HEAD: a pull request's own docs/ (the merge commit's), or main's on a push; only its page map is
 # strict. Locally: site/build.sh <ref> /next/, or `node versions/cli.ts build --kind starlight` in site/.
 #
-# Then the checks pages.yml runs on the live Jekyll site run on every version built here (#3784, site/checks/run.sh):
+# Then the site checks run on every version built here (#3784, site/checks/run.sh):
 # titles and descriptions, share cards, sitemaps, the links the theme adds, and navigation (every page on a tab, but
 # those the page map takes off). The search gate types scripts/search-queries.tsv into /next/'s search box in headless
 # Chrome (the runner's own; nothing is downloaded) and fails on a query whose page is not in the top 3. This build has
@@ -25,7 +25,7 @@ on:
       - docs/**
       - site/**
       - .github/workflows/docs-site.yml
-      # The checks the new site shares with the live one (#3784)
+      # The site checks kept under scripts/ (#3784)
       - scripts/check-doc-seo.sh
       - scripts/check-site-share-cards.sh
       - scripts/check-site-sitemaps.sh

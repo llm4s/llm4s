@@ -195,13 +195,16 @@ class UrlLoaderSpec extends AnyFlatSpec with Matchers {
   }
 
   it should "load a page whose Content-Type has no media type, and the URLs after it (#3936)" in {
-    withServer("/semi" -> Reply(200, "plain body", Map("Content-Type" -> ";")), "/next" -> Reply(200, "next")) {
-      server =>
-        val urls = Seq(";", ";;", " ; charset=utf-8").map(_ => s"${server.baseUrl}/semi") :+ s"${server.baseUrl}/next"
-        val results = UrlLoader(urls).withUrlPolicy(loopbackPolicy).load().toList
-        results.map(_.getClass.getSimpleName) shouldBe List.fill(4)("Success")
-        results.collect { case s: LoadResult.Success => s.document.content } shouldBe
-          List("plain body", "plain body", "plain body", "next")
+    val contentTypes = Seq(";", ";;", " ; charset=utf-8")
+    val routes = contentTypes.zipWithIndex.map { case (contentType, i) =>
+      s"/semi$i" -> Reply(200, s"body $i", Map("Content-Type" -> contentType))
+    } :+ ("/next" -> Reply(200, "next"))
+    withServer(routes*) { server =>
+      val urls    = contentTypes.indices.map(i => s"${server.baseUrl}/semi$i") :+ s"${server.baseUrl}/next"
+      val results = UrlLoader(urls).withUrlPolicy(loopbackPolicy).load().toList
+      results.map(_.getClass.getSimpleName) shouldBe List.fill(4)("Success")
+      results.collect { case s: LoadResult.Success => s.document.content } shouldBe
+        List("body 0", "body 1", "body 2", "next")
     }
   }
 

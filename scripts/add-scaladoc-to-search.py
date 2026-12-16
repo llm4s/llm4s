@@ -1,20 +1,12 @@
 #!/usr/bin/env python3
-"""Adds the Scaladoc's types to the docs site's search index, so one search finds guides and API pages (#2291).
+"""Prints the Scaladoc's types as search records, so one search finds guides and API pages (#2291).
 
-    scripts/add-scaladoc-to-search.py <site-dir>
     scripts/add-scaladoc-to-search.py --records <scaladoc-dir>
 
-Run on the built site (pages.yml, after `jekyll build`), whose scaladoc/ holds the `sbt docs/doc` output. It reads
-the Scaladoc's own index, scaladoc/scripts/searchData.js, and appends one entry per class, trait, object, enum and
-type alias to assets/js/search-data.json, the index just-the-docs's search box loads: the box, its ranking and its
-result list stay just-the-docs's, and an API page appears among the guide pages. A companion object is not listed
+Reads the Scaladoc's own index, <scaladoc-dir>/scripts/searchData.js (the `sbt docs/doc` output), and prints one entry
+per class, trait, object, enum and type alias as a JSON array of {title, content, relUrl}: the docs site builds its
+Pagefind index of the Scaladoc from them (site/search/scaladoc-index.ts, #3784). A companion object is not listed
 apart from its class, which links to it. Members (defs, vals) are left to the Scaladoc's own search.
-
-Running it twice gives the same file: entries under scaladoc/ from an earlier run are replaced.
-
-With --records it changes nothing and prints the same entries as a JSON array of {title, content, relUrl}: the new docs
-site (#3784) builds its Pagefind index of the Scaladoc from them (site/search/scaladoc-index.ts), so both sites' searches
-list the same types, described the same way.
 """
 import json
 import re
@@ -54,38 +46,12 @@ def type_records(search_js):
 
 
 def main(argv):
-    if len(argv) == 3 and argv[1] == "--records":
-        search_js = Path(argv[2]) / "scripts" / "searchData.js"
-        if not search_js.is_file():
-            fail(f"{search_js} is missing: point --records at the `sbt docs/doc` output")
-        print(json.dumps(type_records(search_js), ensure_ascii=False, indent=1))
-        return
-    if len(argv) != 2:
-        fail("usage: add-scaladoc-to-search.py <site-dir> | --records <scaladoc-dir>")
-    site = Path(argv[1])
-    data_file = site / "assets" / "js" / "search-data.json"
-    search_js = site / "scaladoc" / "scripts" / "searchData.js"
-    if not data_file.is_file():
-        fail(f"{data_file} is missing: build the site with search_enabled first")
+    if len(argv) != 3 or argv[1] != "--records":
+        fail("usage: add-scaladoc-to-search.py --records <scaladoc-dir>")
+    search_js = Path(argv[2]) / "scripts" / "searchData.js"
     if not search_js.is_file():
-        fail(f"{search_js} is missing: copy the `sbt docs/doc` output to {site / 'scaladoc'} first")
-
-    data = json.loads(data_file.read_text(encoding="utf-8"))
-    guides = [e for e in data.values() if not e["relUrl"].startswith("/scaladoc/")]
-    if not guides:
-        fail(f"{data_file} has no guide pages")
-    # The site's base URL, as just-the-docs wrote it: url is the base URL followed by relUrl.
-    first = guides[0]
-    base = first["url"][: len(first["url"]) - len(first["relUrl"])] if first["url"].endswith(first["relUrl"]) else ""
-
-    added = [
-        {"doc": r["title"], "title": r["title"], "content": r["content"], "url": base + r["relUrl"], "relUrl": r["relUrl"]}
-        for r in type_records(search_js)
-    ]
-
-    merged = {str(i): e for i, e in enumerate(guides + added)}
-    data_file.write_text(json.dumps(merged, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-    print(f"Search index: {len(guides)} guide entries and {len(added)} Scaladoc types in {data_file}")
+        fail(f"{search_js} is missing: point --records at the `sbt docs/doc` output")
+    print(json.dumps(type_records(search_js), ensure_ascii=False, indent=1))
 
 
 if __name__ == "__main__":

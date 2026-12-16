@@ -3,7 +3,7 @@
     The llm4s.org share card (#2316): 1200x630, the size Open Graph and Twitter/X large cards use.
     scripts/render-social-images.sh fills in the placeholders from cards.tsv beside this file and writes one PNG per
     card. Opened directly, the placeholders show as text and the logo loads from ../llm4s_logo.png.
-    The colours are the landing pages' (docs/_sass/custom/custom.scss): ink #16181d, accent #e8382c.
+    The colours are the landing pages' (site/src/styles/landing.css): ink #16181d, accent #e8382c.
   -->
   <defs>
     <radialGradient id="glow-top" cx="0.85" cy="0.1" r="0.7">

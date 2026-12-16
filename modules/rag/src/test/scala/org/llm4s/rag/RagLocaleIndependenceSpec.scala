@@ -2,6 +2,7 @@ package org.llm4s.rag
 
 import org.llm4s.chunking.ChunkerFactory
 import org.llm4s.extract.DocumentFormat
+import org.llm4s.rag.loader.internal.{ RobotsTxtParser, UrlNormalizer }
 import org.llm4s.reranker.RerankerFactory
 import org.llm4s.vectorstore.VectorStoreFactory
 import org.scalatest.flatspec.AnyFlatSpec
@@ -91,4 +92,32 @@ class RagLocaleIndependenceSpec extends AnyFlatSpec with Matchers {
     DocumentFormat.fromExtension("NOTES.MD") shouldBe DocumentFormat.Markdown
     DocumentFormat.fromExtension("PAGE.HTML") shouldBe DocumentFormat.HTML
   }
+
+  // The web loader (#3972): robots.txt directives, user agents and hosts were lower-cased in the default locale too.
+
+  "RobotsTxtParser.parse" should "honour an upper-case DISALLOW line under a Turkish default locale" in withLocale(
+    turkish
+  ) {
+    val robots = RobotsTxtParser.parse("USER-AGENT: *\nDISALLOW: /private\nALLOW: /private/open", "llm4s")
+    robots.isAllowed("/private/page") shouldBe false
+    robots.isAllowed("/private/open/page") shouldBe true
+    robots.isAllowed("/public") shouldBe true
+  }
+
+  it should "pick the group naming a user agent with a capital I under a Turkish default locale" in withLocale(
+    turkish
+  ) {
+    val robots = RobotsTxtParser.parse(
+      "User-agent: indexbot\nDisallow: /\n\nUser-agent: *\nDisallow: /private",
+      "IndexBot/1.0"
+    )
+    robots.isAllowed("/anything") shouldBe false
+  }
+
+  "UrlNormalizer.normalize" should "keep an upper-case host the same domain under a Turkish default locale" in
+    withLocale(turkish) {
+      UrlNormalizer.normalize("https://WIKI.EXAMPLE.ORG/Page") shouldBe "https://wiki.example.org/Page"
+      UrlNormalizer.extractDomain("HTTPS://WIKI.EXAMPLE.ORG/") shouldBe Some("wiki.example.org")
+      UrlNormalizer.isInDomains("https://DOCS.WIKI.EXAMPLE.ORG/a", Set("wiki.example.org")) shouldBe true
+    }
 }

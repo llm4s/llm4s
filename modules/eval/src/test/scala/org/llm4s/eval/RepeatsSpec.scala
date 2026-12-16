@@ -358,18 +358,30 @@ class RepeatsSpec extends AnyFlatSpec with Matchers with EitherValues {
     })
     val result      = new AtomicReference[Option[Result[EvalRun]]](None)
     val interrupted = new AtomicBoolean(false)
-    val caller = new Thread(() => {
-      result.set(Some(Eval.run(dataset(("a", "x", None)), target, Seq(exact), EvalOptions().withRepeats(3))))
-      interrupted.set(Thread.currentThread().isInterrupted)
-    })
+    // The run's pools take their threads from the caller's group, so the group lists every thread that could start a repeat.
+    val group = new ThreadGroup("interrupted-run")
+    val caller = new Thread(
+      group,
+      () => {
+        result.set(Some(Eval.run(dataset(("a", "x", None)), target, Seq(exact), EvalOptions().withRepeats(3))))
+        interrupted.set(Thread.currentThread().isInterrupted)
+      }
+    )
     caller.start()
     started.await(10, TimeUnit.SECONDS) shouldBe true
+    val threads = new Array[Thread](64)
+    val ofRun   = threads.take(group.enumerate(threads)).toVector.filterNot(_ eq caller)
+    // the case's thread and the one running repeat 1
+    ofRun.size should be >= 2
     caller.interrupt()
     caller.join(10000)
     caller.isAlive shouldBe false
     result.get.map(_.isLeft) shouldBe Some(true)
     interrupted.get shouldBe true
-    Thread.sleep(200)
+    // Once every thread of the run has ended no repeat can start, so the count below is final (review of #3971).
+    ofRun.foreach(_.join(10000))
+    ofRun.filter(_.isAlive) shouldBe Vector.empty
+    group.activeCount shouldBe 0
     target.count("x", 2) shouldBe 0
   }
 

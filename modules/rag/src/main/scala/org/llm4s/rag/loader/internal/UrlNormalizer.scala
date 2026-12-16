@@ -27,8 +27,8 @@ object UrlNormalizer {
       val uri = new URI(url)
 
       // Normalize components
-      val scheme = Option(uri.getScheme).map(_.toLowerCase).getOrElse("http")
-      val host   = Option(uri.getHost).map(_.toLowerCase).getOrElse("")
+      val scheme = Option(uri.getScheme).map(_.toLowerCase(java.util.Locale.ROOT)).getOrElse("http")
+      val host   = Option(uri.getHost).map(_.toLowerCase(java.util.Locale.ROOT)).getOrElse("")
       val port   = normalizePort(scheme, uri.getPort)
       val path   = normalizePath(Option(uri.getRawPath).getOrElse(""))
       val query  = if (includeQueryParams) Option(uri.getRawQuery) else None
@@ -63,7 +63,7 @@ object UrlNormalizer {
    */
   def extractDomain(url: String): Option[String] =
     Try {
-      new URI(url).getHost.toLowerCase
+      new URI(url).getHost.toLowerCase(java.util.Locale.ROOT)
     }.toOption
 
   /**
@@ -87,7 +87,7 @@ object UrlNormalizer {
   def isValidHttpUrl(url: String): Boolean =
     Try {
       val uri    = new URI(url)
-      val scheme = Option(uri.getScheme).map(_.toLowerCase)
+      val scheme = Option(uri.getScheme).map(_.toLowerCase(java.util.Locale.ROOT))
       scheme.exists(s => s == "http" || s == "https") && uri.getHost != null
     }.getOrElse(false)
 

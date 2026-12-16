@@ -131,7 +131,8 @@ object JudgeScorer {
   private val TagStart: java.util.regex.Pattern =
     java.util.regex.Pattern.compile(
       "<(?=\\s*/?\\s*(?:" + Tags.map(java.util.regex.Pattern.quote).mkString("|") + ")(?![\\p{L}\\p{N}]))",
-      java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.UNICODE_CASE
+      java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.UNICODE_CASE |
+        java.util.regex.Pattern.UNICODE_CHARACTER_CLASS
     )
 
   /**

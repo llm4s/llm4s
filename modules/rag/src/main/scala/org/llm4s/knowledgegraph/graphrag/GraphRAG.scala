@@ -2,7 +2,8 @@ package org.llm4s.knowledgegraph.graphrag
 
 import org.llm4s.error.{ ConfigurationError, ProcessingError, ValidationError }
 import org.llm4s.knowledgegraph.storage.GraphStore
-import org.llm4s.knowledgegraph.{ Edge, Graph, Node, PromptFence, TextCut }
+import org.llm4s.knowledgegraph.{ Edge, Graph, Node, PromptFence }
+import org.llm4s.llmconnect.utils.CodePointBoundary
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model.{ CompletionOptions, Conversation, SystemMessage, UserMessage }
 import org.llm4s.rag.BoundedParallel
@@ -377,7 +378,7 @@ final class GraphRAG(
     loadBaseGraph().map { graph =>
       val broadIndicators =
         Set("overall", "themes", "theme", "across", "summarize", "summary", "landscape", "big picture")
-      val q              = query.toLowerCase
+      val q              = query.toLowerCase(java.util.Locale.ROOT)
       val hasBroadIntent = broadIndicators.exists(indicator => q.contains(indicator))
       if (hasBroadIntent) GraphRAGMode.Global
       else if (config.routeToHybrid && vectorSearchAvailable) GraphRAGMode.Hybrid
@@ -931,7 +932,8 @@ private[graphrag] object GraphRAG {
     if (directIds.nonEmpty) return directIds
 
     val provenanceMatches = vectorResults.flatMap { res =>
-      val provenanceValues = ProvenancePropertyKeys.flatMap(res.metadata.get).map(_.toLowerCase).toSet
+      val provenanceValues =
+        ProvenancePropertyKeys.flatMap(res.metadata.get).map(_.toLowerCase(java.util.Locale.ROOT)).toSet
       graph.nodes.values
         .filter(node => provenanceValues.intersect(nodeProvenance(node)).nonEmpty)
         .map(_.id)
@@ -979,7 +981,7 @@ private[graphrag] object GraphRAG {
       VectorEvidence(
         score = r.score,
         entityIds = EntityMetadataKeys.flatMap(r.metadata.get).toSet,
-        provenance = ProvenancePropertyKeys.flatMap(r.metadata.get).map(_.toLowerCase).toSet,
+        provenance = ProvenancePropertyKeys.flatMap(r.metadata.get).map(_.toLowerCase(java.util.Locale.ROOT)).toSet,
         contentTokens = tokenize(r.content)
       )
   }
@@ -1006,7 +1008,7 @@ private[graphrag] object GraphRAG {
    */
   private def nodeProvenance(node: Node): Set[String] =
     (ProvenancePropertyKeys.flatMap(node.properties.get).collect { case ujson.Str(s) => s }.toSet ++
-      org.llm4s.knowledgegraph.DocumentProvenance.sources(node)).map(_.toLowerCase)
+      org.llm4s.knowledgegraph.DocumentProvenance.sources(node)).map(_.toLowerCase(java.util.Locale.ROOT))
 
   def lexicalScore(query: String, text: String): Double = {
     val q = tokenize(query)
@@ -1020,7 +1022,8 @@ private[graphrag] object GraphRAG {
 
   /** Whole words of at least [[MinTokenLength]] characters, lower-cased, without stopwords. */
   private def tokenize(input: String): Set[String] =
-    input.toLowerCase
+    input
+      .toLowerCase(java.util.Locale.ROOT)
       .split("[^\\p{L}\\p{N}]+")
       .filter(t => t.length >= MinTokenLength && !Stopwords.contains(t))
       .toSet
@@ -1218,5 +1221,5 @@ private[graphrag] object GraphRAG {
 
   /** `s` cut to `max` characters, marked with `...`, never between the halves of a surrogate pair (#3909). */
   private[graphrag] def truncate(s: String, max: Int): String =
-    if (s.length <= max) s else TextCut.prefix(s, max) + "..."
+    if (s.length <= max) s else CodePointBoundary.take(s, max) + "..."
 }

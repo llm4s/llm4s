@@ -111,7 +111,7 @@ final class PrometheusMetrics(
   /** Convert ErrorKind to a stable snake_case label for metrics. */
   private def errorKindToLabel(errorKind: ErrorKind): String = {
     val kindStr   = errorKind.toString
-    val snakeCase = kindStr.replaceAll("([A-Z])", "_$1").toLowerCase.drop(1)
+    val snakeCase = kindStr.replaceAll("([A-Z])", "_$1").toLowerCase(java.util.Locale.ROOT).drop(1)
     snakeCase
   }
 

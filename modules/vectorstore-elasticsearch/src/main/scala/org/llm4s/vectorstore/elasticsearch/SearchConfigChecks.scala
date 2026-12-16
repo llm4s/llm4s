@@ -31,7 +31,7 @@ private[vectorstore] object SearchConfigChecks {
       Try(new URI(url)).toOption match {
         case None => bad("is not a valid URL")
         case Some(uri) =>
-          val scheme = Option(uri.getScheme).map(_.toLowerCase)
+          val scheme = Option(uri.getScheme).map(_.toLowerCase(java.util.Locale.ROOT))
           val host   = Option(uri.getHost)
           if (host.isEmpty || scheme.isEmpty) bad("must be an absolute URL with a host")
           else if (!scheme.exists(s => s == "http" || s == "https")) bad("must be http or https")
