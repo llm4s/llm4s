@@ -10,7 +10,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.locks.ReentrantLock
 import scala.concurrent.duration._
 import scala.jdk.CollectionConverters._
-import scala.util.Try
+import scala.util.{ Try, Using }
 
 import scala.util.chaining.scalaUtilChainingOps
 
@@ -266,8 +266,7 @@ class MCPToolRegistry(
         None
       case Right(()) =>
         // released whatever `body` throws, a fatal error included: a lock left held blocks every later lookup (#3992)
-        try Some(body)
-        finally lock.unlock()
+        Using.resource(new AutoCloseable { def close(): Unit = lock.unlock() })(_ => Some(body))
     }
   }
 
