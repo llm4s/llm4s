@@ -41,6 +41,12 @@ class HybridSearcherSpec extends AnyWordSpec with Matchers with BeforeAndAfterEa
       searcher.close()
     }
 
+  private def scored(id: String, score: Double): ScoredRecord =
+    ScoredRecord(VectorRecord(id, Array(1f, 0f), Some(id)), score)
+
+  private def keywordHit(id: String, score: Double): KeywordSearchResult =
+    KeywordSearchResult(id, id, score)
+
   "HybridSearcher" should {
 
     "perform vector-only search" in {
@@ -104,6 +110,27 @@ class HybridSearcherSpec extends AnyWordSpec with Matchers with BeforeAndAfterEa
 
       // RRF scores should be positive
       matches.foreach(_.score should be > 0.0)
+    }
+
+    "score 1 / rank with RRF(0), ranking a hit both lists found above one a single list put first (#4084)" in {
+      val vector  = Seq(scored("both", 0.9), scored("vector-only", 0.8))
+      val keyword = Seq(keywordHit("keyword-only", 3.0), keywordHit("both", 2.0))
+
+      val fused = HybridFusion.fuse(FusionStrategy.RRF(k = 0), vector, keyword, topK = 10)
+
+      // both: 1/1 + 1/2; keyword-only: 1/1; vector-only: 1/2
+      fused.map(hit => hit.id -> hit.score) shouldBe Seq("both" -> 1.5, "keyword-only" -> 1.0, "vector-only" -> 0.5)
+    }
+
+    "keep RRF scores positive and in rank order when k + rank is past Int.MaxValue (#4084)" in {
+      val vector = Seq(scored("first", 0.9), scored("second", 0.8), scored("third", 0.7))
+
+      val fused  = HybridFusion.rrf(vector, Seq.empty, topK = 10, k = Int.MaxValue)
+      val scores = fused.map(_.score)
+
+      fused.map(_.id) shouldBe Seq("first", "second", "third")
+      scores.foreach(_ should be > 0.0)
+      scores.zip(scores.tail).foreach { case (higher, lower) => higher should be > lower }
     }
 
     "perform hybrid search with weighted score fusion" in {
