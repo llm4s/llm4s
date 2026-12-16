@@ -121,7 +121,7 @@ class TopicBoundaryGuardrail(
             "topic_boundary",
             s"Query is outside allowed topic boundaries. " +
               s"Detected topic: '${result.detectedTopic}'. " +
-              s"Relevance score: ${"%.2f".format(result.relevanceScore)}. " +
+              s"Relevance score: ${"%.2f".formatLocal(Locale.ROOT, result.relevanceScore)}. " +
               s"Allowed topics: ${allowedTopics.mkString(", ")}"
           )
         )
@@ -130,7 +130,7 @@ class TopicBoundaryGuardrail(
         // The score only: neither the query nor the topic the model read into it is logged
         logger.warn(
           s"$name: query is outside the allowed topic boundaries (relevance score " +
-            s"${"%.2f".format(result.relevanceScore)}, ${allowedTopics.size} allowed topic(s)) - " +
+            s"${"%.2f".formatLocal(Locale.ROOT, result.relevanceScore)}, ${allowedTopics.size} allowed topic(s)) - " +
             "passing through in warn mode"
         )
         Right(query)
