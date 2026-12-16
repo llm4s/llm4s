@@ -412,10 +412,12 @@ class ModelRegistryServiceSpec extends AnyFlatSpec with Matchers:
     for id <- List("claude-opus-4-6", "claude-sonnet-4-6", "claude-3-7-sonnet-latest") do
       service.lookup(ModelName(id)).toOption.get.capabilities.supportsBudgetThinking shouldBe None
 
-  // Haiku 4.5 predates the adaptive-thinking family and returns a 400 on the `effort` parameter, but every
-  // variant's vendored litellm entry still carries `supports_reasoning: true` (#3763); the override patches
-  // flip it to `false` so a ModelCapabilities-driven caller stops sending it instead of hand-matching the id.
-  it should "mark the embedded Haiku 4.5 models as not supporting reasoning" in:
+  // Haiku 4.5 predates the adaptive-thinking family: it takes a manual thinking budget but rejects `effort` and
+  // `thinking.type: "adaptive"` (#3763). It does still support extended thinking itself, so `supports_reasoning`
+  // is left at litellm's `true` (flipping it to `false` silently drops thinking for Haiku 4.5 on Bedrock, which
+  // reads that flag rather than `supports_output_config` - rory's review on #3813); the three flags that actually
+  // distinguish the effort-based and adaptive-thinking models from Haiku 4.5 are patched instead.
+  it should "mark the embedded Haiku 4.5 models as budget-thinking only, not effort- or adaptive-thinking" in:
     val service = defaultService()
     for id <- List(
         "claude-haiku-4-5",
@@ -430,10 +432,11 @@ class ModelRegistryServiceSpec extends AnyFlatSpec with Matchers:
       )
     do
       withClue(id) {
-        val metadata = service.lookup(ModelName(id)).toOption.get
-        metadata.capabilities.supportsReasoning shouldBe Some(false)
-        metadata.capabilities.supportedReasoningEfforts shouldBe Some(Set.empty)
-        metadata.supports("reasoning") shouldBe false
+        val capabilities = service.lookup(ModelName(id)).toOption.get.capabilities
+        capabilities.supportsReasoning shouldBe Some(true)
+        capabilities.supportsOutputConfig shouldBe Some(false)
+        capabilities.supportsAdaptiveThinking shouldBe Some(false)
+        capabilities.supportsBudgetThinking shouldBe Some(true)
       }
 
   it should "read the embedded effort metadata" in:
