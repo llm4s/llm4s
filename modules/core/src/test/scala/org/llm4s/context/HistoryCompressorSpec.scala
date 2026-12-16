@@ -421,4 +421,35 @@ class HistoryCompressorSpec extends AnyFlatSpec with Matchers {
     digests should have size 1
     fenced(digests.head)
   }
+
+  "HistoryCompressor.compressToDigest" should "not cut an extracted decision inside an emoji (#4051)" in {
+    // the decision match starts at "decided " (8 chars), so the emoji's high half is char 49 of it: a cut at 50 would
+    // split the pair and leave an unpaired surrogate in the digest the model is sent
+    val decision = "decided " + ("x" * 41) + "\uD83D\uDE00 then."
+    val messages = Seq(
+      UserMessage("Old question"),
+      AssistantMessage(s"We $decision"),
+      UserMessage("Recent question"),
+      AssistantMessage("Recent answer")
+    )
+
+    val processed = HistoryCompressor.compressToDigest(messages, counter, capTokens = 500, keepLastK = 1).toOption.get
+    val digest    = processed.map(_.content).find(_.contains("Decision[")).get
+
+    digest should include("Decision[decided " + ("x" * 41) + "...]")
+    digest.exists(Character.isSurrogate) shouldBe false
+  }
+
+  "HistoryCompressor.clip" should "keep at most max characters, never ending on the high half of a surrogate pair (#4051)" in {
+    val text = ("x" * 49) + "\uD83D\uDE00" + "tail" // the emoji's high half is char 49: a cut at 50 would split it
+    HistoryCompressor.clip(text, 50) shouldBe "x" * 49
+    HistoryCompressor.clip(text, 51) shouldBe ("x" * 49) + "\uD83D\uDE00"
+    HistoryCompressor.clip(text, 49) shouldBe "x" * 49
+  }
+
+  it should "leave text within the limit as it is and cut other text exactly at the limit" in {
+    HistoryCompressor.clip("short", 50) shouldBe "short"
+    HistoryCompressor.clip("x" * 60, 50) shouldBe "x" * 50
+    HistoryCompressor.clip("abc", 0) shouldBe ""
+  }
 }

@@ -9,6 +9,8 @@ import scala.collection.mutable.ListBuffer
  *  - `type`       — checks the JSON type of the value (`object`, `array`, `string`,
  *                   `number`, `integer`, `boolean`, `null`), or any of an array of them; unknown
  *                   type strings are skipped
+ *  - `enum`       — verifies that the value equals one of the listed entries, by JSON equality; a non-array
+ *                   `enum` is ignored
  *  - `items`      — when the value is a JSON array, validates each element against it
  *  - `required`   — when the value is a JSON object, verifies that each named key is present
  *  - `properties` — when the value is a JSON object, recursively validates each listed
@@ -44,6 +46,7 @@ object JsonSchemaValidator {
   ): Unit =
     schema.objOpt.foreach { schemaObj =>
       checkType(value, schemaObj, errors, path)
+      checkEnum(value, schemaObj, errors, path)
       checkRequired(value, schemaObj, errors, path)
       checkProperties(value, schemaObj, errors, path)
       checkItems(value, schemaObj, errors, path)
@@ -74,6 +77,19 @@ object JsonSchemaValidator {
       if (known.nonEmpty && !known.exists(typeMatches(value, _))) {
         val pathStr = if (path.isEmpty) "" else s"$path: "
         errors += s"${pathStr}Expected type '${known.mkString("' or '")}' but got '${jsonTypeName(value)}'"
+      }
+    }
+
+  private def checkEnum(
+    value: ujson.Value,
+    schemaObj: ujson.Obj,
+    errors: ListBuffer[String],
+    path: String
+  ): Unit =
+    schemaObj.value.get("enum").flatMap(_.arrOpt).foreach { allowed =>
+      if (!allowed.contains(value)) {
+        val pathStr = if (path.isEmpty) "" else s"$path: "
+        errors += s"${pathStr}Value ${ujson.write(value)} is not one of ${ujson.write(ujson.Arr.from(allowed))}"
       }
     }
 

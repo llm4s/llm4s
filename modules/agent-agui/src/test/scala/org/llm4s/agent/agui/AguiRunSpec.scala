@@ -10,7 +10,7 @@ import org.llm4s.agent.graph.*
 import org.llm4s.agent.graph.middleware.ApprovalMiddleware
 import org.llm4s.agent.events.AgentEvents
 import org.llm4s.agent.graph.tool.{ AgentTool, LockKey, ToolContent, ToolContext, ToolOutcome }
-import org.llm4s.agent.graph.toolloop.ToolLoop
+import org.llm4s.agent.graph.toolloop.{ Messages as StoredMessages, ToolLoop }
 import org.llm4s.agent.guardrails.OutputGuardrail
 import org.llm4s.error.{ CancelledError, ValidationError }
 import org.llm4s.llmconnect.LLMClient
@@ -21,7 +21,7 @@ import org.scalatest.{ EitherValues, LoneElement, OptionValues }
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
-import java.util.concurrent.{ CopyOnWriteArrayList, CountDownLatch, TimeUnit }
+import java.util.concurrent.{ CopyOnWriteArrayList, CountDownLatch, LinkedBlockingQueue, TimeUnit }
 import java.util.concurrent.atomic.{ AtomicBoolean, AtomicInteger }
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
@@ -461,6 +461,80 @@ class AguiRunSpec
     codeOf(strict) shouldBe "llm4s:resume_required"
     client.callCount shouldBe 1
     agent.pending(ThreadId("t-reload")).value shouldBe defined
+  }
+
+  it should "before a resume commits, send the interrupts again and refuse a second resume; after, find none pending" in {
+    // `Agent.pending` reads the suspension until the resume's first checkpoint (a note on #3545). The store holds that
+    // commit; the thread is claimed, so a second resume is busy, in this runtime or another over the same store
+    val committing = new CountDownLatch(1)
+    val commit     = new CountDownLatch(1)
+    val running    = new CountDownLatch(1)
+    val finish     = new CountDownLatch(1)
+    val store = heldCommits { c =>
+      if c.events.exists(_.event.isInstanceOf[RunEvent.RunResumed]) then
+        committing.countDown()
+        commit.await(20, TimeUnit.SECONDS): Unit
+    }
+    val ran = new AtomicInteger(0)
+    val slow = SpecTools.tool("slow") { (_, _) =>
+      ran.incrementAndGet()
+      running.countDown()
+      finish.await(20, TimeUnit.SECONDS)
+      ToolOutcome.success(ToolContent.Json(ujson.Str("slow done")))
+    }
+    val client = ScriptedLLMClient.of(calling(call("c1", "slow")), CompletionFixture.simple("done"))
+    def instance = built(
+      Agent
+        .builder("assistant", client)
+        .withToolSet(SpecTools.set(slow))
+        .withMiddleware(new ApprovalMiddleware(_ => Some("review")))
+        .withRuntime(new GraphRuntime(store))
+    )
+    val agent     = instance
+    val instances = Seq("the same instance" -> agent, "another instance" -> instance)
+    val thread    = "t-window"
+    val parked    = runAgui(agent, input(thread))
+    val id        = interrupts(parked).loneElement.id
+    val approved  = resuming(thread, answer(id, resolved(ujson.Obj("approved" -> true))))
+    val rejected  = resuming(thread, answer(id, resolved(ujson.Obj("approved" -> false))))
+    val first     = new Seen
+    val caller = Thread
+      .ofPlatform()
+      .start(() => AguiRun.stream(agent, AguiInput.parse(approved).value, AguiScope.Unscoped)(first.emit))
+    def refused(on: Agent, json: ujson.Value, options: AguiOptions = AguiOptions.default): String =
+      val events = runAgui(on, json, options = options)
+      types(events) shouldBe Vector("RUN_STARTED", "RUN_ERROR")
+      codeOf(events)
+    try
+      committing.await(10, TimeUnit.SECONDS) shouldBe true
+      instances.foreach { (name, on) =>
+        withClue(s"not committed, $name: ") {
+          val reload = runAgui(on, input(thread, "something else"))
+          interrupts(reload).map(_.toJson) shouldBe interrupts(parked).map(_.toJson)
+          refused(on, input(thread), AguiOptions.default.withStrictInterrupts(true)) shouldBe "llm4s:resume_required"
+          refused(on, approved) shouldBe "llm4s:thread_busy"
+          refused(on, rejected) shouldBe "llm4s:thread_busy"
+        }
+      }
+      ran.get shouldBe 0
+
+      commit.countDown()
+      running.await(10, TimeUnit.SECONDS) shouldBe true
+      instances.foreach { (name, on) =>
+        withClue(s"committed, the approved call running, $name: ") {
+          refused(on, approved) shouldBe "llm4s:interrupt_not_pending"
+          refused(on, rejected) shouldBe "llm4s:interrupt_not_pending"
+        }
+      }
+    finally
+      commit.countDown()
+      finish.countDown()
+      caller.join(20000)
+    // the first resume is untouched by the others
+    caller.isAlive shouldBe false
+    finishedResult(checked(first.all, answering = Set("c1"))) shouldBe Some(ujson.Str("done"))
+    ran.get shouldBe 1
+    client.callCount shouldBe 2
   }
 
   // ---- scope
@@ -1348,10 +1422,11 @@ class AguiRunSpec
     // back at the first turn's 2 messages. Refused twice, so the second turn also opens on such a closing
     Seq(false, true).foreach { lag =>
       val thread = s"t-refused-$lag"
-      val agent  = refusing()
-      counted(paced(agent, input(thread, "one"), lag = false)).last shouldBe 2
+      val client = new Client
+      val agent  = refusing(client)
+      counted(paced(agent, input(thread, "one"), lag = false, client = client)).last shouldBe 2
       Seq("two", "three").foreach { text =>
-        val events = paced(agent, input(thread, text), lag)
+        val events = paced(agent, input(thread, text), lag, client = client)
         withClue(s"lag = $lag, $text: ${counted(events)}") {
           events.last shouldBe a[RunError]
           viewOfLatest(agent, thread)("messages").num shouldBe 2
@@ -1367,28 +1442,32 @@ class AguiRunSpec
     val quiet                              = AguiStateView(c => Counting.view(c).map(_.filter(_("messages").num > 0)))
     Seq(false, true).foreach { lag =>
       withClue(s"a new thread, its first turn blocked by a guardrail, lag = $lag: ") {
+        val client = new Client
+        // blocked once the client holds the turn's user message, tool call and result
         val agent = guarded(
           ScriptedLLMClient.of(calling(call("c1", "deploy", "a")), CompletionFixture.simple(Secret)),
-          noSecrets(slow = 300.millis)
+          noSecrets(before = () => client.awaitShown(3))
         )
-        val events = paced(agent, input(s"t-quiet-$lag"), lag, view = quiet)
+        val events = paced(agent, input(s"t-quiet-$lag"), lag, view = quiet, client = client)
         codeOf(events) shouldBe "llm4s:blocked"
         held(events) shouldBe 0
       }
       withClue(s"a first turn whose closing the view refuses, the second refused by its hook, lag = $lag: ") {
-        val agent = refusing()
-        val one   = paced(agent, input(s"t-back1-$lag", "one"), lag = false, view = refusingAt(2))
+        val client = new Client
+        val agent  = refusing(client)
+        val one    = paced(agent, input(s"t-back1-$lag", "one"), lag = false, view = refusingAt(2), client = client)
         held(one) shouldBe 1
-        val two = paced(agent, input(s"t-back1-$lag", "two"), lag, view = refusingAt(2))
+        val two = paced(agent, input(s"t-back1-$lag", "two"), lag, view = refusingAt(2), client = client)
         two.last shouldBe a[RunError]
         held(one, two) shouldBe 1
         // the third opens on the second's closing, so the state is two turns back
-        val three = paced(agent, input(s"t-back1-$lag", "three"), lag, view = refusingAt(2))
+        val three = paced(agent, input(s"t-back1-$lag", "three"), lag, view = refusingAt(2), client = client)
         three.last shouldBe a[RunError]
         held(one, two, three) shouldBe 1
       }
       withClue(s"the same, the second turn suspended and resumed before it is refused, lag = $lag: ") {
         // the retraction deletes the checkpoint the resume opened on, with the rest of the turn
+        val client = new Client
         val agent = built(
           Agent
             .builder(
@@ -1403,13 +1482,14 @@ class AguiRunSpec
             )
             .withToolSet(SpecTools.set(deploy(new CopyOnWriteArrayList[String]())))
             .withStreaming()
-            .withMiddleware(new ApprovalMiddleware(_ => Some("reviewed")), new RefusesBad)
+            .withMiddleware(new ApprovalMiddleware(_ => Some("reviewed")), new RefusesBad(client))
         )
         val thread   = s"t-back2-$lag"
-        val one      = paced(agent, input(thread, "one"), lag = false, view = refusingAt(2))
-        val asked    = paced(agent, input(thread, "two"), lag = false, view = refusingAt(2))
+        val one      = paced(agent, input(thread, "one"), lag = false, view = refusingAt(2), client = client)
+        val asked    = paced(agent, input(thread, "two"), lag = false, view = refusingAt(2), client = client)
         val approved = answer(interrupts(asked).head.id, resolved(ujson.Obj("approved" -> true)))
-        val resumed  = paced(agent, resuming(thread, approved), lag, view = refusingAt(2), answering = Set("c1"))
+        val resumed =
+          paced(agent, resuming(thread, approved), lag, view = refusingAt(2), answering = Set("c1"), client = client)
         resumed.last shouldBe a[RunError]
         held(one, asked, resumed) shouldBe 1
       }
@@ -1474,12 +1554,13 @@ class AguiRunSpec
     Seq(false, true).foreach { lag =>
       val failures = new AtomicInteger(0)
       val store    = failingReads(m => m == "history" && failures.getAndUpdate(n => math.max(0, n - 1)) > 0)
-      val agent    = refusing(_.withRuntime(new GraphRuntime(store)))
+      val client   = new Client
+      val agent    = refusing(client, _.withRuntime(new GraphRuntime(store)))
       val thread   = s"t-opening-$lag"
-      val before   = Seq("one", "two").map(t => paced(agent, input(thread, t), lag = false))
+      val before   = Seq("one", "two").map(t => paced(agent, input(thread, t), lag = false, client = client))
       // the third turn opens on the second's closing, whose state is the checkpoint before it: that read fails, twice
       failures.set(2)
-      val three = paced(agent, input(thread, "three"), lag)
+      val three = paced(agent, input(thread, "three"), lag, client = client)
       failures.get shouldBe 0
       withClue(s"lag = $lag: ")(counted(before.toVector.flatten ++ three).last shouldBe 2)
     }
@@ -1923,7 +2004,7 @@ class AguiRunSpec
     )
 
   /** An agent that answers its first turn and, by [[RefusesBad]], refuses its second and third, each after a tool call. */
-  private def refusing(more: AgentBuilder => AgentBuilder = identity): Agent =
+  private def refusing(client: Client, more: AgentBuilder => AgentBuilder = identity): Agent =
     built(
       more(
         Agent
@@ -1941,13 +2022,14 @@ class AguiRunSpec
           )
           .withToolSet(SpecTools.set(deploy(new CopyOnWriteArrayList[String]())))
           .withStreaming()
-          .withMiddleware(new RefusesBad)
+          .withMiddleware(new RefusesBad(client))
       )
     )
 
   /**
    * One request with a state view. With `lag` its writer is held at the first frame until the request has queued its
-   * terminal event (the probe's `onTerminalQueued`), so every state mark waits behind that frame.
+   * terminal event (the probe's `onTerminalQueued`), so every state mark waits behind that frame. `client` is told
+   * each state the request's client is sent, for a hook of `agent` that waits for one.
    */
   private def paced(
     agent: Agent,
@@ -1956,8 +2038,10 @@ class AguiRunSpec
     view: AguiStateView = Counting,
     config: RunConfig = RunConfig(),
     onStateRead: String => Unit = _ => (),
-    answering: Set[String] = Set.empty
+    answering: Set[String] = Set.empty,
+    client: Client = new Client
   ): Vector[AguiEvent] =
+    client.opens(lag)
     val queued  = new CountDownLatch(1)
     val first   = new AtomicBoolean(true)
     val seen    = new Seen
@@ -1966,7 +2050,9 @@ class AguiRunSpec
     AguiRun.probed(agent, AguiInput.parse(json).value, AguiScope.Unscoped, options, config, probe) { e =>
       if lag && first.getAndSet(false) then queued.await(20, TimeUnit.SECONDS) shouldBe true
       seen.emit(e)
+      if e.isInstanceOf[StateSnapshot] || e.isInstanceOf[StateDelta] then client.shows(counted(seen.all).last)
     }
+    withClue("a hook did not see the client sent the turn's state: ")(client.missed shouldBe false)
     checked(seen.all, answering)
 
   /** How many messages [[Counting]] showed, after each state event of `events`. */
@@ -2202,17 +2288,20 @@ object AguiRunSpec {
 
   /**
    * An output guardrail that blocks an answer holding `secret`; it counts `entered` down when it starts, then takes
-   * `slow` (an interrupt cuts that short), so a deadline or a cancel can land while it runs.
+   * `slow` (an interrupt cuts that short), so a deadline or a cancel can land while it runs. `before` runs before it
+   * decides.
    */
   def noSecrets(
     entered: CountDownLatch = new CountDownLatch(1),
-    slow: FiniteDuration = Duration.Zero
+    slow: FiniteDuration = Duration.Zero,
+    before: () => Unit = () => ()
   ): OutputGuardrail =
     new OutputGuardrail {
       val name: String = "NoSecrets"
       def validate(value: String): Result[String] =
         entered.countDown()
         if slow > Duration.Zero then Try(Thread.sleep(slow.toMillis))
+        before()
         if value.contains("secret") then Left(ValidationError.invalid("output", "no secrets")) else Right(value)
     }
 
@@ -2272,15 +2361,45 @@ object AguiRunSpec {
       }
   }
 
-  /** Refuses the answer "bad" at finish, not as a guardrail does, after time for a client to be sent the turn's steps. */
-  final class RefusesBad extends org.llm4s.agent.graph.middleware.AgentMiddleware {
+  /**
+   * What the client of a paced request has been sent: how many messages [[Counting]] showed in each state event. A hook
+   * waits here for the turn's steps to have reached it, so that retracting the turn takes back a state it holds. A
+   * lagging request's writer is held until the run has ended, so there nothing is waited for.
+   */
+  final class Client {
+    private val counts            = new LinkedBlockingQueue[Int]()
+    @volatile private var lagging = false
+    @volatile var missed: Boolean = false
+
+    def opens(lag: Boolean): Unit =
+      counts.clear()
+      lagging = lag
+
+    def shows(messages: Int): Unit = counts.put(messages)
+
+    /** Waits, for up to 20 seconds, until the client was sent a state of `messages` messages or more. */
+    def awaitShown(messages: Int): Unit =
+      if !lagging then
+        // until it was: an interrupted wait throws from here, on the run's thread
+        missed = true
+        val until = System.nanoTime() + 20.seconds.toNanos
+        def next  = Option(counts.poll(until - System.nanoTime(), TimeUnit.NANOSECONDS))
+        missed = !Iterator.continually(next).takeWhile(_.nonEmpty).flatten.exists(_ >= messages)
+  }
+
+  /** Refuses the answer "bad" at finish, not as a guardrail does, once `client` was sent the turn's steps before it. */
+  final class RefusesBad(client: Client) extends org.llm4s.agent.graph.middleware.AgentMiddleware {
     val id: org.llm4s.agent.graph.middleware.MiddlewareId = org.llm4s.agent.graph.middleware.MiddlewareId("refuses")
     override def afterAgent(
       answer: String,
       context: org.llm4s.agent.graph.middleware.ModelContext
     ): Result[org.llm4s.agent.graph.middleware.BoundaryResult] =
       if answer == "bad" then
-        Thread.sleep(300)
+        // every message but the answer itself, which no state shows before its hooks pass
+        context.state.get(StoredMessages.key) match
+          case Right(messages) => client.awaitShown(messages.size - 1)
+          // this runs on the run's thread, where a failed assertion would only end the run: the request reports it
+          case Left(_) => client.missed = true
         Left(ValidationError("answer", "not this one"))
       else Right(org.llm4s.agent.graph.middleware.BoundaryResult(answer))
   }
@@ -2289,24 +2408,39 @@ object AguiRunSpec {
    * An in-memory store whose reads for the state view fail when `fails` says so, given the method: `checkpoint` (one by
    * its id) or `history` (the one before another; a read of the latest never fails).
    */
-  def failingReads(fails: String => Boolean): Checkpointer = {
+  def failingReads(fails: String => Boolean): Checkpointer =
+    intercepted { (method, args) =>
+      def back = method == "history" && args.exists { case Some(_) => true; case _ => false }
+      Option.when((method == "checkpoint" || back) && fails(method))(
+        Left(ValidationError("store", "a read that failed"))
+      )
+    }
+
+  /** An in-memory store that runs `hold` before each commit is applied, on the committing thread, outside its lock. */
+  def heldCommits(hold: Commit => Unit): Checkpointer =
+    intercepted { (_, args) =>
+      args.collect { case c: Commit => c }.foreach(hold)
+      None
+    }
+
+  /** An in-memory store asked `before` first, with the method's name and arguments: its answer, if any, is returned. */
+  private def intercepted(before: (String, Seq[AnyRef]) => Option[AnyRef]): Checkpointer = {
     val real = new InMemoryCheckpointer()
     java.lang.reflect.Proxy
       .newProxyInstance(
         classOf[Checkpointer].getClassLoader,
         Array(classOf[Checkpointer]),
         (_, method, args) =>
-          def back = method.getName == "history" && args.exists { case Some(_) => true; case _ => false }
-          if (method.getName == "checkpoint" || back) && fails(method.getName) then
-            Left(ValidationError("store", "a read that failed"))
-          else
-            Try(method.invoke(real, Option(args).getOrElse(Array.empty[AnyRef])*)).fold(
+          val passed = Option(args).fold(Seq.empty[AnyRef])(_.toSeq)
+          before(method.getName, passed).getOrElse {
+            Try(method.invoke(real, passed*)).fold(
               {
                 case e: java.lang.reflect.InvocationTargetException => throw e.getCause
                 case e                                              => throw e
               },
               identity
             )
+          }
       )
       .asInstanceOf[Checkpointer]
   }

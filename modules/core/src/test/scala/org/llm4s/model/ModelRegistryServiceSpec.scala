@@ -8,6 +8,8 @@ import org.scalatest.matchers.should.Matchers
 
 import java.net.URLEncoder
 import java.nio.file.Files
+import scala.concurrent.duration.DurationInt
+import scala.util.Using
 
 class ModelRegistryServiceSpec extends AnyFlatSpec with Matchers:
 
@@ -263,6 +265,20 @@ class ModelRegistryServiceSpec extends AnyFlatSpec with Matchers:
     val dataUrl = s"data:application/json,${URLEncoder.encode(badJson, "UTF-8")}"
 
     ModelRegistryService.fromUrl(dataUrl).isLeft shouldBe true
+
+  it should "fail with the URL, not hang, when the registry host accepts the connection and never answers (#4014)" in:
+    Using.resource(new java.net.ServerSocket(0, 50, java.net.InetAddress.getLoopbackAddress)) { server =>
+      val url = s"http://127.0.0.1:${server.getLocalPort}/registry.json"
+      val read = scala.concurrent.Future(ModelRegistryService.readUrl(url, 2.seconds, 200.millis))(
+        scala.concurrent.ExecutionContext.global
+      )
+      val result = scala.concurrent.Await.result(read, 20.seconds)
+      result.left.toOption.map(_.message).getOrElse("") should (include(url).and(include("timed out")))
+    }
+
+  it should "give fromUrl a connect and a read timeout (#4014)" in:
+    ModelRegistryService.UrlConnectTimeout shouldBe 10.seconds
+    ModelRegistryService.UrlReadTimeout shouldBe 30.seconds
 
   it should "let override entries take precedence when merging the embedded overrides" in:
     val base =

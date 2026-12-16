@@ -537,8 +537,9 @@ a `CustomEvent` named `llm4s.eval.case` for each case once it is recorded (its r
 and per metric the mean, errors and pass), and one named `llm4s.eval.run` at the end (dataset, outcome, totals and
 each metric's summary). The events carry no output text; a case's error is sent as given, and a target's error can
 quote what the model said. A tracing that returns a `Left` or throws an exception is logged and never fails the run.
-Case events are sent as each case finishes, so a run that ends in a `Left` (an output writer's fatal error, an
-interrupt) has sent the events of the cases it finished and no `llm4s.eval.run` event. The
+Case events are sent as each case finishes, on threads of their own, so a slow tracing backend does not hold back the
+next case; the run returns once they are all sent. A run that ends in a `Left` (an output writer's fatal error, an
+interrupt) sends no `llm4s.eval.run` event, and drops case events the backend had not taken by then. The
 calls a target or judge makes are traced by their client, as `TracingLLMClient` does today.
 
 ## The run record

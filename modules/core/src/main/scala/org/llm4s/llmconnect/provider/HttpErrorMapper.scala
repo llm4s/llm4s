@@ -17,6 +17,7 @@ import org.llm4s.util.BoundedJson
 
 import java.time.Clock
 import scala.concurrent.duration.FiniteDuration
+import scala.util.Try
 
 /**
  * Shared HTTP status-code to [[org.llm4s.error.LLMError]] mapping used by all
@@ -171,15 +172,18 @@ object HttpErrorMapper {
   /**
    * The `retryDelay` of a `google.rpc.RetryInfo` entry in a Google-shaped error body's `error.details`
    * (`{"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "36s"}`): a protobuf `Duration` in its JSON
-   * form, whole or fractional seconds with an `s` suffix. `None` for a body without one, or a delay in another form.
+   * form, whole or fractional seconds with an `s` suffix. `None` for a body without one, a delay in another form, or
+   * one longer than a `FiniteDuration` holds (about 292 years), which wrapped to a negative delay (#4041).
    */
   private[llm4s] def googleRetryDelay(body: String): Option[FiniteDuration] =
     googleDetails(body, "google.rpc.RetryInfo")
       .flatMap(_.get("retryDelay").flatMap(_.strOpt))
       .collectFirst { case ProtoDuration(seconds, fraction) =>
         val nanos = Option(fraction).fold(0L)(f => f.padTo(9, '0').toLong)
-        FiniteDuration(seconds.toLong * 1000000000L + nanos, java.util.concurrent.TimeUnit.NANOSECONDS)
+        Try(Math.addExact(Math.multiplyExact(seconds.toLong, 1000000000L), nanos)).toOption
+          .map(FiniteDuration(_, java.util.concurrent.TimeUnit.NANOSECONDS))
       }
+      .flatten
 
   /**
    * The `reason`s of the `google.rpc.ErrorInfo` entries in a Google-shaped error body's `error.details`
@@ -188,7 +192,8 @@ object HttpErrorMapper {
   private[llm4s] def googleErrorReasons(body: String): Set[String] =
     googleDetails(body, "google.rpc.ErrorInfo").flatMap(_.get("reason").flatMap(_.strOpt)).toSet
 
-  // at most 10 digits of seconds, more than any delay a server asks for, and 9 of fraction: no overflow
+  // at most 10 digits of seconds, more than any delay a server asks for, and 9 of fraction; the top of that range
+  // (from 9223372037s) is past a FiniteDuration, so the delay is computed with overflow checks
   private val ProtoDuration = """(\d{1,10})(?:\.(\d{1,9}))?s""".r
 
   /** The objects of `error.details` in a Google-shaped error body whose `@type` names `messageType`. */
