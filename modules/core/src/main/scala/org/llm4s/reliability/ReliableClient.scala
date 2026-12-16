@@ -11,7 +11,7 @@ import org.llm4s.metrics.{ MetricsCollector, ErrorKind }
 
 import java.time.Instant
 import scala.annotation.tailrec
-import scala.concurrent.duration.{ FiniteDuration, MILLISECONDS }
+import scala.concurrent.duration.{ Duration, FiniteDuration, MILLISECONDS }
 import scala.util.{ Failure, Try }
 import scala.util.control.NonFatal
 import java.util.concurrent.atomic.{ AtomicInteger, AtomicLong, AtomicReference }
@@ -391,7 +391,8 @@ final class ReliableClient private (
         // The server asked for longer than this policy ever waits: the caller gets the error, with its retryAfter
         case _ if config.retryPolicy.maxServerDelay.exists(max => error.retryAfter.exists(_ > max)) =>
           RetryDecision.DoNotRetry
-        case _ => RetryDecision.Retry(config.retryPolicy.delayFor(attemptNumber, error))
+        // A custom delay function can return a negative delay, which Thread.sleep refuses: retry at once instead
+        case _ => RetryDecision.Retry(config.retryPolicy.delayFor(attemptNumber, error).max(Duration.Zero))
       }
     else
       RetryDecision.DoNotRetry

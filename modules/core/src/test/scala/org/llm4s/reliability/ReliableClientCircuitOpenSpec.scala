@@ -242,7 +242,12 @@ class ReliableClientCircuitOpenSpec extends AnyFlatSpec with Matchers {
       ReliabilityConfig.default.withRateLimit(RateLimitConfig(enabled = true, burstCapacity = 0)) ->
         "rateLimit.burstCapacity",
       ReliabilityConfig.default.withRateLimit(RateLimitConfig(enabled = true, requestsPerMinute = -1)) ->
-        "rateLimit.requestsPerMinute"
+        "rateLimit.requestsPerMinute",
+      // a negative delay used to reach Thread.sleep at the first retry, which threw out of complete (#4075)
+      ReliabilityConfig.default.withRetryPolicy(RetryPolicy.fixedDelay(delay = -1.second)) ->
+        "retryPolicy.delay",
+      ReliabilityConfig.default.withRetryPolicy(RetryPolicy.exponentialBackoff(maxAttempts = 0)) ->
+        "retryPolicy.maxAttempts"
     )
     bad.foreach { case (config, field) =>
       val underlying = new StubClient(() => ok)

@@ -238,6 +238,27 @@ class ReliableClientOutcomeSpec extends AnyFlatSpec with Matchers {
     waits shouldBe List(1.second)
   }
 
+  it should "retry at once when its delay function returns a negative delay (#4075)" in {
+    val negative = RetryPolicy.custom(3, (_, _) => -1.second)
+    for (deadline <- Seq(None, Some(1.minute))) {
+      val (result, underlying, waits) = retrying(TimeoutError("timeout", 1.second, "test"), negative, deadline)
+      result shouldBe timeout
+      underlying.calls shouldBe 3
+      waits shouldBe List(Duration.Zero, Duration.Zero)
+    }
+    // with the real sleep, which throws IllegalArgumentException on a negative delay, the call still returns a Result
+    for (deadline <- Seq(None, Some(1.minute))) {
+      val underlying = new Scripted(() => timeout)
+      val client = ReliableClient(
+        underlying,
+        "test",
+        ReliabilityConfig(retryPolicy = negative, circuitBreaker = CircuitBreakerConfig.disabled, deadline = deadline)
+      )
+      client.complete(conversation) shouldBe timeout
+      underlying.calls shouldBe 3
+    }
+  }
+
   "A server delay the deadline leaves no time for" should "end the call with the rate limit, not a TimeoutError" in {
     val limited = Seq(RateLimitError(provider, 10.seconds), RateLimitError(provider))
     limited.foreach { error =>
