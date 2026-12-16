@@ -95,4 +95,46 @@ class JudgeFenceSpec extends AnyFlatSpec with Matchers {
     SourceAttributionGuardrail(client).validateWithContext(hostile, context)
     assertFenced(client, hostile, hostile + " source", hostile + " chunk")
   }
+
+  // A prompt holds an unpaired surrogate when a high half is not followed by a low one, or a low half not preceded.
+  private def hasLoneSurrogate(s: String): Boolean =
+    s.indices.exists { i =>
+      val c = s.charAt(i)
+      (Character.isHighSurrogate(c) && (i + 1 >= s.length || !Character.isLowSurrogate(s.charAt(i + 1)))) ||
+      (Character.isLowSurrogate(c) && (i == 0 || !Character.isHighSurrogate(s.charAt(i - 1))))
+    }
+
+  private def userPrompt(client: ScoringJudgeClient): String =
+    client.lastConversation.get.messages.collectFirst { case m: UserMessage => m.content }.get
+
+  "JudgeFence.excerpt" should "cut before a surrogate pair the limit falls inside, never between its halves (#4051)" in {
+    val text = ("x" * 9) + "\uD83D\uDE00" + "tail" // the emoji's high half is char 9, so a cut at 10 would split it
+    JudgeFence.excerpt(text, 10) shouldBe ("x" * 9) + "..."
+    JudgeFence.excerpt(text, 11) shouldBe ("x" * 9) + "\uD83D\uDE00..."
+    JudgeFence.excerpt(text, 9) shouldBe ("x" * 9) + "..."
+  }
+
+  it should "leave text within the limit as it is and cut other text exactly at the limit" in {
+    JudgeFence.excerpt("short", 10) shouldBe "short"
+    JudgeFence.excerpt("x" * 12, 10) shouldBe ("x" * 10) + "..."
+    JudgeFence.excerpt("abc", 0) shouldBe "..."
+  }
+
+  "ContextRelevanceGuardrail" should "send the judge no unpaired surrogate when a chunk is cut inside an emoji (#4051)" in {
+    val client = new ScoringJudgeClient("OVERALL_SCORE: 0.9\nCHUNK_SCORES: 0.9")
+    val chunk  = ("x" * 499) + "\uD83D\uDE00" + ("y" * 100)
+    ContextRelevanceGuardrail(client).validateWithContext("answer", RAGContext("query", Seq(chunk)))
+    val user = userPrompt(client)
+    user should include(("x" * 499) + "...")
+    hasLoneSurrogate(user) shouldBe false
+  }
+
+  "SourceAttributionGuardrail" should "send the judge no unpaired surrogate when a chunk is cut inside an emoji (#4051)" in {
+    val client = new ScoringJudgeClient("HAS_ATTRIBUTIONS: YES\nATTRIBUTION_SCORE: 0.9")
+    val chunk  = ("x" * 199) + "\uD83D\uDE00" + ("y" * 100)
+    SourceAttributionGuardrail(client).validateWithContext("answer [1]", RAGContext("query", Seq(chunk)))
+    val user = userPrompt(client)
+    user should include(("x" * 199) + "...")
+    hasLoneSurrogate(user) shouldBe false
+  }
 }

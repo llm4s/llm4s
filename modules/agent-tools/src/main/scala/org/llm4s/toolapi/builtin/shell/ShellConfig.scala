@@ -93,9 +93,15 @@ object ShellConfig {
 
   /**
    * What [[readOnly]] refuses as an argument: the kernel's views of processes (`/proc/<pid>/environ` holds a process's
-   * environment, API keys included), devices and system state.
+   * environment, API keys included), devices and system state. None on Windows, which has no such views (#4035): there
+   * a rooted path names a folder on the current drive, and `C:\dev` is an ordinary one, often where projects are kept.
+   * Its device namespace (`\\.\`, `\\?\`) is refused by every path policy already.
    */
-  val ReadOnlyBlockedPaths: Seq[String] = Seq("/proc", "/sys", "/dev")
+  val ReadOnlyBlockedPaths: Seq[String] = readOnlyBlockedPaths(FileConfig.Platform.current)
+
+  /** [[ReadOnlyBlockedPaths]] on `platform`. */
+  private[builtin] def readOnlyBlockedPaths(platform: FileConfig.Platform): Seq[String] =
+    if (platform == FileConfig.Platform.Windows) Seq.empty else Seq("/proc", "/sys", "/dev")
 
   /** The process variables a command receives unless `inheritedEnvironment` says otherwise. */
   val DefaultInheritedEnvironment: Seq[String] = Seq("PATH", "LANG", "LC_ALL", "TERM", "TZ", "SystemRoot")

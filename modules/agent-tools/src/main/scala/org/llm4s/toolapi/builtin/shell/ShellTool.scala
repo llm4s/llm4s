@@ -642,7 +642,7 @@ object ShellTool {
     originalCommand: String,
     config: ShellConfig
   ): Either[String, ShellResult] = {
-    val startTime = System.currentTimeMillis()
+    val startTime = System.nanoTime() // monotonic: a wall-clock jump would distort the duration (#4033)
 
     Try {
       val processBuilder = new ProcessBuilder(tokens: _*)
@@ -681,7 +681,7 @@ object ShellTool {
               exitCode = f.exitCode,
               stdout = f.stdout,
               stderr = f.stderr,
-              executionTime = (System.currentTimeMillis() - startTime).millis,
+              executionTime = ((System.nanoTime() - startTime) / 1_000_000L).millis,
               truncated = f.truncated,
               timedOut = f.timedOut
             )

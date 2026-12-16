@@ -580,7 +580,7 @@ object HTTPTool {
     config: HttpConfig,
     deadline: Deadline
   ): Either[String, HTTPResult] = {
-    val startTime  = System.currentTimeMillis()
+    val startTime  = System.nanoTime() // monotonic: a wall-clock jump would distort the duration (#4033)
     val connection = Try(url.openConnection().asInstanceOf[HttpURLConnection])
     // No single blocking read or connect may outlast what is left of the call; the watchdog closes a connection still
     // waiting for its response at the deadline.
@@ -670,7 +670,7 @@ object HTTPTool {
         connection.disconnect()
         // A response finished past the deadline is reported as a timeout, never as a possibly cut-short body.
         if (deadline.isOverdue()) throw new SocketTimeoutException("deadline reached")
-        val endTime = System.currentTimeMillis()
+        val endTime = System.nanoTime()
 
         HTTPResult(
           url = urlStr,
@@ -682,7 +682,7 @@ object HTTPTool {
           contentType = responseContentType,
           contentLength = responseContentLength,
           truncated = truncated,
-          responseTime = (endTime - startTime).millis,
+          responseTime = ((endTime - startTime) / 1_000_000L).millis,
           binary = binary
         )
       }

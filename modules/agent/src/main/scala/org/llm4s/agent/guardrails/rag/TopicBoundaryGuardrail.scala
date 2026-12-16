@@ -7,6 +7,7 @@ import org.llm4s.error.ValidationError
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model._
 import org.llm4s.types.Result
+import org.llm4s.util.Margin.margin
 import org.slf4j.LoggerFactory
 
 import java.util.Locale
@@ -196,13 +197,13 @@ class TopicBoundaryGuardrail(
       }
       .mkString("\n")
 
-    s"""Allowed Topics:
+    margin"""Allowed Topics:
        |$topicsList
        |
        |User Query:
        |${fence.wrap(query)}
        |
-       |Determine if this query is related to any of the allowed topics.""".stripMargin
+       |Determine if this query is related to any of the allowed topics."""
   }
 
   /**

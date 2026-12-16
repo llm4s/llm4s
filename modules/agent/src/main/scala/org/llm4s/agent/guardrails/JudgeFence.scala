@@ -26,4 +26,15 @@ private[llm4s] object JudgeFence {
   /** A fence for `texts`: the first of `tokens` that none of them holds (random by default, a spec's own otherwise). */
   def around(texts: Seq[String], tokens: Iterator[String] = randomTokens): JudgeFence =
     new JudgeFence(tokens.filterNot(token => texts.exists(_.contains(token))).next())
+
+  /**
+   * `text` cut to at most `max` characters for a judge's prompt, marked with `...` when cut, never between the two
+   * halves of a surrogate pair (an emoji), which would send the judge an unpaired surrogate (#4051).
+   */
+  def excerpt(text: String, max: Int): String =
+    if (text.length <= max) text
+    else {
+      val end = if (max > 0 && Character.isHighSurrogate(text.charAt(max - 1))) max - 1 else math.max(max, 0)
+      text.substring(0, end) + "..."
+    }
 }

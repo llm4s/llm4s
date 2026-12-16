@@ -949,7 +949,8 @@ final class RAG private (
     readFailures: Seq[LoadResult.Failure],
     unchangedIds: Seq[String]
   )(implicit ec: ExecutionContext): Future[Result[SyncStats]] = {
-    val batchSize = config.loadingConfig.batchSize
+    // at least 1: LoadingConfig's constructor and copy take any Int, and grouped(0) throws (#4045)
+    val batchSize = math.max(1, config.loadingConfig.batchSize)
 
     // Sealed trait for change detection results
     sealed trait ChangeType
@@ -960,8 +961,8 @@ final class RAG private (
     case class KeptDoc(error: org.llm4s.error.LLMError) extends ChangeType
     case class ProcessDoc(doc: Document, change: ChangeType)
 
-    // Parallel change detection using Futures
-    val changeDetectionFutures: Seq[Future[Option[ProcessDoc]]] = docs.map { doc =>
+    // One document's change detection, started when called
+    def detect(doc: Document): Future[Option[ProcessDoc]] =
       Future {
         if (config.loadingConfig.skipEmptyDocuments && doc.content.trim.isEmpty) {
           None
@@ -983,17 +984,14 @@ final class RAG private (
         // A throw is kept and reported the same way: the document stays in seenIds, so the deletion step leaves it
         Some(ProcessDoc(doc, KeptDoc(org.llm4s.error.Safety.fromThrowable(ex))))
       }
-    }
 
-    // Process change detection in batches
-    val batches = changeDetectionFutures.grouped(batchSize).toSeq
-
-    batches
-      .foldLeft(Future.successful(Seq.empty[ProcessDoc])) { case (accFuture, batchFutures) =>
-        for {
-          acc          <- accFuture
-          batchResults <- Future.sequence(batchFutures)
-        } yield acc ++ batchResults.flatten
+    // At most `batchSize` documents' change detection at once: each batch's futures are created only after the
+    // previous batch has finished (#4045), as ingestAsync's groups are (#3003). Before, every document's future was
+    // created up front and only then grouped, so all of them ran at once and the batches bounded nothing.
+    docs
+      .grouped(batchSize)
+      .foldLeft(Future.successful(Seq.empty[ProcessDoc])) { (accFuture, batch) =>
+        accFuture.flatMap(acc => Future.sequence(batch.map(detect)).map(acc ++ _.flatten))
       }
       .map { changeResults =>
         // Apply changes sequentially to avoid conflicts
@@ -2643,18 +2641,39 @@ object RAG {
   ): Result[RAG] =
     assemble(config, embeddingClient, embeddingModel, resolveRerankerConfig, None)
 
+  /** Not part of the API: the above with the Cohere reranker supplied, so a test can watch it close (#3997). */
+  private[rag] def buildWithEmbeddings(
+    config: RAGConfig,
+    embeddingClient: EmbeddingClient,
+    embeddingModel: EmbeddingModelConfig,
+    resolveRerankerConfig: () => Result[Option[RerankProviderConfig]],
+    cohereReranker: RerankProviderConfig => Reranker
+  ): Result[RAG] =
+    assemble(config, embeddingClient, embeddingModel, resolveRerankerConfig, None, cohereReranker)
+
+  private val defaultCohereReranker: RerankProviderConfig => Reranker = cfg => RerankerFactory.cohere(cfg)
+
   private def assemble(
     config: RAGConfig,
     embeddingClient: EmbeddingClient,
     embeddingModelConfig: EmbeddingModelConfig,
     resolveRerankerConfig: () => Result[Option[RerankProviderConfig]],
-    existingSearcher: Option[HybridSearcher]
+    existingSearcher: Option[HybridSearcher],
+    cohereReranker: RerankProviderConfig => Reranker = defaultCohereReranker
   ): Result[RAG] = {
     val chunker = createChunker(config, embeddingClient, embeddingModelConfig)
     // a test's searcher is the pipeline's to close, as before
     existingSearcher.fold(createBackend(config))(s => Right(Backend(s, () => s.close()))).flatMap { backend =>
       // a later step that fails closes the stores this build opened, rather than leaking its pool (#3003)
-      assembleWith(config, embeddingClient, embeddingModelConfig, resolveRerankerConfig, chunker, backend).left
+      assembleWith(
+        config,
+        embeddingClient,
+        embeddingModelConfig,
+        resolveRerankerConfig,
+        chunker,
+        backend,
+        cohereReranker
+      ).left
         .map { error =>
           if (existingSearcher.isEmpty) scala.util.Try(backend.closeOwned())
           error
@@ -2668,10 +2687,26 @@ object RAG {
     embeddingModelConfig: EmbeddingModelConfig,
     resolveRerankerConfig: () => Result[Option[RerankProviderConfig]],
     chunker: DocumentChunker,
-    backend: Backend
+    backend: Backend,
+    cohereReranker: RerankProviderConfig => Reranker
+  ): Result[RAG] =
+    createReranker(config, resolveRerankerConfig, cohereReranker).flatMap { reranker =>
+      // a later step that fails closes the reranker's HTTP client too, since no RAG is returned to close it (#3997)
+      assembleAround(config, embeddingClient, embeddingModelConfig, chunker, backend, reranker).left.map { error =>
+        reranker.foreach(r => scala.util.Try(r.close()))
+        error
+      }
+    }
+
+  private def assembleAround(
+    config: RAGConfig,
+    embeddingClient: EmbeddingClient,
+    embeddingModelConfig: EmbeddingModelConfig,
+    chunker: DocumentChunker,
+    backend: Backend,
+    reranker: Option[Reranker]
   ): Result[RAG] =
     for {
-      reranker    <- createReranker(config, resolveRerankerConfig)
       registry    <- createRegistry(config)
       newGraphRAG <- createGraphRAG(config)
       rag = new RAG(
@@ -2979,7 +3014,8 @@ object RAG {
 
   private def createReranker(
     config: RAGConfig,
-    resolveRerankerConfig: () => Result[Option[RerankProviderConfig]]
+    resolveRerankerConfig: () => Result[Option[RerankProviderConfig]],
+    cohereReranker: RerankProviderConfig => Reranker
   ): Result[Option[Reranker]] =
     config.rerankingStrategy match {
       case RerankingStrategy.None =>
@@ -2988,7 +3024,7 @@ object RAG {
         resolveRerankerConfig().flatMap {
           case Some(cfg) =>
             // the strategy's model, as withCohereReranking(model) asked, not the resolved config's (#3003)
-            Right(Some(RerankerFactory.cohere(cfg.withModel(model))))
+            Right(Some(cohereReranker(cfg.withModel(model))))
           case None =>
             Left(
               ConfigurationError(

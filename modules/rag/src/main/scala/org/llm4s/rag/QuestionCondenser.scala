@@ -6,6 +6,7 @@ import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model._
 import org.llm4s.trace.Tracing
 import org.llm4s.types.Result
+import org.llm4s.util.Margin.margin
 
 /**
  * Turns a chat follow-up into the standalone question a `RAG` searches with (#2733), so that "what about the second
@@ -119,12 +120,12 @@ object QuestionCondenser {
           case m: AssistantMessage if m.content.trim.nonEmpty => s"Assistant: ${m.content.trim}"
         }
         .takeRight(maxHistoryMessages)
-      s"""Conversation:
+      margin"""Conversation:
          |${turns.mkString("\n")}
          |
          |Follow-up question: $question
          |
-         |Standalone question:""".stripMargin
+         |Standalone question:"""
     }
   }
 }

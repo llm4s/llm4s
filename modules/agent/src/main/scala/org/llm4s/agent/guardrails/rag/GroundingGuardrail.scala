@@ -11,6 +11,7 @@ import org.slf4j.LoggerFactory
 
 import java.util.Locale
 
+import org.llm4s.util.Margin.margin
 import org.llm4s.util.Redaction
 
 /**
@@ -219,7 +220,7 @@ class GroundingGuardrail(
       }
       .mkString("\n\n")
 
-    s"""Original Query:
+    margin"""Original Query:
        |${fence.wrap(context.query)}
        |
        |Retrieved Context:
@@ -228,7 +229,7 @@ class GroundingGuardrail(
        |Response to evaluate:
        |${fence.wrap(output)}
        |
-       |Evaluate if this response is grounded in the provided context.""".stripMargin
+       |Evaluate if this response is grounded in the provided context."""
   }
 
   /**
