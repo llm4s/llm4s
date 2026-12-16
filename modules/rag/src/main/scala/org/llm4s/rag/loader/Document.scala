@@ -22,11 +22,11 @@ final case class Document(
   version: Option[DocumentVersion] = None
 ) {
 
-  /** Check if document is empty */
-  def isEmpty: Boolean = content.trim.isEmpty
+  /** Check if document is empty (including only Unicode whitespace) */
+  def isEmpty: Boolean = Document.isBlankText(content)
 
   /** Check if document is non-empty */
-  def nonEmpty: Boolean = content.trim.nonEmpty
+  def nonEmpty: Boolean = !isEmpty
 
   /** Content length in characters */
   def length: Int = content.length
@@ -58,6 +58,14 @@ final case class Document(
 }
 
 object Document {
+
+  /**
+   * Whether `text` holds only blank characters, Unicode's included: `String.trim` strips only up to U+0020,
+   * and `Character.isWhitespace` leaves out the no-break spaces U+00A0, U+2007 and U+202F.
+   */
+  private[rag] def isBlankText(text: String): Boolean = text.forall(isBlankChar)
+
+  private[rag] def isBlankChar(c: Char): Boolean = Character.isWhitespace(c) || Character.isSpaceChar(c)
 
   /** `value` as epoch milliseconds: a number, or an RFC 1123 HTTP date; `None` for anything else. */
   private[loader] def epochMillis(value: String): Option[Long] = {
