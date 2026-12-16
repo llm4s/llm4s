@@ -231,7 +231,7 @@ object FileEmbedder {
           provider <- multimodal.toRight(
             EmbeddingError(
               None,
-              s"No multimodal embedding provider for the ${modality.toString.toLowerCase} file ${file.getName}: " +
+              s"No multimodal embedding provider for the ${modality.toString.toLowerCase(java.util.Locale.ROOT)} file ${file.getName}: " +
                 "pass one to encodeFromPath, or set experimentalStubs",
               ProviderId("encoder")
             )
@@ -246,7 +246,7 @@ object FileEmbedder {
               meta = Map("mime" -> mime, "file" -> file.getName)
             )
             provider.embedMultimodal(req).map { resp =>
-              val prefix = modality.toString.toLowerCase
+              val prefix = modality.toString.toLowerCase(java.util.Locale.ROOT)
               resp.embeddings.zipWithIndex.map { case (vec, i) =>
                 EmbeddingVector(
                   id = s"${idOf(file)}#${prefix}_$i",

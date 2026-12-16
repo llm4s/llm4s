@@ -3,7 +3,7 @@ package org.llm4s.mcp
 
 import org.llm4s.error.{ CancelledError, LLMError, SimpleError, TimeoutError }
 import org.llm4s.types.Result
-import org.llm4s.util.Redaction
+import org.llm4s.util.{ Deadlines, Redaction }
 import scala.util.{ Try, Success, Failure }
 import java.util.concurrent.atomic.AtomicLong
 import upickle.default._
@@ -57,7 +57,7 @@ class StreamableHTTPTransportImpl(
    */
   override def sendRequest(request: JsonRpcRequest): Result[JsonRpcResponse] = {
     logger.debug(s"StreamableHTTPTransport($name) sending request to $url: method=${request.method}, id=${request.id}")
-    val deadline = Deadline.now + timeout
+    val deadline = Deadlines.after(timeout)
 
     Try {
       val requestJson = write(request)
@@ -143,8 +143,9 @@ class StreamableHTTPTransportImpl(
       }
     } else {
       // Determine response type based on content-type header
-      val contentType = response.headers.get("content-type").flatMap(_.headOption).map(_.toLowerCase)
-      val isSSE       = contentType.exists(_.contains("text/event-stream"))
+      val contentType =
+        response.headers.get("content-type").flatMap(_.headOption).map(_.toLowerCase(java.util.Locale.ROOT))
+      val isSSE = contentType.exists(_.contains("text/event-stream"))
 
       val jsonResponseResult = if (isSSE) {
         // Server chose to respond with SSE stream

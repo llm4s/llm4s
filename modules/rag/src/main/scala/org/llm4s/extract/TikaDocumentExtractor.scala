@@ -151,7 +151,7 @@ object TikaDocumentExtractor extends DocumentExtractor {
    * Images, audio and video are not documents here, whatever parser is present: they are media (`MediaExtractor`).
    */
   override def canExtract(mimeType: String): Boolean = {
-    val mime = mimeType.toLowerCase
+    val mime = mimeType.toLowerCase(java.util.Locale.ROOT)
     mime == PdfMime ||
     mime == DocxMime ||
     mime.startsWith("text/") ||
@@ -308,7 +308,7 @@ object TikaDocumentExtractor extends DocumentExtractor {
   private def unsupportedFormat(filename: String, mimeType: String): ProcessingError = {
     val ext = filename.lastIndexOf('.') match {
       case -1 => ""
-      case i  => s" (.${filename.substring(i + 1).toLowerCase})"
+      case i  => s" (.${filename.substring(i + 1).toLowerCase(java.util.Locale.ROOT)})"
     }
     ProcessingError(
       "unsupported-format",

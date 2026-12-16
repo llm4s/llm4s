@@ -9,6 +9,7 @@ import org.llm4s.error.EmbeddingError
 import org.llm4s.model.ModelRegistryService
 import org.llm4s.trace.Tracing
 import org.llm4s.types.Result
+import org.llm4s.util.Margin.margin
 import org.llm4s.vectorstore.*
 
 /**
@@ -306,12 +307,12 @@ final class RAGPipeline private (
         |Be concise and accurate.""".stripMargin
 
     val userPrompt =
-      s"""Context:
+      margin"""Context:
          |$contextText
          |
          |Question: $question
          |
-         |Answer:""".stripMargin
+         |Answer:"""
 
     val conversation = Conversation(
       Seq(

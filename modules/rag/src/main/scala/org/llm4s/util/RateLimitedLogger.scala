@@ -24,7 +24,8 @@ final private[llm4s] class RateLimitedLogger(
   throttleCount: Int = 100
 ) {
 
-  private val lastLogTime        = new AtomicLong(0L)
+  // monotonic milliseconds (#4033); Never until the first message, which is always logged
+  private val lastLogTime        = new AtomicLong(RateLimitedLogger.Never)
   private val eventsSinceLastLog = new AtomicInteger(0)
 
   /**
@@ -35,10 +36,11 @@ final private[llm4s] class RateLimitedLogger(
    */
   def warn(message: => String): Boolean = {
     val events  = eventsSinceLastLog.incrementAndGet()
-    val now     = System.currentTimeMillis()
+    val now     = System.nanoTime() / 1_000_000L
     val lastLog = lastLogTime.get()
 
-    val shouldLog = (now - lastLog >= throttle.toMillis) || (events >= throttleCount)
+    val shouldLog =
+      lastLog == RateLimitedLogger.Never || (now - lastLog >= throttle.toMillis) || (events >= throttleCount)
 
     if (shouldLog && lastLogTime.compareAndSet(lastLog, now)) {
       // CAS succeeded - we won the race to log
@@ -56,12 +58,15 @@ final private[llm4s] class RateLimitedLogger(
    * Useful for testing or explicit state clearing.
    */
   def reset(): Unit = {
-    lastLogTime.set(0L)
+    lastLogTime.set(RateLimitedLogger.Never)
     eventsSinceLastLog.set(0)
   }
 }
 
 private[llm4s] object RateLimitedLogger {
+
+  // no message logged yet: a reading of the monotonic clock can be any value, so 0 is no sentinel
+  private val Never: Long = Long.MinValue
 
   /** Create rate limiter with default thresholds (60s, 100 events) */
   def apply(logger: Logger): RateLimitedLogger =

@@ -150,6 +150,26 @@ class HistoryCompressorSpec extends AnyFlatSpec with Matchers {
     summaries.length should be >= 1
   }
 
+  it should "measure the cap on the digests' own text, not on the marker, notice and tags around them" in {
+    val messages = Seq(
+      UserMessage("Question 1 about the refund policy"),
+      AssistantMessage("Answer 1: refunds within 30 days"),
+      UserMessage("Question 2"),
+      AssistantMessage("Answer 2")
+    )
+    def digestOf(cap: Int): Message =
+      HistoryCompressor.compressToDigest(messages, counter, capTokens = cap, keepLastK = 1).toOption.get.head
+
+    val unconsolidated = digestOf(10000)
+    val ownText        = HistorySummaryMarker.unwrap(unconsolidated.content)
+    val ownTokens      = counter.countMessage(SystemMessage(ownText))
+    counter.countMessage(unconsolidated) should be > ownTokens
+
+    // A cap the digest's own text fits but its wrapped message does not: kept as it is, not consolidated.
+    digestOf(ownTokens) shouldBe unconsolidated
+    HistorySummaryMarker.unwrap(digestOf(ownTokens - 1).content) should startWith("Block1: ")
+  }
+
   // ============ Edge Cases ============
 
   "HistoryCompressor" should "handle empty message list" in {
@@ -400,5 +420,36 @@ class HistoryCompressorSpec extends AnyFlatSpec with Matchers {
 
     digests should have size 1
     fenced(digests.head)
+  }
+
+  "HistoryCompressor.compressToDigest" should "not cut an extracted decision inside an emoji (#4051)" in {
+    // the decision match starts at "decided " (8 chars), so the emoji's high half is char 49 of it: a cut at 50 would
+    // split the pair and leave an unpaired surrogate in the digest the model is sent
+    val decision = "decided " + ("x" * 41) + "\uD83D\uDE00 then."
+    val messages = Seq(
+      UserMessage("Old question"),
+      AssistantMessage(s"We $decision"),
+      UserMessage("Recent question"),
+      AssistantMessage("Recent answer")
+    )
+
+    val processed = HistoryCompressor.compressToDigest(messages, counter, capTokens = 500, keepLastK = 1).toOption.get
+    val digest    = processed.map(_.content).find(_.contains("Decision[")).get
+
+    digest should include("Decision[decided " + ("x" * 41) + "...]")
+    digest.exists(Character.isSurrogate) shouldBe false
+  }
+
+  "HistoryCompressor.clip" should "keep at most max characters, never ending on the high half of a surrogate pair (#4051)" in {
+    val text = ("x" * 49) + "\uD83D\uDE00" + "tail" // the emoji's high half is char 49: a cut at 50 would split it
+    HistoryCompressor.clip(text, 50) shouldBe "x" * 49
+    HistoryCompressor.clip(text, 51) shouldBe ("x" * 49) + "\uD83D\uDE00"
+    HistoryCompressor.clip(text, 49) shouldBe "x" * 49
+  }
+
+  it should "leave text within the limit as it is and cut other text exactly at the limit" in {
+    HistoryCompressor.clip("short", 50) shouldBe "short"
+    HistoryCompressor.clip("x" * 60, 50) shouldBe "x" * 50
+    HistoryCompressor.clip("abc", 0) shouldBe ""
   }
 }

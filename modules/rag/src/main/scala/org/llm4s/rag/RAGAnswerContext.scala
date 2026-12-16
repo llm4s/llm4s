@@ -168,7 +168,7 @@ private[llm4s] object Fencing {
   private def tagStart(label: String): Pattern =
     Pattern.compile(
       "<(?=\\s*/?\\s*" + Pattern.quote(label) + ")",
-      Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
+      Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE | Pattern.UNICODE_CHARACTER_CLASS
     )
 }
 
@@ -194,7 +194,7 @@ private[rag] object AnswerContexts {
     conversation: Conversation
   )
 
-  private def normalised(text: String): String = text.toLowerCase.trim.replaceAll("\\s+", " ")
+  private def normalised(text: String): String = text.toLowerCase(java.util.Locale.ROOT).trim.replaceAll("\\s+", " ")
 
   /** `contexts` without the repeats `mode` drops, the higher-ranked kept; then the dropped ones. */
   def deduplicate(

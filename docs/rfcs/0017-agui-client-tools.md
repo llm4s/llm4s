@@ -127,9 +127,9 @@ constructor parameters included (#1818; `project/StabilityTiers.scala:20-28`, fi
 
 | Candidate | `stabilityTierCheck` | compile | MiMa vs 1.0.0 |
 |---|---|---|---|
-| **A** (proposed): `ClientToolSpec` `@Experimental`; `Agent.withClientTools` `@Experimental`; a plain parameter of `Agent`'s `private[agent]` constructor; `RunConfig` unchanged | passes | passes | passes |
+| **A** (proposed): `ClientToolSpec` `@Experimental`; `Agent.withClientTools` `@Experimental`; one more defaulted parameter of `Agent`'s `private[agent]` constructor; `RunConfig` unchanged | passes | passes | passes |
 | **B**: `ClientToolSpec` `@Stable`; `RunConfig.clientTools` as an eleventh field, the ten-parameter `apply` kept as a forwarding overload, `@Experimental` setter | passes | passes | passes |
-| **C** (the design): `ClientToolSpec` `@Experimental`; `RunConfig.clientTools` as in B | fails: `RunConfig.scala:114` (the field) and `:190` (the `apply` parameter) name `@Experimental ClientToolSpec` | passes | passes |
+| **C** (the design): `ClientToolSpec` `@Experimental`; `RunConfig.clientTools` as in B | fails: the `clientTools` field and the `apply` parameter (`RunConfig.scala:114` and `:190` in the scratch copy, not on main) name `@Experimental ClientToolSpec` | passes | passes |
 
 A passes because `Agent` is a plain class with a `private[agent]` constructor, whose parameters are not members
 (`project/StabilityTiers.scala:211-218`), and its new method is `@Experimental`. The design's

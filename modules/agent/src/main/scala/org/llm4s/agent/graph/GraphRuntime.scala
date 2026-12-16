@@ -2325,7 +2325,7 @@ final class GraphRuntime(
    * finishes well within it; past it, the run is ended without its run thread, and its admission without
    * its claim's commit.
    */
-  private def lossBound: Long = claims.ttl.toNanos * 2
+  private def lossBound: Long = twiceTtl.toNanos
 
   /**
    * How long a run's closing wait - an `Async` run's drain, or an `OnExit` run's exit commit - may go with a commit in
@@ -2336,7 +2336,16 @@ final class GraphRuntime(
    * queues renewals behind its commits. So a healthy store never reaches this; it is a backstop for one that breaks
    * the contract, and needs no setting of its own.
    */
-  private def closeTimeout: FiniteDuration = claims.ttl * 2
+  private def closeTimeout: FiniteDuration = twiceTtl
+
+  /**
+   * Twice `claims.ttl`, at most the longest `FiniteDuration`: doubled as it is, a ttl over about 146 years made
+   * [[lossBound]] wrap past zero, so a lost run was given up on at once, and [[closeTimeout]] throw, crashing every
+   * `Async` and `OnExit` run (#4030).
+   */
+  private def twiceTtl: FiniteDuration =
+    if claims.ttl.toNanos > Long.MaxValue / 2 then FiniteDuration(Long.MaxValue, TimeUnit.NANOSECONDS)
+    else claims.ttl * 2
 
   /** [[closeTimeout]] in nanoseconds. */
   private def closeBound: Long = closeTimeout.toNanos

@@ -12,7 +12,8 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import java.time.Instant
-import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.{ ConcurrentLinkedQueue, CountDownLatch, TimeUnit }
+import java.util.concurrent.atomic.{ AtomicBoolean, AtomicInteger, AtomicReference }
 import scala.jdk.CollectionConverters._
 
 /**
@@ -133,5 +134,65 @@ class EvalTracingSpec extends AnyFlatSpec with Matchers with EitherValues {
       run.metrics shouldBe plain.metrics
       run.cases shouldBe plain.cases
     }
+  }
+
+  // Review of #3971: the event used to be sent while the case held its concurrency slot, so a slow backend held back
+  // the next case. Here the backend does not take case a's event until case c has started, at concurrency 1.
+  it should "start the next cases while a slow tracing takes an event, and still send the run's event last" in {
+    val started   = new CountDownLatch(1)
+    val unblocked = new AtomicBoolean(false)
+    val taken     = new AtomicReference[Option[Instant]](None)
+    val tracing   = new Recording
+    val slow = new Tracing {
+      def traceEvent(event: TraceEvent): Result[Unit] = {
+        event match {
+          case e: TraceEvent.CustomEvent if e.name == "llm4s.eval.case" && e.data("exampleId").str == "a" =>
+            unblocked.set(started.await(10, TimeUnit.SECONDS))
+            taken.set(Some(Instant.now()))
+            Thread.sleep(20)
+          // long enough that a run that did not wait for its cases' events would send its own first
+          case e: TraceEvent.CustomEvent if e.name == "llm4s.eval.case" => Thread.sleep(200)
+          case _                                                        => ()
+        }
+        tracing.traceEvent(event)
+      }
+    }
+    val signalling = Target.fn[String, String]("signalling", "1") { s =>
+      if (s == "z") started.countDown()
+      Right(s)
+    }
+    val cases = dataset(("a", "x", None), ("b", "y", None), ("c", "z", None))
+    Eval.run(cases, signalling, Seq(Scorers.exactMatch[String]), EvalOptions().withConcurrency(1), slow).value
+    unblocked.get shouldBe true
+    tracing.custom.map(e => e.name -> e.data.obj.get("exampleId").map(_.str)) shouldBe Vector(
+      "llm4s.eval.case" -> Some("a"),
+      "llm4s.eval.case" -> Some("b"),
+      "llm4s.eval.case" -> Some("c"),
+      "llm4s.eval.run"  -> None
+    )
+    // b had finished before c started, so its event, sent after a's, still carries the earlier time
+    tracing.custom(1).timestamp.isAfter(taken.get.get) shouldBe false
+  }
+
+  // "Tracing": a fatal error, such as a backend's missing class, is not caught. The run is then a `Left`, so no case
+  // starts once the error has landed. Any started before that still run, paid calls whose results are dropped; this
+  // backend throws at once, so far fewer than all 500 do.
+  it should "end the run as a Left and start no case once a fatal error of the tracing has landed" in {
+    val broken = new Tracing {
+      def traceEvent(event: TraceEvent): Result[Unit] = throw new NoClassDefFoundError("backend linkage")
+    }
+    val calls = new AtomicInteger
+    val counting = Target.fn[String, String]("counting", "1") { s =>
+      calls.incrementAndGet()
+      Thread.sleep(5)
+      Right(s)
+    }
+    val many = dataset((1 to 500).map(i => (f"c$i%03d", "x", None))*)
+    Eval
+      .run(many, counting, Seq(Scorers.exactMatch[String]), EvalOptions().withConcurrency(1), broken)
+      .left
+      .value
+      .message should include("backend linkage")
+    calls.get should be < 500
   }
 }

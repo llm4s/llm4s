@@ -68,7 +68,7 @@ class SentenceChunker extends DocumentChunker {
     "U.S.",
     "U.K.",
     "U.N."
-  ).map(_.toLowerCase)
+  ).map(_.toLowerCase(java.util.Locale.ROOT))
 
   // `No.` is an abbreviation only before a number ("No. 5"); `no.`, `co.`, `st.` and `ed.` otherwise end real
   // sentences ("I said no. Then ..."), which the fixed list used to hide (#3010)

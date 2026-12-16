@@ -1,5 +1,7 @@
 package org.llm4s.agent.graph
 
+import org.llm4s.util.Deadlines
+
 import org.llm4s.annotation.{ Experimental, Stable }
 import org.llm4s.error.CancelledError
 import org.llm4s.types.Result
@@ -496,7 +498,7 @@ private[agent] object DefaultRunHandle:
     case other =>
       val deadline = System.nanoTime() + timeout.toNanos
       @tailrec def poll(interrupted: Boolean): Boolean =
-        if other.status != RunStatus.Running || System.nanoTime() >= deadline then interrupted
+        if other.status != RunStatus.Running || Deadlines.passed(deadline) then interrupted
         else
           LockSupport.parkNanos(math.min(1_000_000L, math.max(0L, deadline - System.nanoTime())))
           poll(Thread.interrupted() || interrupted)

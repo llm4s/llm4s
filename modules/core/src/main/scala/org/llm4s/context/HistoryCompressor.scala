@@ -131,8 +131,9 @@ object HistoryCompressor {
     val recentMessages: Seq[Message] =
       (keptOlder ++ recent).flatMap(_.messages)
 
-    // If multiple digest messages exceed cap, consolidate them into one within cap.
-    val digestTotalTokens = digestMessages.map(tokenCounter.countMessage).sum
+    // If the digests exceed the cap, consolidate them into one within it. The cap is measured on the digests'
+    // own text, as consolidateDigests measures it, not on the marker, notice and tags every digest is wrapped in.
+    val digestTotalTokens = olderDigests.map(d => tokenCounter.countMessage(SystemMessage(d.content))).sum
     val finalDigestMsgs: Seq[Message] =
       if (digestTotalTokens <= capTokens) digestMessages
       else {
@@ -200,15 +201,15 @@ object HistoryCompressor {
 
     // Add constraints and decisions
     if (info.constraints.nonEmpty) {
-      builder.append(s"Rules[${info.constraints.head.take(50)}...] ")
+      builder.append(s"Rules[${clip(info.constraints.head, 50)}...] ")
     }
     if (info.decisions.nonEmpty) {
-      builder.append(s"Decision[${info.decisions.head.take(50)}...] ")
+      builder.append(s"Decision[${clip(info.decisions.head, 50)}...] ")
     }
 
     // Add errors and status codes
     if (info.errors.nonEmpty) {
-      builder.append(s"Error[${info.errors.head.take(40)}...] ")
+      builder.append(s"Error[${clip(info.errors.head, 40)}...] ")
     }
     if (info.statusCodes.nonEmpty) {
       builder.append(s"Status[${info.statusCodes.mkString(",")}] ")
@@ -219,7 +220,7 @@ object HistoryCompressor {
       builder.append(s"Tools[${info.toolUsage.length} used] ")
     }
     if (info.outcomes.nonEmpty) {
-      builder.append(s"Result[${info.outcomes.head.take(40)}...] ")
+      builder.append(s"Result[${clip(info.outcomes.head, 40)}...] ")
     }
 
     // Add URLs if present
@@ -241,7 +242,7 @@ object HistoryCompressor {
 
     val truncated =
       if (consolidatedContent.length > targetTokens * 4) // ~4 chars per token
-        consolidatedContent.take(targetTokens * 4) + "..."
+        clip(consolidatedContent, targetTokens * 4) + "..."
       else
         consolidatedContent
 
@@ -250,6 +251,16 @@ object HistoryCompressor {
       originalTokens = digests.map(_.originalTokens).sum
     )
   }
+
+  /**
+   * At most `max` characters of `text`, never ending on the high half of a surrogate pair (an emoji): the digest goes
+   * to the model, and a cut inside the pair would send it an unpaired surrogate (#4051).
+   */
+  private[context] def clip(text: String, max: Int): String =
+    if (text.length <= max) text
+    else if (max <= 0) ""
+    else if (Character.isHighSurrogate(text.charAt(max - 1))) text.substring(0, max - 1)
+    else text.substring(0, max)
 }
 
 /** What the patterns of [[HistoryCompressor]] extracted from a block; each list is capped to keep the digest small. */

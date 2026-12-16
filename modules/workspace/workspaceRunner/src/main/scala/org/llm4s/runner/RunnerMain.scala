@@ -9,6 +9,7 @@ import java.nio.file.{ Files, Paths }
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.{ ConcurrentHashMap, Executors, ScheduledExecutorService, TimeUnit }
 import scala.concurrent.{ ExecutionContext, Future }
+import scala.concurrent.duration._
 import scala.util.{ Failure, Success, Try }
 
 /**
@@ -559,14 +560,8 @@ object RunnerMain extends cask.MainRoutes {
     workspaceInterface.deleteScratch()
     clientEarlyCancels.clear()
 
-    Try {
-      heartbeatExecutor.shutdown()
-      if (!heartbeatExecutor.awaitTermination(5, TimeUnit.SECONDS)) heartbeatExecutor.shutdownNow()
-    }.recover { case _: InterruptedException => heartbeatExecutor.shutdownNow() }
-
-    Try {
-      executor.shutdown()
-      if (!executor.awaitTermination(5, TimeUnit.SECONDS)) executor.shutdownNow()
-    }.recover { case _: InterruptedException => executor.shutdownNow() }
+    // each waited for up to 5 seconds, then stopped; on an interrupted thread too, the interrupt kept (#4031)
+    PoolStop.stop(heartbeatExecutor, 5.seconds)
+    PoolStop.stop(executor, 5.seconds)
   }
 }

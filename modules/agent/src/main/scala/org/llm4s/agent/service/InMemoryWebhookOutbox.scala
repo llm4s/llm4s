@@ -84,6 +84,10 @@ final class InMemoryWebhookOutbox private[agent] (clock: Clock, lock: ReentrantL
   /**
    * Writes the delivery of `entry`, just closed by the run queue under the lock, if its submission named a webhook:
    * one per entry, due at its close, its payload built now.
+   *
+   * An entry that has a delivery already keeps it, and this call writes nothing. The SQL stores differ: their unique
+   * index on the entry fails the second write, and with it the close. No caller sees the difference, as every run
+   * queue refuses to close an entry twice (`WebhookOutboxContract`).
    */
   private[agent] def closed(entry: QueueEntry): Unit =
     for

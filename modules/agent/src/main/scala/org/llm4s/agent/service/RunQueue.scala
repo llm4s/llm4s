@@ -1,5 +1,7 @@
 package org.llm4s.agent.service
 
+import org.llm4s.util.Deadlines
+
 import org.llm4s.agent.AgentId
 import org.llm4s.agent.graph.{ RunId, TenantId, ThreadId }
 import org.llm4s.annotation.Experimental
@@ -117,7 +119,7 @@ trait RunQueue:
     val deadline = System.nanoTime() + timeout.toNanos
     @tailrec def poll(): Result[QueueEntry] =
       entry(tenantId, entryId) match
-        case Right(open) if open.isOpen && System.nanoTime() < deadline =>
+        case Right(open) if open.isOpen && !Deadlines.passed(deadline) =>
           val pause = math.min(RunQueue.PollInterval.toNanos, math.max(deadline - System.nanoTime(), 0L))
           CancelledError.catchInterrupt(TimeUnit.NANOSECONDS.sleep(pause)) match
             case Right(_) => poll()

@@ -8,7 +8,8 @@
 #     /path/name.md are 404. An index.md is served at /dir/ (and /dir, which redirects), /dir/index.html and
 #     /dir/index - so `[x](index)` on a sibling page works, and /index serves the root (checked 2026-10-08);
 #     /path/name/index for a page that is not an index is 404. A `permalink:` in the front matter replaces
-#     the URL, and a permalink ending in `/` is served at its `index` and `index.html` too. The site is built by plain Jekyll 3.9 (docs/Gemfile), without
+#     the URL, and a permalink ending in `/` is served at its `index` and `index.html` too. These are the Jekyll site's addresses, which docs/ links are still
+#     written in and the converter maps (site/convert/src/jekyll.ts): plain Jekyll 3.9, without
 #     jekyll-relative-links, so a `.md` link to a rendered page is NOT rewritten and returns 404.
 #   - A .md file WITHOUT front matter is not rendered: Jekyll copies it, so it is served raw at its .md URL
 #     and 404s without the extension (docs/reference/migration.md, MODEL_METADATA.md). A link to it is

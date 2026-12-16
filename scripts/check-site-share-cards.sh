@@ -2,49 +2,38 @@
 # Checks what a link preview (Discord, Slack, LinkedIn, X, Mastodon) and a search engine read from each page of the
 # built llm4s.org site (#2316): its share card and its structured data.
 #
-# Usage: scripts/check-site-share-cards.sh SITE_DIR [PROJECT_YML]
-#        scripts/check-site-share-cards.sh --starlight ROOT BASE [PROJECT_YML]
-#   SITE_DIR     the built site (docs/_site). pages.yml runs this after the Jekyll build, before the deploy.
-#   PROJECT_YML  the data file the site was built with (default: docs/_data/project.yml under this script's repo);
-#                pages.yml writes the latest published release into it before the build.
-#   --starlight  one version of the new docs site (#3784): ROOT is the folder served at the site's root (site/out/site),
-#                BASE the version's folder (/next/); PROJECT_YML is the one of the ref the version was built from
-#                (site/build.sh copies it to out/reports<BASE>project.yml). docs-site.yml runs it on every version.
+# Usage: scripts/check-site-share-cards.sh --starlight ROOT BASE [PROJECT_YML]
+#   ROOT         the folder served at the site's root (site/out/site)
+#   BASE         the version's folder (/next/)
+#   PROJECT_YML  the data file of the ref the version was built from (site/build.sh copies it to
+#                out/reports<BASE>project.yml; default: docs/_data/project.yml under this script's repo).
+# docs-site.yml and pages.yml run it on the versions they build (site/checks/run.sh).
 #
-# Pages checked: every page Jekyll rendered (it carries `<meta name="generator" content="Jekyll ...">`) except the
-# redirect stubs of jekyll-redirect-from. The Scaladoc, copied in as-is, has no generator tag. In the Starlight mode,
-# every page under ROOT/BASE that Starlight rendered (`content="Starlight ...`) except Astro's redirect pages; an
-# og:image is looked up under ROOT, since its URL carries the version's folder.
+# Pages checked: every page under ROOT/BASE that Starlight rendered (it carries `<meta name="generator"
+# content="Starlight ...">`) except Astro's redirect pages; an og:image is looked up under ROOT, since its URL carries
+# the version's folder.
 #
 # Rules, on every page:
 #   - og:image, og:image:alt and twitter:image are present; og:image is an absolute https URL whose file is in the
 #     site, and twitter:image is the same URL.
-#   - twitter:card is summary_large_image (jekyll-seo-tag sends `summary`, a card with no picture, when a page has no
-#     image).
+#   - twitter:card is summary_large_image, not `summary`, a card with no picture.
 #   - twitter:creator, if present, is a handle: @ and 1 to 15 letters, digits or underscores. Not `@LLM4S Team`.
 #   - every <script type="application/ld+json"> is valid JSON, and each object in it has an @type.
 # And on two pages:
 #   - the home page (index.html) describes the project as a SoftwareSourceCode whose version is PROJECT_YML's
-#     latest_release, and carries no other description of itself (jekyll-seo-tag's WebSite block is removed);
+#     latest_release, and carries no other description of itself (no WebSite block);
 #   - /foundation/ describes the LLM4S Foundation as an Organization.
 #
 # Exit code 0 = every page passes. Non-zero = each failing page with its reason.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-GENERATOR=Jekyll
-if [ "${1:-}" = "--starlight" ]; then
-  GENERATOR=Starlight
-  [ $# -ge 3 ] && [ $# -le 4 ] || { echo "usage: check-site-share-cards.sh --starlight ROOT BASE [PROJECT_YML]" >&2; exit 2; }
-  [[ "$3" =~ ^/([A-Za-z0-9._-]+/)+$ ]] || { echo "check-site-share-cards.sh: BASE must look like /next/: $3" >&2; exit 2; }
-  FILES="$2"
-  SITE="$2$3"
-  PROJECT="${4:-$REPO_ROOT/docs/_data/project.yml}"
-else
-  SITE="${1:?usage: check-site-share-cards.sh SITE_DIR [PROJECT_YML]}"
-  FILES="$SITE"
-  PROJECT="${2:-$REPO_ROOT/docs/_data/project.yml}"
-fi
+GENERATOR=Starlight
+[ "${1:-}" = "--starlight" ] && [ $# -ge 3 ] && [ $# -le 4 ] || { echo "usage: check-site-share-cards.sh --starlight ROOT BASE [PROJECT_YML]" >&2; exit 2; }
+[[ "$3" =~ ^/([A-Za-z0-9._-]+/)+$ ]] || { echo "check-site-share-cards.sh: BASE must look like /next/: $3" >&2; exit 2; }
+FILES="$2"
+SITE="$2$3"
+PROJECT="${4:-$REPO_ROOT/docs/_data/project.yml}"
 [ -d "$SITE" ] || { echo "no such site directory: $SITE" >&2; exit 2; }
 [ -f "$PROJECT" ] || { echo "no such project file: $PROJECT" >&2; exit 2; }
 
@@ -96,7 +85,7 @@ for page in sorted(SITE.rglob("*.html")):
     head = text[: text.find("</head>")] if "</head>" in text else text
     if not re.search(r'<meta\s+name="generator"\s+content="%s' % GENERATOR, head):
         continue
-    if re.search(r'http-equiv="refresh"', head, re.I):     # a redirect_from stub (Jekyll) or redirect page (Astro)
+    if re.search(r'http-equiv="refresh"', head, re.I):     # Astro's redirect page
         continue
     checked += 1
     def bad(reason):
@@ -106,7 +95,7 @@ for page in sorted(SITE.rglob("*.html")):
 
     og_image, og_alt, tw_image, tw_card = one("og:image"), one("og:image:alt"), one("twitter:image"), one("twitter:card")
     if not og_image:
-        bad("has no og:image (set `image` in its front matter or rely on the default in _config.yml)")
+        bad("has no og:image (set `image` in its front matter or rely on the default in docs/_config.yml)")
     else:
         if not og_image.startswith("https://"):
             bad(f"og:image is not an absolute https URL: {og_image}")

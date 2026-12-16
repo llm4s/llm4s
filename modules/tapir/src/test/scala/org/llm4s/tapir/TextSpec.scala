@@ -9,7 +9,7 @@ import org.scalatest.matchers.should.Matchers
  */
 class TextSpec extends AnyFlatSpec with Matchers {
 
-  private val Emoji = "😀" // one code point, two UTF-16 units
+  private val Emoji = "\uD83D\uDE00" // U+1F600: one code point, two UTF-16 units
 
   private def unpaired(s: String): Boolean =
     s.indices.exists { i =>

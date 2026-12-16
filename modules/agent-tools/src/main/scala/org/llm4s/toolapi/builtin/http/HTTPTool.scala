@@ -3,7 +3,7 @@ package org.llm4s.toolapi.builtin.http
 import org.llm4s.core.safety.UsingOps.using
 import org.llm4s.toolapi._
 import org.llm4s.types.Result
-import org.llm4s.util.{ DurationRounding, Redaction }
+import org.llm4s.util.{ Deadlines, DurationRounding, Redaction }
 import upickle.default._
 
 import java.io.InputStream
@@ -13,7 +13,7 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.{ Executors, ScheduledThreadPoolExecutor, ThreadFactory, TimeUnit, TimeoutException }
 import scala.annotation.tailrec
-import scala.concurrent.duration.{ Deadline, Duration, DurationInt, DurationLong, FiniteDuration }
+import scala.concurrent.duration.{ Deadline, Duration, DurationLong, FiniteDuration }
 import scala.concurrent.{ Await, ExecutionContext, Future }
 import scala.util.Try
 
@@ -410,19 +410,8 @@ object HTTPTool {
     s"TIMEOUT: HTTP request did not complete within ${DurationRounding.ceilMillis(config.timeout)} ms " +
       "(connect, redirects and body read)"
 
-  /**
-   * The longest timeout honoured. `Deadline.now + d` throws once the sum passes `Long.MaxValue` nanoseconds, so a
-   * larger timeout (up to `FiniteDuration`'s own limit of about 292 years) is treated as this one, which is still
-   * effectively "never".
-   */
-  private val MaxTimeout: FiniteDuration = 36500.days
-
-  /** `timeout` from now, capped so that building the deadline can never overflow. */
-  private[http] def deadlineAfter(timeout: FiniteDuration): Deadline = {
-    val now  = Deadline.now
-    val room = (Long.MaxValue - math.max(now.time.toNanos, 0L)).nanos
-    now + timeout.min(MaxTimeout).min(room)
-  }
+  /** `timeout` from now, capped so that building the deadline can never overflow ([[Deadlines.after]]). */
+  private[http] def deadlineAfter(timeout: FiniteDuration): Deadline = Deadlines.after(timeout)
 
   private def makeRequest(
     urlStr: String,
@@ -591,7 +580,7 @@ object HTTPTool {
     config: HttpConfig,
     deadline: Deadline
   ): Either[String, HTTPResult] = {
-    val startTime  = System.currentTimeMillis()
+    val startTime  = System.nanoTime() // monotonic: a wall-clock jump would distort the duration (#4033)
     val connection = Try(url.openConnection().asInstanceOf[HttpURLConnection])
     // No single blocking read or connect may outlast what is left of the call; the watchdog closes a connection still
     // waiting for its response at the deadline.
@@ -681,7 +670,7 @@ object HTTPTool {
         connection.disconnect()
         // A response finished past the deadline is reported as a timeout, never as a possibly cut-short body.
         if (deadline.isOverdue()) throw new SocketTimeoutException("deadline reached")
-        val endTime = System.currentTimeMillis()
+        val endTime = System.nanoTime()
 
         HTTPResult(
           url = urlStr,
@@ -693,7 +682,7 @@ object HTTPTool {
           contentType = responseContentType,
           contentLength = responseContentLength,
           truncated = truncated,
-          responseTime = (endTime - startTime).millis,
+          responseTime = ((endTime - startTime) / 1_000_000L).millis,
           binary = binary
         )
       }

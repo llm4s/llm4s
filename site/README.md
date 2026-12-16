@@ -8,6 +8,7 @@ in `convert/`. Content is written in `docs/` only; nothing here is a copy of it.
 |---|---|
 | `build.sh <ref> <base>` | builds `docs/` at one git ref as one version, into `out/site<base>` |
 | `versions.yml` | the versions: each one's ref, folder and kind; `preview` |
+| `frozen/` | the Gemfile and its lock that the frozen Jekyll versions are built with (`bundle install` there) |
 | `versions/` | `versions.yml` parsed, `/versions.json`, the merge into the Pages artifact, the site's root, the frozen Jekyll build |
 | `convert/` | the converter: `docs/` (Jekyll, kramdown, Liquid) to Starlight content |
 | `ia/` | the tabs and the page map (`ia/page-map.json`) |
@@ -37,7 +38,7 @@ CONTRIBUTING.md and checked by `scripts/check-doc-front-matter.sh`.
 cd site
 npm ci
 node versions/cli.ts build --kind starlight          # every Starlight version into out/site/<version>/
-node versions/cli.ts build --kind jekyll --bundle-dir ../docs   # the frozen ones (needs Ruby 3.2 and docs/'s bundle)
+node versions/cli.ts build --kind jekyll --bundle-dir frozen    # the frozen ones (needs Ruby 3.2 and frozen/'s bundle)
 node versions/cli.ts json                            # out/site/versions.json, for the version menu
 python3 -m http.server -d out/site 4321              # any static server rooted at out/site
 ```
@@ -72,16 +73,16 @@ pull request's own `docs/`, its page map strict), so a version that no longer bu
 
 ### Checks
 
-The checks `pages.yml` runs on the live Jekyll site also run on every Starlight version that `docs-site.yml` builds
-(#3784). `checks/run.sh <base>` runs them on one built version, and with `--search guides|all` it runs the search
+These checks run on every Starlight version that `docs-site.yml` builds, and on the latest version in `pages.yml`
+before a deploy (#3784). `checks/run.sh <base>` runs them on one built version, and with `--search guides|all` it runs the search
 gate as well.
 
 | Check | Script | Covers |
 |---|---|---|
 | links in the content | `starlight-links-validator`, during `astro build` | internal links and anchors, plus `https://llm4s.org/...` addresses (`sameSitePolicy: 'validate'`); live-only paths (`/scaladoc/`, `/llms*.txt`, the feed) are skipped |
 | theme links | `checks/links.ts` | every `href`, `src` and share image the build writes, theme included, resolves to a file of the version, another version or a live-only path |
-| titles, descriptions | `scripts/check-doc-seo.sh --starlight` | Jekyll's check, run on the Starlight output |
-| share cards | `scripts/check-site-share-cards.sh --starlight` | Jekyll's check, run on the Starlight output |
+| titles, descriptions | `scripts/check-doc-seo.sh --starlight` | each page's own `<title>` and description |
+| share cards | `scripts/check-site-share-cards.sh --starlight` | each page's share card and structured data |
 | sitemaps | `scripts/check-site-sitemaps.sh --starlight` | the version's `sitemap-index.xml`: every page it serves and nothing else |
 | navigation | `checks/nav.ts` | every page can be reached from a tab, following each reached page's own sidebar (a landing page's cards), except those `ia/page-map.json` takes off the tabs; every tab links a page |
 | search | `checks/search.ts` | each query of `scripts/search-queries.tsv`, typed into the rendered search box (Pagefind UI) in headless Chrome, finds its page in the top 3 |
@@ -103,6 +104,11 @@ Add the new version (`ref: vX.Y.0`, `latest: true`) and remove `latest` from the
 ## The cutover
 
 The cutover (#3785) made this site the live one. Source files did not move: a page's URL already follows its path
-under `docs/` (plus the version), so the snippet build, `skip.txt` and the specs keep their paths. Still Jekyll's:
-`docs/_config.yml`, `_layouts`, `_includes`, `_sass`, `_plugins` and the Gemfile, which the frozen 1.0 build and the
-converter's includes read, and the Jekyll modes of the site check scripts. The Scaladoc is not built per version.
+under `docs/` (plus the version), so the snippet build, `skip.txt` and the specs keep their paths. The Scaladoc is not
+built per version.
+
+Jekyll's own files are gone from `main`: its layouts, styles, plugins, the includes no page uses, and the Jekyll modes of
+the site check scripts. What `docs/` keeps from it is what the converter reads: `_config.yml` (the title, the share
+cards under `defaults`, `exclude`, and the values pages name as `site.*`), `_data/`, `_posts/`, the `_includes/` that
+pages include, and each page's `redirect_from`. The frozen 1.0 build takes everything from the `v1.0.0` tree except
+its gems, which are pinned here in `frozen/Gemfile.lock` (the same files as at `v1.0.0`).

@@ -1,5 +1,6 @@
 package org.llm4s.mcp
 
+import org.llm4s.error.CancelledError
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -178,5 +179,20 @@ class StdioProcessLifecycleSpec extends AnyFlatSpec with Matchers {
     try
       client.getTools().left.map(_.message).left.getOrElse(fail("expected a timeout")) should include("after 1 second")
     finally client.close()
+  }
+
+  it should "close on an interrupted thread without throwing, and keep the interrupt" in {
+    val transport = new StdioTransportImpl(
+      StdioTestServers.command(StdioTestServers.reply("initialize", Ok)),
+      "interrupted-close",
+      5.seconds
+    )
+    transport.sendRequest(initialize).isRight shouldBe true
+
+    Thread.currentThread().interrupt()
+    val closed      = CancelledError.catchInterrupt(transport.close())
+    val interrupted = Thread.interrupted()
+    closed shouldBe Right(())
+    interrupted shouldBe true
   }
 }

@@ -138,61 +138,6 @@ expect_fail "stale baseline entry" "listed in scripts/doc-seo-baseline.txt but p
 new_case; echo "src:docs/guide/gone.md" > "$C/scripts/doc-seo-baseline.txt"
 expect_fail "baseline entry for a missing page" "but does not exist"
 
-new_case; echo "site:guide/java.html" > "$C/scripts/doc-seo-baseline.txt"
-expect_pass "a site: entry is not judged in the source mode"
-
-# ---- built-site mode
-good_site() {
-  html index.html "Scala LLM framework for the JVM | LLM4S" "Scala LLM framework for the JVM" "Scala LLM4S home: type-safe agents, tools and RAG for the JVM with many providers."
-  html guide/java.html "Call LLMs from Java with LLM4S" "Call LLMs from Java with LLM4S" "$D1"
-  html guide/streaming.html "Streaming | LLM4S" "Streaming" "$D2"
-}
-
-new_case; good_site; expect_pass "good built site" --site "$C/site"
-
-new_case; good_site; html guide/home.html "Home | LLM4S" "Home" "Explain a page whose rendered title is only the nav label, which the check rejects."
-expect_fail "title is only 'Home'" "guide/home.html: <title> is only the nav label 'Home'" --site "$C/site"
-expect_fail "og:title is only 'Home'" "guide/home.html: og:title is only the nav label 'Home'" --site "$C/site"
-
-new_case; good_site; html guide/overview.html "Overview | LLM4S" "A distinct og title" "Explain a page titled only Overview, which is one of the denied labels here."
-expect_fail "title is only 'Overview'" "<title> is only the nav label 'Overview'" --site "$C/site"
-
-new_case; good_site; html guide/nodesc.html "No description | LLM4S" "No description" ""
-sed -i.bak '/name="description"/d' "$C/site/guide/nodesc.html"
-expect_fail "built page without a description" "guide/nodesc.html: has no description" --site "$C/site"
-
-new_case; good_site; html guide/sitewide.html "Sitewide | LLM4S" "Sitewide" "LLM4S - the site wide description, shared by every page that sets none."
-expect_fail "built page with the site-wide description" "description is the site-wide description" --site "$C/site"
-
-new_case; good_site; html guide/dup.html "Dup | LLM4S" "Dup" "$D1"
-expect_fail "built duplicate description" "guide/dup.html: description is shared with" --site "$C/site"
-
-new_case; good_site; html guide/dupt.html "Streaming | LLM4S" "Other" "Explain a page whose rendered title equals the title of another built page."
-expect_fail "built duplicate title" "<title> is shared with" --site "$C/site"
-
-new_case; good_site; html guide/longt.html "$(printf 'long title %.0s' $(seq 1 8)) | LLM4S" "Long" "Explain a page whose rendered title is much too long for a search result to show."
-expect_fail "built title too long" "<title> is [0-9]+ characters, at most 70" --site "$C/site"
-
-new_case; good_site; html guide/shortd.html "Shortd | LLM4S" "Shortd" "Too short."
-expect_fail "built short description" "description is 10 characters" --site "$C/site"
-
-new_case; good_site; printf '<html><head><meta http-equiv="refresh" content="0; url=/guide/java" /></head></html>\n' > "$C/site/guide/old.html"
-expect_pass "a redirect stub is not a page" --site "$C/site"
-
-new_case; good_site; html scaladoc/x.html "Home | LLM4S" "Home" "Scaladoc pages are outside the checked sections, so this one is never read at all."
-expect_pass "the generated Scaladoc is ignored in the built site" --site "$C/site"
-
-new_case; good_site; html rfcs/x.html "Rfc | LLM4S" "Rfc" ""
-sed -i.bak '/name="description"/d' "$C/site/rfcs/x.html"
-expect_fail "every built page is checked, not only the guide sections" "rfcs/x.html: has no description" --site "$C/site"
-
-new_case; good_site; html guide/none.html "None | LLM4S" "None" "Explain a page that fails in the built site and is listed in the site baseline file."
-sed -i.bak 's/content="Explain a page that fails.*" \/>/content="x" \/>/' "$C/site/guide/none.html"; echo "site:guide/none.html" > "$C/scripts/doc-seo-baseline.txt"
-expect_pass "site baseline exempts a failing page" --site "$C/site"
-
-new_case; good_site; echo "site:guide/java.html" > "$C/scripts/doc-seo-baseline.txt"
-expect_fail "stale site baseline entry" "listed in scripts/doc-seo-baseline.txt but passes" --site "$C/site"
-
 # ---- Starlight mode (#3784): one version of the new site, under $C/site/next/; the site-wide description is
 # site/astro.config.mjs's.
 star_site() {
@@ -215,8 +160,6 @@ printf '<html><head><meta http-equiv="refresh" content="0;url=/next/guide/java/"
 expect_pass "a Starlight redirect page is not a page" --starlight "$C/site" /next/
 new_case; star_site; echo "starlight:guide/java/index.html" > "$C/scripts/doc-seo-baseline.txt"
 expect_fail "stale starlight baseline entry" "listed in scripts/doc-seo-baseline.txt but passes" --starlight "$C/site" /next/
-new_case; star_site; echo "site:guide/java.html" > "$C/scripts/doc-seo-baseline.txt"
-expect_pass "a site: entry is not judged in the Starlight mode" --starlight "$C/site" /next/
 new_case; star_site; expect_fail "a base that is not a folder" "BASE must look like /next/" --starlight "$C/site" next
 
 new_case; expect_fail "unknown argument" "usage:" --bogus

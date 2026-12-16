@@ -10,6 +10,10 @@ import org.slf4j.LoggerFactory
 
 import java.util.concurrent.ConcurrentHashMap
 
+import org.llm4s.util.DurationRounding
+
+import scala.annotation.nowarn
+import scala.concurrent.duration.{ DurationInt, FiniteDuration }
 import scala.io.Source
 import scala.util.{ Try, Using }
 
@@ -289,6 +293,9 @@ object ModelRegistryService:
    * Reads metadata JSON synchronously from a URL and parses it as in [[fromJsonString]], without applying overrides.
    * The supplied URL is not trimmed here.
    *
+   * The connection waits at most 10 seconds to connect and 30 seconds for each read, so a host that accepts the connection
+   * and never answers is a `Left`, not a call that never returns (#4014).
+   *
    * @param url the URL accepted by `scala.io.Source.fromURL`
    * @return the registry, or a [[org.llm4s.error.ConfigurationError]] if opening, reading or parsing the document fails
    */
@@ -310,9 +317,25 @@ object ModelRegistryService:
     }.toEither.left
       .map(e => ConfigurationError(s"Failed to load model metadata from $filePath: ${e.getMessage}"))
 
-  private def loadUrl(url: String): Result[String] =
+  /** How long [[fromUrl]] waits to connect to the registry's host (#4014). */
+  private[model] val UrlConnectTimeout: FiniteDuration = 10.seconds
+
+  /** How long [[fromUrl]] waits for each read from the registry's host: the longest pause, not the whole download. */
+  private[model] val UrlReadTimeout: FiniteDuration = 30.seconds
+
+  private def loadUrl(url: String): Result[String] = readUrl(url, UrlConnectTimeout, UrlReadTimeout)
+
+  /**
+   * `url`'s text, read as `Source.fromURL` read it but with these timeouts: `Source.fromURL` sets none, so a host that
+   * never answered blocked the caller forever (#4014).
+   */
+  @nowarn("cat=deprecation") // `new URL` accepts what `Source.fromURL` accepted; `URI.create` refuses some of it
+  private[model] def readUrl(url: String, connectTimeout: FiniteDuration, readTimeout: FiniteDuration): Result[String] =
     Try {
-      Using.resource(Source.fromURL(url))(source => source.mkString)
+      val connection = new java.net.URL(url).openConnection()
+      connection.setConnectTimeout(DurationRounding.ceilMillisInt(connectTimeout))
+      connection.setReadTimeout(DurationRounding.ceilMillisInt(readTimeout))
+      Using.resource(Source.fromInputStream(connection.getInputStream))(source => source.mkString)
     }.toEither.left
       .map(e => ConfigurationError(s"Failed to load model metadata from $url: ${e.getMessage}"))
 

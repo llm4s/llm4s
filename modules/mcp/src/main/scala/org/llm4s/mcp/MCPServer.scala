@@ -237,8 +237,11 @@ class MCPServer(
     if (interrupted) Thread.currentThread().interrupt()
   }
 
-  /** The clock sessions expire by; a spec replaces it. */
-  private[mcp] def nowMillis(): Long = System.currentTimeMillis()
+  /**
+   * The clock sessions expire by, in milliseconds; a spec replaces it. Monotonic (#4033): only differences are read, and
+   * the wall clock may jump, which would expire every session at once or keep an idle one past its timeout.
+   */
+  private[mcp] def nowMillis(): Long = System.nanoTime() / 1_000_000L
 
   // HTTP session store for the Streamable HTTP transport: a session expires after it has gone unused for
   // sessionIdleTimeout, and at most maxSessions are kept, the one unused for longest giving way (#3081)

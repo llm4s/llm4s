@@ -6,7 +6,7 @@ import org.scalatest.matchers.should.Matchers
 /** [[TextCut.prefix]] never leaves half a surrogate pair (#3909). */
 class TextCutSpec extends AnyFunSuite with Matchers {
 
-  private val Emoji = "😀" // one code point, two UTF-16 units
+  private val Emoji = "\uD83D\uDE00" // U+1F600: one code point, two UTF-16 units
 
   test("text that fits is returned whole") {
     TextCut.prefix("abc", 3) shouldBe "abc"
