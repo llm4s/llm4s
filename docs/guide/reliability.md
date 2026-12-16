@@ -89,6 +89,8 @@ every one ([#3210](https://github.com/llm4s/llm4s/issues/3210)).
 - Allows limited requests to test service health
 - Success → back to Closed
 - Failure → back to Open
+- Only the probe's outcome counts: a call sent before the circuit opened that ends while it is half-open neither
+  closes nor reopens it
 
 **Benefits:**
 - Prevents resource exhaustion from calling dead services
