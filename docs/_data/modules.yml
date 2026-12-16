@@ -251,7 +251,7 @@ areas:
         depends_on: ["llm4s-agent"]
         optional: []
         since: "1.1.0"
-        released: false
+        released: true
         guide: "/rfcs/0012-agui-protocol"
       - artifact: "llm4s-agent-checkpoint-postgres"
         maven: "llm4s-agent-checkpoint-postgres_3"
@@ -352,7 +352,7 @@ areas:
         depends_on: ["llm4s-core"]
         optional: ["llm4s-agent"]
         since: "1.1.0"
-        released: false
+        released: true
         guide: "/guide/evaluation"
       - artifact: "llm4s-knowledgegraph"
         maven: "llm4s-knowledgegraph_3"
@@ -385,7 +385,7 @@ areas:
         depends_on: ["llm4s-core", "llm4s-knowledgegraph"]
         optional: []
         since: "1.1.0"
-        released: false
+        released: true
         guide: "/guide/knowledge-graph"
       - artifact: "llm4s-memory"
         maven: "llm4s-memory_3"
@@ -694,7 +694,7 @@ areas:
         depends_on: ["llm4s-memory"]
         optional: []
         since: "1.1.0"
-        released: false
+        released: true
         guide: "/guide/agents/memory"
       - artifact: "llm4s-provider-testkit"
         maven: "llm4s-provider-testkit_3"
@@ -716,7 +716,7 @@ areas:
         depends_on: ["llm4s-rag"]
         optional: []
         since: "1.1.0"
-        released: false
+        released: true
         guide: "/guide/vector-store"
       - artifact: "llm4s-testkit"
         maven: "llm4s-testkit_3"
