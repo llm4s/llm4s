@@ -249,6 +249,7 @@
   ["Project", "RFC documents", "rfcs/0013-llm4s-eval.md", "keep", "Hidden from nav consistently (today 3 shown, 4 hidden)"],
   ["Project", "RFC documents", "rfcs/0014-a2a-protocol.md", "keep", "Hidden from nav consistently (today 3 shown, 4 hidden)"],
   ["Project", "RFC documents", "rfcs/0015-live-event-relay.md", "keep", "Hidden from nav consistently (today 3 shown, 4 hidden)"],
+  ["Project", "RFC documents", "rfcs/0017-agui-client-tools.md", "keep", "Hidden from nav consistently (today 3 shown, 4 hidden)"],
   ["Community (landing layout, off the sidebar)", "", "community/index.md", "off", ""],
   ["Community (landing layout, off the sidebar)", "", "events.md", "off", ""],
   ["Community (landing layout, off the sidebar)", "", "news.md", "off", ""],
