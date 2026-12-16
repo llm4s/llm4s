@@ -295,7 +295,7 @@ class DatasetManager {
       }.getOrElse {
         // Try full JSON parse
         Try {
-          val content = new String(Files.readAllBytes(path))
+          val content = new String(Files.readAllBytes(path), java.nio.charset.StandardCharsets.UTF_8)
           val json    = ujson.read(content)
 
           if (json.arrOpt.exists(_.nonEmpty)) {

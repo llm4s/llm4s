@@ -6,6 +6,7 @@ import org.llm4s.syntax.toResult
 import org.llm4s.types.Result
 import org.llm4s.util.BoundedJson
 
+import java.nio.charset.StandardCharsets
 import java.nio.file.{ Files, Paths }
 import scala.util.Try
 
@@ -109,7 +110,8 @@ object TestDataset {
    */
   def fromJsonFile(path: String): Result[TestDataset] =
     Try {
-      val content = new String(Files.readAllBytes(Paths.get(path)))
+      // UTF-8, whatever the JVM's default charset (#4060)
+      val content = new String(Files.readAllBytes(Paths.get(path)), StandardCharsets.UTF_8)
       parseJson(content)
     }.toResult.left.map(e => EvaluationError(s"Failed to read file: ${e.message}")).flatten
 
@@ -325,7 +327,7 @@ Respond with ONLY a JSON array:"""
   def save(dataset: TestDataset, path: String): Result[Unit] =
     Try {
       val json = toJson(dataset)
-      Files.write(Paths.get(path), json.getBytes)
+      Files.write(Paths.get(path), json.getBytes(StandardCharsets.UTF_8))
       ()
     }.toResult.left.map(e => EvaluationError(s"Failed to save dataset: ${e.message}"))
 
