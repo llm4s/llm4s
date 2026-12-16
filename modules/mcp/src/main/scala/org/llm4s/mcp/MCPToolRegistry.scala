@@ -258,16 +258,16 @@ class MCPToolRegistry(
    * Runs `body` holding `server`'s refresh lock; `None`, with the interrupt flag set again, when the wait is
    * interrupted (the caller then reports a cancellation, as for an interrupted refresh).
    */
-  private def withServerLock[A](server: MCPServerConfig)(body: => A): Option[A] = {
+  private[mcp] def withServerLock[A](server: MCPServerConfig)(body: => A): Option[A] = {
     val lock = refreshLocks.computeIfAbsent(server.name, _ => new ReentrantLock())
     CancelledError.catchInterrupt(lock.lockInterruptibly()) match {
       case Left(_) =>
         Thread.currentThread().interrupt()
         None
       case Right(()) =>
-        val outcome = Try(body)
-        lock.unlock()
-        Some(outcome.get)
+        // released whatever `body` throws, a fatal error included: a lock left held blocks every later lookup (#3992)
+        try Some(body)
+        finally lock.unlock()
     }
   }
 
