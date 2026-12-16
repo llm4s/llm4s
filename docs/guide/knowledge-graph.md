@@ -92,7 +92,7 @@ sbt "samples/runMain org.llm4s.samples.knowledge.InMemoryKnowledgeGraphExample"
 
 Use `InMemoryGraphStore` for a graph that lives in the current process. Use `JsonGraphStore` to keep a graph in a local file. For the round trip above, pass a path in an existing directory. Loading a missing file returns an empty graph without creating the file. An existing empty file fails to parse because it contains no JSON.
 
-Use `Neo4jGraphStore` when the graph should live in a Neo4j database that multiple application instances can access. Open it with `Neo4jGraphStore(config)` and close the store when finished. `Neo4jKnowledgeGraphExample` shows connection setup and querying with a running Neo4j instance.
+Use `Neo4jGraphStore` when the graph should live in a Neo4j database that multiple application instances can access. `Neo4jGraphStore(config)` returns a `Result`; if it cannot connect or create the schema, it closes the driver it opened. The store is `AutoCloseable`, so close it after use (for example with `Using.resource`). `Neo4jKnowledgeGraphExample` shows connection setup and querying with a running Neo4j instance.
 
 ### Store the graph in PostgreSQL
 
@@ -128,10 +128,12 @@ val stores = for {
 An edge is identified by its source, target and relationship type (`edge.key`), compared exactly. Between two nodes there is at most one edge per relationship type and direction, so `Edge("alice", "acme", "WORKS_AT")` and `Edge("acme", "alice", "WORKS_AT")` are two edges, and so are `WORKS_AT` and `INVESTS_IN` between the same pair. Every store, `Graph` and the provenance in `SourceTrackedGraph` follow this rule.
 
 - `store.upsertEdge` replaces the stored edge with that identity, properties included, and `deleteEdge` removes it.
+
+- Relationship types must be nonempty after trimming. Stores reject blank types in `upsertEdge` and `GraphFilter`; extraction drops a blank-type edge and logs a warning.
 - `Graph.addEdge` and `Graph.merge` combine a repeated edge into the first one and merge the properties, the later value winning. `Graph.merge` merges a same-id node's properties the same way.
 - A graph handed to `new InMemoryGraphStore(graph)` or `JsonGraphStore.save`, or read from a JSON file, has its repeated edges combined the same way. `InMemoryGraphStore.fromGraph(graph)` also refuses an edge to a missing node.
 
-`SourceTrackedGraph.fromGraph` combines an extractor's repeated edges the same way. One exception to "the later value wins": when `EntityLinker` folds two nodes into one and their edges then share an identity, the edge that comes first in the graph keeps its values (on the multi-document path, usually the earlier document's). `propertyConflicts` records node properties only, so a dropped edge value is not listed there.
+`SourceTrackedGraph.fromGraph` combines an extractor's repeated edges the same way. One exception to "the later value wins": when `EntityLinker` folds two nodes into one and their edges then share an identity, the edge that comes first in the graph keeps its values (on the multi-document path, usually the earlier document's). `LinkingReport.propertyConflicts` lists node-property values that entity linking dropped when it merged nodes with different values; edge-property conflicts are not included.
 
 To record two facts of one kind between the same nodes, such as two employment periods, give them different relationship types or keep both in one edge's properties.
 
@@ -248,7 +250,7 @@ def dropDirectory(store: GraphStore): Result[DocumentRemoval] =
 
 ## Answer questions from the graph
 
-`GraphQAPipeline.ask` identifies entities, translates the question to a `GraphQuery`, runs it against the store, and expands the results by traversing relationships. It can rank graph context via `GraphRanking` before asking the model to answer. Use `GraphQAConfig` to set the enrichment traversal depth and context limits, control ranking and configure citations. The result includes the answer, graph citations, identified entities and query result.
+`GraphQAPipeline.ask` identifies entities, translates the question to a `GraphQuery`, runs it against the store, and expands the results by traversing relationships. It can rank graph context via `GraphRanking` before asking the model to answer. Use `GraphQAConfig` to set the enrichment traversal depth and context limits, control ranking and configure citations. The result includes the answer, graph citations, identified entities and query result. For a RAG pipeline that answers with graph context, community summaries and hybrid vector search, see [GraphRAG](rag#knowledge-graphs-graphrag).
 
 `GraphQueryTool.toolSafe` exposes the pipeline as the `graph_query` tool for an agent. The tool accepts a question and an optional `max_hops` override. It returns the answer, formatted graph citations and entity count. The agent example also uses the `llm4s-agent` dependency. See [Build Your Own Tool](custom-tools) for tool registration.
 
