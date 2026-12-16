@@ -554,7 +554,9 @@ final class ReliableClient private (
   // scalafix:on DisableSyntax.NoKeywordFinally
 
   /**
-   * Handle failed operation.
+   * Handle failed operation. As with a success, only the probe's failure decides a half-open circuit: a half-open
+   * circuit lets no other call through, so any other call that fails while it is half-open was sent before the circuit
+   * opened, and its failure says nothing about the service now (#4066).
    */
   private def onFailure(isProbe: Boolean): Unit = releasingProbe(isProbe) {
     lastFailureTime.set(nowMillis())
@@ -570,12 +572,15 @@ final class ReliableClient private (
           }
         }
 
-      case CircuitState.HalfOpen =>
-        // Single failure in half-open → back to open
+      case CircuitState.HalfOpen if isProbe =>
+        // The probe failed → back to open
         if (circuitState.compareAndSet(CircuitState.HalfOpen, CircuitState.Open)) {
           successCount.set(0)
           collector.foreach(ReliabilityMetrics.transitioned(_, providerName, CircuitState.Open))
         }
+
+      case CircuitState.HalfOpen =>
+      // A call sent before the circuit opened, failing late: the probe decides (#4066)
 
       case CircuitState.Open =>
       // Already open

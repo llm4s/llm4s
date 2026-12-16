@@ -158,6 +158,83 @@ class ReliableClientCircuitOpenSpec extends AnyFlatSpec with Matchers {
     underlying.calls.get() shouldBe 3
   }
 
+  /**
+   * A stub whose `n`th call (1-based) of those listed in `holds` waits until its latch is released before it returns
+   * its result; `started(n)` is counted down when that call is under way.
+   */
+  final private class Scripted(script: Int => Result[Completion], holds: Set[Int]) {
+    private val count = new AtomicInteger(0)
+    val started       = holds.map(n => n -> new CountDownLatch(1)).toMap
+    val released      = holds.map(n => n -> new CountDownLatch(1)).toMap
+    val client = new StubClient(() => {
+      val n = count.incrementAndGet()
+      if (holds.contains(n)) {
+        started(n).countDown()
+        released(n).await(20, TimeUnit.SECONDS)
+      }
+      script(n)
+    })
+  }
+
+  private def inBackground(
+    client: ReliableClient
+  ): (Thread, java.util.concurrent.atomic.AtomicReference[Result[Completion]]) = {
+    val result = new java.util.concurrent.atomic.AtomicReference[Result[Completion]]()
+    val t      = new Thread(() => result.set(client.complete(conversation)))
+    t.start()
+    (t, result)
+  }
+
+  "A call that started before the circuit opened" should "not open a half-open circuit again when it fails late (#4066)" in {
+    val now      = new AtomicLong(0L)
+    val scripted = new Scripted(n => if (n <= 2) down else ok, holds = Set(1))
+    val client =
+      ReliableClient(scripted.client, "provider-x", breaker).withClock(() => Instant.ofEpochMilli(now.get()))
+
+    val (stale, staleResult) = inBackground(client) // call 1, in flight while the circuit opens
+    scripted.started(1).await(20, TimeUnit.SECONDS) shouldBe true
+    client.complete(conversation) shouldBe down // call 2 opens the circuit
+    client.currentCircuitState shouldBe CircuitState.Open
+    now.set(31000L)
+    client.complete(conversation) shouldBe ok // call 3, the first probe, succeeds
+    client.currentCircuitState shouldBe CircuitState.HalfOpen
+
+    scripted.released(1).countDown() // call 1 fails now, long after it was sent
+    stale.join(20000)
+    staleResult.get() shouldBe down
+    client.currentCircuitState shouldBe CircuitState.HalfOpen
+
+    client.complete(conversation) shouldBe ok // the second probe closes it, as successThreshold says
+    client.currentCircuitState shouldBe CircuitState.Closed
+  }
+
+  it should "not throw away the success of the probe in flight when it fails late (#4066)" in {
+    val now      = new AtomicLong(0L)
+    val scripted = new Scripted(n => if (n <= 2) down else ok, holds = Set(1, 3))
+    val client =
+      ReliableClient(scripted.client, "provider-x", breaker).withClock(() => Instant.ofEpochMilli(now.get()))
+
+    val (stale, staleResult) = inBackground(client) // call 1, in flight while the circuit opens
+    scripted.started(1).await(20, TimeUnit.SECONDS) shouldBe true
+    client.complete(conversation) shouldBe down // call 2 opens the circuit
+    now.set(31000L)
+    val (probe, probeResult) = inBackground(client) // call 3, the probe
+    scripted.started(3).await(20, TimeUnit.SECONDS) shouldBe true
+    client.currentCircuitState shouldBe CircuitState.HalfOpen
+
+    scripted.released(1).countDown() // call 1 fails while the probe is in flight
+    stale.join(20000)
+    staleResult.get() shouldBe down
+    scripted.released(3).countDown() // and the probe succeeds
+    probe.join(20000)
+    probeResult.get() shouldBe ok
+
+    client.currentCircuitState shouldBe CircuitState.HalfOpen
+    client.complete(conversation) shouldBe ok // a second probe, not a fast-fail for another recovery time
+    client.currentCircuitState shouldBe CircuitState.Closed
+    scripted.client.calls.get() shouldBe 4
+  }
+
   "A configuration the client cannot run with" should "fail every call and validate() with its ValidationError (#2797)" in {
     val bad = Seq(
       ReliabilityConfig.default.withCircuitBreaker(CircuitBreakerConfig(failureThreshold = 0)) ->
