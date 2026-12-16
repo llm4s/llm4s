@@ -239,7 +239,7 @@ areas:
         purpose: "A2A (Agent2Agent) for LLM4S agents: the agent card, tasks on threads, streamed answers and input-required over JSON-RPC."
         depends_on: ["llm4s-agent"]
         optional: []
-        since: "1.1.0"
+        since: "1.2.0"
         released: false
         guide: "/guide/agents/a2a"
       - artifact: "llm4s-agent-agui"
