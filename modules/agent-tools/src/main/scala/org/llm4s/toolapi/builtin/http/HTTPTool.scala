@@ -66,6 +66,12 @@ object HTTPResult {
  */
 object HTTPTool {
 
+  /**
+   * The clock a request's `responseTime` is measured on: the monotonic one, since a wall-clock step (an NTP
+   * correction, a resumed VM) would distort a duration (#4033).
+   */
+  private[builtin] def nowNanos(): Long = System.nanoTime()
+
   private def createSchema = Schema
     .`object`[Map[String, Any]]("HTTP request parameters")
     .withProperty(
@@ -580,7 +586,7 @@ object HTTPTool {
     config: HttpConfig,
     deadline: Deadline
   ): Either[String, HTTPResult] = {
-    val startTime  = System.nanoTime() // monotonic: a wall-clock jump would distort the duration (#4033)
+    val startTime  = nowNanos()
     val connection = Try(url.openConnection().asInstanceOf[HttpURLConnection])
     // No single blocking read or connect may outlast what is left of the call; the watchdog closes a connection still
     // waiting for its response at the deadline.
@@ -670,7 +676,7 @@ object HTTPTool {
         connection.disconnect()
         // A response finished past the deadline is reported as a timeout, never as a possibly cut-short body.
         if (deadline.isOverdue()) throw new SocketTimeoutException("deadline reached")
-        val endTime = System.nanoTime()
+        val endTime = nowNanos()
 
         HTTPResult(
           url = urlStr,

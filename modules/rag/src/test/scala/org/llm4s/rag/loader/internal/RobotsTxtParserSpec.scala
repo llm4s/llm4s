@@ -365,6 +365,11 @@ class RobotsTxtParserSpec extends AnyFlatSpec with Matchers with BeforeAndAfterE
   // Caching tests
   // ==========================================================================
 
+  "RobotsTxtParser's cache clock" should "be the monotonic clock (#4033)" in {
+    // within a few seconds of System.nanoTime in milliseconds; the wall clock reads decades of milliseconds off it
+    math.abs(RobotsTxtParser.nowMillis() - System.nanoTime() / 1_000_000L) should be < 5_000L
+  }
+
   "RobotsTxtParser.clearCache" should "clear the cache" in {
     // This is mainly for coverage - we can't easily verify cache state
     // but we can verify the method doesn't throw

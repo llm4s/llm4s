@@ -105,6 +105,12 @@ object RobotsTxtParser {
   // Cache TTL: 1 hour
   private val cacheTtlMs = 3600000L
 
+  /**
+   * The clock an entry's age is read on, in milliseconds: the monotonic one, since only the difference is read and a
+   * wall-clock step (an NTP correction, a resumed VM) would expire every entry early or keep one for years (#4033).
+   */
+  private[loader] def nowMillis(): Long = System.nanoTime() / 1_000_000L
+
   private def cacheKey(parsed: ParsedUrl): String = {
     val portPart = if (parsed.port == -1) "" else s":${parsed.port}"
     s"${parsed.scheme}://${parsed.host}$portPart"
@@ -191,7 +197,7 @@ object RobotsTxtParser {
     timeout: FiniteDuration,
     policy: UrlPolicy
   ): Either[String, Seq[RobotsGroup]] = {
-    val now = System.nanoTime() / 1_000_000L // monotonic: only an entry's age is read (#4033)
+    val now = nowMillis()
     val key = cacheKey(parsed)
 
     cache.get(key) match {

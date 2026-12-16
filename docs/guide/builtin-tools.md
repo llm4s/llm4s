@@ -360,11 +360,11 @@ sandbox.
 | `maxOutputSize` | 20,000 characters of stdout and of stderr each |
 | `environment` | none: extra variables, set on top of the environment the command receives |
 | `inheritedEnvironment` | `PATH`, `LANG`, `LC_ALL`, `TERM`, `TZ` and `SystemRoot` (those that exist); `development()` passes the whole environment |
-| `pathPolicy` | none: the file-like arguments of a command are not checked (`readOnly()` refuses `/proc`, `/sys` and `/dev`) |
+| `pathPolicy` | none: the file-like arguments of a command are not checked (`readOnly()` refuses `/proc`, `/sys` and `/dev`, off Windows) |
 
 `ShellConfig.readOnly()` allows `ls`, `cat`, `head`, `tail`, `pwd`, `echo`, `wc`, `date`, `whoami`, `which` and
-`file`, with `/proc`, `/sys` and `/dev` refused as arguments (`ShellConfig.ReadOnlyBlockedPaths`), so
-`cat /proc/<pid>/environ` cannot read the JVM's environment. `ShellConfig.readOnlyWithin(policy)` is the same list with the working directory and every file-like argument
+`file`, with `/proc`, `/sys` and `/dev` refused as arguments off Windows (`ShellConfig.ReadOnlyBlockedPaths`), so
+`cat /proc/<pid>/environ` cannot read the JVM's environment. Windows has no such paths, so there the list is empty (#4035). `ShellConfig.readOnlyWithin(policy)` is the same list with the working directory and every file-like argument
 held to a `FileConfig` by its `isPathAllowed` (the rule above, with a `..` after a link read both the POSIX and the
 Windows way).
 
