@@ -116,8 +116,11 @@ final class QdrantVectorStore private (
           "distance" -> "Cosine"
         )
       )
+      // A 409 means a concurrent first write created the collection between our check and this create (`ingestAsync`
+      // runs several documents at once): the collection is there, so it counts as created, and the index below is
+      // still ensured, as it is idempotent (#4094).
       // the integer index on the write sequence is what lets `list` scroll in insertion order (#3025)
-      httpPut(collectionsUrl, body).flatMap(_ =>
+      httpPut(collectionsUrl, body, tolerated = Set(409)).flatMap(_ =>
         httpPut(
           s"$collectionsUrl/index?wait=true",
           ujson.Obj("field_name" -> QdrantVectorStore.SeqKey, "field_schema" -> "integer")
@@ -139,12 +142,13 @@ final class QdrantVectorStore private (
   override def upsertBatch(records: Seq[VectorRecord]): Result[Unit] =
     if (records.isEmpty) Right(())
     else {
-      // Ensure collection exists with correct dimension
-      val dimension   = records.head.dimensions
-      val checkResult = httpGet(collectionsUrl)
-      val ensureResult =
-        if (checkResult.isLeft) createCollection(dimension)
-        else Right(())
+      // Ensure collection exists with correct dimension: created only on a 404, so a 401 or 503 on the check is
+      // returned as itself rather than hidden behind the create's error (#4094)
+      val dimension = records.head.dimensions
+      val ensureResult = httpGetOptional(collectionsUrl).flatMap {
+        case Some(_) => Right(())
+        case None    => createCollection(dimension)
+      }
 
       ensureResult.flatMap { _ =>
         inChunks(records, QdrantVectorStore.UpsertChunk) { chunk =>
@@ -501,7 +505,7 @@ final class QdrantVectorStore private (
       .map(e => ProcessingError("qdrant-store", s"HTTP GET failed: ${e.message}"))
       .flatMap(handleResponse)
 
-  private def httpPut(url: String, body: ujson.Value): Result[Unit] =
+  private def httpPut(url: String, body: ujson.Value, tolerated: Set[Int] = Set.empty): Result[Unit] =
     httpClient
       .put(
         url,
@@ -511,7 +515,7 @@ final class QdrantVectorStore private (
       .left
       .map(e => ProcessingError("qdrant-store", s"HTTP PUT failed: ${e.message}"))
       .flatMap { response =>
-        if (response.statusCode >= 200 && response.statusCode < 300) Right(())
+        if ((response.statusCode >= 200 && response.statusCode < 300) || tolerated.contains(response.statusCode)) Right(())
         else
           Left(
             ProcessingError(
