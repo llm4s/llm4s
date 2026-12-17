@@ -37,4 +37,21 @@ class RAGBackendCleanupSpec extends AnyFlatSpec with Matchers with MockFactory {
 
     RAG.closingOnFailure(store, failure) shouldBe failure
   }
+
+  "RAG.hybridSearcherWithKeywordIndex" should "close the store when the keyword index cannot be opened" in {
+    val store  = stub[VectorStore]
+    val config = RAGConfig().copy(keywordIndexPath = Some("/nonexistent-dir-4101/keyword.db"))
+
+    RAG.hybridSearcherWithKeywordIndex(store, config).isLeft shouldBe true
+
+    (store.close _).verify()
+  }
+
+  it should "keep the store open when the keyword index opens" in {
+    val store = stub[VectorStore]
+
+    RAG.hybridSearcherWithKeywordIndex(store, RAGConfig()).isRight shouldBe true
+
+    (store.close _).verify().never()
+  }
 }
