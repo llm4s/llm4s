@@ -27,7 +27,10 @@ class RAGAsyncWithMocksSpec extends AnyFlatSpec with Matchers with ScalaFutures 
     PatienceConfig(timeout = Span(30, Seconds), interval = Span(100, Millis))
 
   class MockEmbeddingProvider(dimensions: Int = 3) extends EmbeddingProvider {
+    var embedCalls: Int = 0
+
     override def embed(request: EmbeddingRequest): Result[EmbeddingResponse] = {
+      embedCalls += 1
       val embeddings = request.input.map { text =>
         val hash = text.hashCode.abs
         (0 until dimensions).map(i => ((hash + i) % 100) / 100.0).toSeq
@@ -184,6 +187,27 @@ class RAGAsyncWithMocksSpec extends AnyFlatSpec with Matchers with ScalaFutures 
         val stats = result.toOption.get
         stats.successful shouldBe 1
         stats.skipped shouldBe 1
+      }
+    } finally rag.close()
+  }
+
+  it should "skip documents made only of Unicode blank spaces without embedding them" in {
+    val config   = RAGConfig.default.copy(loadingConfig = LoadingConfig(skipEmptyDocuments = true))
+    val provider = new MockEmbeddingProvider()
+    val rag      = RAG.buildWithClient(config, EmbeddingClient(provider)).toOption.get
+    try {
+      val loader = TextLoader(
+        Seq(Document(id = "doc-blank", content = "\u00A0\u2007\u202F\u3000"))
+      )
+
+      val futureResult = rag.ingestAsync(loader)
+
+      whenReady(futureResult) { result =>
+        result.isRight shouldBe true
+        val stats = result.toOption.get
+        stats.skipped shouldBe 1
+        stats.successful shouldBe 0
+        provider.embedCalls shouldBe 0
       }
     } finally rag.close()
   }

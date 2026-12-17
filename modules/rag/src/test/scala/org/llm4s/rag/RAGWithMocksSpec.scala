@@ -567,6 +567,23 @@ class RAGWithMocksSpec extends AnyFlatSpec with Matchers with BeforeAndAfterEach
     stats.skipped shouldBe 2
   }
 
+  it should "skip documents made only of Unicode blank spaces without embedding them" in {
+    val config = RAGConfig.default.withLoadingConfig(LoadingConfig(skipEmptyDocuments = true))
+    val rag    = createMockRAG(config = config).toOption.get
+
+    val loader = TextLoader(
+      Seq(Document("doc-blank", "\u00A0\u2007\u202F\u3000"))
+    )
+
+    val result = rag.ingest(loader)
+
+    result.isRight shouldBe true
+    val stats = result.toOption.get
+    stats.skipped shouldBe 1
+    stats.successful shouldBe 0
+    mockEmbeddingProvider.embedCalls shouldBe 0
+  }
+
   it should "fail fast when configured" in {
     val config = RAGConfig.default.failOnLoadError(fail = true)
     val rag    = createMockRAG(config = config).toOption.get

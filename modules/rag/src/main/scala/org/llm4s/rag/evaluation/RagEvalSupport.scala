@@ -1,6 +1,7 @@
 package org.llm4s.rag.evaluation
 
 import org.llm4s.error.{ CancelledError, LLMError, ProcessingError }
+import org.llm4s.rag.loader.Document
 import org.llm4s.types.Result
 
 import java.nio.charset.StandardCharsets
@@ -32,12 +33,11 @@ private[evaluation] object RagEvalSupport {
    * `String.trim` strips only characters up to U+0020, and `isBlank` (`Character.isWhitespace`) leaves out the
    * no-break spaces U+00A0, U+2007 and U+202F, so both are read here as blank too.
    */
-  def blank(text: String): Boolean = text == null || text.forall(space)
+  def blank(text: String): Boolean = text == null || Document.isBlankText(text)
 
   /** `text` without the blank characters [[blank]] reads at either end. */
-  def stripped(text: String): String = text.dropWhile(space).reverse.dropWhile(space).reverse
-
-  private def space(c: Char): Boolean = Character.isWhitespace(c) || Character.isSpaceChar(c)
+  def stripped(text: String): String =
+    text.dropWhile(Document.isBlankChar).reverse.dropWhile(Document.isBlankChar).reverse
 
   /** A part of a scorer name: lowercased, every character outside `[a-z0-9_.-]` replaced by `_`. */
   def namePart(text: String): String =

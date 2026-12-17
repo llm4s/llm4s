@@ -370,7 +370,7 @@ final class RAG private (
       val newTotal = state.totalAttempted + 1
       result match {
         case LoadResult.Success(doc) =>
-          if (config.loadingConfig.skipEmptyDocuments && doc.content.trim.isEmpty) {
+          if (config.loadingConfig.skipEmptyDocuments && doc.isEmpty) {
             state.copy(totalAttempted = newTotal, skipped = state.skipped + 1)
           } else {
             ingestDocument(doc, failOnRegister = failOnRegister) match {
@@ -515,7 +515,7 @@ final class RAG private (
         listingError = Some(error)
 
       case LoadResult.Success(doc) =>
-        if (config.loadingConfig.skipEmptyDocuments && doc.content.trim.isEmpty) {
+        if (config.loadingConfig.skipEmptyDocuments && doc.isEmpty) {
           // Skip empty
         } else {
           seenIds += doc.id
@@ -848,7 +848,7 @@ final class RAG private (
       Future {
         result match {
           case LoadResult.Success(doc) =>
-            if (config.loadingConfig.skipEmptyDocuments && doc.content.trim.isEmpty) {
+            if (config.loadingConfig.skipEmptyDocuments && doc.isEmpty) {
               ("skipped", None)
             } else {
               ingestDocument(doc) match {
@@ -964,7 +964,7 @@ final class RAG private (
     // One document's change detection, started when called
     def detect(doc: Document): Future[Option[ProcessDoc]] =
       Future {
-        if (config.loadingConfig.skipEmptyDocuments && doc.content.trim.isEmpty) {
+        if (config.loadingConfig.skipEmptyDocuments && doc.isEmpty) {
           None
         } else {
           val docVersion = doc.version.getOrElse(DocumentVersion.fromContent(doc.content))
