@@ -345,12 +345,20 @@ object CompressionRule {
     TranscriptFillers.count(_.findFirstIn(lc).isDefined) >= 2 || TranscriptMarkers.exists(_.findFirstIn(lc).isDefined)
   }
 
-  // Whole words only: as substrings "um" is in "number" and "document", "like" in "likely" and "i mean" in "Hawaii
-  // means", so an ordinary reply read as a transcript and lost its "well"s, "like"s and line breaks (#4110).
-  private def wholePhrase(phrase: String): scala.util.matching.Regex =
-    ("(?<![\\p{L}\\p{N}_])" + java.util.regex.Pattern.quote(phrase) + "(?![\\p{L}\\p{N}_])").r
-  private val TranscriptFillers = Seq("um", "uh", "well", "you know", "like").map(wholePhrase)
-  private val TranscriptMarkers = Seq("let me think", "so basically", "i mean").map(wholePhrase)
+  // A transcript is told by words that are only ever fillers, matched as whole words. As substrings "um" is in
+  // "number" and "i mean" in "Hawaii means", and "well" and "like" are ordinary words ("works well", "tools like
+  // this"): any of them made a plain reply read as a transcript, which then lost its "well"s, "like"s and line
+  // breaks (#4110). The cleaner still removes "well" and "like" once a reply is a transcript.
+  private val TranscriptFillers = Seq("um", "uh", "you know").map(phrase => wholePhrase(phrase).r)
+  private val TranscriptMarkers = Seq("let me think", "so basically", "i mean").map(phrase => wholePhrase(phrase).r)
+
+  /**
+   * A pattern for `phrase` standing alone: no letter, combining mark, digit, `_` or `-` beside it, so a word with a
+   * non-ASCII letter next to it ("éum", "uḿ") or a hyphenated compound ("well-known") is not it. Detection and the
+   * cleaner both use it, so they agree on what a word is (`\b` is ASCII-only).
+   */
+  private def wholePhrase(phrase: String): String =
+    "(?<![\\p{L}\\p{M}\\p{N}_-])" + java.util.regex.Pattern.quote(phrase) + "(?![\\p{L}\\p{M}\\p{N}_-])"
 
   /**
    * Merges each run of two or more consecutive example messages into one. A run holds messages of one type only:
@@ -459,7 +467,7 @@ object CompressionRule {
 
   private def cleanFillerWords(content: String, fillers: Set[String]): String =
     fillers
-      .foldLeft(content)((text, filler) => text.replaceAll(s"(?i)\\b$filler\\b,?\\s*", ""))
+      .foldLeft(content)((text, filler) => s"(?i)${wholePhrase(filler)},?\\s*".r.replaceAllIn(text, ""))
       .replaceAll("\\s+", " ")
       .trim
 

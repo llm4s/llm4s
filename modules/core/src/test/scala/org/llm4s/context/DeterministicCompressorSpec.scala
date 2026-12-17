@@ -109,9 +109,32 @@ class DeterministicCompressorSpec extends AnyFlatSpec with Matchers {
     CompressionRule.removeFillerWords.transform(Seq(AssistantMessage(phrase))).head.content shouldBe phrase
   }
 
+  it should "leave a reply alone that uses \"well\" and \"like\" as ordinary words" in {
+    // "well" and "like" were counted as filler evidence, so these read as transcripts and lost both words (#4110)
+    Seq(
+      "Scala works well for tools like this.\n\n- one\n- two",
+      "It is fast as well. I like it.",
+      "A well-known, like-minded team.",
+      "um\u0301, uh, we start." // "u", "m" and a combining accent: not the word "um"
+    ).foreach { reply =>
+      withClue(reply) {
+        CompressionRule.removeFillerWords.transform(Seq(AssistantMessage(reply))).head.content shouldBe reply
+      }
+    }
+  }
+
   it should "still clean a reply with two whole filler words" in {
-    val cleaned = CompressionRule.removeFillerWords.transform(Seq(AssistantMessage("Um, the answer is, like, 42.")))
+    val cleaned =
+      CompressionRule.removeFillerWords.transform(Seq(AssistantMessage("Um, uh, the answer is, like, 42.")))
     cleaned.head.content shouldBe "the answer is, 42."
+  }
+
+  it should "clean whole words only, as detection reads them, in a transcript" in {
+    // the cleaner's ASCII-only \b cut "um" out of "éum"; a hyphenated compound keeps its parts
+    val cleaned = CompressionRule.removeFillerWords.transform(
+      Seq(AssistantMessage("Um, uh, éum like a well-known team."))
+    )
+    cleaned.head.content shouldBe "éum a well-known team."
   }
 
   it should "preserve code blocks unchanged" in {
