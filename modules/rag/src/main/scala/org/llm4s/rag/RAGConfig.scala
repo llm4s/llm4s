@@ -254,11 +254,16 @@ final case class RAGConfig(
   def withKeywordIndex(index: KeywordIndex): RAGConfig =
     copy(keywordIndex = Some(index), keywordIndexPath = None, pgKeywordTableName = None)
 
-  /** Use SQLite for persistent storage */
+  /**
+   * Use SQLite for persistent storage.
+   *
+   * The keyword index goes in its own file beside `dbPath` (`rag.db` -> `rag-fts.db`, `rag.sqlite` ->
+   * `rag-fts.sqlite`), named as `RAG.keywordPathFor` names it, so the two stores never share a file.
+   */
   def withSQLite(dbPath: String): RAGConfig =
     copy(
       vectorStorePath = Some(dbPath),
-      keywordIndexPath = Some(dbPath.replace(".db", "-fts.db")),
+      keywordIndexPath = Some(RAG.keywordPathFor(dbPath)),
       pgVectorConnectionString = None,
       vectorStore = None,
       keywordIndex = None
