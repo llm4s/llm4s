@@ -62,7 +62,8 @@ object SpeechConfigLoader {
       ConfigurationError(s"llm4s.speech.$path.$key is not set (environment variable $envVar)", List(s"$path.$key"))
     )
 
-  private def stripSlash(url: String): String = url.trim.stripSuffix("/")
+  /** `url` without surrounding whitespace or any trailing `/`: `https://proxy.example//` is `https://proxy.example`. */
+  private def stripSlash(url: String): String = url.trim.replaceAll("/+$", "")
 
   /**
    * The provider's key, as every llm4s client of a vendor resolves it (#3392): the block's own `apiKeyFile` or `apiKey`,
@@ -142,7 +143,7 @@ object SpeechConfigLoader {
               model = id,
               voice = voice.getOrElse(TTSConfig.DEFAULT_OPENAI_VOICE),
               apiKey = key,
-              baseUrl = stripSlash(section.getOrElse("baseUrl", TTSConfig.DEFAULT_OPENAI_BASE_URL))
+              baseUrl = nonBlank(section, "baseUrl").map(stripSlash).getOrElse(TTSConfig.DEFAULT_OPENAI_BASE_URL)
             ).withApiKeyProvider(keys)
           )
         case "elevenlabs" =>
@@ -153,7 +154,7 @@ object SpeechConfigLoader {
               model = nonBlank(section, "modelId").getOrElse(TTSConfig.DEFAULT_ELEVENLABS_MODEL_ID),
               voice = voice.getOrElse(id),
               apiKey = key,
-              baseUrl = stripSlash(section.getOrElse("baseUrl", TTSConfig.DEFAULT_ELEVENLABS_BASE_URL))
+              baseUrl = nonBlank(section, "baseUrl").map(stripSlash).getOrElse(TTSConfig.DEFAULT_ELEVENLABS_BASE_URL)
             ).withApiKeyProvider(keys)
           )
         case "azure" =>
@@ -207,7 +208,7 @@ object SpeechConfigLoader {
               provider,
               model = id,
               apiKey = key,
-              baseUrl = stripSlash(section.getOrElse("baseUrl", STTConfig.DEFAULT_OPENAI_BASE_URL))
+              baseUrl = nonBlank(section, "baseUrl").map(stripSlash).getOrElse(STTConfig.DEFAULT_OPENAI_BASE_URL)
             ).withApiKeyProvider(keys)
           )
         case "azure" =>
