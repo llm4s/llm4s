@@ -2973,6 +2973,33 @@ object RAG {
       case None       => KeywordIndex.inMemory()
     }
 
+  /**
+   * `built`, with `store` closed when it failed: a build that fails after it opened the store returns no `RAG`
+   * to close it, so its connection pool and threads would stay open (#4101). A close that throws does not hide
+   * the build's error.
+   */
+  private[rag] def closingOnFailure[A](store: VectorStore, built: Result[A]): Result[A] =
+    built.left.map { error =>
+      scala.util.Try(store.close())
+      error
+    }
+
+  /**
+   * Opens the keyword index for a pgvector build and joins it with `vectorStore`. `vectorStore` is closed when the
+   * keyword index fails to open (#4101).
+   */
+  private[rag] def hybridSearcherWithKeywordIndex(
+    vectorStore: VectorStore,
+    config: RAGConfig
+  ): Result[HybridSearcher] =
+    closingOnFailure(
+      vectorStore,
+      config.keywordIndexPath match {
+        case Some(path) => SQLiteKeywordIndex(path)
+        case None       => KeywordIndex.inMemory()
+      }
+    ).map(keywordIndex => HybridSearcher(vectorStore, keywordIndex, config.fusionStrategy))
+
   private def createBackendSearcher(config: RAGConfig): Result[HybridSearcher] =
     config.pgVectorConnectionString match {
       case Some(connStr) =>
@@ -2993,13 +3020,9 @@ object RAG {
             )
           case None =>
             // pgvector + SQLite keyword index (existing behavior)
-            for {
-              vectorStore <- PgVectorStore(connStr, user, password, vectorTable)
-              keywordIndex <- config.keywordIndexPath match {
-                case Some(path) => SQLiteKeywordIndex(path)
-                case None       => KeywordIndex.inMemory()
-              }
-            } yield HybridSearcher(vectorStore, keywordIndex, config.fusionStrategy)
+            PgVectorStore(connStr, user, password, vectorTable).flatMap { vectorStore =>
+              hybridSearcherWithKeywordIndex(vectorStore, config)
+            }
         }
       case None =>
         (config.vectorStorePath, config.keywordIndexPath) match {
