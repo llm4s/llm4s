@@ -37,6 +37,64 @@ class SpeechConfigLoaderSpec extends AnyWordSpec with Matchers with EitherValues
         .value shouldBe TTSConfig("openai", "tts-1", "nova", Secret("sk-1"), "https://proxy.example")
     }
 
+    "treat a blank base URL as unset, so an exported-empty variable keeps the default (#4088)" in {
+      Seq("", "   ").foreach { blank =>
+        withClue(s"'$blank': ") {
+          SpeechConfigLoader
+            .tts(
+              env("SPEECH_TTS_MODEL" -> "openai/tts-1", "OPENAI_API_KEY" -> "sk-1", "OPENAI_SPEECH_BASE_URL" -> blank)
+            )
+            .value
+            .baseUrl shouldBe TTSConfig.DEFAULT_OPENAI_BASE_URL
+          SpeechConfigLoader
+            .tts(
+              env("SPEECH_TTS_MODEL" -> "elevenlabs/v", "ELEVENLABS_API_KEY" -> "el-1", "ELEVENLABS_BASE_URL" -> blank)
+            )
+            .value
+            .baseUrl shouldBe TTSConfig.DEFAULT_ELEVENLABS_BASE_URL
+          SpeechConfigLoader
+            .stt(
+              env(
+                "SPEECH_STT_MODEL"       -> "openai/whisper-1",
+                "OPENAI_API_KEY"         -> "sk-1",
+                "OPENAI_SPEECH_BASE_URL" -> blank
+              )
+            )
+            .value
+            .baseUrl shouldBe STTConfig.DEFAULT_OPENAI_BASE_URL
+        }
+      }
+    }
+
+    "use the default for a blank baseUrl set in configuration itself" in {
+      // the application's own config, as `ConfigSource.string` would give it, over this module's reference.conf
+      val source = ReferenceConfig.withEnv("""llm4s.speech.openai { apiKey = "sk-1", baseUrl = "" }""", Map.empty)
+      SpeechConfigLoader.tts("openai/tts-1", source).value.baseUrl shouldBe TTSConfig.DEFAULT_OPENAI_BASE_URL
+    }
+
+    "strip every trailing slash from a base URL" in {
+      SpeechConfigLoader
+        .tts(
+          env(
+            "SPEECH_TTS_MODEL"       -> "openai/tts-1",
+            "OPENAI_API_KEY"         -> "sk-1",
+            "OPENAI_SPEECH_BASE_URL" -> " https://proxy.example// "
+          )
+        )
+        .value
+        .baseUrl shouldBe "https://proxy.example"
+      SpeechConfigLoader
+        .tts(
+          env(
+            "SPEECH_TTS_MODEL"    -> "elevenlabs/v",
+            "ELEVENLABS_API_KEY"  -> "el-1",
+            "ELEVENLABS_BASE_URL" -> "https://el.example///"
+          )
+        )
+        .value
+        .baseUrl shouldBe "https://el.example"
+    }
+
     "take the ElevenLabs voice id from the model spec and the model id from config" in {
       SpeechConfigLoader
         .tts(env("SPEECH_TTS_MODEL" -> "elevenlabs/voice123", "ELEVENLABS_API_KEY" -> "el-1"))
