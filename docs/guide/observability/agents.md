@@ -272,9 +272,9 @@ call is recorded once, when it ends.
 | `llm4s.tokens` (`provider`, `model`, `type` = `input` or `output`) | `llm4s_tokens_total` | both modules |
 | `llm4s.cost.usd` (`provider`, `model`) | `llm4s_cost_usd_total` | both modules |
 | `llm4s.errors` (`provider`, `error_type`) | `llm4s_errors_total` | both modules |
-| `llm4s.retries` (`provider`) | `llm4s_retries_total` | Micrometer only, from `ReliableClient` |
-| `llm4s.circuit.breaker.transitions` (`provider`, `state`) | `llm4s_circuit_breaker_transitions_total` | Micrometer only, from `ReliableClient` |
-| `llm4s.reliability.errors` (`provider`, `error_type`) | `llm4s_reliability_errors_total` | Micrometer only, from `ReliableClient` |
+| `llm4s.retries` (`provider`) | `llm4s_retries_total` | both modules, from `ReliableClient` |
+| `llm4s.circuit.breaker.transitions` (`provider`, `state`) | `llm4s_circuit_breaker_transitions_total` | both modules, from `ReliableClient` |
+| `llm4s.reliability.errors` (`provider`, `error_type`) | `llm4s_reliability_errors_total` | both modules, from `ReliableClient` |
 
 Tag values and the image series are in [Micrometer metrics](micrometer#what-is-recorded); the Prometheus wiring, the
 `/metrics` endpoint and its limits are in [Monitoring](metrics).
@@ -390,7 +390,7 @@ In PromQL over the Prometheus series; thresholds are yours.
 | Subagents hitting limits or blocked | `increase(llm4s_agent_tasks_ended_total{status=~"step_limit_reached\|token_limit_reached\|blocked"}[1h])` | Children cut off or refused |
 | Top-level step limit, token limit or block | `increase(llm4s_agent_runs_ended_total{status=~"step_limit_reached\|token_limit_reached\|blocked"}[1h])` | Turns cut off or refused; the trace's `blocked_by` names the guardrail |
 | Provider errors | `sum by (provider) (rate(llm4s_requests_total{status!="success"}[5m])) / sum by (provider) (rate(llm4s_requests_total[5m]))`, `rate(llm4s_errors_total{error_type="rate_limit"}[5m])` | Per attempt: a retried call counts each try |
-| Retries and open circuits (Micrometer) | `rate(llm4s_retries_total[5m])`, `increase(llm4s_circuit_breaker_transitions_total{state="open"}[10m]) > 0` | `ReliableClient` retrying or refusing calls |
+| Retries and open circuits | `rate(llm4s_retries_total[5m])`, `increase(llm4s_circuit_breaker_transitions_total{state="open"}[10m]) > 0` | `ReliableClient` retrying or refusing calls |
 | Retention sweep failing | `increase(llm4s_agent_sweep_passes_total{result="failed"}[1h]) > 0` | Old threads and entries not reclaimed |
 | Spend | `sum by (model) (increase(llm4s_cost_usd_total[1h]))` | Estimated spend per model |
 
