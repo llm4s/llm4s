@@ -2973,6 +2973,17 @@ object RAG {
       case None       => KeywordIndex.inMemory()
     }
 
+  /**
+   * `built`, with `store` closed when it failed: a build that fails after it opened the store returns no `RAG`
+   * to close it, so its connection pool and threads would stay open (#4101). A close that throws does not hide
+   * the build's error.
+   */
+  private[rag] def closingOnFailure[A](store: VectorStore, built: Result[A]): Result[A] =
+    built.left.map { error =>
+      scala.util.Try(store.close())
+      error
+    }
+
   private def createBackendSearcher(config: RAGConfig): Result[HybridSearcher] =
     config.pgVectorConnectionString match {
       case Some(connStr) =>
@@ -2995,10 +3006,13 @@ object RAG {
             // pgvector + SQLite keyword index (existing behavior)
             for {
               vectorStore <- PgVectorStore(connStr, user, password, vectorTable)
-              keywordIndex <- config.keywordIndexPath match {
-                case Some(path) => SQLiteKeywordIndex(path)
-                case None       => KeywordIndex.inMemory()
-              }
+              keywordIndex <- closingOnFailure(
+                vectorStore,
+                config.keywordIndexPath match {
+                  case Some(path) => SQLiteKeywordIndex(path)
+                  case None       => KeywordIndex.inMemory()
+                }
+              )
             } yield HybridSearcher(vectorStore, keywordIndex, config.fusionStrategy)
         }
       case None =>
