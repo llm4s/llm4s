@@ -341,13 +341,16 @@ object CompressionRule {
   }
 
   private def isTranscriptLike(content: String): Boolean = {
-    val lc          = content.toLowerCase(Locale.ROOT)
-    val fillerCount = Seq("um", "uh", "well", "you know", "like").count(lc.contains)
-    fillerCount >= 2 ||
-    lc.contains("let me think") ||
-    lc.contains("so basically") ||
-    lc.contains("i mean")
+    val lc = content.toLowerCase(Locale.ROOT)
+    TranscriptFillers.count(_.findFirstIn(lc).isDefined) >= 2 || TranscriptMarkers.exists(_.findFirstIn(lc).isDefined)
   }
+
+  // Whole words only: as substrings "um" is in "number" and "document", "like" in "likely" and "i mean" in "Hawaii
+  // means", so an ordinary reply read as a transcript and lost its "well"s, "like"s and line breaks (#4110).
+  private def wholePhrase(phrase: String): scala.util.matching.Regex =
+    ("(?<![\\p{L}\\p{N}_])" + java.util.regex.Pattern.quote(phrase) + "(?![\\p{L}\\p{N}_])").r
+  private val TranscriptFillers = Seq("um", "uh", "well", "you know", "like").map(wholePhrase)
+  private val TranscriptMarkers = Seq("let me think", "so basically", "i mean").map(wholePhrase)
 
   /**
    * Merges each run of two or more consecutive example messages into one. A run holds messages of one type only:
