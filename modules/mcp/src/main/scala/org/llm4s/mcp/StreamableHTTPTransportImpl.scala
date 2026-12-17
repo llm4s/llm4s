@@ -34,11 +34,11 @@ class StreamableHTTPTransportImpl(
   def this(url: String, name: String, timeout: FiniteDuration, httpClient: Llm4sHttpClient) =
     this(url, name, timeout, MCPHttpOptions.default.withHttpClient(httpClient))
 
-  private val httpClient: Llm4sHttpClient  = http.httpClient.getOrElse(Llm4sHttpClient.create())
-  private val ownsClient                   = http.httpClient.isEmpty
-  private val logger                       = LoggerFactory.getLogger(getClass)
-  private val requestId                    = new AtomicLong(0)
-  private var mcpSessionId: Option[String] = None
+  private val httpClient: Llm4sHttpClient            = http.httpClient.getOrElse(Llm4sHttpClient.create())
+  private val ownsClient                             = http.httpClient.isEmpty
+  private val logger                                 = LoggerFactory.getLogger(getClass)
+  private val requestId                              = new AtomicLong(0)
+  @volatile private var mcpSessionId: Option[String] = None
   // The version the handshake agreed (#3079), sent as MCP-Protocol-Version on every request after initialize
   @volatile private var protocolVersion: Option[String] = None
 
@@ -64,18 +64,21 @@ class StreamableHTTPTransportImpl(
       logger.debugPayload(s"StreamableHTTPTransport($name) request JSON: ", requestJson)
 
       // POST to MCP endpoint (single endpoint, no /sse suffix); the body is read below, against the deadline
+      val protocolHeaders = buildHeaders(request)
+      // Whether this request carries a session: another thread may replace the field before the reply arrives (#4093)
+      val sentSession = protocolHeaders.contains("mcp-session-id")
       http
-        .requestHeaders(buildHeaders(request))
+        .requestHeaders(protocolHeaders)
         .flatMap(headers => httpClient.postStream(url = url, headers = headers, body = requestJson, timeout = timeout))
         .map { response =>
           logger.debug(s"StreamableHTTPTransport($name) received HTTP response: status=${response.statusCode}")
-          response
+          response -> sentSession
         }
     }.flattened match {
       case Left(error) => Left(transportFailure(error))
-      case Right(response) =>
+      case Right((response, sentSession)) =>
         val body = new BoundedResponseBody(response.body, deadline, timeout, url)
-        try handleResponse(request, response, body)
+        try handleResponse(request, response, body, sentSession)
         finally body.close()
     }
   }
@@ -95,21 +98,18 @@ class StreamableHTTPTransportImpl(
   private def handleResponse(
     request: JsonRpcRequest,
     response: StreamingHttpResponse,
-    body: BoundedResponseBody
+    body: BoundedResponseBody,
+    sentSession: Boolean
   ): Result[JsonRpcResponse] = {
     // Handle session management during initialization according to MCP spec : the server may or may not include a session id
     if (request.method == "initialize" && response.statusCode >= 200 && response.statusCode < 300) {
       // Look for mcp-session-id header in response (lowercase per spec)
       val sessionIdOpt = response.headers.get("mcp-session-id").flatMap(_.headOption)
 
-      sessionIdOpt.foreach { sessionId =>
-        val trimmed = sessionId.trim
-        if (trimmed.nonEmpty) {
-          mcpSessionId = Some(trimmed)
-          // The id is the session's credential with the server: it is never logged (#3078)
-          logger.info(s"StreamableHTTPTransport($name) established an MCP session")
-        }
-      }
+      // Replaces the old session, if any: a server that issues no id now has no session
+      mcpSessionId = sessionIdOpt.map(_.trim).filter(_.nonEmpty)
+      // The id is the session's credential with the server: it is never logged (#3078)
+      if (mcpSessionId.isDefined) logger.info(s"StreamableHTTPTransport($name) established an MCP session")
 
       if (sessionIdOpt.isEmpty) {
         logger.debug(s"StreamableHTTPTransport($name) no session management (server chose not to use sessions)")
@@ -117,9 +117,9 @@ class StreamableHTTPTransportImpl(
     }
 
     // Handle session expiration (404 with existing session)
-    if (response.statusCode == 404 && mcpSessionId.isDefined) {
-      logger.warn(s"StreamableHTTPTransport($name) session expired (404), clearing session")
-      mcpSessionId = None
+    // The stale id is kept until a new handshake replaces it, so every request refused for it reports the loss (#4093)
+    if (response.statusCode == 404 && sentSession) {
+      logger.warn(s"StreamableHTTPTransport($name) session expired (404)")
       Left(MCPSessionLost.Expired)
     } else if (response.statusCode == 405) {
       // Handle 405 Method Not Allowed (server doesn't support Streamable HTTP)
@@ -194,8 +194,10 @@ class StreamableHTTPTransportImpl(
       if (request.method == "initialize") baseHeaders
       else protocolVersion.fold(baseHeaders)(v => baseHeaders + ("MCP-Protocol-Version" -> v))
 
-    // Add session header if we have one (lowercase per spec)
-    mcpSessionId.fold(headersWithProtocol)(sessionId => headersWithProtocol + ("mcp-session-id" -> sessionId))
+    // Add session header if we have one (lowercase per spec); initialize starts a new session, so it sends none
+    mcpSessionId
+      .filter(_ => request.method != "initialize")
+      .fold(headersWithProtocol)(sessionId => headersWithProtocol + ("mcp-session-id" -> sessionId))
   }
 
   /**

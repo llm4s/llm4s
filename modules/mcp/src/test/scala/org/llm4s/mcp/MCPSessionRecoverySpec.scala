@@ -1,13 +1,14 @@
 package org.llm4s.mcp
 
 import com.sun.net.httpserver.HttpExchange
+import org.llm4s.error.CancelledError
 import org.llm4s.testkit.LocalProviderTestServer
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.{ CompletableFuture, CountDownLatch, Executors, TimeUnit }
 import java.util.concurrent.atomic.{ AtomicBoolean, AtomicInteger }
 import scala.concurrent.duration.*
 
@@ -24,6 +25,15 @@ class MCPSessionRecoverySpec extends AnyFlatSpec with Matchers {
     val initializes  = new AtomicInteger(0)
     val calls        = new AtomicInteger(0)
     val alwaysExpire = new AtomicBoolean(false)
+    // when set, refused tool calls are held until two have arrived, so both lose the session at once
+    val holdRefused = new AtomicBoolean(false)
+    val refused     = new CountDownLatch(2)
+    // when set, a handshake is answered with a 500, as by a server that has stopped answering; it is still counted
+    val failInitialize = new AtomicBoolean(false)
+    // when set, a handshake is held, once `initializeStarted` has counted down, until `releaseInitialize` does
+    val holdInitialize    = new AtomicBoolean(false)
+    val initializeStarted = new CountDownLatch(1)
+    val releaseInitialize = new CountDownLatch(1)
 
     def handle(exchange: HttpExchange): Unit = {
       val body    = ujson.read(new String(exchange.getRequestBody.readAllBytes(), StandardCharsets.UTF_8))
@@ -37,16 +47,29 @@ class MCPSessionRecoverySpec extends AnyFlatSpec with Matchers {
       body("method").str match {
         case "initialize" =>
           val id = s"s${initializes.incrementAndGet()}"
-          if (!alwaysExpire.get) sessions.add(id): Unit
-          exchange.getResponseHeaders.set("mcp-session-id", id)
-          reply(
-            ujson.Obj(
-              "protocolVersion" -> "2025-06-18",
-              "capabilities"    -> ujson.Obj("tools" -> ujson.Obj()),
-              "serverInfo"      -> ujson.Obj("name" -> "sessions", "version" -> "1")
+          if (holdInitialize.get) {
+            initializeStarted.countDown()
+            releaseInitialize.await(10, TimeUnit.SECONDS): Unit
+          }
+          if (failInitialize.get) {
+            exchange.sendResponseHeaders(500, -1)
+            exchange.close()
+          } else {
+            if (!alwaysExpire.get) sessions.add(id): Unit
+            exchange.getResponseHeaders.set("mcp-session-id", id)
+            reply(
+              ujson.Obj(
+                "protocolVersion" -> "2025-06-18",
+                "capabilities"    -> ujson.Obj("tools" -> ujson.Obj()),
+                "serverInfo"      -> ujson.Obj("name" -> "sessions", "version" -> "1")
+              )
             )
-          )
-        case _ if !session.exists(sessions.contains) =>
+          }
+        case method if !session.exists(sessions.contains) =>
+          if (method == "tools/call" && holdRefused.get) {
+            refused.countDown()
+            refused.await(5, TimeUnit.SECONDS): Unit
+          }
           exchange.sendResponseHeaders(404, -1)
           exchange.close()
         case _ if !body.obj.contains("id") =>
@@ -92,6 +115,96 @@ class MCPSessionRecoverySpec extends AnyFlatSpec with Matchers {
         server.calls.get shouldBe 2 // the refused call never ran; its retry is the only second run
         client.getTools().map(_.map(_.name)) shouldBe Right(Seq("echo"))
       } finally client.close()
+    }
+
+  it should "share one new session between concurrent calls that lose the old one" in
+    withSessionServer { (server, url) =>
+      val client = new MCPClientImpl(MCPServerConfig.streamableHTTP("sessions", url, 10.seconds))
+      val pool   = Executors.newVirtualThreadPerTaskExecutor()
+      try {
+        val echo   = client.getTools().toOption.flatMap(_.find(_.name == "echo")).get
+        val before = server.initializes.get
+        server.holdRefused.set(true)
+        server.sessions.clear()
+
+        val calls   = Seq.fill(2)(CompletableFuture.supplyAsync(() => echo.execute(ujson.Obj()), pool))
+        val results = calls.map(_.get(30, TimeUnit.SECONDS))
+
+        results shouldBe Seq.fill(2)(Right(ujson.Str("pong")))
+        server.initializes.get shouldBe before + 1
+      } finally {
+        pool.shutdownNow(): Unit
+        client.close()
+      }
+    }
+
+  it should "share a failed handshake between concurrent calls that lose the session, after one attempt" in
+    withSessionServer { (server, url) =>
+      val client = new MCPClientImpl(MCPServerConfig.streamableHTTP("sessions", url, 10.seconds))
+      val pool   = Executors.newVirtualThreadPerTaskExecutor()
+      try {
+        val echo   = client.getTools().toOption.flatMap(_.find(_.name == "echo")).get
+        val before = server.initializes.get
+        server.holdRefused.set(true)
+        server.failInitialize.set(true)
+        server.sessions.clear()
+
+        val calls   = Seq.fill(2)(CompletableFuture.supplyAsync(() => echo.execute(ujson.Obj()), pool))
+        val results = calls.map(_.get(30, TimeUnit.SECONDS))
+
+        results.map(_.isLeft) shouldBe Seq(true, true)
+        server.initializes.get shouldBe before + 1 // one failed attempt, not one for each call that lost the session
+        server.calls.get shouldBe 0
+      } finally {
+        pool.shutdownNow(): Unit
+        client.close()
+      }
+    }
+
+  it should "let a call that waits for another call's handshake be interrupted" in
+    withSessionServer { (server, url) =>
+      val client = new MCPClientImpl(MCPServerConfig.streamableHTTP("sessions", url, 10.seconds))
+      val pool   = Executors.newVirtualThreadPerTaskExecutor()
+      try {
+        val echo = client.getTools().toOption.flatMap(_.find(_.name == "echo")).get
+        server.holdInitialize.set(true)
+        server.sessions.clear()
+
+        // the first call loses the session and runs a handshake that the server holds, with the session lock taken
+        val first = CompletableFuture.supplyAsync(() => echo.execute(ujson.Obj()), pool)
+        server.initializeStarted.await(5, TimeUnit.SECONDS) shouldBe true
+
+        // the second call waits for that lock
+        val cancelled   = new AtomicBoolean(false)
+        val flagStaysUp = new AtomicBoolean(false)
+        val second = new Thread(() => {
+          cancelled.set(client.getTools() match {
+            case Left(_: CancelledError) => true
+            case _                       => false
+          })
+          flagStaysUp.set(Thread.currentThread().isInterrupted)
+        })
+        second.start()
+        val deadline = System.nanoTime() + 5.seconds.toNanos
+        while (second.getState != Thread.State.WAITING && System.nanoTime() < deadline) Thread.sleep(10)
+        second.getState shouldBe Thread.State.WAITING
+
+        second.interrupt()
+        second.join(5000)
+
+        // it was cancelled at once, while the handshake was still held
+        second.isAlive shouldBe false
+        server.releaseInitialize.getCount shouldBe 1
+        cancelled.get shouldBe true
+        flagStaysUp.get shouldBe true
+
+        server.releaseInitialize.countDown()
+        first.get(30, TimeUnit.SECONDS) shouldBe Right(ujson.Str("pong"))
+      } finally {
+        server.releaseInitialize.countDown()
+        pool.shutdownNow(): Unit
+        client.close()
+      }
     }
 
   it should "give up after one new session when the server refuses that one too" in
