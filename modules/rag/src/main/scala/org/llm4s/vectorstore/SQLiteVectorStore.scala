@@ -296,7 +296,11 @@ final class SQLiteVectorStore private (
     }.toEither.left.map(e => ProcessingError("sqlite-vector-store", s"Failed to count: ${e.getMessage}"))
   }
 
-  override def list(limit: Int, offset: Int, filter: Option[MetadataFilter]): Result[Seq[VectorRecord]] = locked {
+  override def list(limit: Int, offset: Int, filter: Option[MetadataFilter]): Result[Seq[VectorRecord]] =
+    // SQLite reads `LIMIT -1` as no limit, so a `limit` of zero or less must not reach it (#4098)
+    if (limit <= 0) Right(Seq.empty) else listRows(limit, offset, filter)
+
+  private def listRows(limit: Int, offset: Int, filter: Option[MetadataFilter]): Result[Seq[VectorRecord]] = locked {
     Try {
       val (whereClause, params) = filter.map(filterToSql).getOrElse(("1=1", Seq.empty))
       val sql = s"SELECT * FROM vectors WHERE $whereClause ORDER BY created_at, rowid LIMIT ? OFFSET ?"
