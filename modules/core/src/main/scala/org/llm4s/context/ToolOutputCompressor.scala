@@ -387,7 +387,9 @@ object ToolOutputCompressor {
         s"Log output with $lineCount lines, $size bytes"
       case "error" =>
         val firstLine = content.split("\n").headOption.getOrElse("Error")
-        s"Error: ${HistoryCompressor.clip(firstLine, 100)}, $size bytes"
+        // never cut inside an emoji: the summary goes to the model (#4051)
+        val shown = firstLine.substring(0, codePointBoundary(firstLine, math.min(firstLine.length, 100)))
+        s"Error: $shown, $size bytes"
       case _ =>
         s"${contentType.capitalize} content, $size bytes"
     }
