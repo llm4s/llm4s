@@ -282,7 +282,8 @@ object FileTools:
         text(
           Bounded.render(
             lines.lines.iterator.zipWithIndex.map((line, i) =>
-              f"${first + i}%6d\t${Bounded.line(line, readLineChars)}"
+              // formatLocal: f"$n%6d" writes the number in the default locale's digits
+              s"${"%6d".formatLocal(java.util.Locale.ROOT, first + i)}\t${Bounded.line(line, readLineChars)}"
             ),
             more,
             maxResultChars

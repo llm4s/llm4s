@@ -93,6 +93,10 @@ class ConsoleTracing(val captureContent: Boolean) extends Tracing with TraceScru
         case _              => "Data: [withheld]"
       }
 
+  /** `value` to `decimals` places, with `.` and ASCII digits whatever the default locale is. */
+  private def fixed(value: Double, decimals: Int): String =
+    s"%.${decimals}f".formatLocal(java.util.Locale.ROOT, value)
+
   // Every registered credential is scrubbed from the event's fields, and again from the text printed, which joins
   // fields (a custom event's keys, a label and its value) into strings no single field held (#1965).
   def traceEvent(event: TraceEvent): Result[Unit] = {
@@ -198,15 +202,15 @@ class ConsoleTracing(val captureContent: Boolean) extends Tracing with TraceScru
           println(s"${YELLOW}Operation: ${e.operation}$RESET")
           println(s"${YELLOW}Token Count: ${e.tokenCount}$RESET")
           println(s"${YELLOW}Cost Type: ${e.costType}$RESET")
-          println(s"${YELLOW}Cost (USD): $$${f"${e.costUsd}%.6f"}$RESET")
+          println(s"${YELLOW}Cost (USD): $$${fixed(e.costUsd, 6)}$RESET")
           println()
 
         case e: TraceEvent.CacheHit =>
           println()
           printSubHeader("CACHE HIT", GREEN)
           println(s"${GRAY}Timestamp: ${e.timestamp}$RESET")
-          println(s"${GREEN}Similarity: ${f"${e.similarity}%.4f"}$RESET")
-          println(s"${GREEN}Threshold: ${f"${e.threshold}%.4f"}$RESET")
+          println(s"${GREEN}Similarity: ${fixed(e.similarity, 4)}$RESET")
+          println(s"${GREEN}Threshold: ${fixed(e.threshold, 4)}$RESET")
           println()
 
         case e: TraceEvent.CacheMiss =>
@@ -228,7 +232,7 @@ class ConsoleTracing(val captureContent: Boolean) extends Tracing with TraceScru
           println(s"${GREEN}Quality: ${e.quality}$RESET")
           println(s"${GREEN}Duration: ${e.duration.toMillis}ms$RESET")
           println(s"${GREEN}Success: ${e.success}$RESET")
-          e.costUsd.foreach(c => println(s"${YELLOW}Cost (USD): $$${f"$c%.6f"}$RESET"))
+          e.costUsd.foreach(c => println(s"${YELLOW}Cost (USD): $$${fixed(c, 6)}$RESET"))
           e.errorMessage.foreach(m => println(s"${RED}${content("Error", m, Int.MaxValue)}$RESET"))
           println()
 
@@ -241,7 +245,7 @@ class ConsoleTracing(val captureContent: Boolean) extends Tracing with TraceScru
           e.embeddingTokens.foreach(t => println(s"${CYAN}Embedding Tokens: $t$RESET"))
           e.llmPromptTokens.foreach(t => println(s"${CYAN}LLM Prompt Tokens: $t$RESET"))
           e.llmCompletionTokens.foreach(t => println(s"${CYAN}LLM Completion Tokens: $t$RESET"))
-          e.totalCostUsd.foreach(c => println(s"${CYAN}Total Cost (USD): $$${f"$c%.6f"}$RESET"))
+          e.totalCostUsd.foreach(c => println(s"${CYAN}Total Cost (USD): $$${fixed(c, 6)}$RESET"))
           e.stageDurations.toSeq.sortBy(_._1).foreach { case (stage, d) =>
             println(s"${CYAN}Stage $stage: ${d.toMillis}ms$RESET")
           }

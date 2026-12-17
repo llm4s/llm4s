@@ -24,9 +24,9 @@ final case class TimingInfo(
 
   /** Human-readable duration string */
   def formatted: String = {
-    val avgStr = avgPerItem.map(avg => f" (${avg.toNanos / 1e6}%.1fms/item)").getOrElse("")
+    val avgStr = avgPerItem.map(avg => s" (${Fixed(avg.toNanos / 1e6, 1)}ms/item)").getOrElse("")
     if (duration.toMillis < 1000) s"${duration.toMillis}ms$avgStr"
-    else f"${duration.toMillis / 1000.0}%.2fs$avgStr"
+    else s"${Fixed(duration.toMillis / 1000.0, 2)}s$avgStr"
   }
 }
 
@@ -183,12 +183,12 @@ final case class BenchmarkResults(
       if r1.success && r2.success
     } yield {
       val diff   = r1.ragasScore - r2.ragasScore
-      val scores = f"$experiment1: ${r1.ragasScore}%.3f vs $experiment2: ${r2.ragasScore}%.3f"
+      val scores = s"$experiment1: ${Fixed(r1.ragasScore, 3)} vs $experiment2: ${Fixed(r2.ragasScore, 3)}"
       val details =
         if (diff == 0.0) s"$scores (tie)"
         else {
           val better = if (diff > 0) experiment1 else experiment2
-          f"$scores ($better is better by ${math.abs(diff)}%.3f)"
+          s"$scores ($better is better by ${Fixed(math.abs(diff), 3)})"
         }
       (diff, details)
     }
@@ -264,5 +264,6 @@ final case class ExperimentComparison(
 
   /** Summary string, saying the comparison is an improvement, a regression or, for equal scores, no change */
   def summary: String =
-    f"${comparison.config.name} vs ${baseline.config.name}: ${ragasDiff}%+.3f RAGAS ($direction, ${relativeImprovement}%+.1f%%)"
+    s"${comparison.config.name} vs ${baseline.config.name}: ${Fixed.signed(ragasDiff, 3)} RAGAS " +
+      s"($direction, ${Fixed.signed(relativeImprovement, 1)}%)"
 }
