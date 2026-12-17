@@ -339,16 +339,22 @@ class StreamableHTTPTransportImpl(
     logger.info(s"StreamableHTTPTransport($name) closing connection to $url")
 
     // Send DELETE request to explicitly terminate session if we have one
+    // The headers come from the API key provider, which may throw (#4099): the DELETE is best effort, so a
+    // throw must not skip clearing the session or closing the client below
     mcpSessionId.foreach { sessionId =>
-      http
-        .requestHeaders(Map("mcp-session-id" -> sessionId)) // lowercase per spec
-        .flatMap(headers => httpClient.delete(url = url, headers = headers, timeout = timeout)) match {
-        case Right(_) =>
+      Try(
+        http
+          .requestHeaders(Map("mcp-session-id" -> sessionId)) // lowercase per spec
+          .flatMap(headers => httpClient.delete(url = url, headers = headers, timeout = timeout))
+      ) match {
+        case Success(Right(_)) =>
           logger.debug(s"StreamableHTTPTransport($name) sent session termination request")
-        case Left(e) =>
+        case Success(Left(e)) =>
           logger.debug(
             s"StreamableHTTPTransport($name) session termination failed (server may return 405): ${e.message}"
           )
+        case Failure(t) =>
+          logger.debug(s"StreamableHTTPTransport($name) session termination threw: ${t.getMessage}")
       }
     }
 

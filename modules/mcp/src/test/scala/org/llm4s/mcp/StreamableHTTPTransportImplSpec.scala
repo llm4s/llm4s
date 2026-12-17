@@ -2,6 +2,9 @@ package org.llm4s.mcp
 
 import ch.qos.logback.classic.{ Level, Logger => LBLogger }
 import org.llm4s.http.{ HttpResponse, StubbedHttpCalls }
+import org.llm4s.llmconnect.auth.ApiKeyProvider
+import org.llm4s.types.ProviderModelTypes.ApiKey
+import org.llm4s.types.Result
 import org.scalamock.scalatest.MockFactory
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.Outcome
@@ -857,6 +860,34 @@ class StreamableHTTPTransportImplSpec extends AnyWordSpec with Matchers with Moc
 
       // Should not throw
       noException should be thrownBy transport.close()
+    }
+
+    "not throw, and still clear the session, when the API key provider throws (#4099)" in {
+      val mockHttp           = stub[StubbedHttpCalls]
+      @volatile var throwing = false
+      val provider = new ApiKeyProvider {
+        override def current(): Result[ApiKey] =
+          if (throwing) throw new RuntimeException("vault unavailable") else Right(ApiKey("k-4099"))
+      }
+      val transport = new StreamableHTTPTransportImpl(
+        testUrl,
+        testName,
+        testTimeout,
+        MCPHttpOptions().withApiKey(provider).withHttpClient(WholeBodyReplies(mockHttp))
+      )
+
+      // Initialize with session
+      val headers = Map("mcp-session-id" -> Seq("session-123"))
+      (mockHttp.onPost _).when(*, *, *, *).returns(Right(httpResponse(200, createResponse("1"), headers)))
+      transport.sendRequest(createRequest("initialize", "1"))
+
+      // The provider throws when close() builds the headers for the DELETE
+      throwing = true
+      noException should be thrownBy transport.close()
+
+      // The session was cleared, so a second close sends no DELETE
+      noException should be thrownBy transport.close()
+      (mockHttp.onDelete _).verify(*, *, *).never()
     }
 
     "allow close without session" in {
