@@ -9,7 +9,6 @@ import org.slf4j.LoggerFactory
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.locks.ReentrantLock
 import scala.concurrent.duration._
-import scala.jdk.CollectionConverters._
 import scala.util.{ Try, Using }
 
 import scala.util.chaining.scalaUtilChainingOps
@@ -388,13 +387,29 @@ class MCPToolRegistry(
    * internal client map.  After this call the registry still holds its local
    * tools; MCP tools will be re-fetched (creating new connections) on the
    * next lookup.
+   *
+   * Each server is closed under its refresh lock, so a refresh in flight finishes first (it is bounded by the
+   * server's `timeout`) and no client it created is left open; a server's failure backoff is cleared with its
+   * client. A wait that is interrupted closes the client all the same, and leaves the interrupt flag set (#3992).
+   * A refresh includes `initialize` and each `tools/list` page, so a close may wait several timeouts.
    */
   def closeMCPClients(): Unit = {
     logger.info(s"Closing ${mcpClients.size} MCP clients")
-    mcpClients.values.asScala.foreach(_.close())
-    mcpClients.clear()
-    failures.clear()
+    inParallel(mcpServers)(closeClientOf): Unit
     logger.info("All MCP clients closed")
+  }
+
+  private def closeClientOf(server: MCPServerConfig): Unit = {
+    def close(): Unit = {
+      Option(mcpClients.remove(server.name)).foreach { client =>
+        Try(client.close()).failed.foreach(e =>
+          logger.warn(s"Error closing the MCP client for ${server.name}: ${e.getMessage}")
+        )
+      }
+      failures.remove(server.name): Unit
+    }
+    // an interrupted wait closes the client without the lock: a connection left open at shutdown is worse than the race
+    if (withServerLock(server)(close()).isEmpty) close()
   }
 
   private[mcp] def createAndInitializeClient(server: MCPServerConfig): ValidatedNel[String, MCPServerConfig] = {
@@ -423,12 +438,16 @@ class MCPToolRegistry(
    * `MCPServerConfig.name`, with `true` meaning the server responded
    * successfully and `false` meaning it did not (connection refused,
    * timeout, protocol mismatch, a server that has died, etc.).
+   * A server is checked under its refresh lock, so not beside a refresh or a close of the same server; a wait for
+   * the lock that is interrupted reports `false` (#3992).
    *
    * @return map from server name to health status; keys match `mcpServers.map(_.name)`
    */
   def healthCheck(): Map[String, Boolean] = {
     logger.info("Performing health check on all MCP servers")
-    val results = inParallel(mcpServers)(server => server.name -> createAndInitializeClient(server).isValid).toMap
+    val results = inParallel(mcpServers) { server =>
+      server.name -> withServerLock(server)(createAndInitializeClient(server).isValid).getOrElse(false)
+    }.toMap
 
     val healthyCount = results.values.count(identity)
     logger.info(s"Health check completed: $healthyCount/${mcpServers.size} servers healthy")
