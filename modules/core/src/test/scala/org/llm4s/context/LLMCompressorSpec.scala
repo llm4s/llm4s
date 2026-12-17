@@ -1,6 +1,7 @@
 package org.llm4s.context
 
-import org.llm4s.types.ProviderModelTypes.ModelName
+import org.llm4s.error.RateLimitError
+import org.llm4s.types.ProviderModelTypes.{ ModelName, ProviderId }
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model._
 import org.llm4s.types.Result
@@ -11,6 +12,8 @@ import java.time.Instant
 class LLMCompressorSpec extends AnyFlatSpec with Matchers {
 
   val counter: ConversationTokenCounter = ContextTestFixtures.createSimpleCounter()
+
+  private val ticketHistory = "Ticket 4711 closed; the user chose plan B. " * 20
 
   /**
    * Mock LLM client that returns a compressed version of input
@@ -256,5 +259,60 @@ class LLMCompressorSpec extends AnyFlatSpec with Matchers {
         LLMCompressor.squeezeDigest(messages, counter, answering(reply), capTokens = 10) shouldBe Right(messages)
       }
     }
+  }
+
+  /** Answers the n-th call (counting from 1) with `reply(n)`, and counts the calls. */
+  final private class CountingClient(reply: Int => Result[String]) extends LLMClient {
+    var calls = 0
+    override def complete(conversation: Conversation, options: CompletionOptions): Result[Completion] = {
+      calls += 1
+      reply(calls).map(text => Completion(s"c$calls", Instant.EPOCH, ModelName("m"), AssistantMessage(text)))
+    }
+    override def streamComplete(conversation: Conversation, options: CompletionOptions)(
+      onChunk: StreamedChunk => Unit
+    ): Result[Completion] = complete(conversation, options)
+    override def contextWindow: Int     = 4096
+    override def reserveCompletion: Int = 1000
+  }
+
+  private def historyDigest(text: String): SystemMessage = SystemMessage(HistorySummaryMarker.wrap(text))
+
+  it should "make no LLM call after the first one that fails (#4079)" in {
+    val messages = Seq(
+      historyDigest("Early history. " * 50),
+      UserMessage("Question one"),
+      historyDigest("Middle history. " * 50),
+      UserMessage("Question two"),
+      historyDigest("Later history. " * 50)
+    )
+    // the n-th call fails (a 429), and every call before it shortens its digest
+    (1 to 3).foreach { failing =>
+      val client =
+        new CountingClient(n => if (n == failing) Left(RateLimitError(ProviderId("openai"))) else Right("Short."))
+      withClue(s"call $failing fails: ") {
+        LLMCompressor.squeezeDigest(messages, counter, client, capTokens = 10).isLeft shouldBe true
+        client.calls shouldBe failing
+      }
+    }
+  }
+
+  it should "keep a digest the model's reply does not shorten, in its position (#4079)" in {
+    val messages = Seq(UserMessage("Question one"), historyDigest(ticketHistory), UserMessage("Question two"))
+    // a reply that expands the digest, and one that counts exactly as many tokens (the same text in capitals)
+    Seq(ticketHistory + "The user also asked about plan C.", ticketHistory.toUpperCase).foreach { reply =>
+      withClue(s"reply of ${reply.length} characters: ") {
+        LLMCompressor.squeezeDigest(messages, counter, new CountingClient(_ => Right(reply)), capTokens = 10) shouldBe
+          Right(messages)
+      }
+    }
+  }
+
+  it should "still replace a digest with a reply that is shorter (#4079)" in {
+    val messages = Seq(UserMessage("Question one"), historyDigest(ticketHistory), UserMessage("Question two"))
+    val client   = new CountingClient(_ => Right("Ticket 4711 closed; plan B."))
+
+    LLMCompressor.squeezeDigest(messages, counter, client, capTokens = 10) shouldBe
+      Right(Seq(UserMessage("Question one"), historyDigest("Ticket 4711 closed; plan B."), UserMessage("Question two")))
+    client.calls shouldBe 1
   }
 }
