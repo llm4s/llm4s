@@ -4,13 +4,13 @@ import org.llm4s.types.ProviderModelTypes.ModelName
 import org.llm4s.types.ProviderModelTypes.BaseUrl
 import org.llm4s.config.VoyageConfigKeys
 import org.llm4s.error.{ CancelledError, NetworkError, TimeoutError }
-import org.llm4s.http.{ HttpClientOptions, HttpResponse => Llm4sHttpResponse, Llm4sHttpClient }
+import org.llm4s.http.{ HttpClientOptions, HttpHeaders, HttpResponse => Llm4sHttpResponse, Llm4sHttpClient }
 import org.llm4s.llmconnect.config.EmbeddingProviderConfig
 import org.llm4s.llmconnect.spi.{ EmbeddingBuildContext, EmbeddingConfigSpec, EmbeddingProviderDescriptor }
 import org.llm4s.types.ProviderModelTypes.ProviderId
 import org.llm4s.types.Result
 import org.llm4s.llmconnect.model._
-import org.llm4s.error.EmbeddingError
+import org.llm4s.error.{ EmbeddingError, RateLimitError }
 import org.llm4s.util.Redaction
 import org.slf4j.LoggerFactory
 import ujson.{ Arr, Obj }
@@ -161,6 +161,10 @@ object VoyageAIEmbeddingProvider extends EmbeddingProviderDescriptor {
                       provider = ProviderId("voyage")
                     )
                   }
+              case 429 =>
+                logger.warn(s"[VoyageAIEmbeddingProvider] Rate limit (429): ${Redaction.safeBody(response.body)}")
+                val delay = HttpHeaders.retryAfter(response.headers, java.time.Clock.systemUTC())
+                Left(delay.map(RateLimitError(id, _)).getOrElse(RateLimitError(id)))
               case status =>
                 val body = Redaction.safeBody(response.body)
                 logger.error(s"[VoyageAIEmbeddingProvider] HTTP error: $body")

@@ -4,10 +4,10 @@ import org.llm4s.types.ProviderModelTypes.ModelName
 import org.llm4s.types.ProviderModelTypes.BaseUrl
 import org.llm4s.config.JinaConfigKeys
 import org.llm4s.error.{ CancelledError, NetworkError, TimeoutError }
-import org.llm4s.http.{ HttpClientOptions, HttpResponse => Llm4sHttpResponse, Llm4sHttpClient }
+import org.llm4s.http.{ HttpClientOptions, HttpHeaders, HttpResponse => Llm4sHttpResponse, Llm4sHttpClient }
 import org.llm4s.llmconnect.config.EmbeddingProviderConfig
 import org.llm4s.llmconnect.model._
-import org.llm4s.error.EmbeddingError
+import org.llm4s.error.{ EmbeddingError, RateLimitError }
 import org.llm4s.llmconnect.spi.{ EmbeddingBuildContext, EmbeddingConfigSpec, EmbeddingProviderDescriptor }
 import org.llm4s.types.ProviderModelTypes.ProviderId
 import org.llm4s.types.Result
@@ -232,15 +232,9 @@ object JinaEmbeddingProvider extends EmbeddingProviderDescriptor {
                 )
               )
             case 429 =>
-              val body = Redaction.safeBody(response.body)
-              logger.warn(s"[JinaEmbeddingProvider] Rate limit (429): $body")
-              Left(
-                EmbeddingError(
-                  code = Some("429"),
-                  message = s"Rate limit exceeded: $body",
-                  provider = ProviderId("jina")
-                )
-              )
+              logger.warn(s"[JinaEmbeddingProvider] Rate limit (429): ${Redaction.safeBody(response.body)}")
+              val delay = HttpHeaders.retryAfter(response.headers, java.time.Clock.systemUTC())
+              Left(delay.map(RateLimitError(id, _)).getOrElse(RateLimitError(id)))
             case status =>
               val body = Redaction.safeBody(response.body)
               logger.error(s"[JinaEmbeddingProvider] HTTP error $status: $body")

@@ -4,10 +4,11 @@ import org.llm4s.types.ProviderModelTypes.{ BaseUrl, ModelName, ProviderId }
 import org.llm4s.llmconnect.spi.EmbeddingBuildContext
 import org.llm4s.security.Secret
 import com.sun.net.httpserver.HttpExchange
-import org.llm4s.error.ConfigurationError
+import org.llm4s.error.{ ConfigurationError, EmbeddingError, RateLimitError }
+import org.llm4s.http.{ HttpResponse, MockHttpClient }
+import org.llm4s.llmconnect.EmbeddingClientOptions
 import org.llm4s.llmconnect.config.{ EmbeddingModelConfig, EmbeddingProviderConfig }
 import org.llm4s.llmconnect.model.{ EmbeddingRequest, EmbeddingResponse, EmbeddingUsage }
-import org.llm4s.error.EmbeddingError
 import org.llm4s.testkit.LocalProviderTestServer.{ sendJsonResponse, withServer }
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -15,21 +16,22 @@ import org.scalatest.matchers.should.Matchers
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicReference
 import org.llm4s.testutil.EchoedCredentials
+import scala.concurrent.duration.DurationInt
 
 /** `OpenAIEmbeddingProvider` against a local server: the request it sends and every way the reply can go. */
 class OpenAIEmbeddingProviderHttpSpec extends AnyFlatSpec with Matchers {
 
   private val request = EmbeddingRequest(Seq("a", "b"), EmbeddingModelConfig(ModelName("text-embedding-3-small"), 2))
 
-  private def provider(baseUrl: String) =
-    OpenAIEmbeddingProvider.fromConfig(
-      EmbeddingProviderConfig(
-        ProviderId("openai"),
-        BaseUrl(baseUrl),
-        ModelName("text-embedding-3-small"),
-        Some(Secret("key"))
-      )
+  private def config(baseUrl: String) =
+    EmbeddingProviderConfig(
+      ProviderId("openai"),
+      BaseUrl(baseUrl),
+      ModelName("text-embedding-3-small"),
+      Some(Secret("key"))
     )
+
+  private def provider(baseUrl: String) = OpenAIEmbeddingProvider.fromConfig(config(baseUrl))
 
   /** A local port nothing is listening on, so connecting is refused at once. */
   private def closedPort(): Int = {
@@ -122,6 +124,31 @@ class OpenAIEmbeddingProviderHttpSpec extends AnyFlatSpec with Matchers {
       val error = embeddingError(provider(baseUrl).embed(request))
       error.code shouldBe Some("401")
       error.message should include("bad key")
+    }
+  }
+
+  it should "return a retryable RateLimitError with a valid Retry-After delay on HTTP 429" in {
+    val cases = Seq(
+      Map("Retry-After" -> Seq("30"))   -> Some(30.seconds),
+      Map.empty[String, Seq[String]]    -> None,
+      Map("Retry-After" -> Seq("soon")) -> None
+    )
+    cases.foreach { case (headers, delay) =>
+      val http = new MockHttpClient(HttpResponse(429, "slow down", headers))
+      withClue(s"$headers: ") {
+        OpenAIEmbeddingProvider
+          .build(
+            config("http://openai-test"),
+            EmbeddingBuildContext(EmbeddingClientOptions.default.withHttpClient(http))
+          )
+          .flatMap(_.embed(request)) match {
+          case Left(error: RateLimitError) =>
+            error.provider shouldBe ProviderId("openai")
+            error.isRetryable shouldBe true
+            error.retryAfter shouldBe delay
+          case other => fail(s"expected a RateLimitError, got $other")
+        }
+      }
     }
   }
 

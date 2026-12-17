@@ -3,7 +3,8 @@ package org.llm4s.llmconnect.provider
 import org.llm4s.types.ProviderModelTypes.{ BaseUrl, ModelName, ProviderId }
 import org.llm4s.security.Secret
 import ch.qos.logback.classic.{ Level, Logger => LBLogger }
-import org.llm4s.http.{ HttpResponse, StubbedHttpCalls }
+import org.llm4s.error.RateLimitError
+import org.llm4s.http.{ HttpResponse, MockHttpClient, StubbedHttpCalls }
 import org.llm4s.llmconnect.config.{ EmbeddingModelConfig, EmbeddingProviderConfig }
 import org.llm4s.llmconnect.model.EmbeddingRequest
 import org.scalamock.scalatest.MockFactory
@@ -12,6 +13,8 @@ import org.scalatest.matchers.should.Matchers
 import org.scalatest.Outcome
 import org.slf4j.LoggerFactory
 import org.llm4s.testutil.EchoedCredentials
+
+import scala.concurrent.duration.DurationInt
 
 class VoyageAIEmbeddingProviderSpec extends AnyFlatSpec with Matchers with MockFactory {
 
@@ -148,7 +151,6 @@ class VoyageAIEmbeddingProviderSpec extends AnyFlatSpec with Matchers with MockF
   }
 
   it should "return a timeout as it is, and any other transport failure as an EmbeddingError" in {
-    import scala.concurrent.duration.DurationInt
     val late     = org.llm4s.error.TimeoutError("POST voyage: request timed out", 1.second, "http.POST")
     val timesOut = stub[StubbedHttpCalls]
     (timesOut.onPost _).when(*, *, *, *).returns(Left(late))
@@ -159,6 +161,26 @@ class VoyageAIEmbeddingProviderSpec extends AnyFlatSpec with Matchers with MockF
     val result = VoyageAIEmbeddingProvider.forTest(cfg, invalid).embed(req)
     result.left.toOption.get.message should include("HTTP request failed")
     result.left.toOption.get.context.get("provider") shouldBe Some("voyage")
+  }
+
+  it should "return a retryable RateLimitError with a valid Retry-After delay on HTTP 429" in {
+    val cases = Seq(
+      Map("Retry-After" -> Seq("30"))   -> Some(30.seconds),
+      Map.empty[String, Seq[String]]    -> None,
+      Map("Retry-After" -> Seq("soon")) -> None
+    )
+    cases.foreach { case (headers, delay) =>
+      val http = new MockHttpClient(HttpResponse(429, "slow down", headers))
+      withClue(s"$headers: ") {
+        VoyageAIEmbeddingProvider.forTest(cfg, http).embed(req) match {
+          case Left(error: RateLimitError) =>
+            error.provider shouldBe ProviderId("voyage")
+            error.isRetryable shouldBe true
+            error.retryAfter shouldBe delay
+          case other => fail(s"expected a RateLimitError, got $other")
+        }
+      }
+    }
   }
 
   "VoyageAIEmbeddingProvider" should "redact credentials echoed in an error body before putting it into the error (#1674)" in {
