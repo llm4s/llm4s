@@ -632,7 +632,7 @@ class AguiRunSpec
     do
       val options = AguiOptions.default.withOnIncomplete(incomplete)
       codeOf(runAgui(other, input("t-elsewhere", "two"), options = options)) shouldBe code
-    // how an application tells the two apart: the live run refuses a recovery
+    // so an application that answers incomplete_run with a recovery does not disturb the live run
     other.recover(ThreadId("t-elsewhere")).left.value shouldBe a[GraphError.ThreadBusy]
     release.countDown()
     run.await().value.answer shouldBe Some("done")

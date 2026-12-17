@@ -164,8 +164,9 @@ before its answer passed the output guardrails is recovered first instead, so th
 
 While a run still holds the thread, input on the instance running it is `llm4s:thread_busy`, and the client tries
 again. Another instance reads the thread before it checks who holds it, so under `Refuse` it answers
-`llm4s:incomplete_run` for a live run too. `recover` tells the two apart: it fails with `ThreadBusy` while the run is
-live. `Abandon` never closes a live run: the input is `llm4s:thread_busy` on every instance.
+`llm4s:incomplete_run` for a live run too. `recover` is safe to call then: it fails with `ThreadBusy` while a run holds
+the thread, which a crashed one does until its claim lapses, and otherwise continues the cut-off run. `Abandon` never
+closes a run that holds the thread: the input is `llm4s:thread_busy` on every instance.
 
 `Abandon` on threads a run queue also runs has a cost. If a worker dies mid-run and an AG-UI input arrives after its
 claim lapses but before another worker takes the entry, that run is abandoned, and the entry closes

@@ -118,14 +118,16 @@ class PostgresScheduleStoreContractSpec
 
   // the bound's warning once for a condition, not on every tick (the review of #4028), as in SqliteScheduleWarningSpec
   "The PostgreSQL schedule store" should
-    "warn once, then an hour later, while the same tenant's unreadable rows hold a readable one back" in {
+    "warn once, an hour later, and when another tenant's join, while unreadable rows hold readable ones back" in {
       val clock  = new ManualClock(Instant.parse("2030-01-01T01:00:00Z"))
       val stores = open(clock)
       val tenant = Some(TenantId(s"warned-${java.util.UUID.randomUUID()}"))
       val cron   = CronExpression.parse("* * * * *").value
       // older than any other case's rows in the shared schema, so these fill the ten pages of one
       val oldest = Instant.parse("1990-01-01T00:00:00Z")
-      val broken = (1 to ScheduleStore.DuePages).toVector.map { i =>
+      val other  = Some(TenantId(s"joined-${java.util.UUID.randomUUID()}"))
+      // the last is the other tenant's, the eleventh row: past the bound until one before it is deleted
+      val broken = (1 to ScheduleStore.DuePages + 1).toVector.map { i =>
         stores.schedules
           .create(
             Schedule(
@@ -133,7 +135,7 @@ class PostgresScheduleStoreContractSpec
               AgentId.of("assistant").value,
               cron,
               QueuedInput.query("report"),
-              tenantId = tenant
+              tenantId = if (i > ScheduleStore.DuePages) other else tenant
             ),
             oldest.plusMillis(i.toLong),
             1000
@@ -147,9 +149,16 @@ class PostgresScheduleStoreContractSpec
           advanceStoreClock(stores, clock, 20.minutes)
         }
         // a tick every 20 minutes: three make the first hour, and the fourth is an hour after the first
-        warnings(ticks(3)).loneElement should include(tenant.value.value)
+        val first = warnings(ticks(3)).loneElement
+        first should include(tenant.value.value)
+        (first should not).include(other.value.value)
         warnings(ticks(1)) should have size 1
-        warnings(ticks(2)) shouldBe empty
+        warnings(ticks(1)) shouldBe empty
+        // and at once when the other tenant's row joins them, though `unreadable` lists only the first row
+        stores.schedules.delete(tenant, broken.head.id).value
+        val changed = warnings(ticks(1)).loneElement
+        changed should include(tenant.value.value)
+        changed should include(other.value.value)
       } finally broken.foreach(s => stores.schedules.delete(s.tenantId, s.id))
     }
 

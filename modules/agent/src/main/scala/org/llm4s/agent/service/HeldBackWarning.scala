@@ -11,7 +11,8 @@ import scala.concurrent.duration.*
  * schedules behind them wait: the first time, when the tenants those schedules belong to change, and every
  * [[HeldBackWarning.WarnAgainAfter]] while it lasts, not on every scheduler tick. The condition is whose schedules they
  * are, not how many: the count moves from tick to tick as other schedules fire, and the tenants are what an operator
- * acts on. One per store; safe for concurrent reads.
+ * acts on. One per store; safe for concurrent reads. Only the last condition is kept, so schedulers that read one store
+ * object with different limits, and so find different tenants, are each logged as a change.
  */
 final private[llm4s] class HeldBackWarning:
   import HeldBackWarning.*

@@ -154,8 +154,8 @@ class EvalTracingSpec extends AnyFlatSpec with Matchers with EitherValues {
             Thread.sleep(20)
             taken.set(Some(Instant.now()))
             Thread.sleep(20)
-          // held until the run's event arrives, which a run that waits for its cases' events sends only after this one:
-          // such a run waits the second out, and one that does not wait is caught however fast or slow the machine is
+          // held until the run's event arrives, which a run that waits for its cases' events sends only after this one, so
+          // such a run waits the second out; one that does not wait sends its own first, or ends with this one unsent
           case e: TraceEvent.CustomEvent if e.name == "llm4s.eval.case" && e.data("exampleId").str == "c" =>
             runSentFirst.set(runSent.await(1, TimeUnit.SECONDS))
           case e: TraceEvent.CustomEvent if e.name == "llm4s.eval.run" => runSent.countDown()
