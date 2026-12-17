@@ -1663,11 +1663,11 @@ final class RAG private (
       case fused =>
         // The keyword leg first: an index without keyword search fails, as a configuration error, before embedding.
         // Any other failure of one leg is handled by the configured LegFailurePolicy (#2995).
-        keyword(topK * 2) match {
+        keyword(HybridFusion.candidates(topK)) match {
           case Left(e: ConfigurationError) => Left(e)
           case keywordResults =>
             HybridLegs
-              .combine(vector(topK * 2), keywordResults, config.legFailurePolicy)
+              .combine(vector(HybridFusion.candidates(topK)), keywordResults, config.legFailurePolicy)
               .map { case (vectorResults, keywordResults) =>
                 HybridFusion.fuse(fused, vectorResults, keywordResults, topK)
               }

@@ -114,6 +114,16 @@ class AsyncHybridSearcherSpec extends AnyWordSpec with Matchers with BeforeAndAf
       result.toOption.get.nonEmpty shouldBe true
     }
 
+    "fuse every match at a topK past half of Int.MaxValue" in {
+      // the legs fetch 2 * topK candidates: at Int.MaxValue that wrapped to -2, and each leg found nothing
+      Seq(FusionStrategy.RRF(60), FusionStrategy.WeightedScore(0.5, 0.5)).foreach { strategy =>
+        val result = await(searcher.search(Array(0.85f, 0.15f, 0.0f), "programming language", Int.MaxValue, strategy))
+        withClue(strategy) {
+          result.fold(e => fail(e.formatted), identity).map(_.id).toSet shouldBe docs.map(_._1).toSet
+        }
+      }
+    }
+
     "respect topK limit" in {
       val queryEmbedding = Array(0.85f, 0.15f, 0.0f)
 

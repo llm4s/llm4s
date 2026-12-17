@@ -133,8 +133,8 @@ final class AsyncHybridSearcher private (
   )(implicit ec: ExecutionContext): AsyncResult[Seq[HybridSearchResult]] = {
 
     // FIRE CONCURRENTLY: The JVM dispatches these to independent threads immediately
-    val vectorFuture  = vectorStore.search(queryEmbedding, topK * 2, filter)
-    val keywordFuture = keywordIndex.searchWithHighlights(queryText, topK * 2, filter = filter)
+    val vectorFuture  = vectorStore.search(queryEmbedding, HybridFusion.candidates(topK), filter)
+    val keywordFuture = keywordIndex.searchWithHighlights(queryText, HybridFusion.candidates(topK), filter = filter)
 
     // Await both futures (non-blocking yield)
     for {
@@ -156,8 +156,8 @@ final class AsyncHybridSearcher private (
   )(implicit ec: ExecutionContext): AsyncResult[Seq[HybridSearchResult]] = {
 
     // FIRE CONCURRENTLY
-    val vectorFuture  = vectorStore.search(queryEmbedding, topK * 2, filter)
-    val keywordFuture = keywordIndex.searchWithHighlights(queryText, topK * 2, filter = filter)
+    val vectorFuture  = vectorStore.search(queryEmbedding, HybridFusion.candidates(topK), filter)
+    val keywordFuture = keywordIndex.searchWithHighlights(queryText, HybridFusion.candidates(topK), filter = filter)
 
     for {
       vEither <- vectorFuture
