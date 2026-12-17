@@ -117,8 +117,9 @@ A metric is computed only when the sample has the inputs it needs: Context Preci
 
 Failures are reported, not dropped. A metric that fails for a sample is listed in `EvalResult.failedMetrics`, and the
 RAGAS score is the mean of the others. A sample that fails entirely is in `EvalSummary.failures`. The judge's JSON is
-read field by field (`"supported": "true"`, `"index": "0"`, a one-based index list), and retrieved text is fenced in
-`<context>` tags that the judge is told to treat as data.
+read field by field (`"supported": "true"`, `"index": "0"`, a one-based index list), and the text it judges is fenced:
+retrieved text in `<context>` tags, the answer in `<answer>` and the ground truth in `<ground_truth>`, which the judge is
+told to treat as data.
 
 `withMetrics` refuses an empty set or a name no metric has (`withMetricsOf` returns the error as a `Left`).
 Previously a misspelt `"faithfullness"` silently selected all four metrics.

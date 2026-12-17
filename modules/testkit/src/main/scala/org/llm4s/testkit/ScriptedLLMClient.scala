@@ -13,6 +13,7 @@ import org.llm4s.llmconnect.model.{
 }
 import org.llm4s.types.Result
 import java.time.Instant
+import scala.annotation.tailrec
 
 /**
  * An [[org.llm4s.llmconnect.LLMClient]] that answers from a script, for testing code that calls LLM4S without a
@@ -43,7 +44,8 @@ import java.time.Instant
  * has no reply for does not hang or throw: it returns a `Left(`[[UnscriptedCallError]]`)` that names the call and
  * shows the last message, so a test that makes more calls than it scripted fails with a message that says why.
  *
- * `streamComplete` replays the same reply as chunks: the text in pieces of at most [[chunkSize]] characters, then
+ * `streamComplete` replays the same reply as chunks: the text in pieces of at most [[chunkSize]] characters (one more
+ * when a cut would split a surrogate pair, so an emoji is never streamed in halves), then
  * each tool call, then a final chunk that carries the finish reason (`stop`, or `tool_calls` when the reply calls
  * tools).
  *
@@ -172,7 +174,7 @@ final class ScriptedLLMClient private (
 
   private def chunksOf(index: Int, completion: Completion): List[StreamedChunk] = {
     val id    = s"scripted-${index + 1}"
-    val text  = completion.content.grouped(chunkSize).toList.map(piece => StreamedChunk(id, Some(piece)))
+    val text  = textPieces(completion.content, Nil).map(piece => StreamedChunk(id, Some(piece)))
     val tools = completion.toolCalls.map(call => StreamedChunk(id, None, toolCallDelta = Some(call)))
     val last = StreamedChunk(
       id,
@@ -181,6 +183,17 @@ final class ScriptedLLMClient private (
     )
     text ++ tools ++ List(last)
   }
+
+  // Pieces of at most chunkSize chars, never ending between the two halves of a surrogate pair (#4068): a cut that
+  // would split one moves a char forward, so that piece is one char over chunkSize.
+  @tailrec private def textPieces(rest: String, done: List[String]): List[String] =
+    if (rest.isEmpty) done.reverse
+    else {
+      val splitsPair = rest.length > chunkSize &&
+        Character.isHighSurrogate(rest.charAt(chunkSize - 1)) && Character.isLowSurrogate(rest.charAt(chunkSize))
+      val (piece, tail) = rest.splitAt(if (splitsPair) chunkSize + 1 else chunkSize)
+      textPieces(tail, piece :: done)
+    }
 
   private def describeLast(conversation: Conversation): Option[String] =
     conversation.messages.lastOption.map(message =>

@@ -74,6 +74,8 @@ class JRagOptionsSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
       "3:[cats, cats, cats]",
       "1:[cats]",
       "1:[cats]",
+      // RRF with k = 0, which scores each hit 1 / rank, as FusionStrategy.RRF accepts
+      "1:[cats]",
       "1:[cats]",
       "1:[cats]",
       "1:[cats]",

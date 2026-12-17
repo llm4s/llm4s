@@ -36,7 +36,10 @@ public final class JRagFusion {
     return rrf(60);
   }
 
-  /** Reciprocal rank fusion: each chunk scores the sum of {@code 1 / (k + rank)} over the searches, {@code k} at least 1. */
+  /**
+   * Reciprocal rank fusion: each chunk scores the sum of {@code 1 / (k + rank)} over the searches, {@code k} at least 0.
+   * {@code k = 0} scores each hit {@code 1 / rank}.
+   */
   public static JRagFusion rrf(int k) {
     return new JRagFusion(Kind.RRF, k, 0, 0);
   }

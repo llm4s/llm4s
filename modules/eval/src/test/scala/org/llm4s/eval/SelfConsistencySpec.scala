@@ -195,6 +195,12 @@ class SelfConsistencySpec extends AnyFlatSpec with Matchers with EitherValues {
     embedding(table).scoreCase(example, Vector("x", "-x"), context).value.value shouldBe 0.0
   }
 
+  it should "score identical outputs exactly 1.0 whatever their embedding, so they pass a passAt of 1.0" in {
+    // sqrt(2) * sqrt(2) is 2.0000000000000004: (1, 1) against itself gave a cosine of 0.9999999999999998 and failed
+    embedding(table).scoreCase(example, Vector("one", "one", "one"), context).value.value shouldBe 1.0
+    embedding(table, Some(1.0)).scoreCase(example, Vector("one", "one"), context).value.passed shouldBe Some(true)
+  }
+
   it should "map the mean pairwise cosine from [-1, 1] to [0, 1], in one metered call" in {
     // cos(x, y) = 0, cos(x, 34) = 0.6, cos(y, 34) = 0.8
     val provider = table

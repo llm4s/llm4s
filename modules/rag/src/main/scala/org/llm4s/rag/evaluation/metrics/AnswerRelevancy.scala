@@ -121,15 +121,13 @@ class AnswerRelevancy(
 
     val userPrompt = s"""Generate $numGeneratedQuestions questions that this answer would address:
 
-\"\"\"
-$answer
-\"\"\"
+${JudgeValues.fence("answer", answer)}
 
 Respond with ONLY a JSON array of strings:"""
 
     val conversation = Conversation(
       Seq(
-        SystemMessage(systemPrompt),
+        SystemMessage(systemPrompt + "\n" + JudgeValues.FencedDataRule),
         UserMessage(userPrompt)
       )
     )

@@ -47,9 +47,16 @@ object FusionStrategy {
    * RRF is robust to score scale differences and performs well when
    * combining results from heterogeneous sources.
    *
-   * @param k Smoothing constant (default: 60, as per original RRF paper)
+   * `k` must be 0 or more: `k = 0` scores each hit `1 / rank`. A negative `k` is a programming error, like invalid
+   * `WeightedScore` weights, and the constructor throws `IllegalArgumentException` for it: `k = -1` scores a list's
+   * first hit `1 / 0` (`Inf`), so the top hits all tie, and a lower `k` scores the best hits below zero, so they sort
+   * last. `RAGConfig.withRRF` and `HybridSearcher.Config.withRRF` build one, so they throw too.
+   *
+   * @param k Smoothing constant, 0 or more (default: 60, as per original RRF paper)
    */
-  final case class RRF(k: Int = 60) extends FusionStrategy
+  final case class RRF(k: Int = 60) extends FusionStrategy {
+    require(k >= 0, s"RRF k must be non-negative, got: $k")
+  }
 
   /**
    * Weighted score combination.
@@ -288,8 +295,8 @@ final class HybridSearcher private (
     // Fetch more results than needed for better fusion
     HybridLegs
       .combine(
-        vectorStore.search(queryEmbedding, topK * 2, filter),
-        keywordIndex.searchWithHighlights(queryText, topK * 2, filter = filter),
+        vectorStore.search(queryEmbedding, HybridFusion.candidates(topK), filter),
+        keywordIndex.searchWithHighlights(queryText, HybridFusion.candidates(topK), filter = filter),
         legFailurePolicy
       )
       .map { case (vectorResults, keywordResults) => HybridFusion.rrf(vectorResults, keywordResults, topK, k) }
@@ -307,8 +314,8 @@ final class HybridSearcher private (
   ): Result[Seq[HybridSearchResult]] =
     HybridLegs
       .combine(
-        vectorStore.search(queryEmbedding, topK * 2, filter),
-        keywordIndex.searchWithHighlights(queryText, topK * 2, filter = filter),
+        vectorStore.search(queryEmbedding, HybridFusion.candidates(topK), filter),
+        keywordIndex.searchWithHighlights(queryText, HybridFusion.candidates(topK), filter = filter),
         legFailurePolicy
       )
       .map { case (vectorResults, keywordResults) =>
@@ -573,6 +580,13 @@ object HybridSearcher {
  */
 private[llm4s] object HybridFusion {
 
+  /**
+   * How many candidates each leg of a fused search fetches for `topK` results: twice `topK`, so fusion has more to
+   * choose from, but at most `Int.MaxValue`. `topK * 2` wrapped to a negative count past half of `Int.MaxValue`, so
+   * a search for every match (`topK = Int.MaxValue`) fetched nothing from either leg and returned nothing (#4108).
+   */
+  def candidates(topK: Int): Int = if (topK > Int.MaxValue / 2) Int.MaxValue else topK * 2
+
   def fromVector(scored: ScoredRecord): HybridSearchResult =
     HybridSearchResult(
       id = scored.record.id,
@@ -626,10 +640,10 @@ private[llm4s] object HybridFusion {
     // Collect all unique IDs
     val allIds = (vectorMap.keySet ++ keywordMap.keySet).toSeq
 
-    // Calculate RRF scores
+    // Calculate RRF scores; `k + rank` in Double, as an Int sum overflows to a negative score for a large k
     val fused = allIds.map { id =>
-      val vectorContribution  = vectorMap.get(id).map { case (rank, _) => 1.0 / (k + rank) }.getOrElse(0.0)
-      val keywordContribution = keywordMap.get(id).map { case (rank, _) => 1.0 / (k + rank) }.getOrElse(0.0)
+      val vectorContribution  = vectorMap.get(id).map { case (rank, _) => 1.0 / (k.toDouble + rank) }.getOrElse(0.0)
+      val keywordContribution = keywordMap.get(id).map { case (rank, _) => 1.0 / (k.toDouble + rank) }.getOrElse(0.0)
       val rrfScore            = vectorContribution + keywordContribution
 
       val vectorData  = vectorMap.get(id).map(_._2)

@@ -430,6 +430,83 @@ class SummarizationMiddlewareSpec extends AnyFlatSpec with Matchers with EitherV
     client.calls.head._1.messages.last.content should include("[cut:")
   }
 
+  it should "refuse a blank reply, so the summary so far is never replaced by nothing (#4053)" in {
+    val context = new ModelContext(testRunContext(), ThreadState.empty(Map.empty), agentA)
+    val later   = Vector(UserMessage("and the invoice?"), AssistantMessage("Sent on Monday."))
+    Seq("", "   \n\t").foreach { reply =>
+      val refused = SummaryCompressor
+        .model(ScriptedLLMClient.of(CompletionFixture.simple(reply)))
+        .compress(Some("Ticket 4711 closed; the user chose plan B."), later, 100, context)
+        .left
+        .value
+      withClue(s"reply ${reply.toVector}: ")(refused.message should (include("blank").and(include("kept"))))
+    }
+  }
+
+  it should "accept a non-blank reply whatever finish reason its client reports, a cut-off one included" in {
+    val context = new ModelContext(testRunContext(), ThreadState.empty(Map.empty), agentA)
+    // Length: cut off at its token limit, kept and clamped like any reply (#4053 refuses only a blank reply);
+    // Unknown: the client read no reason; Other("STOP"): a client that cannot map its provider's reasons (Spring AI)
+    Seq(FinishReason.Length, FinishReason.Unknown, FinishReason.Other("STOP")).foreach { reason =>
+      val client = ScriptedLLMClient.of(CompletionFixture.simple(" Plan B. ").withFinishReason(reason))
+      withClue(s"$reason: ") {
+        SummaryCompressor.model(client).compress(None, Vector(UserMessage("u1")), 100, context).value shouldBe "Plan B."
+      }
+    }
+  }
+
+  it should "refuse a blank reply on a later chunk, never keeping a summary of the earlier chunks alone (#4053)" in {
+    val context = new ModelContext(testRunContext(), ThreadState.empty(Map.empty), agentA)
+    val client  = ScriptedLLMClient.of(CompletionFixture.simple("first"), CompletionFixture.simple(" "))
+    val folded  = Vector(UserMessage("z" * 60), AssistantMessage("y" * 60))
+    val result  = SummaryCompressor.model(client, maxInputTokens = 20).compress(None, folded, 100, context)
+    client.callCount shouldBe 2
+    result.left.value.message should include("blank")
+  }
+
+  it should "fail the model step on a blank reply, commit no summary, and summarise on recover (#4053)" in {
+    given store: InMemoryCheckpointer = new InMemoryCheckpointer
+    given thread: ThreadId            = ThreadId("blank-summary")
+    val client = ScriptedLLMClient.of(CompletionFixture.simple(""), CompletionFixture.simple("the summary"))
+    val mw     = new SummarizationMiddleware(SummaryTrigger.Messages(2), 1, SummaryCompressor.model(client))
+    val model  = new Model()
+    val loop   = loopOf(model, Seq(mw))
+    val rt     = GraphRuntime(store)
+    rt.start(thread, loop.graph, AgentInput("u1")).awaited.value.answered
+    val (failed, _) = rt.start(thread, loop.graph, AgentInput("u2")).awaited.value.failed
+    failed.get(SummarizationMiddleware.key).value shouldBe None
+    val (state, _) = rt.recover(thread, loop.graph).awaited.value.answered
+    client.callCount shouldBe 2
+    state.get(SummarizationMiddleware.key).value.value.text shouldBe "the summary"
+    summaryOf(model.last).value shouldBe "the summary"
+  }
+
+  it should "keep the stored summary when extending it gets a blank reply, and send it unchanged (#4053)" in {
+    given store: InMemoryCheckpointer = new InMemoryCheckpointer
+    given thread: ThreadId            = ThreadId("kept-summary")
+    val client = ScriptedLLMClient.of(
+      CompletionFixture.simple("S1"),
+      CompletionFixture.simple(" "),
+      CompletionFixture.simple("S2")
+    )
+    val mw    = new SummarizationMiddleware(SummaryTrigger.Messages(2), 1, SummaryCompressor.model(client))
+    val model = new Model()
+    val loop  = loopOf(model, Seq(mw))
+    val rt    = GraphRuntime(store)
+    rt.start(thread, loop.graph, AgentInput("u1")).awaited.value.answered
+    rt.start(thread, loop.graph, AgentInput("u2")).awaited.value.answered
+    summaryOf(model.last).value shouldBe "S1"
+    val sent        = model.seen.size
+    val (failed, _) = rt.start(thread, loop.graph, AgentInput("u3")).awaited.value.failed
+    failed.get(SummarizationMiddleware.key).value.value.text shouldBe "S1"
+    model.seen.size shouldBe sent
+    val (state, _) = rt.recover(thread, loop.graph).awaited.value.answered
+    client.callCount shouldBe 3
+    state.get(SummarizationMiddleware.key).value.value.text shouldBe "S2"
+    // the extension was asked to extend S1, never to start again
+    client.calls(2)._1.messages.last.content should include("S1")
+  }
+
   it should "name media parts in the transcript by kind, never sending their bytes" in {
     val client = ScriptedLLMClient.of(CompletionFixture.simple("s"))
     val image =

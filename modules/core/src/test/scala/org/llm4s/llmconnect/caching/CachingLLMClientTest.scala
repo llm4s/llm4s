@@ -105,6 +105,21 @@ class CachingLLMClientTest extends AnyFunSuite with Matchers {
     tracing.events.last shouldBe a[TraceEvent.CacheHit]
   }
 
+  test("At a similarity threshold of 1.0 the same prompt hits: its embedding is exactly as similar to itself") {
+    // (1, 1, 0) scored 0.9999999999999998 against itself, under the threshold, so the same prompt always missed
+    val mockLLM      = new MockLLMClient()
+    val mockEmbed    = new MockEmbeddingClient(Map("Hello" -> Seq(1.0, 1.0, 0.0)))
+    val tracing      = new MockTracing()
+    val exact        = CacheConfig.create(similarityThreshold = 1.0, ttl = 1.hour).getOrElse(fail("Invalid config"))
+    val client       = CachingLLMClient(mockLLM, mockEmbed, embeddingModel, exact, tracing).withClock(new MockClock())
+    val conversation = Conversation.userOnly("Hello").getOrElse(fail())
+
+    client.complete(conversation)
+    client.complete(conversation)
+    mockLLM.callCount shouldBe 1
+    tracing.events.last shouldBe a[TraceEvent.CacheHit]
+  }
+
   test("A conversation with an image bypasses the cache: its prompt is embedded as text") {
     val mockLLM   = new MockLLMClient()
     val mockEmbed = new MockEmbeddingClient(Map("Hello" -> Seq(1.0, 0.0, 0.0)))

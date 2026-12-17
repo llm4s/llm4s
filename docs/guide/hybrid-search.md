@@ -81,6 +81,9 @@ val vectorOnly = searcher.search(embedding, "query", strategy = VectorOnly)
 val keywordOnly = searcher.search(embedding, "query", strategy = KeywordOnly)
 ```
 
+`RRF`'s `k` must be 0 or more, and `k = 0` scores each hit `1 / rank`: a negative `k` throws `IllegalArgumentException`,
+as invalid `WeightedScore` weights do.
+
 **When to use each strategy:**
 
 | Strategy | Best For |

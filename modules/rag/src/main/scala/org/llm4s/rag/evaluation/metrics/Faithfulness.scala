@@ -120,9 +120,7 @@ class Faithfulness(
 
     val userPrompt = s"""Extract all factual claims from this text:
 
-\"\"\"
-$answer
-\"\"\"
+${JudgeValues.fence("answer", answer)}
 
 Respond with ONLY a JSON array of strings:"""
 

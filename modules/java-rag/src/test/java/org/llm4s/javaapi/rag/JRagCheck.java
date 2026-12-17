@@ -143,6 +143,7 @@ final class JRagCheck {
             base.chunking(JRagChunking.SIMPLE, 10, 0),
             base.chunking(JRagChunking.MARKDOWN, 200, 20),
             base.fusion(JRagFusion.rrf(10)),
+            base.fusion(JRagFusion.rrf(0)),
             base.fusion(JRagFusion.weighted(0.7, 0.3)),
             base.fusion(JRagFusion.keywordOnly()),
             base.llm(scorer).reranker(JRagReranker.llm().candidates(5)),
@@ -154,7 +155,7 @@ final class JRagCheck {
       }
     }
     log.add("bad weights:" + base.fusion(JRagFusion.weighted(-1, 0)).build().getError().getKind());
-    log.add("bad k:" + base.fusion(JRagFusion.rrf(0)).build().getError().getKind());
+    log.add("bad k:" + base.fusion(JRagFusion.rrf(-1)).build().getError().getKind());
     log.add("bad candidates:" + base.reranker(JRagReranker.llm().candidates(0)).build().getError().getKind());
     log.add("no strategy:" + base.chunking(null, 100, 10).build().getError().getKind());
     log.add(

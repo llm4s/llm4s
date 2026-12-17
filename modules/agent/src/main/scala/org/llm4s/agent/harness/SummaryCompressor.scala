@@ -8,6 +8,7 @@ import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model.{
   AssistantMessage,
   ContentPart,
+  Completion,
   CompletionOptions,
   Conversation,
   Message,
@@ -56,6 +57,10 @@ object SummaryCompressor:
    * new messages, it returns the extended summary, asked to stay within `maxTokens` (`options`' `maxTokens` is set to
    * it). A transcript over `maxInputTokens` (four characters a token) is folded in chunks, one call each, each
    * extending the summary the last call produced; a single message larger than a chunk is cut, and says so.
+   *
+   * A blank reply is refused with a `ValidationError`, so the summary so far is never replaced by nothing: the model
+   * step fails and commits nothing, and `recover` asks again. A reply cut off at its token limit is kept, cut to
+   * `maxTokens`.
    */
   def model(
     client: LLMClient,
@@ -220,10 +225,20 @@ object SummaryCompressor:
                 Conversation(Seq(SystemMessage(prompt(maxTokens)), UserMessage(input(summary, chunk)))),
                 options.withMaxTokens(maxTokens)
               )
-              .map(c => Some(SummarizationMiddleware.clamp(c.message.content.trim, maxTokens)))
+              .flatMap(c => extended(c).map(text => Some(SummarizationMiddleware.clamp(text, maxTokens))))
           }
         }
         .map(_.getOrElse(""))
+
+    /**
+     * The reply's text, unless it is blank: a blank reply would replace the summary so far, and the middleware would
+     * send it in place of every message it covers (#4053). The model step then fails and commits nothing. The finish
+     * reason is not read: a reply cut off at its token limit is cut to the bound like any other.
+     */
+    private def extended(completion: Completion): Result[String] =
+      val text = completion.message.content.trim
+      if text.isEmpty then Left(ValidationError("summary", "the model's summary was blank: the summary so far is kept"))
+      else Right(text)
 
     private def maxChars: Long = maxInputTokens.toLong * 4
 

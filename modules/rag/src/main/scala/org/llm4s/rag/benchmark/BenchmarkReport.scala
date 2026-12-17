@@ -320,7 +320,8 @@ object BenchmarkReport {
     Try {
       val p = Paths.get(path)
       Option(p.getParent).foreach(Files.createDirectories(_))
-      Files.write(p, content.getBytes)
+      // UTF-8, whatever the JVM's default charset (#4060)
+      Files.write(p, content.getBytes(java.nio.charset.StandardCharsets.UTF_8))
       ()
     }.toResult.left.map(e => EvaluationError(s"Failed to save report: ${e.message}"))
   }

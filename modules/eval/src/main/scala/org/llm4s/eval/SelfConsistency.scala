@@ -216,7 +216,7 @@ object SelfConsistency {
           else Right(vs)
         }
         cosines <- pairs(vectors.size).foldLeft[Result[Vector[Double]]](Right(Vector.empty)) { case (acc, (i, j)) =>
-          acc.flatMap(cs => cosineOf(vectors(i), vectors(j)).map(cs :+ _))
+          acc.flatMap(cs => Cosine.of(vectors(i), vectors(j)).map(cs :+ _))
         }
         cosine = mean(cosines)
         value  = (cosine + 1.0) / 2.0
@@ -226,27 +226,5 @@ object SelfConsistency {
           details = ujson.Obj("cosine" -> cosine, "min" -> cosines.min, "pairs" -> cosines.size)
         )
       } yield score
-  }
-
-  /**
-   * The cosine of two finite vectors of one length. Each is first divided by its largest absolute component, which
-   * leaves its direction, so no finite vector overflows or underflows on the way: [1e155, 1e155] and [1, 1] have cosine
-   * 1 even though the product of their norms is past a `Double`. A vector of zeros has no direction and is an error.
-   */
-  private def cosineOf(a: Seq[Double], b: Seq[Double]): Result[Double] = {
-    def scaled(v: Seq[Double]): Option[Seq[Double]] = {
-      val largest = v.map(math.abs).maxOption.getOrElse(0.0)
-      if (largest == 0.0) None else Some(v.map(_ / largest))
-    }
-    (scaled(a), scaled(b)) match {
-      case (Some(x), Some(y)) =>
-        val dot   = x.lazyZip(y).map(_ * _).sum
-        val norms = math.sqrt(x.map(c => c * c).sum) * math.sqrt(y.map(c => c * c).sum)
-        val c     = dot / norms
-        // defensive: scaled finite vectors always give a finite cosine
-        if (c.isNaN || c.isInfinite) Left(ProcessingError("embedding", "the cosine is not a finite number"))
-        else Right(math.max(-1.0, math.min(1.0, c)))
-      case _ => Left(ProcessingError("embedding", "an embedding is all zeros, so has no direction"))
-    }
   }
 }

@@ -111,7 +111,7 @@ private[rag] object RagBuilds {
   private def fusionOf(fusion: JRagFusion): Result[FusionStrategy] =
     fusion.kind match {
       case JRagFusion.Kind.RRF =>
-        positive("fusion rrf k", fusion.k).map(FusionStrategy.RRF(_))
+        notNegative("fusion rrf k", fusion.k).map(FusionStrategy.RRF(_))
       case JRagFusion.Kind.WEIGHTED =>
         val (v, kw) = (fusion.vectorWeight, fusion.keywordWeight)
         if (!v.isFinite || !kw.isFinite || v < 0 || kw < 0)
@@ -188,6 +188,9 @@ private[rag] object RagBuilds {
 
   private def positive(field: String, value: Int): Result[Int] =
     if (value >= 1) Right(value) else Left(ValidationError.invalid(field, s"must be at least 1, got $value"))
+
+  private def notNegative(field: String, value: Int): Result[Int] =
+    if (value >= 0) Right(value) else Left(ValidationError.invalid(field, s"must be at least 0, got $value"))
 
   private def settings(
     chunks: Option[(ChunkerFactory.Strategy, Int, Int)],

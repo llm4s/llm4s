@@ -125,7 +125,8 @@ class ContextPrecision(llmClient: LLMClient) extends RAGASMetric {
 
     val userPrompt = s"""Question: $question
 
-Ground Truth Answer: $groundTruth
+Ground Truth Answer:
+${JudgeValues.fence("ground_truth", groundTruth)}
 
 Contexts to evaluate:
 $contextsFormatted
