@@ -414,23 +414,34 @@ class ModelRegistryServiceSpec extends AnyFlatSpec with Matchers:
 
   // Haiku 4.5 predates the adaptive-thinking family: it takes a manual thinking budget but rejects `effort` and
   // `thinking.type: "adaptive"` (#3763). It does still support extended thinking itself, so `supports_reasoning`
-  // is left at litellm's `true` (flipping it to `false` silently drops thinking for Haiku 4.5 on Bedrock, which
-  // reads that flag rather than `supports_output_config` - rory's review on #3813); the three flags that actually
+  // is left at litellm's `true`: Bedrock's `takesThinking` reads `supports_reasoning`
+  // (`BedrockClaudeRules.takesThinking`), so flipping it would drop thinking there. The three flags that actually
   // distinguish the effort-based and adaptive-thinking models from Haiku 4.5 are patched instead.
-  it should "mark the embedded Haiku 4.5 models as budget-thinking only, not effort- or adaptive-thinking" in:
+  it should "mark every Haiku 4.5 route on the vendor's own providers as budget-thinking only, not effort- or adaptive-thinking" in:
     val service = defaultService()
-    for id <- List(
-        "claude-haiku-4-5",
-        "claude-haiku-4-5-20251001",
-        "azure_ai/claude-haiku-4-5",
-        "anthropic.claude-haiku-4-5-20251001-v1:0",
-        "apac.anthropic.claude-haiku-4-5-20251001-v1:0",
-        "eu.anthropic.claude-haiku-4-5-20251001-v1:0",
-        "jp.anthropic.claude-haiku-4-5-20251001-v1:0",
-        "global.anthropic.claude-haiku-4-5-20251001-v1:0",
-        "databricks/databricks-claude-haiku-4-5"
+    val raw = ujson
+      .read(
+        scala.io.Source
+          .fromInputStream(getClass.getResourceAsStream(ModelRegistryConfig.DefaultResourcePath), "UTF-8")
+          .mkString
       )
-    do
+      .obj
+    val routes = Set("anthropic", "bedrock_converse", "azure_ai", "vertex_ai-anthropic_models", "databricks")
+    val members = raw.collect {
+      case (id, entry)
+          if id.contains("claude-haiku-4-5") &&
+            (entry.obj.get("litellm_provider").exists(p => routes.contains(p.str)) ||
+              id.matches("bedrock/us-gov-(east|west)-1/anthropic\\..*")) =>
+        id
+    }.toList
+    members should not be empty
+    (members should contain).allOf(
+      "claude-haiku-4-5",
+      "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+      "vertex_ai/claude-haiku-4-5",
+      "bedrock/us-gov-east-1/anthropic.claude-haiku-4-5-20251001-v1:0"
+    )
+    for id <- members do
       withClue(id) {
         val capabilities = service.lookup(ModelName(id)).toOption.get.capabilities
         capabilities.supportsReasoning shouldBe Some(true)
