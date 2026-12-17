@@ -9,7 +9,7 @@ import ujson.Value
 
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
-import scala.util.{ Failure, Success, Try }
+import scala.util.{ Failure, Success, Try, Using }
 
 /**
  * `MCPClient` implementation that connects to an MCP server over JSON-RPC.
@@ -53,7 +53,8 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
   private val requestId                                   = new AtomicLong(0)
   @volatile private var initialized                       = false
   private val sessionLock                                 = new ReentrantLock
-  private var sessionEpoch                                = 0L // guarded by sessionLock
+  private var sessionEpoch                                = 0L        // guarded by sessionLock
+  private var lastRecovery: Result[Unit]                  = Right(()) // shared with waiters; guarded by sessionLock
   @volatile private var toolHints: Map[String, ToolHints] = Map.empty
   @volatile private var outputSchemas: Map[String, Value] = Map.empty
   private var negotiatedVersion: Option[String]           = None
@@ -155,7 +156,7 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
    * transport, as the specification asks.
    */
   override def initialize(): Result[Unit] =
-    withSessionLock {
+    withSessionLock[Unit] {
       if (initialized) Right(())
       else
         connect().flatMap { case (transportImpl, response) =>
@@ -173,13 +174,18 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
         }
     }
 
-  // scalafix:off DisableSyntax.NoKeywordFinally
-  private def withSessionLock[A](body: => A): A = {
-    sessionLock.lock()
-    try body
-    finally sessionLock.unlock()
-  }
-  // scalafix:on DisableSyntax.NoKeywordFinally
+  /**
+   * Runs `body` holding the session lock. The wait for the lock can be interrupted (#3402): the call then returns a
+   * `CancelledError`, with the interrupt flag set again, as the transports do.
+   */
+  private def withSessionLock[A](body: => Result[A]): Result[A] =
+    CancelledError.catchInterrupt(sessionLock.lockInterruptibly()) match {
+      case Left(interrupted) =>
+        Thread.currentThread().interrupt()
+        Left(CancelledError("mcp.session", Some(interrupted)))
+      case Right(()) =>
+        Using.resource(new AutoCloseable { def close(): Unit = sessionLock.unlock() })(_ => body)
+    }
 
   private def negotiate(result: Value): Result[String] =
     result.objOpt.flatMap(_.get("protocolVersion")).flatMap(_.strOpt) match {
@@ -218,24 +224,39 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
   private def sendRecovering(
     transportImpl: MCPTransportImpl,
     newRequest: () => JsonRpcRequest
-  ): Result[JsonRpcResponse] = {
+  ): Result[JsonRpcResponse] =
     // Taken under the lock, so a request made while a recovery runs waits for it (#4093)
-    val epoch = withSessionLock(sessionEpoch)
-    sendCancelling(transportImpl, newRequest()) match {
-      case Left(lost: MCPSessionLost) =>
-        recover(epoch, lost).flatMap(_ => sendCancelling(transportImpl, newRequest()))
-      case other => other
+    // The epoch is read before the request is built, not taken from the session id the request carried.
+    // If another call recovers to a new session and that one expires too before this request is sent,
+    // recover() skips the handshake and this request's one retry fails. That needs two expiries within one
+    // request's window, and MCPSessionLost means the server did not run the request, so nothing runs twice.
+    withSessionLock[Long](Right(sessionEpoch)).flatMap { epoch =>
+      sendCancelling(transportImpl, newRequest()) match {
+        case Left(lost: MCPSessionLost) =>
+          recover(epoch, lost).flatMap(_ => sendCancelling(transportImpl, newRequest()))
+        case other => other
+      }
     }
-  }
 
-  /** Runs the handshake again, unless another request has done so since `seenEpoch`. */
+  /**
+   * Runs the handshake again, unless another request has made an attempt since `seenEpoch`: then that attempt's
+   * outcome, a failure too, is shared, so one loss of the session costs one handshake however many calls saw it.
+   */
   private def recover(seenEpoch: Long, lost: MCPSessionLost): Result[Unit] =
-    withSessionLock {
-      if (sessionEpoch != seenEpoch) Right(())
+    withSessionLock[Unit] {
+      if (sessionEpoch != seenEpoch) lastRecovery
       else {
         logger.warn(s"MCP server ${config.name}: ${lost.message}; running the handshake again and retrying once")
         initialized = false
-        initialize().map(_ => sessionEpoch += 1)
+        val outcome = initialize()
+        outcome match {
+          // this caller's own interrupt, not the server's answer: the next call makes its own attempt
+          case Left(_: CancelledError) => outcome
+          case _ =>
+            lastRecovery = outcome
+            sessionEpoch += 1
+            outcome
+        }
       }
     }
 
