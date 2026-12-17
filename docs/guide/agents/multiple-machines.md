@@ -467,7 +467,8 @@ yield created
   (`scheduler.schedules` lists them, then `delete` or `pause`; none of them needs the key). Otherwise they stay due,
   are read again on every tick, and once 10,000 are due (at the default batch of 100) the schedules due behind them
   do not fire. `EncryptingScheduleStore` logs a warning that names up to ten of the tenants as that limit is reached,
-  again when those tenants change, and every hour while it lasts.
+  again when those tenants change, and every hour while it lasts. The SQLite and PostgreSQL stores log theirs the same
+  way when rows they cannot read back hold others back.
 
 A schedule's input is fixed: every run gets the same query. Create schedules from your deployment's start-up code,
 taking `ScheduleError.Exists` as done. The example service does: set `LLM4S_SERVICE_SCHEDULE_CRON` (and

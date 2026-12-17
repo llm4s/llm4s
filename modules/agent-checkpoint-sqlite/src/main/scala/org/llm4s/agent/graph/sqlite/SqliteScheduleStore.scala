@@ -31,6 +31,9 @@ final private[sqlite] class SqliteScheduleStore(store: SqliteCheckpointer, clock
   /** The store's clock, through the store's guard: like every other call, a `StoreClosed` once it is closed. */
   def now: Result[Instant] = store.reading("schedules.now")(_ => Right(clock.instant()))
 
+  /** When the warning that a `due` read ended at its bound is logged, so that it is not on every tick. */
+  private val heldBack = new HeldBackWarning
+
   // ---- schedules ----
 
   def create(schedule: Schedule, nextFireAt: Instant, maxPerTenant: Int): Result[Schedule] =
@@ -150,7 +153,7 @@ final private[sqlite] class SqliteScheduleStore(store: SqliteCheckpointer, clock
 
   def due(redriveAfter: FiniteDuration, limit: Int): Result[DueSchedules] = store.reading("schedules.due") { c =>
     val at                      = clock.instant()
-    val (schedules, unreadable) = dueRows(c, epochNanos(at), bounded(limit))
+    val (schedules, unreadable) = dueRows(c, at, bounded(limit))
     val unsettled = query(
       c,
       s"""SELECT $FiringColumns FROM llm4s_checkpoint_schedule_firings
@@ -167,14 +170,17 @@ final private[sqlite] class SqliteScheduleStore(store: SqliteCheckpointer, clock
    * `limit` of them read back, none are left, or [[ScheduleStore.DuePages]] pages are read. A row that does not read
    * back goes to `unreadable` (up to `limit` of them) and never counts against `limit`: the SQL's LIMIT sizes a page,
    * never the answer, so rows that cannot be read never keep a readable schedule behind them from firing, until the
-   * bound ends the read: then the schedules behind them wait for those rows to be deleted or repaired, and one warning
-   * says so.
+   * bound ends the read: then the schedules behind them wait for those rows to be deleted or repaired, and a warning
+   * says so ([[warnBounded]]).
    */
-  private def dueRows(c: Connection, at: Long, limit: Int): (Vector[Schedule], Vector[UnreadableSchedule]) =
+  private def dueRows(c: Connection, now: Instant, limit: Int): (Vector[Schedule], Vector[UnreadableSchedule]) =
+    val at = epochNanos(now)
     @tailrec def from(
       after: Option[Raw],
       read: Vector[Schedule],
       unread: Vector[UnreadableSchedule],
+      // whose the unreadable rows are, those past the `limit` that `unread` lists included
+      scopes: Set[String],
       pages: Int
     ): (Vector[Schedule], Vector[UnreadableSchedule]) =
       val rows = after match
@@ -189,32 +195,41 @@ final private[sqlite] class SqliteScheduleStore(store: SqliteCheckpointer, clock
             last.id,
             limit
           )(raw)
-      val (r, u) = rows.foldLeft((read, unread)) { case ((r, u), row) =>
-        if r.size >= limit then (r, u)
+      val (r, u, s) = rows.foldLeft((read, unread, scopes)) { case ((r, u, s), row) =>
+        if r.size >= limit then (r, u, s)
         else
           readBack(row) match
-            case Right(schedule) => (r :+ schedule, u)
+            case Right(schedule) => (r :+ schedule, u, s)
             case Left(problem) if u.size < limit =>
-              (r, u :+ UnreadableSchedule(tenantOf(row.scope), ScheduleId.unsafe(row.id), problem))
-            case Left(_) => (r, u)
+              (r, u :+ UnreadableSchedule(tenantOf(row.scope), ScheduleId.unsafe(row.id), problem), s + row.scope)
+            case Left(_) => (r, u, s + row.scope)
       }
       if r.size >= limit || rows.size < limit then (r, u)
       else if pages >= ScheduleStore.DuePages then
-        warnBounded(pages, limit, r.size)
+        warnBounded(now, pages, limit, r.size, s.map(tenantOf))
         (r, u)
-      else from(rows.lastOption, r, u, pages + 1)
-    if limit == 0 then (Vector.empty, Vector.empty) else from(None, Vector.empty, Vector.empty, 1)
+      else from(rows.lastOption, r, u, s, pages + 1)
+    if limit == 0 then (Vector.empty, Vector.empty) else from(None, Vector.empty, Vector.empty, Set.empty, 1)
 
   /**
-   * One warning when the bound ended a read that came up short: `pages` full pages of `limit` rows held only `readable`
-   * schedules that can be read, so due schedules behind the unreadable rows are not firing. Counts only: never a row's
-   * content or input.
+   * Warns, when [[HeldBackWarning]] says to, that the bound ended a read that came up short: `pages` full pages of
+   * `limit` rows held only `readable` schedules that can be read, so due schedules behind the unreadable rows, which
+   * are `tenants`', are not firing. Counts and tenants only: never a row's content or input.
    */
-  private def warnBounded(pages: Int, limit: Int, readable: Int): Unit =
-    SqliteScheduleStore.logger.warn(
-      s"Stopped reading due schedules after $pages pages of $limit rows, the most one read takes, with $readable " +
-        s"that can be read and ${pages * limit - readable} that cannot: due schedules behind them are not firing " +
-        s"until the unreadable rows, reported in `unreadable` ($limit at most per call), are deleted or repaired"
+  private def warnBounded(
+    now: Instant,
+    pages: Int,
+    limit: Int,
+    readable: Int,
+    tenants: Set[Option[TenantId]]
+  ): Unit =
+    heldBack.warn(tenants, now)(whose =>
+      SqliteScheduleStore.logger.warn(
+        s"Stopped reading due schedules after $pages pages of $limit rows, the most one read takes, with $readable " +
+          s"that can be read and ${pages * limit - readable} that cannot, of $whose: due schedules behind them are " +
+          s"not firing until the unreadable rows, reported in `unreadable` ($limit at most per call), are deleted or " +
+          s"repaired. ${HeldBackWarning.Again}"
+      )
     )
 
   /** The schedule `row` holds, or why it cannot be read back; never logged, as the caller counts it. */
