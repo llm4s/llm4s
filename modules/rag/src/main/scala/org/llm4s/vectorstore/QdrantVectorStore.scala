@@ -515,7 +515,8 @@ final class QdrantVectorStore private (
       .left
       .map(e => ProcessingError("qdrant-store", s"HTTP PUT failed: ${e.message}"))
       .flatMap { response =>
-        if ((response.statusCode >= 200 && response.statusCode < 300) || tolerated.contains(response.statusCode)) Right(())
+        if ((response.statusCode >= 200 && response.statusCode < 300) || tolerated.contains(response.statusCode))
+          Right(())
         else
           Left(
             ProcessingError(
