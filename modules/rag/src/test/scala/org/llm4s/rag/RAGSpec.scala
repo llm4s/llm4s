@@ -152,7 +152,7 @@ class RAGSpec extends AnyFlatSpec with Matchers {
   it should "support fluent storage configuration" in {
     val config1 = RAGConfig().withSQLite("./test.db")
     config1.vectorStorePath shouldBe Some("./test.db")
-    config1.keywordIndexPath shouldBe Some("./test-fts.db")
+    config1.keywordIndexPath shouldBe Some(new java.io.File(".", "test-fts.db").getPath)
 
     val config2 = RAGConfig().inMemory
     config2.vectorStorePath shouldBe None
