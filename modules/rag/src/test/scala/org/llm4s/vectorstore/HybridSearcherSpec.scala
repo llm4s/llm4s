@@ -69,6 +69,23 @@ class HybridSearcherSpec extends AnyWordSpec with Matchers with BeforeAndAfterEa
       matches.head.keywordScore shouldBe None
     }
 
+    "fuse every match at a topK past half of Int.MaxValue, as a single channel does at that topK" in {
+      // the legs fetch 2 * topK candidates: at Int.MaxValue that wrapped to -2, and each leg found nothing
+      val query = Array(0.85f, 0.15f, 0.0f)
+      val alone = searcher
+        .search(query, "programming language", Int.MaxValue, FusionStrategy.VectorOnly)
+        .fold(e => fail(e.formatted), identity)
+      alone.map(_.id).toSet shouldBe docs.map(_._1).toSet
+      Seq(FusionStrategy.RRF(60), FusionStrategy.WeightedScore(0.5, 0.5)).foreach { strategy =>
+        val fused = searcher
+          .search(query, "programming language", Int.MaxValue, strategy)
+          .fold(e => fail(e.formatted), identity)
+        withClue(strategy) {
+          fused.map(_.id).toSet shouldBe docs.map(_._1).toSet
+        }
+      }
+    }
+
     "perform keyword-only search" in {
       val queryEmbedding = Array(0.0f, 0.0f, 0.0f) // Ignored
 

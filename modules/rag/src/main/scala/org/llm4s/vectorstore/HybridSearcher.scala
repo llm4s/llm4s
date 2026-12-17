@@ -295,8 +295,8 @@ final class HybridSearcher private (
     // Fetch more results than needed for better fusion
     HybridLegs
       .combine(
-        vectorStore.search(queryEmbedding, topK * 2, filter),
-        keywordIndex.searchWithHighlights(queryText, topK * 2, filter = filter),
+        vectorStore.search(queryEmbedding, HybridFusion.candidates(topK), filter),
+        keywordIndex.searchWithHighlights(queryText, HybridFusion.candidates(topK), filter = filter),
         legFailurePolicy
       )
       .map { case (vectorResults, keywordResults) => HybridFusion.rrf(vectorResults, keywordResults, topK, k) }
@@ -314,8 +314,8 @@ final class HybridSearcher private (
   ): Result[Seq[HybridSearchResult]] =
     HybridLegs
       .combine(
-        vectorStore.search(queryEmbedding, topK * 2, filter),
-        keywordIndex.searchWithHighlights(queryText, topK * 2, filter = filter),
+        vectorStore.search(queryEmbedding, HybridFusion.candidates(topK), filter),
+        keywordIndex.searchWithHighlights(queryText, HybridFusion.candidates(topK), filter = filter),
         legFailurePolicy
       )
       .map { case (vectorResults, keywordResults) =>
@@ -579,6 +579,13 @@ object HybridSearcher {
  * it: there the two channels come from a `SearchIndex`, not from the pipeline's own stores.
  */
 private[llm4s] object HybridFusion {
+
+  /**
+   * How many candidates each leg of a fused search fetches for `topK` results: twice `topK`, so fusion has more to
+   * choose from, but at most `Int.MaxValue`. `topK * 2` wrapped to a negative count past half of `Int.MaxValue`, so
+   * a search for every match (`topK = Int.MaxValue`) fetched nothing from either leg and returned nothing (#4108).
+   */
+  def candidates(topK: Int): Int = if (topK > Int.MaxValue / 2) Int.MaxValue else topK * 2
 
   def fromVector(scored: ScoredRecord): HybridSearchResult =
     HybridSearchResult(
