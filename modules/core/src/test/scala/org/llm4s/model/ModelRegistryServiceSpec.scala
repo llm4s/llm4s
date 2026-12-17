@@ -438,6 +438,44 @@ class ModelRegistryServiceSpec extends AnyFlatSpec with Matchers:
     for id <- List("claude-opus-4-6", "claude-sonnet-4-6", "claude-3-7-sonnet-latest") do
       service.lookup(ModelName(id)).toOption.get.capabilities.supportsBudgetThinking shouldBe None
 
+  // Haiku 4.5 predates the adaptive-thinking family: it takes a manual thinking budget but rejects `effort` and
+  // `thinking.type: "adaptive"` (#3763). It does still support extended thinking itself, so `supports_reasoning`
+  // is left at litellm's `true`: Bedrock's `takesThinking` reads `supports_reasoning`
+  // (`BedrockClaudeRules.takesThinking`), so flipping it would drop thinking there. The three flags that actually
+  // distinguish the effort-based and adaptive-thinking models from Haiku 4.5 are patched instead.
+  it should "mark every Haiku 4.5 route on the vendor's own providers as budget-thinking only, not effort- or adaptive-thinking" in:
+    val service = defaultService()
+    val raw = ujson
+      .read(
+        scala.io.Source
+          .fromInputStream(getClass.getResourceAsStream(ModelRegistryConfig.DefaultResourcePath), "UTF-8")
+          .mkString
+      )
+      .obj
+    val routes = Set("anthropic", "bedrock_converse", "azure_ai", "vertex_ai-anthropic_models", "databricks")
+    val members = raw.collect {
+      case (id, entry)
+          if id.contains("claude-haiku-4-5") &&
+            (entry.obj.get("litellm_provider").exists(p => routes.contains(p.str)) ||
+              id.matches("bedrock/us-gov-(east|west)-1/anthropic\\..*")) =>
+        id
+    }.toList
+    members should not be empty
+    (members should contain).allOf(
+      "claude-haiku-4-5",
+      "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+      "vertex_ai/claude-haiku-4-5",
+      "bedrock/us-gov-east-1/anthropic.claude-haiku-4-5-20251001-v1:0"
+    )
+    for id <- members do
+      withClue(id) {
+        val capabilities = service.lookup(ModelName(id)).toOption.get.capabilities
+        capabilities.supportsReasoning shouldBe Some(true)
+        capabilities.supportsOutputConfig shouldBe Some(false)
+        capabilities.supportsAdaptiveThinking shouldBe Some(false)
+        capabilities.supportsBudgetThinking shouldBe Some(true)
+      }
+
   it should "read the embedded effort metadata" in:
     val sonnet = defaultService().lookup(ModelName("claude-sonnet-4-6")).toOption.get.capabilities
     sonnet.supportsOutputConfig shouldBe Some(true)
