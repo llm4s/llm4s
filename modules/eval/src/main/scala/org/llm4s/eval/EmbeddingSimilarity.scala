@@ -81,7 +81,7 @@ object EmbeddingSimilarity {
             Left(ProcessingError("embedding", s"the two embeddings differ in length: ${a.size} and ${b.size}"))
           case other => Left(ProcessingError("embedding", s"expected 2 embeddings, got ${other.size}"))
         }
-        cosine <- cosineOf(vectors._1, vectors._2)
+        cosine <- Cosine.of(vectors._1, vectors._2)
         value = (cosine + 1.0) / 2.0
         score <- Score.of(
           value,
@@ -89,17 +89,5 @@ object EmbeddingSimilarity {
           details = ujson.Obj("cosine" -> cosine)
         )
       } yield score
-  }
-
-  private def cosineOf(a: Seq[Double], b: Seq[Double]): Result[Double] = {
-    val dot   = a.lazyZip(b).map(_ * _).sum
-    val norms = math.sqrt(a.map(x => x * x).sum) * math.sqrt(b.map(x => x * x).sum)
-    if (norms == 0.0 || norms.isNaN)
-      Left(ProcessingError("embedding", "an embedding is all zeros, so has no direction"))
-    else {
-      val c = dot / norms
-      if (c.isNaN) Left(ProcessingError("embedding", "the cosine is not a number"))
-      else Right(math.max(-1.0, math.min(1.0, c)))
-    }
   }
 }
