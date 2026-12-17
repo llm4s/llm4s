@@ -7,7 +7,7 @@ import org.scalatest.matchers.should.Matchers
 
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.{ CompletableFuture, CountDownLatch, Executors, TimeUnit }
 import java.util.concurrent.atomic.{ AtomicBoolean, AtomicInteger }
 import scala.concurrent.duration.*
 
@@ -24,6 +24,9 @@ class MCPSessionRecoverySpec extends AnyFlatSpec with Matchers {
     val initializes  = new AtomicInteger(0)
     val calls        = new AtomicInteger(0)
     val alwaysExpire = new AtomicBoolean(false)
+    // when set, refused tool calls are held until two have arrived, so both lose the session at once
+    val holdRefused = new AtomicBoolean(false)
+    val refused     = new CountDownLatch(2)
 
     def handle(exchange: HttpExchange): Unit = {
       val body    = ujson.read(new String(exchange.getRequestBody.readAllBytes(), StandardCharsets.UTF_8))
@@ -46,7 +49,11 @@ class MCPSessionRecoverySpec extends AnyFlatSpec with Matchers {
               "serverInfo"      -> ujson.Obj("name" -> "sessions", "version" -> "1")
             )
           )
-        case _ if !session.exists(sessions.contains) =>
+        case method if !session.exists(sessions.contains) =>
+          if (method == "tools/call" && holdRefused.get) {
+            refused.countDown()
+            refused.await(5, TimeUnit.SECONDS): Unit
+          }
           exchange.sendResponseHeaders(404, -1)
           exchange.close()
         case _ if !body.obj.contains("id") =>
@@ -92,6 +99,27 @@ class MCPSessionRecoverySpec extends AnyFlatSpec with Matchers {
         server.calls.get shouldBe 2 // the refused call never ran; its retry is the only second run
         client.getTools().map(_.map(_.name)) shouldBe Right(Seq("echo"))
       } finally client.close()
+    }
+
+  it should "share one new session between concurrent calls that lose the old one" in
+    withSessionServer { (server, url) =>
+      val client = new MCPClientImpl(MCPServerConfig.streamableHTTP("sessions", url, 10.seconds))
+      val pool   = Executors.newVirtualThreadPerTaskExecutor()
+      try {
+        val echo   = client.getTools().toOption.flatMap(_.find(_.name == "echo")).get
+        val before = server.initializes.get
+        server.holdRefused.set(true)
+        server.sessions.clear()
+
+        val calls   = Seq.fill(2)(CompletableFuture.supplyAsync(() => echo.execute(ujson.Obj()), pool))
+        val results = calls.map(_.get(30, TimeUnit.SECONDS))
+
+        results shouldBe Seq.fill(2)(Right(ujson.Str("pong")))
+        server.initializes.get shouldBe before + 1
+      } finally {
+        pool.shutdownNow(): Unit
+        client.close()
+      }
     }
 
   it should "give up after one new session when the server refuses that one too" in

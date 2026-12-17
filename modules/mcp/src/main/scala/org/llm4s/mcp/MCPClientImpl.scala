@@ -8,6 +8,7 @@ import org.slf4j.LoggerFactory
 import ujson.Value
 
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.ReentrantLock
 import scala.util.{ Failure, Success, Try }
 
 /**
@@ -38,8 +39,8 @@ import scala.util.{ Failure, Success, Try }
  * received them, so none had run. A request that failed in any other way may have run and is never re-sent.
  *
  * == Thread safety ==
- * This class is not thread-safe. Concurrent calls to `initialize`, `getTools`,
- * or `close` from different threads require external synchronisation.
+ * The handshake and lost-session recovery are serialised, so concurrent requests that lose one session share one
+ * new handshake (#4093). `close` must not run concurrently with other calls without external synchronisation.
  *
  * @param config Server configuration including transport type, URL/command, and timeout.
  */
@@ -50,7 +51,9 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
   private val logger                                      = LoggerFactory.getLogger(getClass)
   private[mcp] var transport: Option[MCPTransportImpl]    = None
   private val requestId                                   = new AtomicLong(0)
-  private var initialized                                 = false
+  @volatile private var initialized                       = false
+  private val sessionLock                                 = new ReentrantLock
+  private var sessionEpoch                                = 0L // guarded by sessionLock
   @volatile private var toolHints: Map[String, ToolHints] = Map.empty
   @volatile private var outputSchemas: Map[String, Value] = Map.empty
   private var negotiatedVersion: Option[String]           = None
@@ -152,21 +155,31 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
    * transport, as the specification asks.
    */
   override def initialize(): Result[Unit] =
-    if (initialized) Right(())
-    else
-      connect().flatMap { case (transportImpl, response) =>
-        for {
-          result  <- response.result.toRight(SimpleError("Initialize request failed: no result in response"))
-          version <- negotiate(result)
-          _ = transportImpl.useProtocolVersion(version)
-          _ <- notifyInitialized(transportImpl)
-        } yield {
-          negotiatedVersion = Some(version)
-          serverCaps = result.objOpt.flatMap(_.get("capabilities"))
-          initialized = true
-          logger.info(s"Initialized MCP client for ${config.name} with protocol $version")
+    withSessionLock {
+      if (initialized) Right(())
+      else
+        connect().flatMap { case (transportImpl, response) =>
+          for {
+            result  <- response.result.toRight(SimpleError("Initialize request failed: no result in response"))
+            version <- negotiate(result)
+            _ = transportImpl.useProtocolVersion(version)
+            _ <- notifyInitialized(transportImpl)
+          } yield {
+            negotiatedVersion = Some(version)
+            serverCaps = result.objOpt.flatMap(_.get("capabilities"))
+            initialized = true
+            logger.info(s"Initialized MCP client for ${config.name} with protocol $version")
+          }
         }
-      }
+    }
+
+  // scalafix:off DisableSyntax.NoKeywordFinally
+  private def withSessionLock[A](body: => A): A = {
+    sessionLock.lock()
+    try body
+    finally sessionLock.unlock()
+  }
+  // scalafix:on DisableSyntax.NoKeywordFinally
 
   private def negotiate(result: Value): Result[String] =
     result.objOpt.flatMap(_.get("protocolVersion")).flatMap(_.strOpt) match {
@@ -205,13 +218,25 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
   private def sendRecovering(
     transportImpl: MCPTransportImpl,
     newRequest: () => JsonRpcRequest
-  ): Result[JsonRpcResponse] =
+  ): Result[JsonRpcResponse] = {
+    // Taken under the lock, so a request made while a recovery runs waits for it (#4093)
+    val epoch = withSessionLock(sessionEpoch)
     sendCancelling(transportImpl, newRequest()) match {
       case Left(lost: MCPSessionLost) =>
+        recover(epoch, lost).flatMap(_ => sendCancelling(transportImpl, newRequest()))
+      case other => other
+    }
+  }
+
+  /** Runs the handshake again, unless another request has done so since `seenEpoch`. */
+  private def recover(seenEpoch: Long, lost: MCPSessionLost): Result[Unit] =
+    withSessionLock {
+      if (sessionEpoch != seenEpoch) Right(())
+      else {
         logger.warn(s"MCP server ${config.name}: ${lost.message}; running the handshake again and retrying once")
         initialized = false
-        initialize().flatMap(_ => sendCancelling(transportImpl, newRequest()))
-      case other => other
+        initialize().map(_ => sessionEpoch += 1)
+      }
     }
 
   /**
