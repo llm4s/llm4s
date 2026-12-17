@@ -2,13 +2,25 @@ package org.llm4s.rag
 
 import org.llm4s.chunking.ChunkerFactory
 import org.llm4s.extract.DocumentFormat
+import org.llm4s.rag.benchmark.{
+  BenchmarkReport,
+  BenchmarkResults,
+  BenchmarkSuite,
+  ExperimentComparison,
+  ExperimentResult,
+  RAGExperimentConfig,
+  TimingInfo
+}
+import org.llm4s.rag.evaluation.EvalSummary
 import org.llm4s.rag.loader.internal.{ RobotsTxtParser, UrlNormalizer }
 import org.llm4s.reranker.RerankerFactory
-import org.llm4s.vectorstore.VectorStoreFactory
+import org.llm4s.vectorstore.{ VectorStoreFactory, VectorStoreStats }
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
+import java.time.Instant
 import java.util.Locale
+import scala.concurrent.duration.*
 
 /**
  * The name parsers of `llm4s-rag` must not depend on the JVM's default locale (#3586): under Turkish, `I` lower-cases to
@@ -18,6 +30,8 @@ import java.util.Locale
 class RagLocaleIndependenceSpec extends AnyFlatSpec with Matchers {
 
   private val turkish = Locale.forLanguageTag("tr")
+  private val german  = Locale.forLanguageTag("de-DE")
+  private val marathi = Locale.forLanguageTag("mr-IN")
 
   private def withLocale[T](locale: Locale)(thunk: => T): T = {
     val previous = Locale.getDefault
@@ -120,4 +134,55 @@ class RagLocaleIndependenceSpec extends AnyFlatSpec with Matchers {
       UrlNormalizer.extractDomain("HTTPS://WIKI.EXAMPLE.ORG/") shouldBe Some("wiki.example.org")
       UrlNormalizer.isInDomains("https://DOCS.WIKI.EXAMPLE.ORG/a", Set("wiki.example.org")) shouldBe true
     }
+
+  // Numbers (#4125): f"$x%.2f" follows the default locale: a German host wrote 0,85, a Marathi one its own digits.
+
+  "the number test setup" should "use locales that write numbers another way" in {
+    withLocale(german)("%.1f".format(0.5)) shouldBe "0,5"
+    withLocale(marathi)("%d".format(12)) should not be "12"
+  }
+
+  "VectorStoreStats.formattedSize" should "use a point and ASCII digits, whatever the default locale is" in {
+    for (locale <- Seq(german, marathi)) withClue(locale) {
+      withLocale(locale) {
+        VectorStoreStats(1, sizeBytes = Some(1536L)).formattedSize shouldBe "1.50 KB"
+        VectorStoreStats(1, sizeBytes = Some(5L * 1024 * 1024 / 2)).formattedSize shouldBe "2.50 MB"
+        VectorStoreStats(1, sizeBytes = Some(3L * 1024 * 1024 * 1024)).formattedSize shouldBe "3.00 GB"
+      }
+    }
+  }
+
+  private def experiment(name: String, score: Double): ExperimentResult =
+    ExperimentResult(
+      RAGExperimentConfig(name = name),
+      Some(EvalSummary(results = Seq.empty, averages = Map("faithfulness" -> score), overallRagasScore = score, 1)),
+      timings = Seq(TimingInfo("search", 1500.millis, 3))
+    )
+
+  "The benchmark's reports and summaries" should "read the same under any default locale" in {
+    val baseline   = experiment("baseline", 0.5)
+    val tuned      = experiment("tuned", 0.6)
+    val comparison = ExperimentComparison(baseline, tuned)
+    val results = BenchmarkResults(
+      BenchmarkSuite.quickSuite("test.json"),
+      Seq(baseline, tuned),
+      Instant.ofEpochSecond(1000),
+      Instant.ofEpochSecond(1005)
+    )
+    def written(): Seq[String] = Seq(
+      comparison.summary,
+      results.compare("tuned", "baseline").map(_._2).mkString,
+      TimingInfo("search", 1500.millis, 3).formatted,
+      BenchmarkReport.consoleDetailed(results),
+      BenchmarkReport.markdown(results),
+      BenchmarkReport.comparison(comparison)
+    )
+
+    val expected = withLocale(Locale.ROOT)(written())
+    expected(0) shouldBe "tuned vs baseline: +0.100 RAGAS (improvement, +20.0%)"
+    expected(1) shouldBe "tuned: 0.600 vs baseline: 0.500 (tuned is better by 0.100)"
+    expected(2) shouldBe "1.50s (500.0ms/item)"
+    expected(3) should include("RAGAS Score: 0.6000")
+    for (locale <- Seq(german, marathi)) withClue(locale)(withLocale(locale)(written()) shouldBe expected)
+  }
 }

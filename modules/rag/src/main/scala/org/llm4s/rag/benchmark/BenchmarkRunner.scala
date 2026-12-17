@@ -98,7 +98,7 @@ class BenchmarkRunner(
         logVerbose(s"  Config: ${config.fullDescription}")
         val result = runExperiment(config, dataset) match {
           case Right(result) =>
-            logger.info(f"  ${config.name}: RAGAS Score ${result.ragasScore}%.3f")
+            logger.info(s"  ${config.name}: RAGAS Score ${Fixed(result.ragasScore, 3)}")
             result
           case Left(error) =>
             logger.warn(s"  ${config.name}: experiment failed: ${error.message}")

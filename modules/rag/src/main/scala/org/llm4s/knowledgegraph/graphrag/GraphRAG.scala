@@ -827,13 +827,14 @@ private[graphrag] object GraphRAG {
       .take(MaxHybridPassages)
       .zipWithIndex
       .map { case (r, i) =>
-        f"[${i + 1}] (${r.id}, score=${r.score}%.4f)\n${truncate(r.content.trim, MaxPassageChars)}"
+        s"[${i + 1}] (${r.id}, score=${score(r.score)})\n${truncate(r.content.trim, MaxPassageChars)}"
       }
       .mkString("\n\n")
     val topHits = hits.take(MaxHybridHits)
     val nodeLines = topHits
       .map { hit =>
-        f"${truncate(renderNodeDetailed(hit.node), MaxNodeLineChars)} (score=${hit.score}%.4f vector=${hit.vectorScore}%.4f graph=${hit.graphScore}%.4f)"
+        s"${truncate(renderNodeDetailed(hit.node), MaxNodeLineChars)} " +
+          s"(score=${score(hit.score)} vector=${score(hit.vectorScore)} graph=${score(hit.graphScore)})"
       }
       .mkString("\n")
     val edgeLines = edgesAmong(graph, topHits.map(_.node.id).toSet, Map.empty).map(renderEdge).mkString("\n")
@@ -1186,6 +1187,9 @@ private[graphrag] object GraphRAG {
       .flatMap(node.properties.get)
       .collectFirst { case ujson.Str(s) if s.trim.nonEmpty => s.trim }
       .getOrElse(node.id)
+
+  /** A score as the prompt shows it: four decimals, with `.` and ASCII digits whatever the default locale is. */
+  private def score(value: Double): String = "%.4f".formatLocal(java.util.Locale.ROOT, value)
 
   private def renderNode(node: Node): String =
     s"${node.id} [${node.label}] ${displayName(node)}"

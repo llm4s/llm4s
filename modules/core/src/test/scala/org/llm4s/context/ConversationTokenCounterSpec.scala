@@ -242,6 +242,19 @@ class ConversationTokenCounterSpec extends AnyFlatSpec with Matchers {
     output should include("Overhead:")
   }
 
+  it should "write the same prettyPrint, in ASCII digits, under a default locale that has its own digits" in {
+    val breakdown = ConversationTokenCounter.cl100k().toOption.get.tokenBreakdown(ContextTestFixtures.smallConversation)
+    val previous  = java.util.Locale.getDefault
+    val marathi = scala.util.Try {
+      java.util.Locale.setDefault(java.util.Locale.forLanguageTag("mr-IN")) // %d writes १२ for 12
+      breakdown.prettyPrint()
+    }
+    java.util.Locale.setDefault(previous)
+
+    marathi.get shouldBe breakdown.prettyPrint()
+    (marathi.get should include).regex("Overhead: +[0-9]+ tokens")
+  }
+
   // ============ Consistency Tests ============
 
   "ConversationTokenCounter" should "produce consistent counts for same input" in {

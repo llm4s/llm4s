@@ -40,7 +40,7 @@ object BenchmarkReport {
     // Summary
     sb.append(s"Started:     ${formatTime(results.startTime)}\n")
     sb.append(s"Completed:   ${formatTime(results.endTime)}\n")
-    sb.append(f"Duration:    ${results.totalDuration.toMillis / 1000.0}%.2fs\n")
+    sb.append(s"Duration:    ${Fixed(results.totalDuration.toMillis / 1000.0, 2)}s\n")
     sb.append(
       s"Experiments: ${results.results.size} (${results.successCount} passed, ${results.failureCount} failed)\n"
     )
@@ -56,18 +56,18 @@ object BenchmarkReport {
       results.rankings.zipWithIndex.foreach { case (result, idx) =>
         val rank      = idx + 1
         val name      = result.config.shortName
-        val ragas     = f"${result.ragasScore}%.3f"
-        val faith     = result.faithfulness.map(s => f"$s%.3f").getOrElse("N/A")
-        val relevancy = result.answerRelevancy.map(s => f"$s%.3f").getOrElse("N/A")
+        val ragas     = Fixed(result.ragasScore, 3)
+        val faith     = result.faithfulness.map(Fixed(_, 3)).getOrElse("N/A")
+        val relevancy = result.answerRelevancy.map(Fixed(_, 3)).getOrElse("N/A")
 
-        sb.append(f"$rank%-6d $name%-25s $ragas%-10s $faith%-10s $relevancy%-10s\n")
+        sb.append(f"${rank.toString}%-6s $name%-25s $ragas%-10s $faith%-10s $relevancy%-10s\n")
       }
       sb.append("\n")
 
       // Winner announcement
       results.winner.foreach { winner =>
         sb.append(s"$separator\n")
-        sb.append(f"WINNER: ${winner.config.name} (RAGAS: ${winner.ragasScore}%.3f)\n")
+        sb.append(s"WINNER: ${winner.config.name} (RAGAS: ${Fixed(winner.ragasScore, 3)})\n")
         sb.append(s"$separator\n")
       }
     }
@@ -103,21 +103,21 @@ object BenchmarkReport {
     results.successfulResults.foreach { result =>
       sb.append(s"\n--- ${result.config.name} ---\n")
       sb.append(s"Description: ${result.config.fullDescription}\n")
-      sb.append(f"RAGAS Score: ${result.ragasScore}%.4f\n")
+      sb.append(s"RAGAS Score: ${Fixed(result.ragasScore, 4)}\n")
       sb.append("\n")
 
       // Metrics
       sb.append("Metrics:\n")
-      result.faithfulness.foreach(s => sb.append(f"  Faithfulness:       $s%.4f\n"))
-      result.answerRelevancy.foreach(s => sb.append(f"  Answer Relevancy:   $s%.4f\n"))
-      result.contextPrecision.foreach(s => sb.append(f"  Context Precision:  $s%.4f\n"))
-      result.contextRecall.foreach(s => sb.append(f"  Context Recall:     $s%.4f\n"))
+      result.faithfulness.foreach(s => sb.append(s"  Faithfulness:       ${Fixed(s, 4)}\n"))
+      result.answerRelevancy.foreach(s => sb.append(s"  Answer Relevancy:   ${Fixed(s, 4)}\n"))
+      result.contextPrecision.foreach(s => sb.append(s"  Context Precision:  ${Fixed(s, 4)}\n"))
+      result.contextRecall.foreach(s => sb.append(s"  Context Recall:     ${Fixed(s, 4)}\n"))
       sb.append("\n")
 
       // Timing
       sb.append("Timing:\n")
       result.timings.foreach(t => sb.append(f"  ${t.phase}%-15s ${t.formatted}\n"))
-      sb.append(f"  ${"Total"}%-15s ${result.totalTime.toMillis / 1000.0}%.2fs\n")
+      sb.append(f"  ${"Total"}%-15s ${Fixed(result.totalTime.toMillis / 1000.0, 2)}s\n")
       sb.append("\n")
 
       // Stats
@@ -242,7 +242,7 @@ object BenchmarkReport {
     sb.append(s"| Experiments | ${results.results.size} |\n")
     sb.append(s"| Passed | ${results.successCount} |\n")
     sb.append(s"| Failed | ${results.failureCount} |\n")
-    results.winner.foreach(w => sb.append(f"| **Winner** | **${w.config.name}** (${w.ragasScore}%.3f) |\n"))
+    results.winner.foreach(w => sb.append(s"| **Winner** | **${w.config.name}** (${Fixed(w.ragasScore, 3)}) |\n"))
     sb.append("\n")
 
     // Rankings table
@@ -258,11 +258,11 @@ object BenchmarkReport {
       results.rankings.zipWithIndex.foreach { case (result, idx) =>
         val rank   = idx + 1
         val name   = result.config.name
-        val ragas  = f"${result.ragasScore}%.3f"
-        val faith  = result.faithfulness.map(s => f"$s%.3f").getOrElse("-")
-        val rel    = result.answerRelevancy.map(s => f"$s%.3f").getOrElse("-")
-        val prec   = result.contextPrecision.map(s => f"$s%.3f").getOrElse("-")
-        val recall = result.contextRecall.map(s => f"$s%.3f").getOrElse("-")
+        val ragas  = Fixed(result.ragasScore, 3)
+        val faith  = result.faithfulness.map(Fixed(_, 3)).getOrElse("-")
+        val rel    = result.answerRelevancy.map(Fixed(_, 3)).getOrElse("-")
+        val prec   = result.contextPrecision.map(Fixed(_, 3)).getOrElse("-")
+        val recall = result.contextRecall.map(Fixed(_, 3)).getOrElse("-")
 
         sb.append(s"| $rank | $name | $ragas | $faith | $rel | $prec | $recall |\n")
       }
@@ -279,7 +279,7 @@ object BenchmarkReport {
       sb.append(s"- **Top K**: ${result.config.topK}\n")
       sb.append(s"- **Documents**: ${result.documentCount}\n")
       sb.append(s"- **Chunks**: ${result.chunkCount}\n")
-      sb.append(f"- **Total Time**: ${result.totalTime.toMillis / 1000.0}%.2fs\n")
+      sb.append(s"- **Total Time**: ${Fixed(result.totalTime.toMillis / 1000.0, 2)}s\n")
       result.metadata.get("answer_failures").filter(_ != "0").foreach { n =>
         sb.append(s"- **Failed answers**: $n of ${result.metadata.getOrElse("sample_count", "?")}\n")
       }
@@ -341,17 +341,17 @@ object BenchmarkReport {
     sb.append("\n")
 
     sb.append("RAGAS Score:\n")
-    sb.append(f"  Baseline:   ${comparison.baseline.ragasScore}%.4f\n")
-    sb.append(f"  Comparison: ${comparison.comparison.ragasScore}%.4f\n")
-    sb.append(f"  Difference: ${comparison.ragasDiff}%+.4f")
+    sb.append(s"  Baseline:   ${Fixed(comparison.baseline.ragasScore, 4)}\n")
+    sb.append(s"  Comparison: ${Fixed(comparison.comparison.ragasScore, 4)}\n")
+    sb.append(s"  Difference: ${Fixed.signed(comparison.ragasDiff, 4)}")
     sb.append(s" (${comparison.direction})")
-    sb.append(f" (${comparison.relativeImprovement}%+.1f%%)\n")
+    sb.append(s" (${Fixed.signed(comparison.relativeImprovement, 1)}%)\n")
     sb.append("\n")
 
     sb.append("Per-Metric Differences:\n")
     comparison.metricDiffs.foreach { case (metric, diff) =>
       val sign = if (diff >= 0) "+" else ""
-      sb.append(f"  $metric%-20s $sign$diff%.4f\n")
+      sb.append(f"  $metric%-20s $sign${Fixed(diff, 4)}\n")
     }
 
     sb.append("\n" + "=" * 50 + "\n")

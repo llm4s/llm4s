@@ -317,10 +317,14 @@ final case class VectorStoreStats(
    * Human-readable size.
    */
   def formattedSize: String = sizeBytes match {
-    case Some(bytes) if bytes >= 1024 * 1024 * 1024 => f"${bytes / (1024.0 * 1024 * 1024)}%.2f GB"
-    case Some(bytes) if bytes >= 1024 * 1024        => f"${bytes / (1024.0 * 1024)}%.2f MB"
-    case Some(bytes) if bytes >= 1024               => f"${bytes / 1024.0}%.2f KB"
+    case Some(bytes) if bytes >= 1024 * 1024 * 1024 => inUnit(bytes / (1024.0 * 1024 * 1024), "GB")
+    case Some(bytes) if bytes >= 1024 * 1024        => inUnit(bytes / (1024.0 * 1024), "MB")
+    case Some(bytes) if bytes >= 1024               => inUnit(bytes / 1024.0, "KB")
     case Some(bytes)                                => s"$bytes bytes"
     case None                                       => "unknown"
   }
+
+  /** `1.50 KB`: two decimals, with `.` and ASCII digits whatever the default locale is. */
+  private def inUnit(size: Double, unit: String): String =
+    "%.2f %s".formatLocal(java.util.Locale.ROOT, size, unit)
 }

@@ -368,6 +368,39 @@ class ConsoleTracingSpec extends AnyFlatSpec with Matchers {
 
   private def secret = "SECRET-PII-4111"
 
+  it should "print costs and cache scores with a point and ASCII digits, whatever the default locale is" in {
+    val events = Seq(
+      TraceEvent.CostRecorded(0.001234, ModelName("m"), "completion", 10, "total"),
+      TraceEvent.CacheHit(similarity = 0.95, threshold = 0.9),
+      TraceEvent.RAGOperationCompleted("search", 5.millis, totalCostUsd = Some(0.5)),
+      TraceEvent.ImageGenerationCompleted(
+        ModelName("img-1"),
+        "generate",
+        1,
+        "1024x1024",
+        "standard",
+        5.millis,
+        costUsd = Some(0.04),
+        success = true
+      )
+    )
+    // German writes 0,95; Marathi writes its own digits
+    for (tag <- Seq("de-DE", "mr-IN")) withClue(tag) {
+      val previous = java.util.Locale.getDefault
+      val output = scala.util.Try {
+        java.util.Locale.setDefault(java.util.Locale.forLanguageTag(tag))
+        printed(events.foreach(new ConsoleTracing().traceEvent(_).isRight shouldBe true))
+      }
+      java.util.Locale.setDefault(previous)
+
+      output.get should include("Cost (USD): $0.001234")
+      output.get should include("Similarity: 0.9500")
+      output.get should include("Threshold: 0.9000")
+      output.get should include("Total Cost (USD): $0.500000")
+      output.get should include("Cost (USD): $0.040000")
+    }
+  }
+
   "ConsoleTracing by default" should "withhold completion content but show the model, id and tool call count" in {
     val output =
       printed(new ConsoleTracing().traceEvent(TraceEvent.CompletionReceived("c-1", ModelName("m-1"), 2, secret)))

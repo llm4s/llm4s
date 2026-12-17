@@ -86,6 +86,17 @@ class SpeechOptionsSupportSpec extends AnyFlatSpec with Matchers with EitherValu
     VoskSpeechToText.buildTranscription(Seq(segment), STTOptions(language = Some("fr"))).language shouldBe None
   }
 
+  "AzureSTTClient.prepare" should "say how long a too-long recording is with a point, whatever the default locale is" in {
+    val tooLong  = AudioInput.BytesAudio(new Array[Byte](246), 2) // 16-bit mono at 2 Hz: 61.5 s
+    val previous = java.util.Locale.getDefault
+    val refused =
+      try {
+        java.util.Locale.setDefault(java.util.Locale.forLanguageTag("de-DE")) // German writes 61,5
+        AzureSTTClient.prepare(tooLong)
+      } finally java.util.Locale.setDefault(previous)
+    refused.left.value.message should include("is 61.5 s long; Azure's short-audio endpoint takes at most 60 s")
+  }
+
   "A TTS client's PCM" should "reach every STT backend's input path as valid audio" in {
     val ttsPcm = AudioInput.BytesAudio(Array.fill[Byte](24000 * 2)(1), 24000)
     AudioDecoding.isWav(AudioDecoding.uploadBytes(ttsPcm).value) shouldBe true

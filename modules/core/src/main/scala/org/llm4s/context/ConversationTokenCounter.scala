@@ -204,13 +204,14 @@ final case class TokenBreakdown private (
   def prettyPrint(): String = {
     val header       = s"=== Token Breakdown (Total: $totalTokens) ===\n"
     val messageLines = messages.zipWithIndex.map(formatMessageLine).mkString
-    val overheadLine = f"Overhead: $overhead%3d tokens\n"
+    val overheadLine = "Overhead: %3d tokens\n".formatLocal(java.util.Locale.ROOT, overhead)
     header + messageLines + overheadLine
   }
 
   private def formatMessageLine(msgWithIndex: (MessageTokenInfo, Int)): String = {
     val (msgInfo, index) = msgWithIndex
-    f"${index + 1}%2d. [${msgInfo.role.name}%9s] ${msgInfo.tokens}%3d tokens: ${msgInfo.preview}...\n"
+    "%2d. [%9s] %3d tokens: %s...\n"
+      .formatLocal(java.util.Locale.ROOT, index + 1, msgInfo.role.name, msgInfo.tokens, msgInfo.preview)
   }
 }
 
