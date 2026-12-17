@@ -606,6 +606,38 @@ class AguiRunSpec
     run.await().value.answer shouldBe Some("done")
   }
 
+  // The guide's "Runs cut off" (asked on #4029): a start on another instance reads the thread's checkpoint before its
+  // claim, so a live run there reads as a cut-off one. `Agent.abandon` checks the claim, so `Abandon` never closes it.
+  it should "answer input on another instance, while a run holds the thread, with llm4s:incomplete_run, or thread_busy under Abandon" in {
+    val entered = new CountDownLatch(1)
+    val release = new CountDownLatch(1)
+    val slow = SpecTools.tool("slow") { (_, _) =>
+      entered.countDown()
+      release.await(10, TimeUnit.SECONDS)
+      ToolOutcome.success(ToolContent.Json(ujson.Str("slow done")))
+    }
+    val client = ScriptedLLMClient.of(calling(call("c1", "slow")), CompletionFixture.simple("done"))
+    val store  = new InMemoryCheckpointer()
+    def instance(): Agent = built(
+      Agent.builder("assistant", client).withToolSet(SpecTools.set(slow)).withRuntime(new GraphRuntime(store))
+    )
+    val run = instance().start(ThreadId("t-elsewhere"), "one").value
+    entered.await(10, TimeUnit.SECONDS) shouldBe true
+
+    val other = instance()
+    for (incomplete, code) <- Seq(
+        AguiIncomplete.Refuse  -> "llm4s:incomplete_run",
+        AguiIncomplete.Abandon -> "llm4s:thread_busy"
+      )
+    do
+      val options = AguiOptions.default.withOnIncomplete(incomplete)
+      codeOf(runAgui(other, input("t-elsewhere", "two"), options = options)) shouldBe code
+    // so an application that answers incomplete_run with a recovery does not disturb the live run
+    other.recover(ThreadId("t-elsewhere")).left.value shouldBe a[GraphError.ThreadBusy]
+    release.countDown()
+    run.await().value.answer shouldBe Some("done")
+  }
+
   // ---- ignored fields and history
 
   it should "run the same whether state, tools, context and forwardedProps are absent, null or present" in {

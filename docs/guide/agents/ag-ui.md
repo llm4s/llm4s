@@ -160,8 +160,13 @@ state flows from server to client only.
 A client that leaves mid-run leaves the thread's run incomplete. `AguiOptions.onIncomplete` decides what the next
 input does: `Refuse` (the default) answers `RUN_ERROR` `llm4s:incomplete_run`, so your application can still
 `recover` the thread; `Abandon` closes the cut-off run and runs the new turn, so a reload just works. A run stopped
-before its answer passed the output guardrails is recovered first instead, so the guardrails run again. While a run
-still holds the thread the input is `llm4s:thread_busy`, and the client tries again.
+before its answer passed the output guardrails is recovered first instead, so the guardrails run again.
+
+While a run still holds the thread, input on the instance running it is `llm4s:thread_busy`, and the client tries
+again. Another instance reads the thread before it checks who holds it, so under `Refuse` it answers
+`llm4s:incomplete_run` for a live run too. `recover` is safe to call then: it fails with `ThreadBusy` while a run holds
+the thread, which a crashed one does until its claim lapses, and otherwise continues the cut-off run. `Abandon` never
+closes a run that holds the thread: the input is `llm4s:thread_busy` on every instance.
 
 `Abandon` on threads a run queue also runs has a cost. If a worker dies mid-run and an AG-UI input arrives after its
 claim lapses but before another worker takes the entry, that run is abandoned, and the entry closes
@@ -255,7 +260,8 @@ An `@ag-ui/client` `HttpAgent` pointed at `http://localhost:8080/agui/threads/<t
   browser is [#3457](https://github.com/llm4s/llm4s/issues/3457). `context` and `forwardedProps` are ignored too.
 - **A tool question has no answer schema** in its interrupt yet ([#3456](https://github.com/llm4s/llm4s/issues/3456)).
 - **No reconnect to a running turn**: AG-UI defines none. A reload during a suspension is covered (above); a reload
-  while a turn runs gets `llm4s:thread_busy` until it ends, except just after a `resume` starts (above).
+  while a turn runs gets `llm4s:thread_busy` until it ends, or `llm4s:incomplete_run` on another instance under
+  `Refuse`, except just after a `resume` starts (above).
 - **A followed run's `RUN_FINISHED` has no `usage`.**
 - **SSE only**: no protobuf transport.
 
