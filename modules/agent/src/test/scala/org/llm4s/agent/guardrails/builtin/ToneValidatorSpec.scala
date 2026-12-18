@@ -1,6 +1,6 @@
 package org.llm4s.agent.guardrails.builtin
 
-import org.llm4s.agent.guardrails.CompositeGuardrail
+import org.llm4s.agent.guardrails.{ CompositeGuardrail, DefaultLocale }
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -334,7 +334,7 @@ class ToneValidatorSpec extends AnyFlatSpec with Matchers {
   }
 
   it should "detect keywords in upper-case text under a Turkish default locale" in {
-    TurkishLocale {
+    DefaultLocale("tr-TR") {
       // the default-locale toLowerCase would turn "HI" into "hı", which the \bhi\b pattern does not match
       new ToneValidator(Set(Tone.Friendly)).validate("HI THERE") shouldBe Right("HI THERE")
       new ToneValidator(Set(Tone.Neutral)).validate("HI THERE").isLeft shouldBe true
