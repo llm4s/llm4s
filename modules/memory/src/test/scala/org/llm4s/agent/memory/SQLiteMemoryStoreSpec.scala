@@ -1,5 +1,8 @@
 package org.llm4s.agent.memory
 
+import org.llm4s.error.ProcessingError
+import org.llm4s.security.KnownSecrets
+import org.llm4s.types.Result
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.BeforeAndAfterEach
@@ -664,5 +667,57 @@ class SQLiteMemoryStoreSpec extends AnyFlatSpec with Matchers with BeforeAndAfte
     }
     SQLiteMemoryStore.fileIdentity("file://elsewhere/x.db").isLeft shouldBe true
     InMemoryStore.empty.storageIdentity shouldBe Right(None)
+  }
+
+  // #4082: a failure keeps its exception as the cause, and an exception with no message is named by class, not "null"
+  private def throwingService(error: => Throwable): EmbeddingService = new EmbeddingService {
+    override def embed(text: String): Result[Array[Float]]                 = throw error
+    override def embedBatch(texts: Seq[String]): Result[Seq[Array[Float]]] = throw error
+    override def dimensions: Int                                           = 1
+  }
+
+  private def processingError(result: Result[?]): ProcessingError =
+    result.left.toOption.get match {
+      case p: ProcessingError => p
+      case other              => fail(s"expected a ProcessingError, got $other")
+    }
+
+  it should "keep the SQLException as the cause when the store is closed" in {
+    store.close()
+    val error = processingError(store.count())
+
+    error.cause.exists(_.isInstanceOf[java.sql.SQLException]) shouldBe true
+    (error.message should not).include("null")
+  }
+
+  "EmbeddingMemoryStore" should "name an embedding failure with no message by its class and keep its stack trace as the cause" in {
+    val boom = new RuntimeException()
+    val error = processingError(
+      EmbeddingMemoryStore(throwingService(boom), MemoryStoreConfig.testing).store(
+        Memory(MemoryId.generate(), "a", MemoryType.Conversation)
+      )
+    )
+
+    error.message should include("java.lang.RuntimeException")
+    (error.message should not).include("null")
+    // the cause is a scrubbed copy, not the service's own exception
+    error.cause.map(_.getStackTrace.toSeq) shouldBe Some(boom.getStackTrace.toSeq)
+    error.cause.map(_.getMessage) shouldBe Some("java.lang.RuntimeException")
+  }
+
+  it should "scrub a known secret from an embedding failure" in {
+    val secret = "sk-test-4082-not-a-real-key"
+    KnownSecrets.register(secret, KnownSecrets.Kind.Configured)
+    val service = throwingService(new RuntimeException(s"bad key $secret"))
+    val error = processingError(
+      EmbeddingMemoryStore(service, MemoryStoreConfig.testing).store(
+        Memory(MemoryId.generate(), "a", MemoryType.Conversation)
+      )
+    )
+    KnownSecrets.forget(secret)
+
+    (error.message should not).include(secret)
+    error.cause.forall(c => !Option(c.getMessage).exists(_.contains(secret))) shouldBe true
+    (error.context("cause") should not).include(secret)
   }
 }

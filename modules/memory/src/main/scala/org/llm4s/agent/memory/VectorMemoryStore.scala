@@ -134,7 +134,7 @@ object VectorMemoryStore {
     config: MemoryStoreConfig = MemoryStoreConfig.testing
   ): Result[VectorMemoryStore] =
     Try(Class.forName("org.sqlite.JDBC")).toEither.left
-      .map(e => ProcessingError("vector-store", s"SQLite JDBC driver not found: ${e.getMessage}"))
+      .map(e => MemoryErrors.failed("vector-store", "SQLite JDBC driver not found")(e))
       .flatMap(_ =>
         open(":memory:", embeddingService, config, path => DriverManager.getConnection(s"jdbc:sqlite:$path"))
       )
