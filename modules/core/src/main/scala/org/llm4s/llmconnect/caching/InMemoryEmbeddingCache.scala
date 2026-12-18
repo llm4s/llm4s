@@ -92,7 +92,7 @@ object InMemoryEmbeddingCache {
       Option.when(maxSize <= 0)("maxSize must be positive"),
       Option.when(ttl.exists(_.length <= 0))("ttl must be positive")
     ).flatten
-    if (errors.nonEmpty) Left(ValidationError(errors.mkString("; "), "InMemoryEmbeddingCache"))
+    if (errors.nonEmpty) Left(ValidationError("InMemoryEmbeddingCache", errors))
     else Right(new InMemoryEmbeddingCache(maxSize, ttl, clock))
   }
 }

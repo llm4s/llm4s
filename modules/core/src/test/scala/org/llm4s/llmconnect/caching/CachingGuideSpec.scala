@@ -1,5 +1,6 @@
 package org.llm4s.llmconnect.caching
 
+import org.llm4s.error.ValidationError
 import org.llm4s.types.ProviderModelTypes.ModelName
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.config.EmbeddingModelConfig
@@ -220,6 +221,19 @@ class CachingGuideSpec extends AnyWordSpec with Matchers with EitherValues with 
       message should include("similarityThreshold must be between 0.0 and 1.0")
       message should include("ttl must be positive")
       message should include("maxSize must be positive")
+    }
+
+    "name CacheConfig as the field and give each violated constraint as its own violation (#4077)" in {
+      CacheConfig.create(1.5, 0.seconds, 0) match {
+        case Left(error: ValidationError) =>
+          error.field shouldBe "CacheConfig"
+          error.violations shouldBe List(
+            "similarityThreshold must be between 0.0 and 1.0",
+            "ttl must be positive",
+            "maxSize must be positive"
+          )
+        case other => fail(s"expected a ValidationError, got $other")
+      }
     }
 
     "reject a NaN or infinite similarityThreshold" in {

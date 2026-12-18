@@ -1,5 +1,6 @@
 package org.llm4s.llmconnect.caching
 
+import org.llm4s.error.ValidationError
 import org.scalatest.{ EitherValues, OptionValues }
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -91,6 +92,15 @@ class InMemoryEmbeddingCacheSpec extends AnyFlatSpec with Matchers with EitherVa
     val message = InMemoryEmbeddingCache.create(maxSize = 0, ttl = Some(-1.second)).left.value.message
     message should include("maxSize")
     message should include("ttl")
+  }
+
+  it should "name the cache as the field and give each invalid argument as its own violation (#4077)" in {
+    InMemoryEmbeddingCache.create(maxSize = 0, ttl = Some(0.seconds)) match {
+      case Left(error: ValidationError) =>
+        error.field shouldBe "InMemoryEmbeddingCache"
+        error.violations shouldBe List("maxSize must be positive", "ttl must be positive")
+      case other => fail(s"expected a ValidationError, got $other")
+    }
   }
 
   "CacheStats" should "derive totalRequests and hitRatePercent from hits and misses" in {
