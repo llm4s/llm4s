@@ -690,7 +690,7 @@ class SQLiteMemoryStoreSpec extends AnyFlatSpec with Matchers with BeforeAndAfte
     (error.message should not).include("null")
   }
 
-  "EmbeddingMemoryStore" should "name an embedding failure with no message by its class and keep it as the cause" in {
+  "EmbeddingMemoryStore" should "name an embedding failure with no message by its class and keep its stack trace as the cause" in {
     val boom = new RuntimeException()
     val error = processingError(
       EmbeddingMemoryStore(throwingService(boom), MemoryStoreConfig.testing).store(
@@ -700,7 +700,9 @@ class SQLiteMemoryStoreSpec extends AnyFlatSpec with Matchers with BeforeAndAfte
 
     error.message should include("java.lang.RuntimeException")
     (error.message should not).include("null")
-    error.cause shouldBe Some(boom)
+    // the cause is a scrubbed copy, not the service's own exception
+    error.cause.map(_.getStackTrace.toSeq) shouldBe Some(boom.getStackTrace.toSeq)
+    error.cause.map(_.getMessage) shouldBe Some("java.lang.RuntimeException")
   }
 
   it should "scrub a known secret from an embedding failure" in {
@@ -715,5 +717,7 @@ class SQLiteMemoryStoreSpec extends AnyFlatSpec with Matchers with BeforeAndAfte
     KnownSecrets.forget(secret)
 
     (error.message should not).include(secret)
+    error.cause.forall(c => !Option(c.getMessage).exists(_.contains(secret))) shouldBe true
+    (error.context("cause") should not).include(secret)
   }
 }

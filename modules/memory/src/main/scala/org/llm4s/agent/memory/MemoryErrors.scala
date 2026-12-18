@@ -13,7 +13,14 @@ private[memory] object MemoryErrors {
   def failed(operation: String, what: String)(e: Throwable): ProcessingError =
     ProcessingError(operation, s"$what: ${LLMError.describeCause(e)}", Some(e))
 
-  /** Like [[failed]], for an exception from an embedding service: its message can echo a key, so it is scrubbed. */
-  def failedScrubbed(operation: String, what: String)(e: Throwable): ProcessingError =
-    ProcessingError(operation, s"$what: ${Redaction.scrubKnown(LLMError.describeCause(e))}", Some(e))
+  /**
+   * Like [[failed]], for an exception from an embedding service: its message can echo a key, so the error carries a
+   * copy of the exception with the message scrubbed (same stack trace), never the exception itself.
+   */
+  def failedScrubbed(operation: String, what: String)(e: Throwable): ProcessingError = {
+    val safeMessage = Redaction.scrubKnown(LLMError.describeCause(e))
+    val safe        = new RuntimeException(safeMessage)
+    safe.setStackTrace(e.getStackTrace)
+    ProcessingError(operation, s"$what: $safeMessage", Some(safe))
+  }
 }
