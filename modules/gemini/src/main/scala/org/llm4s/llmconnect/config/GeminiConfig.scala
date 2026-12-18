@@ -156,7 +156,7 @@ object GeminiConfig {
       )
     }
 
-  private def normalizeBaseUrl(baseUrl: BaseUrl): BaseUrl = {
+  private[llm4s] def normalizeBaseUrl(baseUrl: BaseUrl): BaseUrl = {
     val trimmed = baseUrl.asUrl.trim.stripSuffix("/")
     if trimmed.matches(""".*/v\d+(?:alpha|beta)?$""") then BaseUrl(trimmed)
     else BaseUrl(s"$trimmed$DefaultApiPath")

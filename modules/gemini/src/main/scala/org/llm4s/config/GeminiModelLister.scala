@@ -28,7 +28,8 @@ object GeminiModelLister extends ProviderModelLister:
     for
       gemini <- config.requireProvider(ProviderId("gemini"))
       apiKey <- gemini.requireApiKey
-      baseUrl = gemini.baseUrlOrDefault(GeminiConfig.DEFAULT_BASE_URL)
+      // Normalised as the chat client's is (GeminiConfig.fromValues), so both call the same API root.
+      baseUrl = GeminiConfig.normalizeBaseUrl(gemini.baseUrlOrDefault(GeminiConfig.DEFAULT_BASE_URL))
       models <- listGeminiModels(baseUrl, apiKey, httpClient)
     yield models
 

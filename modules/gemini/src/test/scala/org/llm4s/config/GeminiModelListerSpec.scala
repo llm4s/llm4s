@@ -87,6 +87,26 @@ class GeminiModelListerSpec extends AnyFunSuite with Matchers:
     mockHttp.lastUrl shouldBe Some("https://gemini-proxy.example/v1beta/models")
   }
 
+  test("Gemini lister normalises a configured baseUrl as the chat client does (#4087)") {
+    List(
+      "https://generativelanguage.googleapis.com/v1beta/" -> "https://generativelanguage.googleapis.com/v1beta/models",
+      "https://generativelanguage.googleapis.com"         -> "https://generativelanguage.googleapis.com/v1beta/models",
+      "https://generativelanguage.googleapis.com/"        -> "https://generativelanguage.googleapis.com/v1beta/models",
+      "https://gemini-proxy.example/v1beta/"              -> "https://gemini-proxy.example/v1beta/models"
+    ).foreach { case (baseUrl, expected) =>
+      val config = namedConfig(
+        ProviderId("gemini"),
+        "gemini-2.0-flash",
+        baseUrl = Some(baseUrl),
+        apiKey = Some("google-key")
+      )
+      val mockHttp = MockHttpClient(HttpResponse(200, """{ "models": [] }""", Map.empty))
+
+      GeminiModelLister.listModels(config, mockHttp) shouldBe Right(Nil)
+      mockHttp.lastUrl shouldBe Some(expected)
+    }
+  }
+
   test("Gemini lister skips entries without a name and rejects a payload without models") {
     val config = namedConfig(ProviderId("gemini"), "gemini-2.0-flash", apiKey = Some("google-key"))
 

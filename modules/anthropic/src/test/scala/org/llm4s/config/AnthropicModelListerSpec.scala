@@ -113,6 +113,21 @@ class AnthropicModelListerSpec extends AnyFunSuite with Matchers:
     mockHttp.lastHeaders.get should contain("x-api-key" -> "sk-ant-test")
   }
 
+  test("Anthropic lister removes every trailing slash from a configured baseUrl (#4087)") {
+    List("https://api.anthropic.com/", "https://api.anthropic.com///").foreach { baseUrl =>
+      val config = namedConfig(
+        ProviderId("anthropic"),
+        "claude-sonnet-4-20250514",
+        baseUrl = Some(baseUrl),
+        apiKey = Some("sk-ant-test")
+      )
+      val mockHttp = MockHttpClient(HttpResponse(200, """{ "data": [] }""", Map.empty))
+
+      AnthropicModelLister.listModels(config, mockHttp) shouldBe Right(Nil)
+      mockHttp.lastUrl shouldBe Some("https://api.anthropic.com/v1/models")
+    }
+  }
+
   test("Anthropic lister skips entries without an id and rejects a payload without data") {
     val config = namedConfig(ProviderId("anthropic"), "claude-sonnet-4-20250514", apiKey = Some("sk-ant-test"))
 
