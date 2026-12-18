@@ -261,6 +261,15 @@ object HistoryCompressor {
     else if (max <= 0) ""
     else if (Character.isHighSurrogate(text.charAt(max - 1))) text.substring(0, max - 1)
     else text.substring(0, max)
+
+  /**
+   * The first `max` characters of `text` for a human-readable preview, cut with [[clip]] so an emoji is never split,
+   * and followed by `...` only when something was cut (#4078).
+   */
+  private[context] def preview(text: String, max: Int = 50): String = {
+    val kept = clip(text, max)
+    if (kept.length < text.length) kept + "..." else kept
+  }
 }
 
 /** What the patterns of [[HistoryCompressor]] extracted from a block; each list is capped to keep the digest small. */
