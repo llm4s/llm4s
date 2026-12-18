@@ -389,6 +389,28 @@ class DeterministicCompressorSpec extends AnyFlatSpec with Matchers {
     result.head.content should include("Scala")
   }
 
+  // #4134: a phrase is dropped only where it opens a sentence as an aside, followed by a comma; elsewhere it carries
+  // meaning ("again", "once more", "to repeat") or is part of the sentence ("like I said it would")
+  it should "keep a phrase that carries the sentence's meaning" in {
+    val replies = Seq(
+      "Do not run the migration again. It drops the users table.",
+      "If the build fails, try once more with a clean cache.",
+      "Configure the job to repeat every hour.",
+      "It failed like I said it would.",
+      "The gain against the baseline is small."
+    )
+    replies.foreach { reply =>
+      CompressionRule.removeRedundantPhrases.transform(Seq(AssistantMessage(reply))).head.content shouldBe reply
+    }
+  }
+
+  it should "drop a phrase that opens a later sentence as an aside" in {
+    val result = CompressionRule.removeRedundantPhrases.transform(
+      Seq(AssistantMessage("The cache is cold. Again, the first call is slow.\nTo reiterate, warm it up first."))
+    )
+    result.head.content shouldBe "The cache is cold. The first call is slow.\nWarm it up first."
+  }
+
   // ============ Edge Cases ============
 
   "DeterministicCompressor" should "handle empty message list" in {

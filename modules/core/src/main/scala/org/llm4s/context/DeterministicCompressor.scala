@@ -406,18 +406,31 @@ object CompressionRule {
     }
   }
 
-  private def cleanupRedundancy(content: String): String = {
-    val redundantPhrases = Seq(
-      "as I mentioned before",
-      "like I said",
-      "to reiterate",
-      "again",
-      "as previously stated",
-      "to repeat",
-      "once more"
-    )
-    redundantPhrases.foldLeft(content)((text, phrase) => text.replaceAll(s"(?i)\\b$phrase\\b,?\\s*", "")).trim
-  }
+  private def cleanupRedundancy(content: String): String =
+    RedundantOpeners
+      .foldLeft(content) { (text, opener) =>
+        opener.replaceAllIn(
+          text,
+          m => scala.util.matching.Regex.quoteReplacement(Option(m.group(1)).fold("")(_.toUpperCase(Locale.ROOT)))
+        )
+      }
+      .trim
+
+  /**
+   * A redundant phrase is dropped only as an aside that opens a sentence (the text's start, a line's start, or after
+   * `.`, `!` or `?`) and is followed by a comma, and the sentence's next letter is capitalised. Anywhere else the words
+   * carry meaning ("do not run it again", "try once more", "set it to repeat hourly") or belong to the sentence ("it
+   * failed like I said it would"), so they stay (#4134).
+   */
+  private val RedundantOpeners = Seq(
+    "as I mentioned before",
+    "like I said",
+    "to reiterate",
+    "again",
+    "as previously stated",
+    "to repeat",
+    "once more"
+  ).map(phrase => ("(?im)(?:^|(?<=[.!?]\\s{1,16}))" + java.util.regex.Pattern.quote(phrase) + ",\\s*(\\p{L})?").r)
 
   private def reduceRepetition(content: String): String = {
     val sentences = content.split("\\.\\s+").filter(_.trim.nonEmpty)
