@@ -16,9 +16,14 @@ class LocaleIndependenceSpec extends AnyFlatSpec with Matchers {
 
   private val Sources = "modules/agent-tools/src/main/scala"
 
-  /** `toLowerCase` / `toUpperCase` without arguments, and `String.format` / `"...".format` without a locale. */
+  /**
+   * `toLowerCase` / `toUpperCase` without arguments, `String.format` / `"...".format` without a locale, and the `f`
+   * interpolator with a number conversion (`f"$n%6d"`, `f"$x%.2f"`), which cannot take one (#4125). `%x` and `%s` do
+   * not depend on the locale.
+   */
   private val DefaultLocaleCall =
-    """\.to(Lower|Upper)Case\b(?!\s*\()|String\.format\((?!\s*(java\.util\.)?Locale\.)|"\s*\.format\(""".r
+    ("""\.to(Lower|Upper)Case\b(?!\s*\()|String\.format\((?!\s*(java\.util\.)?Locale\.)|"\s*\.format\(""" +
+      """|(?<![A-Za-z0-9_])f".*%[-+0,(#]*[0-9]*(\.[0-9]+)?[dfeEgG]""").r
 
   "Every case change and number format in llm4s-agent-tools" should "name its locale" in {
     val root = GuideMirror.root.resolve(Sources)
@@ -36,6 +41,16 @@ class LocaleIndependenceSpec extends AnyFlatSpec with Matchers {
         }
       }
     withClue(offenders.mkString("\n"))(offenders shouldBe empty)
+  }
+
+  "The check" should "catch a number conversion in the f interpolator, and leave hex and strings alone" in {
+    def caught(line: String): Boolean = DefaultLocaleCall.findFirstIn(line).isDefined
+    caught("""val line = f"${first + i}%6d\t$text"""") shouldBe true
+    caught("""println(f"cost $$$cost%.6f")""") shouldBe true
+    caught("""f"${"Total"}%-15s ${seconds}%.2fs"""") shouldBe true
+    caught("""f"U+${c.toInt}%04X"""") shouldBe false
+    caught("""f"$name%-20s $value"""") shouldBe false
+    caught("""s"$done%% done"""") shouldBe false
   }
 
 }
