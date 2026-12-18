@@ -226,8 +226,23 @@ class ConversationTokenCounterSpec extends AnyFlatSpec with Matchers {
 
     val breakdown = counter.tokenBreakdown(conversation)
 
-    // Preview should be truncated to 50 chars
-    breakdown.messages(0).preview.length shouldBe 50
+    // the first 50 characters, and ... because the rest was cut (#4078)
+    breakdown.messages(0).preview shouldBe ("A" * 50) + "..."
+  }
+
+  it should "preview a short message whole, without ..., in the breakdown and its prettyPrint (#4078)" in {
+    val counter   = ConversationTokenCounter.cl100k().toOption.get
+    val breakdown = counter.tokenBreakdown(Conversation(Seq(UserMessage("Hello"))))
+    breakdown.messages(0).preview shouldBe "Hello"
+    breakdown.prettyPrint() should include("tokens: Hello\n")
+  }
+
+  it should "not cut a preview inside an emoji that straddles character 50 (#4078)" in {
+    val counter = ConversationTokenCounter.cl100k().toOption.get
+    val text    = ("x" * 49) + "\uD83D\uDE00" + "tail"
+    val preview = counter.tokenBreakdown(Conversation(Seq(UserMessage(text)))).messages(0).preview
+    preview shouldBe ("x" * 49) + "..."
+    preview.codePoints().anyMatch(cp => cp >= Character.MIN_SURROGATE && cp <= Character.MAX_SURROGATE) shouldBe false
   }
 
   it should "produce readable prettyPrint output" in {
