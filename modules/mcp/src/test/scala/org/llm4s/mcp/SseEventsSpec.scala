@@ -18,9 +18,45 @@ class SseEventsSpec extends AnyFlatSpec with Matchers with EitherValues with Opt
         new ByteArrayInputStream(text.getBytes(UTF_8)),
         Deadline.now + 5.seconds,
         5.seconds,
-        "http://h/mcp"
+        "http://h/mcp",
+        "GET",
+        "mcp.sse"
       )
     )(test)
+
+  /** An SSE event stream's body, read with the GET that opened it (#4083). */
+  private def eventStream(stream: java.io.InputStream, deadline: Deadline, max: Int = 100) =
+    new BoundedResponseBody(stream, deadline, 5.seconds, "http://h/sse", "GET", "mcp.sse", max)
+
+  "An SSE event stream's body" should "name its GET when an event passes the bound (#4083)" in {
+    val body =
+      eventStream(new ByteArrayInputStream(("data: " + "x" * 200 + "\n\n").getBytes(UTF_8)), Deadline.now + 5.seconds)
+    Using.resource(body)(_.readLine().left.value.message should startWith("GET http://h/sse: reply exceeds 100"))
+  }
+
+  it should "name its GET and its transport when the deadline passes mid-read (#4083)" in {
+    // Blocks until it is closed, then fails, as a socket does: the deadline's timer closes it.
+    val stalled = new java.io.InputStream {
+      private val shut           = new java.util.concurrent.CountDownLatch(1)
+      override def read(): Int   = { shut.await(); throw new java.io.IOException("Stream closed") }
+      override def close(): Unit = shut.countDown()
+    }
+    val error = Using.resource(eventStream(stalled, Deadline.now + 200.millis))(_.readLine().left.value)
+    error match {
+      case timeout: org.llm4s.error.TimeoutError =>
+        timeout.message should startWith("GET http://h/sse: response timed out")
+        timeout.operation shouldBe "mcp.sse"
+      case other => fail(s"expected a TimeoutError, got $other")
+    }
+  }
+
+  it should "name its GET when the stream fails mid-read (#4083)" in {
+    val failing = new java.io.InputStream {
+      override def read(): Int = throw new java.io.IOException("connection reset")
+    }
+    val error = Using.resource(eventStream(failing, Deadline.now + 5.seconds))(_.readLine().left.value)
+    error.message should startWith("GET http://h/sse: I/O error: connection reset")
+  }
 
   "SseEvents" should "remove at most one space after a data field's colon" in withBody(
     "data: x\n\ndata:x\n\ndata:  two-leading-spaces\n\n"
