@@ -118,7 +118,7 @@ How it scores:
 | Strategy | Builder | Notes |
 |---|---|---|
 | `RerankingStrategy.None` | (default) | Results keep their fused retrieval order |
-| `RerankingStrategy.Cohere(model)` | `.withCohereReranking(model = "rerank-english-v3.0")` | Needs a Cohere reranker config. The model comes from that `RerankProviderConfig`; the `model` argument is currently not used to choose it |
+| `RerankingStrategy.Cohere(model)` | `.withCohereReranking(model = "rerank-english-v3.0")` | Needs a Cohere reranker config, which supplies the API key and base URL. The strategy's `model` is the one used, including its `rerank-english-v3.0` default: it replaces a model set in that `RerankProviderConfig` (for example by `COHERE_RERANK_MODEL`) |
 | `RerankingStrategy.LLM` | `.withLLMReranking` | Needs an LLM client: add `.withLLM(client)` when building RAG |
 
 `.withRerankTopK(k)` sets how many retrieved candidates are reranked.
