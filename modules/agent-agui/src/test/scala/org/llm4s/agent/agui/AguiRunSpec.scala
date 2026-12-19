@@ -16,6 +16,7 @@ import org.llm4s.error.{ CancelledError, ValidationError }
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model.*
 import org.llm4s.testutil.TestTimeLimit
+import org.llm4s.toolapi.Schema
 import org.llm4s.types.Result
 import org.scalatest.{ EitherValues, LoneElement, OptionValues }
 import org.scalatest.flatspec.AnyFlatSpec
@@ -313,6 +314,28 @@ class AguiRunSpec
     starts(second) shouldBe empty
     results(second).loneElement._2 should include("really go? true")
     finishedResult(second) shouldBe Some(ujson.Str("done"))
+  }
+
+  it should "send a tool's answer schema with its question, and again to a client that reloads (RFC 0016)" in {
+    val tool = new AgentTool.Asking[Text, Confirm, Answer](
+      SpecTools.spec("confirm"),
+      Schema.`object`[Answer]("The decision").withRequiredField("ok", Schema.boolean("Whether to go on"))
+    ) {
+      def execute(args: Text, context: ToolContext): ToolOutcome = ask(Confirm("go?"))
+      def resume(args: Text, question: Confirm, answer: Answer, context: ToolContext): ToolOutcome =
+        ToolOutcome.success(ToolContent.Json(ujson.Bool(answer.ok)))
+    }
+    val client = ScriptedLLMClient.of(calling(call("c1", "confirm", "go")), CompletionFixture.simple("done"))
+    val agent  = built(Agent.builder("assistant", client).withToolSet(SpecTools.set(tool)))
+
+    val asked  = interrupts(runAgui(agent, input("t-schema", "ask"))).loneElement
+    val schema = asked.responseSchema.value
+    schema("properties").obj.keySet shouldBe Set("ok")
+    schema("required") shouldBe ujson.Arr("ok")
+    interrupts(runAgui(agent, input("t-schema", "hello?"))).loneElement shouldBe asked
+
+    val done = runAgui(agent, resuming("t-schema", answer(asked.id, resolved(ujson.Obj("ok" -> true)))), Set("c1"))
+    finishedResult(done) shouldBe Some(ujson.Str("done"))
   }
 
   it should "refuse a cancelled question and a cancelled breakpoint with llm4s:cancel_unsupported, the thread still suspended" in {

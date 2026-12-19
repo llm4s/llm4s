@@ -47,6 +47,7 @@ private[agui] object AguiInterrupts:
       id.value,
       Reasons.InputRequired,
       toolCallId = Some(r.call.id.asString),
+      responseSchema = answerSchema(r),
       metadata = ujson.Obj("llm4s" -> questionDetails(r))
     )
 
@@ -100,7 +101,10 @@ private[agui] object AguiInterrupts:
       case ChildInterrupt.Question(_, r) =>
         val details = questionDetails(r)
         details("toolCallId") = r.call.id.asString
-        base.withReason(Reasons.InputRequired).withMetadata(ujson.Obj("llm4s" -> where(details)))
+        base
+          .withReason(Reasons.InputRequired)
+          .withResponseSchema(answerSchema(r))
+          .withMetadata(ujson.Obj("llm4s" -> where(details)))
       case ChildInterrupt.MiddlewareQuestion(_, r) =>
         val details = middlewareDetails(r)
         r.call.foreach(c => details("toolCallId") = c.call.id.asString)
@@ -111,6 +115,10 @@ private[agui] object AguiInterrupts:
         base.withReason(Reasons.Breakpoint).withMetadata(ujson.Obj("llm4s" -> where(details)))
       // `flatten` never lists a nested one (its leaf names the grandchild); kept total by mapping the leaf it holds
       case ChildInterrupt.Delegated(_, nested) => delegated(id, nested, s)
+
+  /** The schema the asking tool declared for its answer, if any (RFC 0016); a copy, as `ujson` values are mutable. */
+  private def answerSchema(r: ToolQuestionRequest): Option[ujson.Obj] =
+    r.answerSchema.map(schema => ujson.copy(schema).obj)
 
   private def questionDetails(r: ToolQuestionRequest): ujson.Obj =
     ujson.Obj("tool" -> r.call.name, "question" -> ujson.copy(r.question))

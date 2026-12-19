@@ -176,25 +176,35 @@ final case class ToolQuestionRequest private (
   approved: Boolean = false,
   answered: Vector[GivenAnswer] = Vector.empty,
   /** The phase of the call that asked: `None` for `execute`, else the asking resume's key (design §4.24). */
-  phase: Option[IdempotencyKey] = None
+  phase: Option[IdempotencyKey] = None,
+  /**
+   * The JSON Schema of the answer, when the asking tool declared one (RFC 0016), rendered when it asked: it describes
+   * the answer for whoever gives it, and checks nothing. Do not mutate it.
+   */
+  answerSchema: Option[ujson.Obj] = None
 ) derives ReadWriter:
   def withAssistantMessageId(id: String): ToolQuestionRequest =
-    ToolQuestionRequest(id, call, question, idempotencyKey, approved, answered, phase)
+    ToolQuestionRequest(id, call, question, idempotencyKey, approved, answered, phase, answerSchema)
   def withCall(c: ToolCall): ToolQuestionRequest =
-    ToolQuestionRequest(assistantMessageId, c, question, idempotencyKey, approved, answered, phase)
+    ToolQuestionRequest(assistantMessageId, c, question, idempotencyKey, approved, answered, phase, answerSchema)
   def withQuestion(q: ujson.Value): ToolQuestionRequest =
-    ToolQuestionRequest(assistantMessageId, call, q, idempotencyKey, approved, answered, phase)
+    ToolQuestionRequest(assistantMessageId, call, q, idempotencyKey, approved, answered, phase, answerSchema)
   def withIdempotencyKey(k: IdempotencyKey): ToolQuestionRequest =
-    ToolQuestionRequest(assistantMessageId, call, question, k, approved, answered, phase)
+    ToolQuestionRequest(assistantMessageId, call, question, k, approved, answered, phase, answerSchema)
   def withApproved(a: Boolean): ToolQuestionRequest =
-    ToolQuestionRequest(assistantMessageId, call, question, idempotencyKey, a, answered, phase)
+    ToolQuestionRequest(assistantMessageId, call, question, idempotencyKey, a, answered, phase, answerSchema)
   def withAnswered(a: Vector[GivenAnswer]): ToolQuestionRequest =
-    ToolQuestionRequest(assistantMessageId, call, question, idempotencyKey, approved, a, phase)
+    ToolQuestionRequest(assistantMessageId, call, question, idempotencyKey, approved, a, phase, answerSchema)
   def withPhase(p: Option[IdempotencyKey]): ToolQuestionRequest =
-    ToolQuestionRequest(assistantMessageId, call, question, idempotencyKey, approved, answered, p)
+    ToolQuestionRequest(assistantMessageId, call, question, idempotencyKey, approved, answered, p, answerSchema)
+  def withAnswerSchema(schema: ujson.Obj): ToolQuestionRequest = withAnswerSchema(Some(schema))
+  def withAnswerSchema(schema: Option[ujson.Obj]): ToolQuestionRequest =
+    ToolQuestionRequest(assistantMessageId, call, question, idempotencyKey, approved, answered, phase, schema)
 
 @Experimental
 object ToolQuestionRequest:
+  // The defaults stay bare: `apply$default$6` and `$7` keep the erased types (`Vector<Nothing$>`, `None$`) that callers
+  // compiled against 1.0 and 1.1 link to, which an ascription would change (RFC 0016).
   def apply(
     assistantMessageId: String,
     call: ToolCall,
@@ -202,9 +212,22 @@ object ToolQuestionRequest:
     idempotencyKey: IdempotencyKey,
     approved: Boolean = false,
     answered: Vector[GivenAnswer] = Vector.empty,
-    phase: Option[IdempotencyKey] = None
+    phase: Option[IdempotencyKey] = None,
+    answerSchema: Option[ujson.Obj] = None
   ): ToolQuestionRequest =
-    new ToolQuestionRequest(assistantMessageId, call, question, idempotencyKey, approved, answered, phase)
+    new ToolQuestionRequest(assistantMessageId, call, question, idempotencyKey, approved, answered, phase, answerSchema)
+
+  /** The `apply` of 1.0 and 1.1, kept for code compiled against them. */
+  def apply(
+    assistantMessageId: String,
+    call: ToolCall,
+    question: ujson.Value,
+    idempotencyKey: IdempotencyKey,
+    approved: Boolean,
+    answered: Vector[GivenAnswer],
+    phase: Option[IdempotencyKey]
+  ): ToolQuestionRequest =
+    new ToolQuestionRequest(assistantMessageId, call, question, idempotencyKey, approved, answered, phase, None)
 
 /** The hook a middleware asked its question from. */
 @Experimental
@@ -3114,7 +3137,11 @@ object ToolLoop:
                       task.idempotencyKey,
                       approved,
                       answers,
-                      phase
+                      phase,
+                      // as `AgentToolSpec.argumentSchema` renders a tool's arguments
+                      declared.answerSchema.map(_.toJsonSchema(strict = false)).collect { case schema: ujson.Obj =>
+                        schema
+                      }
                     ),
                     ref
                   )

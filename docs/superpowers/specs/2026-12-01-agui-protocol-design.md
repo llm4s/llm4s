@@ -336,7 +336,7 @@ boundary"), so the state snapshot is sent here even with no state view: the view
 | `Suspension` field | `reason` | `toolCallId` | `message` | `responseSchema` | `metadata` |
 |---|---|---|---|---|---|
 | `approvals` | `tool_call` | the call's | the request's `reason` | `{approved: boolean, editedArgs?: object, reason?: string}`, `approved` required | `"ag-ui:tool-execution": "server"`; `llm4s`: tool name |
-| `questions` | `input_required` | the call's | none | none: `ToolQuestion` holds only codecs (`graph/tool/AgentTool.scala:227`), so there is no schema to send; the interrupts page says it should be set, and #3456 gives `ToolQuestion` an optional schema | `llm4s`: `question` (the tool's JSON) |
+| `questions` | `input_required` | the call's | none | the tool's answer schema when it declares one (`AgentTool.Asking(spec, schema)`, #3456, [RFC 0016](../../rfcs/0016-tool-question-answer-schema.md)), else none; the same for a delegated question | `llm4s`: `question` (the tool's JSON) |
 | `middlewareQuestions` | `llm4s:middleware_question` | the call's, for one raised around a tool call | none | none | `llm4s`: the middleware id, `question` |
 | `breakpoints` | `llm4s:breakpoint` | the call's, for a before-call breakpoint | none | none | `llm4s`: node, phase |
 | `delegated` approval | `llm4s:delegated_approval` | none | the child request's `reason` | as for `approvals` | `llm4s`: the child call's id, tool name and arguments, the child's thread and agent, the root `task` call id (`Suspension.taskCalls`); no `ag-ui:tool-execution` marker |
