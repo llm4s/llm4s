@@ -176,7 +176,9 @@ Moved: <a id="checkpoint-history-fork-and-updatestate"></a>[Checkpoint history, 
 
 `EncryptingCheckpointer`, `EncryptingRunQueue` and `EncryptingLongTermStore` wrap any store so that what users
 said and what tools returned is stored encrypted, with keys your application holds:
-[Checkpoint Encryption](checkpoint-encryption).
+[Checkpoint Encryption](checkpoint-encryption). The sample `org.llm4s.samples.durable.EncryptedCheckpointsExample`
+shows it offline, with a key rotation:
+`sbt "samples/runMain org.llm4s.samples.durable.EncryptedCheckpointsExample"`.
 
 Moved: <a id="encrypting-the-long-term-store"></a>[Encrypting the long-term store](checkpoint-encryption#encrypting-the-long-term-store).
 
