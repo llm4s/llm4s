@@ -3,7 +3,7 @@ package org.llm4s.agent
 import org.llm4s.agent.AgentFixture.built
 import org.llm4s.agent.SpecTools.{ call, calling }
 import org.llm4s.agent.events.{ AgentEvents, ToolExecutionOutcome }
-import org.llm4s.agent.graph.{ InterruptId, StreamEvent, ThreadId }
+import org.llm4s.agent.graph.{ InterruptId, RunConfig, StreamEvent, ThreadId }
 import org.llm4s.agent.graph.middleware.{ AgentMiddleware, ApprovalMiddleware, MiddlewareId, ToolCallRequest }
 import org.llm4s.agent.graph.tool.*
 import org.llm4s.error.{ ProcessingError, ValidationError }
@@ -53,6 +53,14 @@ class ClientToolsSpec
     ClientToolSpec.of("ok", "d", ujson.Obj("type" -> "array")).left.value shouldBe a[ValidationError]
     ClientToolSpec.of("ok", "d", ujson.Obj("properties" -> ujson.Obj())).left.value shouldBe a[ValidationError]
     ClientToolSpec.of("ok", "d", ujson.Obj()).value.parameters shouldBe ujson.Obj("type" -> "object")
+  }
+
+  it should "refuse what a client sends without repeating it whole, or overflowing on it" in {
+    ClientToolSpec.of("x" * 1000000, "d", ujson.Obj()).left.value.message.length should be < 300
+    val deep = (1 to 20000).foldLeft(ujson.Obj("type" -> "object"))((inner, _) =>
+      ujson.Obj("type" -> "object", "properties" -> ujson.Obj("p" -> inner))
+    )
+    ClientToolSpec.of("deep", "d", deep).left.value.message should include("nested deeper")
   }
 
   it should "keep its own copy of the schema" in {
@@ -163,6 +171,71 @@ class ClientToolsSpec
     agent.resume(thread, Map(second.reply(id, result("blue")))).value.answer shouldBe Some("done")
   }
 
+  it should "take a review from a request that does not repeat the tool: an approval, a rejection, a middleware's answer" in {
+    val approving = new ApprovalMiddleware(_ => Some("review"))
+    def held(name: String, middleware: AgentMiddleware) = {
+      val client = ScriptedLLMClient.of(calling(pickCall("c1", "red")), CompletionFixture.simple("done"))
+      val plain  = built(supporting(client).withMiddleware(middleware))
+      (client, plain, plain.withClientTools(Vector(pick)).run(ThreadId(name), "go").value)
+    }
+    val (client, reviewer, first) = held("approved", approving)
+    val ok                        = first.approve(suspensionOf(first).approvals.loneElement._1)
+    val sent                      = reviewer.resume(ThreadId("approved"), Map(ok)).value
+    val (id, request)             = suspensionOf(sent).clientCalls.loneElement
+    request.call shouldBe pickCall("c1", "red")
+    reviewer.resume(ThreadId("approved"), Map(sent.reply(id, result("blue")))).value.answer shouldBe Some("done")
+    results(client) shouldBe Map("c1" -> "blue")
+
+    val (_, refusing, second) = held("rejected", approving)
+    val seen                  = new CopyOnWriteArrayList[StreamEvent]()
+    val no                    = second.reject(suspensionOf(second).approvals.loneElement._1, "no")
+    refusing.streamResume(ThreadId("rejected"), Map(no))(seen.add(_): Unit).flatMap(_.await()).value
+    seen.asScala.toVector.collect { case AgentEvents.ToolExecuted(t) => t.tool -> t.outcome } shouldBe
+      Vector("pick_color" -> ToolExecutionOutcome.Rejected)
+
+    val (_, answering, third) = held("asked", new AgentPendingSpec.EnvGate)
+    val question              = suspensionOf(third).middlewareQuestions.loneElement._1
+    val asked = answering.resume(ThreadId("asked"), Map(third.reply(question, AgentPendingSpec.Info("eu")))).value
+    suspensionOf(asked).clientCalls should have size 1
+  }
+
+  it should "answer a call with an error the model can read when the result is null or not a ClientToolResult" in {
+    for (name, json, problem) <- Seq(
+        ("null", ujson.Null, "Invalid answer for 'pick_color'"),
+        ("shape", ujson.Obj("colour" -> "blue"), "Invalid answer for 'pick_color'")
+      )
+    do
+      val client = ScriptedLLMClient.of(calling(pickCall("c1", "red")), CompletionFixture.simple("done"))
+      val agent  = built(supporting(client))
+      val first  = agent.withClientTools(Vector(pick)).run(ThreadId(name), "go").value
+      val id     = suspensionOf(first).clientCalls.loneElement._1
+      agent.resume(ThreadId(name), Map(id -> json)).value.answer shouldBe Some("done")
+      results(client)("c1") should include(problem)
+      (results(client)("c1") should not).include("Cannot invoke")
+  }
+
+  it should "offer them on every way to start or go on with a run: imported history, streamed resume and recover" in {
+    val client = ScriptedLLMClient.of(
+      calling(pickCall("c1", "red")),
+      calling(pickCall("c2", "red")),
+      CompletionFixture.simple("done")
+    )
+    val agent  = built(supporting(client)).withClientTools(Vector(pick))
+    val thread = ThreadId("ways")
+    val first  = agent.run(thread, "go", RunConfig(), Seq(UserMessage("hi"), AssistantMessage("hello"))).value
+    val c1     = suspensionOf(first).clientCalls.loneElement._1
+    val second = agent.streamResume(thread, Map(first.reply(c1, result("a"))))(_ => ()).flatMap(_.await()).value
+    val c2     = suspensionOf(second).clientCalls.loneElement._1
+    agent.startResume(thread, Map(second.reply(c2, result("b")))).flatMap(_.await()).value.answer shouldBe Some("done")
+    (0 to 2).map(offered(client, _)).distinct shouldBe Seq(Vector("pick_color"))
+
+    val crashing = ScriptedLLMClient.of(calling(pickCall("c1", "red")), CompletionFixture.simple("done"))
+    val crashed  = built(supporting(crashing).withMiddleware(new CrashOnce)).withClientTools(Vector(pick))
+    crashed.run(ThreadId("stream-recover"), "go").isLeft shouldBe true
+    val again = crashed.streamRecover(ThreadId("stream-recover"))(_ => ()).flatMap(_.await()).value
+    suspensionOf(again).clientCalls should have size 1
+  }
+
   it should "hold an answered client call at a breakpoint after the tool node, as any other call" in {
     val client = ScriptedLLMClient.of(calling(pickCall("c1", "red")), CompletionFixture.simple("done"))
     val agent =
@@ -204,7 +277,9 @@ class ClientToolsSpec
       offering.run(ThreadId("refused"), "go").left.value,
       offering.resume(ThreadId("refused"), Map(InterruptId("i") -> ujson.Null)).left.value,
       offering.recover(ThreadId("refused")).left.value,
-      offering.stream(ThreadId("refused"), "go")(_ => ()).left.value
+      offering.stream(ThreadId("refused"), "go")(_ => ()).left.value,
+      offering.streamResume(ThreadId("refused"), Map(InterruptId("i") -> ujson.Null))(_ => ()).left.value,
+      offering.streamRecover(ThreadId("refused"))(_ => ()).left.value
     )
     all(errors) shouldBe a[ValidationError]
     client.callCount shouldBe 0
@@ -307,6 +382,16 @@ class ClientToolsSpec
     def nodes(shape: org.llm4s.agent.graph.GraphShape) = upickle.default.writeJs(shape).render()
     (nodes(plain.shape) should not).include("ask-client")
     nodes(able.shape) should include("assistant/ask-client")
+  }
+
+  // a suspended thread restores only into its own version, so this must stay what 1.1 computed for such an agent
+  it should "have the version it had, and another once it has support" in {
+    val client = ScriptedLLMClient.of()
+    val plain  = Agent.builder("assistant", client).withMaxSteps(3)
+    built(plain).loop.graph.version shouldBe org.llm4s.util.Hex.sha256(
+      """[{"id":"assistant","systemPrompt":null,"maxSteps":3,"tools":[],"middleware":[],"handoffs":[]}]"""
+    )
+    built(plain.withClientToolSupport()).loop.graph.version should not be built(plain).loop.graph.version
   }
 
   "Suspension" should "still be built as 1.1 built it, with no client calls" in {

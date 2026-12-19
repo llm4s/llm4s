@@ -67,7 +67,7 @@ final class Agent private[agent] (
    *
    * A call to one suspends the run, listed in [[Suspension.clientCalls]] - after the tool-call middleware, so an
    * approval comes first - and [[resume]] takes a [[org.llm4s.agent.graph.tool.ClientToolResult ClientToolResult]] as
-   * its answer, through an agent with or without the tools. A run whose tools share a name with each other or with
+   * its answer, through an agent with or without the tools; so is an approval of the call. A run whose tools share a name with each other or with
    * anything the handoff family offers, have a schema keyword the agent's validator does not support, or that no agent
    * built [[AgentBuilder.withClientToolSupport]] can offer, is refused with a `ValidationError` before it starts.
    * Nothing of `tools` is stored: a run made through an agent without them has none, and records a call the model made

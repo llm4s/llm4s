@@ -187,7 +187,6 @@ import org.llm4s.agent.{ Agent, AgentResult, AgentStatus }
 import org.llm4s.agent.graph.ThreadId
 import org.llm4s.agent.graph.tool.{ ClientToolResult, ClientToolSpec, ToolContent }
 import org.llm4s.llmconnect.LLMClient
-import org.llm4s.toolapi.Schema
 import org.llm4s.types.Result
 
 def painter(client: LLMClient): Result[Agent] =
@@ -220,10 +219,13 @@ def answer(agent: Agent, suspended: AgentResult)(run: (String, ujson.Value) => u
   approval holds it in `approvals` before it reaches `clientCalls`.
 - **A failed call** is `ClientToolResult(content).withError(message)`: the model sees the error, then the content.
 - **Names are never shadowed.** A run is refused, before anything is stored, when a client tool is named like another
-  or like any tool, middleware tool or handoff of the agent's handoff family.
-- **Nothing is kept.** The tools belong to the request. The result can come through an agent without them, but to offer
-  them again on the resumed turn, give them again. A `recover` without them records a call the model made before the
-  crash as an unknown tool. Subagents are never offered them.
+  or like any tool, middleware tool or handoff of the agent's handoff family. A tool that a `wrapModelCall` middleware
+  adds to single requests is not known then, so give it a name no client may use.
+- **Nothing is kept.** The tools belong to the request. The result, or a reviewer's approval, can come through an agent
+  without them, but to offer them again on the resumed turn, give them again. A `recover` without them records a call
+  the model made before the crash as an unknown tool. Subagents are never offered them.
+- **Support is part of the agent.** `withClientToolSupport()` adds a node to its graph. Threads at rest carry over when
+  you add it, and none carries over when you take it out again, so do not use it as a switch.
 
 {: .warning }
 > A client's tool names, descriptions and schemas go into the model's request without passing the input guardrails.

@@ -309,6 +309,10 @@ final class AgentBuilder private (
    * another agent of its handoff family has it; an agent without it is never offered them, also after a handoff. A
    * client's names, descriptions and schemas reach the model's request without passing the input guardrails, so build
    * an agent with it only when you trust, or have checked, what its clients declare.
+   *
+   * It adds a node to the agent's graph, so treat it as a change of the agent, not a switch. Adding it leaves threads at
+   * rest usable and refuses a suspended one, as any change of the agent does; taking it out again refuses every thread
+   * the agent has written since.
    */
   @Experimental
   def withClientToolSupport(): AgentBuilder = copy(clientTools = true)

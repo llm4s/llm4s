@@ -1,5 +1,6 @@
 package org.llm4s.agent.graph.tool
 
+import org.llm4s.agent.harness.Text
 import org.llm4s.annotation.Experimental
 import org.llm4s.error.ValidationError
 import org.llm4s.llmconnect.model.ContentPart
@@ -24,15 +25,24 @@ object ClientToolSpec:
 
   /**
    * A `ValidationError` for a name that does not match `[a-zA-Z0-9_-]{1,64}`, or for `parameters` whose root is not
-   * `type: object`; empty `parameters` are read as `{"type": "object"}`. `parameters` is copied.
+   * `type: object` or that are nested deeper than [[MaxDepth]]; empty `parameters` are read as `{"type": "object"}`.
+   * `parameters` is copied.
    */
   def of(name: String, description: String, parameters: ujson.Obj): Result[ClientToolSpec] =
     if !AgentToolSpec.isValidName(name) then
-      Left(ValidationError("client tool", s"invalid tool name '$name': must match [a-zA-Z0-9_-]{1,64}"))
+      Left(ValidationError("client tool", s"invalid tool name '${shown(name)}': must match [a-zA-Z0-9_-]{1,64}"))
     else if parameters.value.isEmpty then Right(new ClientToolSpec(name, description, ujson.Obj("type" -> "object")))
     else if !parameters.value.get("type").contains(ujson.Str("object")) then
       Left(ValidationError("client tool", s"tool '$name': argument schema must be an object (type: object)"))
+    else if !Text.depthWithin(parameters, MaxDepth) then
+      Left(ValidationError("client tool", s"tool '$name': argument schema is nested deeper than $MaxDepth levels"))
     else Right(new ClientToolSpec(name, description, ujson.copy(parameters).obj))
+
+  /** How deep a client tool's schema may nest: it comes from a client, so its depth is bounded before it is walked. */
+  val MaxDepth: Int = 64
+
+  /** `text`, which a client wrote, as an error quotes it: its first 64 characters. */
+  private[agent] def shown(text: String): String = if text.length <= 64 then text else text.take(64) + "..."
 
 /**
  * The client's answer to a call in [[org.llm4s.agent.Suspension.clientCalls]]: `result.reply(id, ClientToolResult(...))`.
@@ -59,6 +69,11 @@ final private[agent] class ClientTool private (tool: AgentToolSpec[ujson.Value])
   def execute(args: ujson.Value, context: ToolContext): ToolOutcome = ask(ClientTool.question(spec.name))
 
   def resume(args: ujson.Value, question: ujson.Value, answer: ClientToolResult, context: ToolContext): ToolOutcome =
+    // an answer of JSON `null` decodes to `null`
+    if answer == null then ToolOutcome.Error(s"Invalid answer for '${spec.name}': null")
+    else answered(answer)
+
+  private def answered(answer: ClientToolResult): ToolOutcome =
     answer.error match
       case None => ToolOutcome.success(answer.content)
       case Some(error) =>

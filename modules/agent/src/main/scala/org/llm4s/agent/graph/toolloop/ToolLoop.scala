@@ -569,7 +569,8 @@ final class ToolLoop private (
   /**
    * Whether a run may offer `specs` (RFC 0017): an agent of the family must be able to, and no tool may share a name
    * with another of them or with anything any agent of the family offers - a handoff would make it shadow that - or
-   * have a schema keyword an offering agent's validator does not support.
+   * have a schema keyword an offering agent's validator does not support. The names known are the built agents': a
+   * tool only a `wrapModelCall` middleware adds to a request is not among them.
    */
   private[agent] def offerable(specs: Vector[ClientToolSpec]): Result[Unit] =
     if specs.isEmpty then Right(())
@@ -590,7 +591,7 @@ final class ToolLoop private (
           spec       <- specs
           (_, tools) <- family.filter((agent, _) => clientNodes.contains(agent))
           path       <- tools.validator.unsupported(spec.parameters)
-        yield s"client tool '${spec.name}': unsupported schema keyword at $path"
+        yield s"client tool '${spec.name}': unsupported schema keyword at ${ClientToolSpec.shown(path)}"
       (noSupport ++ duplicates ++ taken ++ unsupported).distinct.toList match
         case Nil      => Right(())
         case problems => Left(ValidationError("client tools", problems))
@@ -1633,9 +1634,10 @@ object ToolLoop:
             request.call.fold(missing("tool call")) { task =>
               // a tool call again: the usage its task records commits with its result, as the call-tool node's does
               val pipeline = steps(owner.agent.id).pipeline
+              val knowing  = pipeline.reviewed(task.call, context)
               withUsage(context)(
-                pipeline.resumed(state, task.call, context)(
-                  pipeline.reasked(task, request.approved, state, context, answers)
+                pipeline.resumed(state, task.call, knowing)(
+                  pipeline.reasked(task, request.approved, state, knowing, answers)
                 )
               )
             }
@@ -1764,7 +1766,8 @@ object ToolLoop:
     }
 
     b.implement(nodes.approval.node, writes = callWrites) { (resumed, state, context) =>
-      withUsage(context)(pipeline.resumed(state, resumed.question.call, context)(approval(resumed, state, context)))
+      val knowing = pipeline.reviewed(resumed.question.call, context)
+      withUsage(context)(pipeline.resumed(state, resumed.question.call, knowing)(approval(resumed, state, knowing)))
     }
 
     def approval(resumed: Resumed[ApprovalRequest, ApprovalDecision], state: ThreadState, context: RunContext) =
@@ -2527,6 +2530,16 @@ object ToolLoop:
      */
     def resolve(name: String, context: RunContext): Option[AgentTool[?]] =
       tools.get(name).orElse(askClient.flatMap(_ => context.clientTools.get(name)))
+
+    /**
+     * `context` for a call that waited on an approval or a middleware question (RFC 0017). Only a call whose tool was
+     * known, and whose arguments passed its schema, reaches the middleware that raises one, and the agent's own tools
+     * cannot have changed since - they are part of the graph version. So one that names no tool now was a client
+     * tool's, which the request that brings the review - often another person's - need not repeat.
+     */
+    def reviewed(call: ToolCall, context: RunContext): RunContext =
+      if askClient.isEmpty || resolve(call.name, context).isDefined then context
+      else context.withClientTool(ClientTool.named(call.name))
 
     /**
      * `context` with the model calls the turn may still make (design 4.45): the active agent's step limit, a child's
