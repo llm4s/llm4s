@@ -276,6 +276,34 @@ class ToolOutputCompressorSpec extends AnyFlatSpec with Matchers {
     processed should include("[+20 additional stack frames]")
   }
 
+  it should "keep a chained trace's Caused by lines, with the frame that throws each" in {
+    def frames(cls: String, n: Int) = (1 to n).map(i => s"\tat com.example.$cls.step$i($cls.java:$i)")
+    val trace = (Seq(
+      "java.lang.RuntimeException: the nightly import failed",
+      "\tat com.example.Import.run(Import.java:10)",
+      "\tat com.example.Import.main(Import.java:5)"
+    ) ++ frames("Scheduler", 20) ++
+      Seq("Caused by: java.sql.SQLException: connection refused") ++ frames("Pool", 10) ++
+      Seq("Caused by: java.net.ConnectException: Connection refused: db.internal:5432") ++ frames("Socket", 10))
+      .mkString("\n")
+    trace.getBytes("UTF-8").length should ((be > 2048).and(be <= 8192))
+
+    val result = ToolOutputCompressor.compress(Seq(ToolMessage(trace, ToolCallId("c"))), None).toOption.get.head.content
+
+    result should startWith("java.lang.RuntimeException: the nightly import failed")
+    frames("Scheduler", 10).foreach(frame => result should include(frame))
+    (result should not).include(frames("Scheduler", 11).last)
+    result should include(
+      "Caused by: java.sql.SQLException: connection refused\n\tat com.example.Pool.step1(Pool.java:1)"
+    )
+    result should endWith(
+      "Caused by: java.net.ConnectException: Connection refused: db.internal:5432\n" +
+        "\tat com.example.Socket.step1(Socket.java:1)"
+    )
+    (result should not).include("Pool.step2(")
+    result should include("[+28 additional stack frames]")
+  }
+
   // ============ Generic Text Compression ============
 
   private def compressedText(text: String): String = {
