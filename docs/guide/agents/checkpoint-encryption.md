@@ -170,6 +170,11 @@ A thread put back to an earlier state of itself by someone who can write to the 
 binds a value to its place, not to its time. The design is
 `docs/superpowers/specs/2026-11-22-checkpoint-encryption-design.md`.
 
+The sample `org.llm4s.samples.durable.EncryptedCheckpointsExample` runs an agent on an `EncryptingCheckpointer`
+with keys held in memory: it shows what the raw store holds, rotates the key, and shows that a key source without
+the retired key cannot read the old turn. It needs no API key:
+`sbt "samples/runMain org.llm4s.samples.durable.EncryptedCheckpointsExample"`.
+
 ## Encrypting the long-term store
 
 `EncryptingLongTermStore` wraps any `LongTermStore` - `store.longTermStore(limits)`, `InMemoryLongTermStore` or your
