@@ -150,7 +150,7 @@ object ConfigPolicy {
       .withOwnApiKeyRequired(CatalogEnvironment.Prod)
 
   def preset(name: String): Option[ConfigPolicy] =
-    name.toLowerCase match {
+    name.toLowerCase(java.util.Locale.ROOT) match {
       case "permissive" | "none" => Some(permissive)
       case "dev" | "dev-sandbox" => Some(devSandbox)
       case "prod" | "prod-safe"  => Some(prodSafeDefaults)
