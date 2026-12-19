@@ -209,6 +209,20 @@ class ReplHelpersSpec extends AnyFlatSpec with Matchers {
     f.printed shouldBe "-> get_weather({\"city\":\"Rome\"})\n"
   }
 
+  it should "answer a tool call it did not run, so the next question sends a valid conversation" in {
+    val client = ScriptedLLMClient.sequence(Reply.toolCall("get_weather", """{"city":"Rome"}"""), Reply.text("Sunny."))
+    val f      = new Fixture(Session.offline(client))
+    import f.given
+
+    ask("Weather?") shouldBe Outcome.Done("")
+    Message.validateConversation(history.conversation.messages) shouldBe Right(())
+    history.conversation.messages.last shouldBe a[ToolMessage]
+    history.conversation.messages.last.content should include("not run")
+
+    ask("And tomorrow?") shouldBe Outcome.Done("Sunny.")
+    Message.validateConversation(client.calls(1).conversation.messages) shouldBe Right(())
+  }
+
   "extract" should "return the typed value and leave the history alone" in {
     val client = ScriptedLLMClient.sequence(Reply.text("""{"vendor":"ACME","amount":12.5,"currency":"EUR"}"""))
     val f      = new Fixture(Session.offline(client))
