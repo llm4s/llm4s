@@ -25,7 +25,7 @@ object ClientToolSpec:
 
   /**
    * A `ValidationError` for a name that does not match `[a-zA-Z0-9_-]{1,64}`, or for `parameters` whose root is not
-   * `type: object` or that are nested deeper than [[MaxDepth]]; empty `parameters` are read as `{"type": "object"}`.
+   * `type: object` or that are nested more than 64 levels deep; empty `parameters` are read as `{"type": "object"}`.
    * `parameters` is copied.
    */
   def of(name: String, description: String, parameters: ujson.Obj): Result[ClientToolSpec] =
@@ -39,10 +39,14 @@ object ClientToolSpec:
     else Right(new ClientToolSpec(name, description, ujson.copy(parameters).obj))
 
   /** How deep a client tool's schema may nest: it comes from a client, so its depth is bounded before it is walked. */
-  val MaxDepth: Int = 64
+  private[agent] val MaxDepth: Int = 64
 
   /** `text`, which a client wrote, as an error quotes it: its first 64 characters. */
   private[agent] def shown(text: String): String = if text.length <= 64 then text else text.take(64) + "..."
+
+  /** A path into a client's schema, as an error quotes it: its last 64 characters, which name the keyword at fault. */
+  private[agent] def shownPath(path: String): String =
+    if path.length <= 64 then path else "..." + path.takeRight(64)
 
 /**
  * The client's answer to a call in [[org.llm4s.agent.Suspension.clientCalls]]: `result.reply(id, ClientToolResult(...))`.
@@ -69,8 +73,10 @@ final private[agent] class ClientTool private (tool: AgentToolSpec[ujson.Value])
   def execute(args: ujson.Value, context: ToolContext): ToolOutcome = ask(ClientTool.question(spec.name))
 
   def resume(args: ujson.Value, question: ujson.Value, answer: ClientToolResult, context: ToolContext): ToolOutcome =
-    // an answer of JSON `null` decodes to `null`
-    if answer == null then ToolOutcome.Error(s"Invalid answer for '${spec.name}': null")
+    // JSON `null` decodes to `null`, as the answer or its content: past here it would fail the run, and the stored
+    // answer would fail every `recover` of the thread after it
+    if answer == null || (answer.content == null && answer.error.isEmpty) then
+      ToolOutcome.Error(s"Invalid answer for '${spec.name}': it has no content")
     else answered(answer)
 
   private def answered(answer: ClientToolResult): ToolOutcome =
@@ -78,6 +84,7 @@ final private[agent] class ClientTool private (tool: AgentToolSpec[ujson.Value])
       case None => ToolOutcome.success(answer.content)
       case Some(error) =>
         val detail = answer.content match
+          case null                     => Vector.empty
           case ToolContent.Json(value)  => Vector(ToolErrors.storedText(value))
           case ToolContent.Parts(parts) => parts.collect { case ContentPart.Text(text) => text }
         ToolOutcome.Error((error +: detail).filter(_.trim.nonEmpty).mkString("\n"))

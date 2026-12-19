@@ -202,16 +202,24 @@ class ClientToolsSpec
   it should "answer a call with an error the model can read when the result is null or not a ClientToolResult" in {
     for (name, json, problem) <- Seq(
         ("null", ujson.Null, "Invalid answer for 'pick_color'"),
-        ("shape", ujson.Obj("colour" -> "blue"), "Invalid answer for 'pick_color'")
+        ("shape", ujson.Obj("colour" -> "blue"), "Invalid answer for 'pick_color'"),
+        // accepted, then failing inside the loop, it would leave the thread incomplete for good
+        ("null-content", ujson.Obj("content" -> ujson.Null), "Invalid answer for 'pick_color'"),
+        ("null-content-failed", ujson.Obj("content" -> ujson.Null, "error" -> "denied"), "denied")
       )
     do
-      val client = ScriptedLLMClient.of(calling(pickCall("c1", "red")), CompletionFixture.simple("done"))
-      val agent  = built(supporting(client))
-      val first  = agent.withClientTools(Vector(pick)).run(ThreadId(name), "go").value
-      val id     = suspensionOf(first).clientCalls.loneElement._1
+      val client = ScriptedLLMClient.of(
+        calling(pickCall("c1", "red")),
+        CompletionFixture.simple("done"),
+        CompletionFixture.simple("next")
+      )
+      val agent = built(supporting(client))
+      val first = agent.withClientTools(Vector(pick)).run(ThreadId(name), "go").value
+      val id    = suspensionOf(first).clientCalls.loneElement._1
       agent.resume(ThreadId(name), Map(id -> json)).value.answer shouldBe Some("done")
       results(client)("c1") should include(problem)
       (results(client)("c1") should not).include("Cannot invoke")
+      agent.run(ThreadId(name), "again").value.answer shouldBe Some("next") // the thread goes on
   }
 
   it should "offer them on every way to start or go on with a run: imported history, streamed resume and recover" in {
@@ -313,6 +321,17 @@ class ClientToolsSpec
     val spec =
       ClientToolSpec.of("either", "d", ujson.Obj("type" -> "object", "$ref" -> "#/definitions/x")).value
     refused(built(supporting(client)), client, spec) should include("either")
+
+    // the keyword at fault ends the path, and a client decides how many there are
+    val nested = (1 to 12).foldLeft(ujson.Obj("type" -> "string", "format" -> "x"))((inner, _) =>
+      ujson.Obj("type" -> "object", "properties" -> ujson.Obj("coordinates" -> inner))
+    )
+    refused(built(supporting(client)), client, named("nested", nested)) should include("format")
+    val many = ujson.Obj("type" -> "object")
+    (1 to 5000).foreach(i => many(s"keyword$i") = true)
+    val message = refused(built(supporting(client)), client, named("many", many))
+    message.length should be < 3000
+    message should include("more")
   }
 
   "Agent.withClientTools" should "leave the agent it was called on, and one given no tools, as they were" in {

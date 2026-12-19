@@ -591,10 +591,13 @@ final class ToolLoop private (
           spec       <- specs
           (_, tools) <- family.filter((agent, _) => clientNodes.contains(agent))
           path       <- tools.validator.unsupported(spec.parameters)
-        yield s"client tool '${spec.name}': unsupported schema keyword at ${ClientToolSpec.shown(path)}"
-      (noSupport ++ duplicates ++ taken ++ unsupported).distinct.toList match
-        case Nil      => Right(())
-        case problems => Left(ValidationError("client tools", problems))
+        yield s"client tool '${spec.name}': unsupported schema keyword at ${ClientToolSpec.shownPath(path)}"
+      // a client decides how many there are, so the error lists the first few
+      val listed   = 10
+      val problems = (noSupport ++ duplicates ++ taken ++ unsupported).distinct
+      val more     = Option.when(problems.size > listed)(s"and ${problems.size - listed} more")
+      if problems.isEmpty then Right(())
+      else Left(ValidationError("client tools", (problems.take(listed) ++ more).toList))
 
   /** Whether a tool of the family declares a compensation, so the graph keeps the compensation journal (#2454). */
   private[agent] def compensates: Boolean = compensating
@@ -2535,7 +2538,8 @@ object ToolLoop:
      * `context` for a call that waited on an approval or a middleware question (RFC 0017). Only a call whose tool was
      * known, and whose arguments passed its schema, reaches the middleware that raises one, and the agent's own tools
      * cannot have changed since - they are part of the graph version. So one that names no tool now was a client
-     * tool's, which the request that brings the review - often another person's - need not repeat.
+     * tool's, which the request that brings the review - often another person's - need not repeat. The client's schema
+     * went with the request that declared it, so arguments a reviewer edits are checked only when theirs repeats it.
      */
     def reviewed(call: ToolCall, context: RunContext): RunContext =
       if askClient.isEmpty || resolve(call.name, context).isDefined then context
