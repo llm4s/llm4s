@@ -12,7 +12,7 @@ module: llm4s-agent
 
 # RFC 0017: Client tools in `llm4s-agent`
 
-- **Status:** Proposed
+- **Status:** Proposed; slice C1 implemented for 1.2.0
 - **Author(s):** @Somay-kousis
 - **Tracking issue:** [#3457](https://github.com/llm4s/llm4s/issues/3457)
 - **Pull request:** [#4009](https://github.com/llm4s/llm4s/pull/4009); the design is [#3536](https://github.com/llm4s/llm4s/pull/3536),

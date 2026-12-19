@@ -29,6 +29,8 @@ import org.llm4s.agent.graph.middleware.{
   ToolCallRequest
 }
 import org.llm4s.agent.graph.tool.{
+  ClientTool,
+  ClientToolSpec,
   AgentTool,
   AgentToolSpec,
   CallTimeout,
@@ -557,8 +559,41 @@ final class ToolLoop private (
   root: AgentId,
   stacks: Map[AgentId, MiddlewareStack],
   toolSets: Map[AgentId, ToolSet],
-  compensating: Boolean
+  compensating: Boolean,
+  /** What each agent's model is offered: its tools, its middleware's and its handoff stand-ins. */
+  offeredSets: Map[AgentId, ToolSet],
+  /** The `ask-client` node of each agent that can offer client tools (RFC 0017). */
+  clientNodes: Map[AgentId, NodeId]
 ):
+
+  /**
+   * Whether a run may offer `specs` (RFC 0017): an agent of the family must be able to, and no tool may share a name
+   * with another of them or with anything any agent of the family offers - a handoff would make it shadow that - or
+   * have a schema keyword an offering agent's validator does not support.
+   */
+  private[agent] def offerable(specs: Vector[ClientToolSpec]): Result[Unit] =
+    if specs.isEmpty then Right(())
+    else
+      val names = specs.map(_.name)
+      val noSupport =
+        Option.when(clientNodes.isEmpty)("no agent of the family is built withClientToolSupport()").toVector
+      val duplicates =
+        names.distinct.filter(n => names.count(_ == n) > 1).map(n => s"client tool '$n': duplicate tool name")
+      val family = offeredSets.toVector.sortBy(_._1.value)
+      val taken =
+        for
+          name       <- names.distinct
+          (agent, _) <- family.filter((_, offered) => offered.get(name).isDefined)
+        yield s"client tool '$name': agent '${agent.value}' has a tool of that name"
+      val unsupported =
+        for
+          spec       <- specs
+          (_, tools) <- family.filter((agent, _) => clientNodes.contains(agent))
+          path       <- tools.validator.unsupported(spec.parameters)
+        yield s"client tool '${spec.name}': unsupported schema keyword at $path"
+      (noSupport ++ duplicates ++ taken ++ unsupported).distinct.toList match
+        case Nil      => Right(())
+        case problems => Left(ValidationError("client tools", problems))
 
   /** Whether a tool of the family declares a compensation, so the graph keeps the compensation journal (#2454). */
   private[agent] def compensates: Boolean = compensating
@@ -657,6 +692,13 @@ final class ToolLoop private (
    */
   def questions(suspended: RunResult.Suspended): Result[Vector[(InterruptId, ToolQuestionRequest)]] =
     pending[ToolQuestionRequest](suspended, node => askNodes.contains(node) && !delegationNodes.contains(node))
+
+  /** The client-tool calls a suspended run is waiting on (RFC 0017): answered with a `ClientToolResult`. */
+  private[agent] def clientCalls(
+    suspended: RunResult.Suspended
+  ): Result[Vector[(InterruptId, ToolQuestionRequest)]] =
+    val nodes = clientNodes.values.toSet
+    pending[ToolQuestionRequest](suspended, nodes.contains)
 
   /**
    * The `task` calls a suspended run is waiting on because their children suspended (design 4.46): each one's question
@@ -882,6 +924,16 @@ object ToolLoop:
     root: AgentId,
     agents: Vector[LoopAgent],
     tracing: Option[org.llm4s.trace.Tracing]
+  ): Result[ToolLoop] = build(id, version, root, agents, tracing, Set.empty)
+
+  /** [[build]], the agents in `offering` able to offer a run's client tools (RFC 0017). */
+  private[agent] def build(
+    id: String,
+    version: String,
+    root: AgentId,
+    agents: Vector[LoopAgent],
+    tracing: Option[org.llm4s.trace.Tracing],
+    offering: Set[AgentId]
   ): Result[ToolLoop] =
     for
       _ <- familyValid(root, agents)
@@ -889,7 +941,7 @@ object ToolLoop:
         acc.flatMap(done => prepare(agent).map(done :+ _))
       }
       _    <- boundaryPlacements(root, prepared)
-      loop <- assemble(id, version, root, prepared, tracing)
+      loop <- assemble(id, version, root, prepared, tracing, offering)
     yield loop
 
   /**
@@ -1026,6 +1078,8 @@ object ToolLoop:
     val approval: ResumeRef[ApprovalRequest, ApprovalDecision],
     val batch: DynamicJoin,
     val askRefs: Map[String, ResumeRef[ToolQuestionRequest, ujson.Value]],
+    /** Where every client call waits for its result, when this agent can offer client tools (RFC 0017). */
+    val askClient: Option[ResumeRef[ToolQuestionRequest, ujson.Value]],
     val askedRefs: Map[(MiddlewareId, MiddlewareHook), AskedRef[?]],
     familyLocks: Boolean,
     familyCompensates: Boolean
@@ -1097,7 +1151,8 @@ object ToolLoop:
     b: GraphBuilder,
     prepared: Prepared,
     familyLocks: Boolean,
-    familyCompensates: Boolean
+    familyCompensates: Boolean,
+    offersClientTools: Boolean
   ): AgentNodes =
     val prefix  = s"${prepared.agent.id.value}/"
     val collect = b.declare[Unit](s"${prefix}collect")
@@ -1105,6 +1160,10 @@ object ToolLoop:
       .filter(_.spec.question.isDefined)
       .map(t => t.spec.name -> b.declareResume[ToolQuestionRequest, ujson.Value](s"${prefix}ask/${t.spec.name}"))
       .toMap
+    // one node for every client call, so the graph never depends on what a client declares; no tool name has a slash,
+    // so it cannot be an `ask/<tool>` node's
+    val askClient =
+      Option.when(offersClientTools)(b.declareResume[ToolQuestionRequest, ujson.Value](s"${prefix}ask-client"))
     // one resume node per asking middleware and hook, so each answer is decoded with that middleware's codec
     val askedRefs = prepared.stack.ordered.flatMap { m =>
       m.declaredQuestion.toVector.flatMap { case codecs: ToolQuestion[?, ans] =>
@@ -1126,6 +1185,7 @@ object ToolLoop:
       approval = b.declareResume[ApprovalRequest, ApprovalDecision](s"${prefix}approval"),
       batch = b.dynamicJoin(s"${prefix}tool-batch", collect),
       askRefs = askRefs,
+      askClient = askClient,
       askedRefs = askedRefs,
       familyLocks = familyLocks,
       familyCompensates = familyCompensates
@@ -1388,7 +1448,8 @@ object ToolLoop:
     version: String,
     root: AgentId,
     prepared: Vector[Prepared],
-    tracing: Option[org.llm4s.trace.Tracing]
+    tracing: Option[org.llm4s.trace.Tracing],
+    offering: Set[AgentId]
   ): Result[ToolLoop] =
     val messages = Messages.key
     val b        = GraphBuilder(id, version)
@@ -1399,8 +1460,8 @@ object ToolLoop:
     b.stateKey(DelegationKeys.grant)
     val locking = prepared.exists(_.tools.tools.exists(_.spec.locksOf.isDefined))
     // whether any agent's tool declares a compensation: the journal is then part of the graph (#2454)
-    val compensating                       = prepared.exists(_.tools.tools.exists(_.spec.compensation.isDefined))
-    val agents                             = prepared.map(p => p.agent.id -> declare(b, p, locking, compensating)).toMap
+    val compensating = prepared.exists(_.tools.tools.exists(_.spec.compensation.isDefined))
+    val agents       = prepared.map(p => p.agent.id -> declare(b, p, locking, compensating, offering(p.agent.id))).toMap
     val journalWrites: Set[StateKey[?, ?]] = if compensating then Set(Compensations.journal) else Set.empty
     // A turn's input clears the journal, so that it holds the latest turn's calls only - on every path that commits,
     // an input Block included: a turn refused at its input must not leave the turn before it to be compensated in
@@ -1607,7 +1668,7 @@ object ToolLoop:
           Vector(
             (agent, AgentNode.Model) -> asked(owner, MiddlewareHook.WrapModelCall),
             (agent, AgentNode.Tool) -> (asked(owner, MiddlewareHook.WrapToolCall) ++
-              owner.askRefs.values.map(_.node.id) + owner.approval.node.id),
+              owner.askRefs.values.map(_.node.id) ++ owner.askClient.map(_.node.id) + owner.approval.node.id),
             (agent, AgentNode.Finish) -> (asked(owner, MiddlewareHook.AfterAgent) ++ rootsAfterAgent)
           )
         }.toMap
@@ -1632,7 +1693,9 @@ object ToolLoop:
           root,
           prepared.map(p => p.agent.id -> p.stack).toMap,
           prepared.map(p => p.agent.id -> p.tools).toMap,
-          compensating
+          compensating,
+          prepared.map(p => p.agent.id -> p.offered).toMap,
+          all.flatMap(owner => owner.askClient.map(owner.agent.id -> _.node.id)).toMap
         )
       }
 
@@ -1685,6 +1748,7 @@ object ToolLoop:
         stack,
         nodes.approval,
         nodes.askRefs,
+        nodes.askClient,
         nodes.askedRefs,
         scheduledWith,
         content
@@ -1693,7 +1757,7 @@ object ToolLoop:
 
     b.implement(nodes.callTool, writes = callWrites) { (task, state, context) =>
       withUsage(context) {
-        tools.get(task.call.name) match
+        pipeline.resolve(task.call.name, context) match
           case None       => pipeline.error(task, s"Unknown tool '${task.call.name}'", context)
           case Some(tool) => pipeline.admit(tool, task, state, context)
       }
@@ -1731,6 +1795,19 @@ object ToolLoop:
         withUsage(context)(
           pipeline.resumed(state, resumed.question.call, context)(
             pipeline.answered(tool, resumed.question, resumed.answer, state, context)
+          )
+        )
+      }
+    }
+
+    // a client's answer needs no more than the stored call, so the request that brings it need not repeat the tool
+    nodes.askClient.foreach { ref =>
+      b.implement(ref.node, writes = callWrites) { (resumed, state, context) =>
+        val tool    = ClientTool.named(resumed.question.call.name)
+        val knowing = context.withClientTool(tool)
+        withUsage(context)(
+          pipeline.resumed(state, resumed.question.call, knowing)(
+            pipeline.answered(tool, resumed.question, resumed.answer, state, knowing)
           )
         )
       }
@@ -2073,7 +2150,12 @@ object ToolLoop:
           agent.maxPromptSectionTokens
         )
       yield
-        val request  = ModelRequest(view, nodes.offered, system)
+        val request = ModelRequest(
+          view,
+          // the run's client tools after the agent's own, when this agent can offer them (RFC 0017)
+          if nodes.askClient.isDefined then nodes.offered.offering(context.clientTools) else nodes.offered,
+          system
+        )
         val attempts = AtomicInteger(0)
         // every wrapper's update is checked as it returns, so one in a discarded response fails the run too
         val check = MiddlewareStack.WriteCheck()
@@ -2433,10 +2515,18 @@ object ToolLoop:
     stack: MiddlewareStack,
     approval: ResumeRef[ApprovalRequest, ApprovalDecision],
     askRefs: Map[String, ResumeRef[ToolQuestionRequest, ujson.Value]],
+    askClient: Option[ResumeRef[ToolQuestionRequest, ujson.Value]],
     askedRefs: Map[(MiddlewareId, MiddlewareHook), AskedRef[?]],
     scheduleOf: ThreadState => LockSchedule,
     content: Option[org.llm4s.trace.Tracing]
   ):
+
+    /**
+     * The tool a call to `name` runs: the agent's, else the run's client tool of that name when the agent can offer
+     * them (RFC 0017). Locks, writes and compensations are looked up in `tools` alone: a client tool has none.
+     */
+    def resolve(name: String, context: RunContext): Option[AgentTool[?]] =
+      tools.get(name).orElse(askClient.flatMap(_ => context.clientTools.get(name)))
 
     /**
      * `context` with the model calls the turn may still make (design 4.45): the active agent's step limit, a child's
@@ -2568,7 +2658,7 @@ object ToolLoop:
       outcome: ToolExecutionOutcome,
       duration: FiniteDuration
     ): Unit =
-      val tool = if tools.get(call.name).isDefined then call.name else ToolLoop.UnknownTool
+      val tool = if resolve(call.name, context).isDefined then call.name else ToolLoop.UnknownTool
       AgentEvents.ToolExecuted.emit(
         context,
         events.ToolExecuted(agent.value, call.id, tool, duration, outcome, Some(key))
@@ -2641,7 +2731,7 @@ object ToolLoop:
       context: RunContext,
       answers: Vector[GivenAnswer]
     ): NodeResult =
-      tools.get(call.name) match
+      resolve(call.name, context) match
         case None => error(task, s"Unknown tool '${call.name}'", context)
         case Some(tool) =>
           checked(tool, task, call, context) match
@@ -3122,7 +3212,10 @@ object ToolLoop:
         case ToolOutcome.Ask(question) if chain.raisedBy.isDefined =>
           middlewareAsked(task, call, approved, chain.raisedBy.get, question, context, took, answers, resumed)(failRun)
         case ToolOutcome.Ask(question) =>
-          (tool.spec.question, askRefs.get(name)) match
+          val askRef = tool match
+            case _: ClientTool => askClient
+            case _             => askRefs.get(name)
+          (tool.spec.question, askRef) match
             case (Some(declared: ToolQuestion[q, ?]), Some(ref)) =>
               // a question of another type than the declared one fails to encode: a tool bug, like an undeclared one
               Try(upickle.default.writeJs(question.asInstanceOf[q])(using declared.questionCodec)).toResult match

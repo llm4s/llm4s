@@ -114,7 +114,7 @@ object PositionalPatternsGainFieldsTest {
     case RunResumedDetails(answered, _, _) => answered
   }
 
-  // Suspension gained `taskCalls` (#2451)
+  // Suspension gained `taskCalls` (#2451) and `clientCalls` (#3457)
   def approvalCount(suspension: Suspension): Int = suspension match {
     case Suspension(approvals, _, _, _, _) => approvals.size
   }

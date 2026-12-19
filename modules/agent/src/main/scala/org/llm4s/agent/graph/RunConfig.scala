@@ -1,5 +1,6 @@
 package org.llm4s.agent.graph
 
+import org.llm4s.agent.graph.tool.{ ClientTool, ClientTools }
 import org.llm4s.toolapi.IdempotencyKey
 import org.llm4s.types.ProviderModelTypes.ModelName
 import org.llm4s.annotation.{ Experimental, Stable }
@@ -298,7 +299,9 @@ final class RunContext private[graph] (
    */
   val remainingSteps: Option[Int] = None,
   /** Whether a stop of the run has been recorded (#3253): read by [[isCancelled]] beside the interrupt flag. */
-  stopped: () => Boolean = () => false
+  stopped: () => Boolean = () => false,
+  /** The client tools the run offers (RFC 0017): the request's own, so none for a delegated child, and never stored. */
+  private[agent] val clientTools: ClientTools = ClientTools.none
 ):
   /** This context with `next` as the answers its hooks see, recording usage in the same task's accumulator. */
   private[agent] def withAnswers(next: Map[String, (ujson.Value, ujson.Value)]): RunContext =
@@ -314,7 +317,8 @@ final class RunContext private[graph] (
       deadline,
       admitted,
       remainingSteps,
-      stopped
+      stopped,
+      clientTools
     )
 
   /** This context with `steps` as its [[remainingSteps]], recording usage in the same task's accumulator. */
@@ -331,7 +335,26 @@ final class RunContext private[graph] (
       deadline,
       admitted,
       steps,
-      stopped
+      stopped,
+      clientTools
+    )
+
+  /** This context knowing `tool` too, recording usage in the same task's accumulator: to take an answer to its call. */
+  private[agent] def withClientTool(tool: ClientTool): RunContext =
+    new RunContext(
+      config,
+      position,
+      sink,
+      answers,
+      usage,
+      journal,
+      owner,
+      resumeDigest,
+      deadline,
+      admitted,
+      remainingSteps,
+      stopped,
+      clientTools.including(tool)
     )
 
   /**

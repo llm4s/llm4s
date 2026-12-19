@@ -24,6 +24,10 @@ final class ToolSet private (
 
   def get(name: String): Option[AgentTool[?]] = byName.get(name)
 
+  /** This set with a run's client tools after its own; the run's admission has checked them (RFC 0017). */
+  private[agent] def offering(more: ClientTools): ToolSet =
+    if more.isEmpty then this else new ToolSet(tools ++ more.tools, validator, byTool)
+
   /**
    * The tool definitions in OpenAI's strict format, in order, for callers that send definitions
    * themselves; core's clients receive [[toolFunctions]] instead.
