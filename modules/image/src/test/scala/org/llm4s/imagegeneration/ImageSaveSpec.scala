@@ -9,6 +9,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import java.nio.file.{ Files, Path }
+import java.nio.file.attribute.PosixFilePermissions
 import java.util.Base64
 import scala.jdk.CollectionConverters._
 import scala.concurrent.duration.FiniteDuration
@@ -78,6 +79,32 @@ class ImageSaveSpec extends AnyFlatSpec with Matchers {
       processed.saveToFile(source, overwrite = true) shouldBe Right(())
       Files.readAllBytes(source).toSeq shouldBe payload.toSeq
       listing(dir) shouldBe Set("photo.png")
+  }
+
+  "Saving an image" should "give a new file the permissions a plain write gives, not owner-only ones" in withDir {
+    dir =>
+      assume(Files.getFileStore(dir).supportsFileAttributeView("posix"), "needs POSIX permissions")
+      val plain  = Files.write(dir.resolve("plain.png"), payload)
+      val target = dir.resolve("out.png")
+
+      image(Base64.getEncoder.encodeToString(payload)).saveToFile(target).isRight shouldBe true
+      Files.getPosixFilePermissions(target) shouldBe Files.getPosixFilePermissions(plain)
+
+      val processed = dir.resolve("processed.png")
+      ProcessedImage(payload, MediaType.Png, 1, 1, ImageMetadata()).saveToFile(processed) shouldBe Right(())
+      Files.getPosixFilePermissions(processed) shouldBe Files.getPosixFilePermissions(plain)
+  }
+
+  it should "keep an overwritten file's POSIX permissions" in withDir { dir =>
+    assume(Files.getFileStore(dir).supportsFileAttributeView("posix"), "needs POSIX permissions")
+    val target        = Files.writeString(dir.resolve("out.png"), "old")
+    val groupReadable = PosixFilePermissions.fromString("rw-r-----")
+    Files.setPosixFilePermissions(target, groupReadable)
+
+    image(Base64.getEncoder.encodeToString(payload)).saveToFile(target, overwrite = true).isRight shouldBe true
+    Files.getPosixFilePermissions(target) shouldBe groupReadable
+    Files.readAllBytes(target).toSeq shouldBe payload.toSeq
+    listing(dir) shouldBe Set("out.png")
   }
 
   "The OpenAI image client" should "refuse a response entry with neither b64_json nor url" in {
