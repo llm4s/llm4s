@@ -1,5 +1,6 @@
 package org.llm4s.mcp
 
+import org.llm4s.error.{ CancelledError, LLMError, UnknownError }
 import org.scalatest.EitherValues
 import org.scalatest.OptionValues
 import org.scalatest.flatspec.AnyFlatSpec
@@ -56,6 +57,34 @@ class SseEventsSpec extends AnyFlatSpec with Matchers with EitherValues with Opt
     }
     val error = Using.resource(eventStream(failing, Deadline.now + 5.seconds))(_.readLine().left.value)
     error.message should startWith("GET http://h/sse: I/O error: connection reset")
+  }
+
+  /** The error of a read that throws `failure`, and whether the interrupt flag was left set (now cleared). */
+  private def failedRead(failure: Exception): (LLMError, Boolean) = {
+    val failing = new java.io.InputStream {
+      override def read(): Int = throw failure
+    }
+    val error = Using.resource(eventStream(failing, Deadline.now + 5.seconds))(_.readLine().left.value)
+    (error, Thread.interrupted())
+  }
+
+  it should "report an interrupted read as a cancelled GET and restore the interrupt flag (#4083)" in {
+    val (error, interrupted) = failedRead(new InterruptedException("stop"))
+    error shouldBe a[CancelledError]
+    error.message shouldBe "http.GET was cancelled"
+    interrupted shouldBe true
+  }
+
+  it should "report a failure caused by an interruption as a cancelled GET (#4083)" in {
+    val (error, interrupted) = failedRead(new java.io.IOException("closed", new InterruptedException("stop")))
+    error shouldBe a[CancelledError]
+    error.message shouldBe "http.GET was cancelled"
+    interrupted shouldBe false // the flag belongs to the thread that was interrupted
+  }
+
+  it should "keep a failure that is not I/O as an unknown error, not a failed request" in {
+    val cause = new IllegalStateException("decoder broke")
+    failedRead(cause)._1 shouldBe UnknownError("decoder broke", cause)
   }
 
   "SseEvents" should "remove at most one space after a data field's colon" in withBody(
