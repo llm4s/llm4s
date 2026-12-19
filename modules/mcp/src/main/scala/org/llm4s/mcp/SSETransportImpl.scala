@@ -74,7 +74,14 @@ class SSETransportImpl(
   /** One open event stream: one session, with its endpoint, its reader thread and the requests waiting on it. */
   final private class EventStream(response: StreamingHttpResponse) {
     private val body =
-      new BoundedResponseBody(response.body, Deadline.now + SSETransportImpl.StreamLifetime, timeout, url)
+      new BoundedResponseBody(
+        response.body,
+        Deadline.now + SSETransportImpl.StreamLifetime,
+        timeout,
+        url,
+        "GET",
+        "mcp.sse"
+      )
     val endpoint = new CompletableFuture[String]()
     val pending  = new ConcurrentHashMap[String, CompletableFuture[ujson.Value]]()
 
@@ -264,7 +271,8 @@ class SSETransportImpl(
    * status matters.
    */
   private def readBounded(response: StreamingHttpResponse, deadline: Deadline): Result[String] = {
-    val body = new BoundedResponseBody(response.body, deadline, timeout, url, PayloadLog.MaxChars * 4)
+    val body =
+      new BoundedResponseBody(response.body, deadline, timeout, url, "POST", "mcp.sse", PayloadLog.MaxChars * 4)
     try
       body.readAll() match {
         case Left(cancelled: CancelledError) => Left(cancelled)
