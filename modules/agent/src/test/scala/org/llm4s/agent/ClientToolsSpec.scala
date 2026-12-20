@@ -200,12 +200,16 @@ class ClientToolsSpec
   }
 
   it should "answer a call with an error the model can read when the result is null or not a ClientToolResult" in {
+    val nullParts = ujson.Obj("$type" -> "Parts", "parts" -> ujson.Null)
     for (name, json, problem) <- Seq(
         ("null", ujson.Null, "Invalid answer for 'pick_color'"),
         ("shape", ujson.Obj("colour" -> "blue"), "Invalid answer for 'pick_color'"),
         // accepted, then failing inside the loop, it would leave the thread incomplete for good
         ("null-content", ujson.Obj("content" -> ujson.Null), "Invalid answer for 'pick_color'"),
-        ("null-content-failed", ujson.Obj("content" -> ujson.Null, "error" -> "denied"), "denied")
+        ("null-content-failed", ujson.Obj("content" -> ujson.Null, "error" -> "denied"), "denied"),
+        ("null-parts", ujson.Obj("content" -> nullParts), "Invalid answer for 'pick_color'"),
+        ("null-parts-failed", ujson.Obj("content" -> nullParts, "error" -> "denied"), "denied"),
+        ("blank-error", ujson.Obj("content" -> ujson.Null, "error" -> " "), "gave no reason")
       )
     do
       val client = ScriptedLLMClient.of(

@@ -73,9 +73,12 @@ final private[agent] class ClientTool private (tool: AgentToolSpec[ujson.Value])
   def execute(args: ujson.Value, context: ToolContext): ToolOutcome = ask(ClientTool.question(spec.name))
 
   def resume(args: ujson.Value, question: ujson.Value, answer: ClientToolResult, context: ToolContext): ToolOutcome =
-    // JSON `null` decodes to `null`, as the answer or its content: past here it would fail the run, and the stored
-    // answer would fail every `recover` of the thread after it
-    if answer == null || (answer.content == null && answer.error.isEmpty) then
+    // JSON `null` decodes to `null`, as the answer, its content or the content's parts: past here it would fail the run,
+    // and the stored answer would fail every `recover` of the thread after it
+    def empty = answer.content match
+      case null | ToolContent.Parts(null) => true
+      case _                              => false
+    if answer == null || (empty && answer.error.isEmpty) then
       ToolOutcome.Error(s"Invalid answer for '${spec.name}': it has no content")
     else answered(answer)
 
@@ -85,9 +88,11 @@ final private[agent] class ClientTool private (tool: AgentToolSpec[ujson.Value])
       case Some(error) =>
         val detail = answer.content match
           case null                     => Vector.empty
+          case ToolContent.Parts(null)  => Vector.empty
           case ToolContent.Json(value)  => Vector(ToolErrors.storedText(value))
           case ToolContent.Parts(parts) => parts.collect { case ContentPart.Text(text) => text }
-        ToolOutcome.Error((error +: detail).filter(_.trim.nonEmpty).mkString("\n"))
+        val told = (error +: detail).filter(_.trim.nonEmpty)
+        ToolOutcome.Error(if told.isEmpty then s"'${spec.name}' failed, and gave no reason" else told.mkString("\n"))
 
 private[agent] object ClientTool:
 
