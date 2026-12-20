@@ -193,6 +193,7 @@ object AguiInput:
         Left(ValidationError(at, s"nested JSON more than ${BoundedJson.MaxDepth} levels deep"))
       case Left(_) => Right(None)
 
+  /** A message's `content`, a string or AG-UI parts; `None` when a part is one llm4s does not hold. */
   private def content(m: ujson.Obj, at: String): Result[Option[Vector[ContentPart]]] =
     m.value.get("content") match
       case Some(ujson.Str(text)) => Right(Some(Vector(ContentPart.Text(text))))
