@@ -64,6 +64,18 @@ class SemanticBlocksSpec extends AnyFlatSpec with Matchers {
     )
   }
 
+  it should "group the Scaladoc example into the three blocks its comment describes (#4078)" in {
+    val question = UserMessage("What's the weather?")
+    val checking = AssistantMessage("I'll check for you...")
+    val result   = ToolMessage("""{"temp": 72}""", ToolCallId("call_1"))
+    val answer   = AssistantMessage("It's 72 degrees.")
+    blocksOf(Seq(question, checking, result, answer)) shouldBe Seq(
+      SemanticBlockType.UserAssistantPair   -> Seq(question, checking),
+      SemanticBlockType.StandaloneTool      -> Seq(result),
+      SemanticBlockType.StandaloneAssistant -> Seq(answer)
+    )
+  }
+
   it should "keep a tool message that comes before the answer inside the pair" in {
     blocksOf(Seq(user, toolResult, done)) shouldBe Seq(
       SemanticBlockType.UserAssistantPair -> Seq(user, toolResult, done)
@@ -308,7 +320,21 @@ class SemanticBlocksSpec extends AnyFlatSpec with Matchers {
     SemanticBlock.standaloneAssistant(AssistantMessage("a" * 60)).getBlockSummary shouldBe
       s"Assistant message: '${"a" * 50}...'"
     SemanticBlock.standaloneSystem(system).getBlockSummary shouldBe
-      "Assistant message: 'You are a helpful assistant....'"
+      "Assistant message: 'You are a helpful assistant.'"
+  }
+
+  it should "add ... only when it cut the message (#4078)" in {
+    SemanticBlock.startUserBlock(UserMessage("q" * 50)).addAssistantMessage(done).getBlockSummary shouldBe
+      s"Q&A pair: '${"q" * 50}'"
+    SemanticBlock.startUserBlock(UserMessage("q" * 51)).addAssistantMessage(done).getBlockSummary shouldBe
+      s"Q&A pair: '${"q" * 50}...'"
+  }
+
+  it should "not cut a message inside an emoji that straddles character 50 (#4078)" in {
+    val text    = ("x" * 49) + "\uD83D\uDE00" + "tail" // the emoji's high half is char 49: a cut at 50 would split it
+    val summary = SemanticBlock.standaloneAssistant(AssistantMessage(text)).getBlockSummary
+    summary shouldBe s"Assistant message: '${"x" * 49}...'"
+    summary.codePoints().anyMatch(cp => cp >= Character.MIN_SURROGATE && cp <= Character.MAX_SURROGATE) shouldBe false
   }
 
   it should "name the class of a tool block's first message" in {
