@@ -77,7 +77,7 @@ class StreamableHTTPTransportImpl(
     }.flattened match {
       case Left(error) => Left(transportFailure(error))
       case Right((response, sentSession)) =>
-        val body = new BoundedResponseBody(response.body, deadline, timeout, url)
+        val body = new BoundedResponseBody(response.body, deadline, timeout, url, "POST", "mcp.streamable-http")
         try handleResponse(request, response, body, sentSession)
         finally body.close()
     }
