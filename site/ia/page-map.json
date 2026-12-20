@@ -48,6 +48,7 @@
   ["Guides", "Calling models", "guide/capabilities.md", "keep", ""],
   ["Guides", "Calling models", "guide/cost-controls.md", "keep", ""],
   ["Guides", "Calling models", "guide/caching.md", "keep", ""],
+  ["Guides", "Calling models", "guide/context-management.md", "keep", ""],
   ["Guides", "Calling models", "guide/http-transport.md", "keep", ""],
   ["Guides", "Calling models", "guide/json-libraries.md", "keep", ""],
   ["Guides", "Agents", "guide/agents/index.md", "split", "Overview + quick start (~300 lines); run lifecycle and multi-turn get their own pages"],
