@@ -66,6 +66,8 @@ object PositionalPatternsGainFields {
     "org/llm4s/agent/graph/ClaimRequest"                        -> 4,
     "org/llm4s/agent/graph/RunResumedDetails"                   -> 5,
     "org/llm4s/agent/Suspension"                                -> 7,
+    "org/llm4s/agent/agui/AguiInput"                            -> 11,
+    "org/llm4s/agent/agui/AguiOptions"                          -> 12,
     "org/llm4s/agent/graph/tool/ToolQuestion"                   -> 3,
     "org/llm4s/agent/graph/toolloop/ToolQuestionRequest"        -> 8,
     "org/llm4s/agent/memory/MemoryBounds"                       -> 3,
@@ -329,7 +331,13 @@ object PositionalPatternsGainFields {
    * Each type's extractor arity in 1.1.0 and on main, where 1.1.0's differs from 1.0.0's: a pattern written against
    * 1.1.0 does not have 1.0.0's arity, so this and [[arity10]] never both match. [[Llm4sMigrateFrom_1_0]] reads both.
    */
-  val arity11: Map[String, (Int, Int)] = toCurrent(Map("org/llm4s/agent/Suspension" -> 6))
+  val arity11: Map[String, (Int, Int)] = toCurrent(
+    Map(
+      "org/llm4s/agent/Suspension"       -> 6,
+      "org/llm4s/agent/agui/AguiInput"   -> 8,
+      "org/llm4s/agent/agui/AguiOptions" -> 10
+    )
+  )
 
   /** The maps the rule of [[Llm4sMigrateFrom_0_5]] and [[Llm4sMigrateFrom_0_6]] reads. */
   private[scalafix] val since05: List[Map[String, (Int, Int)]] = List(arity, arity06)

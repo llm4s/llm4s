@@ -4,6 +4,7 @@ import org.llm4s.agent.graph.ThreadId
 import org.llm4s.error.ValidationError
 import org.llm4s.llmconnect.model.*
 import org.llm4s.media.{ MediaSource, MediaType }
+import org.llm4s.testutil.LinearTime
 import org.scalatest.{ EitherValues, LoneElement, OptionValues }
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -307,5 +308,18 @@ class AguiInputSpec extends AnyFlatSpec with Matchers with EitherValues with Opt
     d.withOutboundBytes(0).outboundBytes shouldBe 1
     d.withMaxResubscribes(-1).maxResubscribes shouldBe 0
     AguiOptions(outboundBytes = -5, maxResubscribes = -2) shouldBe d.withOutboundBytes(1).withMaxResubscribes(0)
+  }
+
+  "tool messages" should "be read in time linear in how many a client sends" in {
+    def tool(i: Int): ujson.Value =
+      ujson.Obj("id" -> s"m$i", "role" -> "tool", "toolCallId" -> s"c$i", "content" -> "x")
+    val said: ujson.Value = ujson.Obj("id" -> "a", "role" -> "assistant", "content" -> "ok")
+    def parsed(messages: Vector[ujson.Value]) =
+      AguiInput.parse(ujson.Obj("threadId" -> "t", "runId" -> "r", "messages" -> ujson.Arr.from(messages))).value
+    // one megabyte or so each: every result behind one text, and a text behind each result of a call sent again
+    val many = Vector.tabulate(40000)(tool) :+ said
+    LinearTime.timed("many results, a text behind them")(parsed(many).answeredResults should have size 40000)
+    val mixed = many.take(20000) ++ Vector.fill(20000)(Vector(said, tool(0))).flatten
+    LinearTime.timed("a text between results")(parsed(mixed).clientResults should have size 20000)
   }
 }

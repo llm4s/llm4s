@@ -86,6 +86,26 @@ class AguiOrderingSpec extends AnyFlatSpec with Matchers with ScalaCheckProperty
     ) should not be empty
   }
 
+  it should "fail a pending client call never started, and an interrupt beside one with no snapshots before it" in {
+    val start = RunStarted("t", "r", None)
+    val call  = Vector(ToolCallStart("c", "t", None), ToolCallArgs("c", ""), ToolCallEnd("c"))
+    def done(interrupts: AguiInterrupt*) =
+      RunFinished("t", "r", None, AguiOutcome.ClientTools(Vector("c"), interrupts.toVector), Vector.empty)
+    AguiOrdering.violations((start +: call) :+ done()) shouldBe empty
+    AguiOrdering.violations(Vector(start, done())) should not be empty
+    // an id used again: the earlier call's start is not the pending one's, and a second start needs the first's result
+    val result = ToolCallResult("m", "c", "x", false)
+    AguiOrdering.violations((start +: call) :+ result :+ done()) should not be empty
+    AguiOrdering.violations(((start +: call) :+ result) ++ call :+ done()) shouldBe empty
+    AguiOrdering.violations((start +: call) ++ call :+ done()) should not be empty
+    // only the pending call itself starts the id again
+    val again = ToolCallResult("m2", "c", "y", false)
+    AguiOrdering.violations((((start +: call) :+ result) ++ call :+ again) ++ call :+ done()) should not be empty
+    val plain = RunFinished("t", "r", None, AguiOutcome.Success, Vector.empty)
+    AguiOrdering.violations(((start +: call) :+ result) ++ call :+ plain) should not be empty
+    AguiOrdering.violations((start +: call) :+ done(AguiInterrupt("i", "x"))) should not be empty
+  }
+
   "Text, then a tool call, then text" should "be well ordered" in {
     ordered(
       Seq(

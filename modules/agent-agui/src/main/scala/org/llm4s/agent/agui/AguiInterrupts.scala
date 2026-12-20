@@ -9,6 +9,7 @@ import org.llm4s.agent.graph.toolloop.{
   MiddlewareQuestionRequest,
   ToolQuestionRequest
 }
+import org.llm4s.llmconnect.model.ToolCall
 
 /**
  * A [[Suspension]] as AG-UI interrupts (design, decision 4's table), in the order `ChildInterrupt.of` lists them:
@@ -25,12 +26,31 @@ private[agui] object AguiInterrupts:
     val Breakpoint: String         = "llm4s:breakpoint"
     val DelegatedApproval: String  = "llm4s:delegated_approval"
 
-  def of(s: Suspension): Vector[AguiInterrupt] =
-    s.approvals.map(approval) ++
+  /**
+   * `isClient` tells a call the client's own tool takes, by its tool's name (RFC 0017). The client has not been sent
+   * one the server still holds, so its interrupt is not bound to it with `toolCallId`, and is not marked for server
+   * execution: the call's id, tool and arguments go in `metadata.llm4s`, as for a delegated one. The calls that wait on
+   * the client itself (`Suspension.clientCalls`) are not interrupts.
+   */
+  def of(s: Suspension, isClient: String => Boolean): Vector[AguiInterrupt] =
+    s.approvals.map((id, r) => if isClient(r.call.name) then unsent(approval(id, r), r.call) else approval(id, r)) ++
       s.questions.map(question) ++
-      s.middlewareQuestions.map(middlewareQuestion) ++
-      s.breakpoints.map(breakpoint) ++
+      s.middlewareQuestions.map { (id, r) =>
+        val shown = middlewareQuestion(id, r)
+        r.call.map(_.call).filter(c => isClient(c.name)).fold(shown)(unsent(shown, _))
+      } ++
+      s.breakpoints.map { (id, r) =>
+        val shown = breakpoint(id, r)
+        r.call.filter(c => isClient(c.name)).fold(shown)(unsent(shown, _))
+      } ++
       s.delegated.map((id, d) => delegated(id, d, s))
+
+  private def unsent(interrupt: AguiInterrupt, call: ToolCall): AguiInterrupt =
+    val details = interrupt.metadata("llm4s").obj
+    details("toolCallId") = call.id.asString
+    details("tool") = call.name
+    details("arguments") = ujson.copy(call.arguments)
+    interrupt.withToolCallId(None).withMetadata(ujson.Obj("llm4s" -> details))
 
   private def approval(id: InterruptId, r: ApprovalRequest): AguiInterrupt =
     AguiInterrupt(

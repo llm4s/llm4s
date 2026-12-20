@@ -109,7 +109,7 @@ Some more server duties:
   entry runs. There an interrupt stops only the following, not the run.
 - **Error messages stay on the server.** A failed run is `RUN_ERROR` `llm4s:failed` with the fixed text `the run
   failed`, because a stored error can quote content. `AguiOptions.withExposeErrors(true)` sends the real message.
-- **Image, audio and document URLs** in a user message are passed to the provider as they are. A server that cannot
+- **Image, audio and document URLs** in a user message, or in the result of a browser tool (below), are passed to the provider as they are. A server that cannot
   trust its clients should filter them first.
 
 ## Approvals and questions
@@ -145,6 +145,49 @@ client that reloads then gets the same interrupts again, though they were just a
 second `resume` is `llm4s:thread_busy` until that commit and `llm4s:interrupt_not_pending` after it, also while the
 approved call runs. If the commit lands while it is being checked, it can also be `llm4s:failed`. The first answer
 stands.
+
+## Tools that run in the browser
+
+A front end can declare tools it runs itself in `RunAgentInput.tools`: a CopilotKit action, an `@ag-ui/client` tool.
+They are ignored until you allow them twice, on the agent and on the request:
+
+```scala
+import org.llm4s.agent.{ Agent, AgentBuilder }
+import org.llm4s.agent.agui.*
+import org.llm4s.types.Result
+
+def buildWithBrowserTools(builder: AgentBuilder): Result[Agent] = builder.withClientToolSupport().build()
+
+val browserTools: AguiOptions =
+  AguiOptions.default.withClientTools(ClientToolPolicy.strict.withAllow(Set("pick_color", "open_map")))
+```
+
+When the model calls one, the run ends `RUN_FINISHED` `success` with the call's id in `pendingToolCallIds`. The client
+runs the tool and sends its next input with a `tool` message for that id, and the agent goes on with the result.
+
+{: .warning }
+> **What a client declares goes to your model.** Names, descriptions and schemas reach the prompt without passing your
+> input guardrails, on every model call. `withAllow` limits them to the tools your own pages ship, and
+> `ClientToolPolicy.strict` bounds how many and how large they are.
+
+- **The client gets a call only when the server is done with it.** A call that an approval holds is an interrupt with
+  the tool and its arguments in `metadata.llm4s`, not a tool call. Approved, it is sent with the approved arguments;
+  rejected, or refused by a middleware, it is never sent.
+- **Approvals beside it.** A run that waits on both ends with the `interrupt` outcome, and the calls' ids are in the
+  event's `metadata.llm4s.pendingToolCallIds`. The client can send its results and its `resume` together or apart.
+- **A new message while calls wait.** By default the results that came with it are used, each missing call is answered
+  with an error, the model goes on, and the message is **not taken**: a `CUSTOM` `llm4s.message_not_taken` event says so, and the client must send it again.
+  A client that ignores it loses the message. `AguiOptions.withOnUnanswered(AguiUnanswered.Refuse)` refuses such input
+  instead, with `RUN_ERROR` `llm4s:client_result_missing`, or `llm4s:unsupported_input` when every result was there or a
+  `resume` came with some.
+  Beside a `resume` with no result, a trailing user message is read as the list as it was, and nothing is said of it.
+- **A result that is too large**, or holds content llm4s does not, reaches the model as an error.
+- **A reload** gets the waiting calls again, with nothing run.
+- **A result sent twice** is taken once, as long as your provider gives every call its own id. When nothing waits for it
+  any more, input that brings only that result is `RUN_ERROR` `llm4s:no_user_message`.
+- **Names and schemas.** A tool named like one of the agent's own, or with a schema keyword llm4s cannot check (`oneOf`,
+  `$ref`), is refused with `llm4s:invalid_client_tool`. `withLenientSchemas(true)` keeps such a keyword unchecked.
+- **Not for queued runs.** A queued run has no client to offer tools for, and neither has a subagent.
 
 ## State
 
@@ -197,7 +240,8 @@ def followQueued(
   AguiRun.follow(agent, submitter, entry, scope)(emit)
 ```
 
-It reads the stored events, so it has no text, reasoning or tool-call events: `RUN_STARTED`, `CUSTOM` and state
+It reads the stored events, so it has no text, reasoning or tool-call events (but for calls that wait on the client's
+own tools): `RUN_STARTED`, `CUSTOM` and state
 events, then the closing `MESSAGES_SNAPSHOT`, which has the answer, and the terminal event. The run belongs to the
 queue: a client that leaves stops the following, never the run. `runId` in its events is the entry id. `Left` means the
 entry is unknown or another tenant's, and nothing was written.
@@ -258,8 +302,11 @@ An `@ag-ui/client` `HttpAgent` pointed at `http://localhost:8080/agui/threads/<t
 
 ## Limits
 
-- **Frontend tools** (`RunAgentInput.tools`) are ignored and counted (`llm4s.agui.ignored`); a tool that runs in the
-  browser is [#3457](https://github.com/llm4s/llm4s/issues/3457). `context` and `forwardedProps` are ignored too.
+- **`context` and `forwardedProps`** are ignored and counted (`llm4s.agui.ignored`), and so is `tools` until you allow it
+  (above). The example service allows none yet ([#3457](https://github.com/llm4s/llm4s/issues/3457)).
+- **Browser tools need call ids that do not repeat.** A server behind the OpenAI-compatible client that sends no ids gets
+  `call_0` in every step. If a client then resends a result, llm4s can take it for the next call with that id. And a
+  client that trims its list and adds a text of its own behind a new result can have that result refused as an old one.
 - **A middleware question has no answer schema** in its interrupt; a tool question has the one its tool declares (above).
 - **No reconnect to a running turn**: AG-UI defines none. A reload during a suspension is covered (above); a reload
   while a turn runs gets `llm4s:thread_busy` until it ends, or `llm4s:incomplete_run` on another instance under
@@ -267,5 +314,6 @@ An `@ag-ui/client` `HttpAgent` pointed at `http://localhost:8080/agui/threads/<t
 - **A followed run's `RUN_FINISHED` has no `usage`.**
 - **SSE only**: no protobuf transport.
 
-Metrics, with `AguiOptions.withMetrics`: `llm4s.agui.runs` (by outcome), `llm4s.agui.errors` (by code) and
-`llm4s.agui.ignored` (by field), labelled by agent, never by thread or run.
+Metrics, with `AguiOptions.withMetrics`: `llm4s.agui.runs` (by outcome), `llm4s.agui.errors` (by code),
+`llm4s.agui.ignored` (by field) and `llm4s.agui.client.tools` (by outcome), labelled by agent, never by thread, run or
+tool.

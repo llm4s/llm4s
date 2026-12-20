@@ -7,6 +7,8 @@ import org.llm4s.llmconnect.model.{
   ContentPart,
   Message,
   ModelUsage,
+  ToolCall,
+  ToolCallId,
   ToolMessage,
   UsageSummary,
   UserMessage
@@ -28,16 +30,29 @@ private[agui] object AguiMessages:
   /** The agent's message state key, as the example service reads it. */
   private val MessagesKey = "messages"
 
-  /**
-   * The snapshot, from `closing`'s messages when it has a readable message list, else from `fallback`; `None` when
-   * neither gives one.
-   */
-  def snapshot(
-    threadId: ThreadId,
-    closing: Option[Checkpoint],
-    fallback: Option[Seq[Message]]
-  ): Option[AguiEvent] =
-    closing.flatMap(stored).orElse(fallback).map(ms => AguiEvent.MessagesSnapshot(of(threadId, ms)))
+  /** The messages to show: `closing`'s when it has a readable message list, else `fallback`; `None` for neither. */
+  def held(closing: Option[Checkpoint], fallback: Option[Seq[Message]]): Option[Seq[Message]] =
+    closing.flatMap(stored).orElse(fallback)
+
+  /** `calls` in the order the last message that makes any made them; they wait in the order they suspended. */
+  def inOrder(calls: Vector[ToolCall], messages: Option[Seq[Message]]): Vector[ToolCall] =
+    val made = messages.toVector.flatten.reverseIterator
+      .collectFirst { case a: AssistantMessage if a.toolCalls.nonEmpty => a.toolCalls.map(_.id) }
+      .getOrElse(Nil)
+    calls.sortBy(c => made.indexOf(c.id))
+
+  /** The calls whose results the thread holds: in a message, or kept until the rest of their batch has one. */
+  def answered(checkpoint: Checkpoint): Set[ToolCallId] = results(checkpoint).toSet
+
+  /** [[answered]], each call once for every result: an id is unique within one message only. */
+  def results(checkpoint: Checkpoint): Vector[ToolCallId] =
+    val waiting = checkpoint.snapshot.state
+      .get("tool-results")
+      .flatMap(_.value.arrOpt)
+      .fold(Vector.empty[ToolCallId])(
+        _.toVector.flatMap(_.objOpt).flatMap(_.get("toolCallId")).flatMap(_.strOpt).map(ToolCallId(_))
+      )
+    waiting ++ stored(checkpoint).toVector.flatten.collect { case t: ToolMessage => t.toolCallId }
 
   private val logger = org.slf4j.LoggerFactory.getLogger("org.llm4s.agent.agui.AguiMessages")
 
@@ -65,23 +80,35 @@ private[agui] object AguiMessages:
         if AguiTurns.unpassed(checkpoint, messages) then AguiTurns.withoutAnswer(messages) else messages
       }
 
-  def of(threadId: ThreadId, messages: Seq[Message]): Vector[ujson.Obj] =
-    messages.toVector.zipWithIndex.flatMap { (message, index) =>
+  /**
+   * `messages` as AG-UI's. An assistant message's call that `unsent` picks, and that has no result here, is left out,
+   * and so is a message left with neither text nor calls. Ids stay the index in the thread's list.
+   */
+  def of(
+    threadId: ThreadId,
+    messages: Seq[Message],
+    unsent: ToolCall => Boolean = _ => false
+  ): Vector[ujson.Obj] =
+    val indexed = messages.toVector.zipWithIndex
+    val answers = indexed.collect { case (t: ToolMessage, i) => t.toolCallId -> i }.toMap
+    indexed.flatMap { (message, index) =>
       val id = s"${threadId.value}.$index"
       message match
         case u: UserMessage => Some(ujson.Obj("id" -> id, "role" -> "user", "content" -> content(u.parts, u.content)))
         case a: AssistantMessage =>
-          val obj = ujson.Obj("id" -> id, "role" -> "assistant")
+          // a result behind this message answers its call; one before it, an earlier call that had the same id
+          val calls = a.toolCalls.filterNot(c => unsent(c) && !answers.get(c.id).exists(_ > index))
+          val obj   = ujson.Obj("id" -> id, "role" -> "assistant")
           a.text.foreach(t => obj("content") = t)
-          if a.toolCalls.nonEmpty then
-            obj("toolCalls") = ujson.Arr.from(a.toolCalls.map { c =>
+          if calls.nonEmpty then
+            obj("toolCalls") = ujson.Arr.from(calls.map { c =>
               ujson.Obj(
                 "id"       -> c.id.asString,
                 "type"     -> "function",
                 "function" -> ujson.Obj("name" -> c.name, "arguments" -> ujson.write(c.arguments))
               )
             })
-          Some(obj)
+          Option.when(calls.nonEmpty || a.toolCalls.isEmpty || a.text.exists(_.nonEmpty))(obj)
         case t: ToolMessage =>
           Some(
             ujson.Obj(

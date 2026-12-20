@@ -25,6 +25,10 @@ import scala.concurrent.duration.*
  * @param metrics where [[AguiRun]] counts its requests ([[AguiMetrics]]); none by default
  * @param stateView which part of the thread's state the client sees ([[AguiStateView]]); [[AguiStateView.none]] by
  *   default, which sends no state event but the `{}` snapshot of an interrupt ending (design, decision 5)
+ * @param clientTools which of the tools a front end declares the model is offered ([[ClientToolPolicy]]);
+ *   [[ClientToolPolicy.none]] by default, which ignores them
+ * @param onUnanswered what a new message does on a thread that waits on client tools it brings no result for:
+ *   [[AguiUnanswered.Decline]] by default
  */
 @Experimental
 final case class AguiOptions private (
@@ -37,7 +41,9 @@ final case class AguiOptions private (
   drainTimeout: FiniteDuration,
   maxResubscribes: Int,
   metrics: Option[MetricsCollector],
-  stateView: AguiStateView
+  stateView: AguiStateView,
+  clientTools: ClientToolPolicy,
+  onUnanswered: AguiUnanswered
 ):
   def withRaw(value: Boolean): AguiOptions                      = copy(raw = value)
   def withExposeErrors(value: Boolean): AguiOptions             = copy(exposeErrors = value)
@@ -50,6 +56,8 @@ final case class AguiOptions private (
   def withMetrics(value: MetricsCollector): AguiOptions         = copy(metrics = Some(value))
   def withMetrics(value: Option[MetricsCollector]): AguiOptions = copy(metrics = value)
   def withStateView(value: AguiStateView): AguiOptions          = copy(stateView = value)
+  def withClientTools(value: ClientToolPolicy): AguiOptions     = copy(clientTools = value)
+  def withOnUnanswered(value: AguiUnanswered): AguiOptions      = copy(onUnanswered = value)
 
 @Experimental
 object AguiOptions:
@@ -57,7 +65,10 @@ object AguiOptions:
   /** 4 MiB: the frames held for a slow client by default. */
   val DefaultOutboundBytes: Int = 4 * 1024 * 1024
 
-  /** No `RAW` events, error messages kept on the server, no seeding, incomplete runs refused, no state shown. */
+  /**
+   * No `RAW` events, error messages kept on the server, no seeding, incomplete runs refused, no state
+   * shown, client tools ignored.
+   */
   val default: AguiOptions = apply()
 
   def apply(
@@ -70,7 +81,9 @@ object AguiOptions:
     drainTimeout: FiniteDuration = 5.seconds,
     maxResubscribes: Int = 3,
     metrics: Option[MetricsCollector] = None,
-    stateView: AguiStateView = AguiStateView.none
+    stateView: AguiStateView = AguiStateView.none,
+    clientTools: ClientToolPolicy = ClientToolPolicy.none,
+    onUnanswered: AguiUnanswered = AguiUnanswered.Decline
   ): AguiOptions =
     new AguiOptions(
       raw,
@@ -82,7 +95,9 @@ object AguiOptions:
       drainTimeout,
       math.max(0, maxResubscribes),
       metrics,
-      stateView
+      stateView,
+      clientTools,
+      onUnanswered
     )
 
 /** What input on a thread whose last run is incomplete (cancelled, a client gone, timed out, crashed) does. */
@@ -128,6 +143,17 @@ object AguiMetrics:
   val Errors: Metric.Counter =
     Metric.counter("llm4s.agui.errors", "AG-UI requests that ended in RUN_ERROR, by code", "agent", "code")
 
-  /** Input fields llm4s ignored that a request sent with a value: `state`, `tools`, `context`, `forwardedProps`. */
+  /**
+   * Input llm4s ignored that a request sent: a field with a value (`state`, `context`, `forwardedProps`, and `tools`
+   * with no client tools allowed), or, with them allowed, a `tool_message` for a call that is not the client's to answer.
+   */
   val Ignored: Metric.Counter =
     Metric.counter("llm4s.agui.ignored", "RunAgentInput fields sent and ignored, by field", "agent", "field")
+
+  /**
+   * Client tools ([[AguiOptions.clientTools]]): requests whose tools were `offered` to the agent or `refused` (for
+   * their tools, or for a message under [[AguiUnanswered.Refuse]]), and calls
+   * `called` (sent to the client the first time), `answered` by it, and `declined` for want of an answer.
+   */
+  val ClientTools: Metric.Counter =
+    Metric.counter("llm4s.agui.client.tools", "AG-UI client tools, by what became of them", "agent", "outcome")

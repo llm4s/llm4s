@@ -15,6 +15,8 @@ import org.llm4s.agent.agui.AguiEvent.*
  *  - a `TOOL_CALL_RESULT` follows its call's `TOOL_CALL_END`, unless the call is in `answering`; the tool message it
  *    mints has an id no other message has.
  *  - an interrupt `RUN_FINISHED` comes right after `STATE_SNAPSHOT` then `MESSAGES_SNAPSHOT`.
+ *  - a run that ends with client calls pending started each of them after its id's last result (RFC 0017). Call ids are
+ *    unique within one message only, so such a call may start again an id whose earlier call has its result.
  *  - a `STATE_DELTA` patches a state the client has: a `STATE_SNAPSHOT` comes before it (design, decision 5).
  */
 object AguiOrdering:
@@ -27,6 +29,11 @@ object AguiOrdering:
     var ended      = Set.empty[String]
     var terminal   = false
     var stateSeen  = false
+    var open       = Set.empty[String]
+    val pending = events.lastOption.toVector.flatMap {
+      case RunFinished(_, _, _, AguiOutcome.ClientTools(ids, _), _) => ids
+      case _                                                        => Vector.empty
+    }.toSet
 
     def fail(i: Int, rule: String) = out += s"#$i ${events(i).eventType}: $rule"
 
@@ -42,7 +49,11 @@ object AguiOrdering:
         case _: RunFinished | _: RunError =>
           terminal = true
           e match
-            case RunFinished(_, _, _, AguiOutcome.Interrupt(_), _) =>
+            case RunFinished(_, _, _, AguiOutcome.ClientTools(ids, _), _) if !ids.forall(open) =>
+              fail(i, s"pending client calls $ids, not all started")
+            case _ => ()
+          e match
+            case RunFinished(_, _, _, outcome, _) if outcome.toJson("type").str == "interrupt" =>
               val before = events.slice(i - 2, i).map(_.eventType)
               if before != Vector("STATE_SNAPSHOT", "MESSAGES_SNAPSHOT") then
                 fail(i, s"an interrupt outcome not after STATE_SNAPSHOT, MESSAGES_SNAPSHOT but $before")
@@ -78,7 +89,9 @@ object AguiOrdering:
             fail(i, s"reasoning $id not closed next")
           i = j + 1
         case ToolCallStart(id, _, parent) =>
-          if calls(id) then fail(i, s"tool call $id started twice")
+          def last = !events.drop(i + 1).exists { case ToolCallStart(`id`, _, _) => true; case _ => false }
+          if calls(id) && (open(id) || !pending(id) || !last) then fail(i, s"tool call $id started twice")
+          open += id
           if answering(id) then fail(i, s"tool call $id is being answered and was started again")
           parent.foreach(p => if !textIds(p) then fail(i, s"parentMessageId $p names no text message started"))
           calls += id
@@ -91,6 +104,7 @@ object AguiOrdering:
         case ToolCallResult(messageId, id, _, _) =>
           if startedIds(messageId) then fail(i, s"message $messageId minted twice")
           startedIds += messageId
+          open -= id
           if !ended(id) && !answering(id) then fail(i, s"a result for tool call $id, never started")
         case _: TextMessageContent | _: TextMessageEnd | _: ReasoningMessageStart | _: ReasoningMessageContent |
             _: ReasoningMessageEnd | _: ReasoningEnd | _: ToolCallArgs | _: ToolCallEnd =>

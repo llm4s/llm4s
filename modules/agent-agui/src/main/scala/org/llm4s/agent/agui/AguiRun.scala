@@ -2,6 +2,7 @@ package org.llm4s.agent.agui
 
 import org.llm4s.agent.{ Agent, AgentResult, AgentRun, AgentStatus, Suspension }
 import org.llm4s.agent.graph.*
+import org.llm4s.agent.graph.tool.{ ClientToolResult, ToolContent }
 import org.llm4s.agent.service.{ EntryId, RunSubmitter }
 import org.llm4s.annotation.Experimental
 import org.llm4s.error.{ CancelledError, LLMError, ValidationError }
@@ -76,7 +77,8 @@ object AguiRun:
    * has gone, or the calling thread was interrupted (its flag set again). The queued-run follow mode (design, settled
    * point 1 and decision 6): durable fidelity only, `RUN_STARTED`, `CUSTOM` and state events, then the closing
    * `MESSAGES_SNAPSHOT` and terminal event from the entry's closing checkpoint; no text, reasoning or tool call events,
-   * which are never stored. `runId` in `RUN_STARTED` and `RUN_FINISHED` is the entry id.
+   * which are never stored, but for the calls of an entry that ends waiting on the client's own tools (RFC 0017), read
+   * from its suspension. `runId` in `RUN_STARTED` and `RUN_FINISHED` is the entry id.
    *
    * The run belongs to the queue: a failing `emit` or an interrupt stops the following, never the run. `Left`, with
    * nothing emitted, when the entry cannot be read for `scope`'s tenant (unknown, reclaimed, or another tenant's).
@@ -133,6 +135,11 @@ object AguiRun:
   /** A recovery that did not end within the drain timeout after it was cancelled. */
   private case object RecoveryTimedOut extends LLMError:
     val message: String = "the recovery did not end after it was cancelled"
+
+  private val WaitsOnInterrupts = "the thread waits on interrupts: answer them with resume"
+  private val WaitsOnClient     = "the thread waits on client tools: send a tool message with each one's result"
+  private val OneAtATime =
+    "the thread waits on client tools: send their results first, and the user message once that run has ended"
 
   /** Why input on a thread whose last answer has not passed the agent's checks, and could not be recovered, is refused. */
   private[agui] val UnpassedRefusal: String =
@@ -254,8 +261,14 @@ object AguiRun:
       ready.signalAll()
     }
 
+  private val NoContent: ToolContent = ToolContent.Json(ujson.Str(""))
+
+  /** What the model is told of a client's call that a new message left without a result. */
+  private val NoResult: ClientToolResult =
+    ClientToolResult(NoContent, Some("the client returned no result for this call"))
+
   final private class Session(
-    agent: Agent,
+    served: Agent,
     input: AguiInput,
     scope: AguiScope,
     options: AguiOptions,
@@ -268,6 +281,9 @@ object AguiRun:
       case AguiScope.Tenant(tenant, principal) => base.withTenantId(tenant).withPrincipal(principal)
       case AguiScope.Unscoped                  => base.withTenantId(None).withPrincipal(None)
     ).withRunId(RunId.random())
+
+    // the agent every run of the request is made through: with the client's tools, once they are checked
+    @volatile private var agent = served
 
     private val outbound = new Outbound(options.outboundBytes)
 
@@ -296,7 +312,9 @@ object AguiRun:
     private val runRef                 = new AtomicReference[AgentRun](null)
 
     def run(): Unit =
-      input.ignored.toVector.sorted.foreach(field => count(AguiMetrics.Ignored, field))
+      input.ignored.toVector.sorted
+        .filterNot(field => field == "tools" && options.clientTools.offers)
+        .foreach(field => count(AguiMetrics.Ignored, field))
       val writer = Thread.ofVirtual().name(s"agui-writer-${config.runId.value}").start(() => write())
       Using.resource(new AutoCloseable { def close(): Unit = finish(writer) })(_ => begin())
       if reinterrupt then Thread.currentThread().interrupt()
@@ -324,24 +342,175 @@ object AguiRun:
       while writer.isAlive do if CancelledError.catchInterrupt(writer.join()).isLeft then reinterrupt = true
     }
 
-    private def refusal(): AguiMapper = new AguiMapper(threadId, input.runId, None, options, Set.empty)
+    private def refusal(): AguiMapper = newMapper(None)
+
+    private def newMapper(
+      run: Option[RunId],
+      answering: Set[ToolCallId] = Set.empty,
+      clientOwned: Set[ToolCallId] = Set.empty
+    ): AguiMapper =
+      new AguiMapper(threadId, input.runId, run, options, answering, served.loop.isClientCall, clientOwned)
 
     private def begin(): Unit =
       if !ClientRunId.matches(input.runId) then
         refuse(AguiMapper.Codes.InvalidRunId, "the runId must be 1 to 128 characters of A-Z a-z 0-9 . _ : -")
       else if input.protocolVersion.exists(_.takeWhile(_ != '.') != "1") then
         refuse(AguiMapper.Codes.UnsupportedVersion, "only AG-UI protocol version 1 is supported")
-      else
+      else if offered() then
         read(agent.pending(threadId, config)) match
-          case Left(error)                             => refuse(codeOf(error), messageOf(error))
-          case Right(pending) if input.resume.nonEmpty => resume(pending)
-          case Right(Some(_)) if options.strictInterrupts =>
-            refuse(AguiMapper.Codes.ResumeRequired, "the thread waits on interrupts: answer them with resume")
-          case Right(Some(suspension)) => interruptsAgain(suspension)
-          case Right(None) =>
-            input.message match
-              case None          => refuse(AguiMapper.Codes.NoUserMessage, "the last message must be a user message")
-              case Some(message) => turn(message)
+          case Left(error) => refuse(codeOf(error), messageOf(error))
+          case Right(pending) =>
+            strays(pending)
+            proceed(pending)
+
+    private def proceed(pending: Option[Suspension]): Unit =
+      pending match
+        case Some(suspension) if suspension.clientCalls.nonEmpty => clientCalls(suspension)
+        case pending if input.resume.nonEmpty                    => resume(pending)
+        case Some(_) if options.strictInterrupts =>
+          refuse(AguiMapper.Codes.ResumeRequired, WaitsOnInterrupts)
+        case Some(suspension) => interruptsAgain(suspension)
+        case None =>
+          input.message match
+            case None =>
+              refuse(
+                AguiMapper.Codes.NoUserMessage,
+                if input.clientResults.isEmpty then "the last message must be a user message"
+                else "no call waits for a tool message's result now, and the last message is not a user message"
+              )
+            case Some(message) => turn(message)
+
+    /**
+     * Takes the input's tools, when the server allows any: from here [[agent]] offers them to every run of the request.
+     * `false` once the request is refused, with nothing read or run: `llm4s:invalid_client_tool`.
+     */
+    private def offered(): Boolean =
+      input.clientTools.filter(_ => options.clientTools.offers) match
+        case None => true
+        case Some(tools) =>
+          options.clientTools
+            .decode(tools)
+            .flatMap(specs =>
+              served.checkingClientTools(specs, options.clientTools.lenientSchemas).left.map(_.message)
+            ) match
+            case Left(problem) =>
+              refuseClient(AguiMapper.Codes.InvalidClientTool, problem)
+              false
+            case Right(offering) =>
+              agent = offering
+              count(AguiMetrics.ClientTools, "offered")
+              true
+
+    private def refuseClient(code: String, message: String): Unit =
+      count(AguiMetrics.ClientTools, "refused")
+      refuse(code, message)
+
+    /**
+     * Counts input that has a `tool` message for a call that neither waits on the client nor has its result already: a
+     * server tool's, or one the thread never made. It is never taken. Resent history is not counted.
+     */
+    private def strays(pending: Option[Suspension]): Unit =
+      val unasked = input.clientResults.keySet -- pending.toVector.flatMap(_.clientCalls.map(_._2.call.id))
+      if options.clientTools.offers && unasked.nonEmpty then
+        val stray = latest() match
+          // while a run holds the thread, the result it is taking is in neither place yet
+          case Some(c) => c.status != CheckpointStatus.Running && (unasked -- AguiMessages.answered(c)).nonEmpty
+          case None    => !options.seedHistory
+        if stray then count(AguiMetrics.Ignored, "tool_message")
+
+    /**
+     * Input on a thread that waits on the client's own tools (RFC 0017; design `2026-12-03-agui-client-tools-design.md`,
+     * decision 5). Its `tool` messages answer the calls they name, beside its `resume`; what it leaves unanswered is sent
+     * again when the run ends. A new user message cannot be taken, since the thread waits: [[AguiOptions.onUnanswered]]
+     * says whether the input is refused, or its results taken, the missing ones declined and the message left. While an
+     * interrupt is pending too, the message could not run after the calls either, so nothing is declined for it.
+     */
+    private def clientCalls(suspension: Suspension): Unit =
+      val waiting = suspension.clientCalls.map((id, request) => request.call.id -> id)
+      // of a client whose list is behind the thread, an earlier call's result, its id used again: the thread holds as
+      // many for that id as the list has. A list that is up to date has one more
+      val doubted = input.answeredResults.filter((call, _) => waiting.exists(_._1 == call))
+      val held    = if doubted.isEmpty then Vector.empty else latest().fold(Vector.empty)(AguiMessages.results)
+      val stale   = doubted.filter((call, sent) => sent <= held.count(_ == call)).keySet
+      val results = waiting
+        .filterNot((call, _) => stale(call))
+        .flatMap((call, id) => input.clientResults.get(call).map(r => id -> within(r)))
+        .toMap
+      val missing    = waiting.filterNot((_, id) => results.contains(id))
+      val interrupts = AguiInterrupts.of(suspension, _ => false).nonEmpty
+      val refusing   = options.onUnanswered == AguiUnanswered.Refuse
+      // beside a `resume` alone a trailing user message is the list as it was; one behind a call's result is new
+      val behindResults = results.nonEmpty && input.message.nonEmpty
+      if input.resume.nonEmpty then
+        AguiResumes.answers(suspension, input.resume) match
+          case Left(r)                               => refuse(r.code, r.message)
+          case Right(_) if behindResults && refusing => refuseClient(AguiMapper.Codes.UnsupportedInput, OneAtATime)
+          case Right(answers) =>
+            answerClient(suspension, results, answers, if behindResults then notTaken(Vector.empty) else Vector.empty)
+      else if options.strictInterrupts && (interrupts || (results.isEmpty && input.message.isEmpty)) then
+        refuse(AguiMapper.Codes.ResumeRequired, if interrupts then WaitsOnInterrupts else WaitsOnClient)
+      else
+        input.message match
+          case None if results.isEmpty => interruptsAgain(suspension)
+          case None                    => answerClient(suspension, results)
+          case Some(_) if refusing =>
+            if missing.isEmpty then refuseClient(AguiMapper.Codes.UnsupportedInput, OneAtATime)
+            else refuseClient(AguiMapper.Codes.ClientResultMissing, WaitsOnClient)
+          case Some(_) if interrupts && results.isEmpty => interruptsAgain(suspension, notTaken(Vector.empty))
+          case Some(_) if interrupts => answerClient(suspension, results, opening = notTaken(Vector.empty))
+          case Some(_) =>
+            answerClient(
+              suspension,
+              results,
+              missing.map((_, id) => id -> upickle.default.writeJs(NoResult)).toMap,
+              notTaken(missing.map(_._1))
+            )
+
+    /**
+     * `result`, or for one over the limit an error the model reads in its place. Not a refusal of the input: a front end
+     * sends its whole list each time, so every later input would be refused for the same result.
+     */
+    private def within(result: ClientToolResult): ClientToolResult =
+      if options.clientTools.admits(result) then result
+      else
+        val limit = options.clientTools.maxResultBytes
+        ClientToolResult(NoContent, Some(s"the client's result takes more than $limit bytes, so it was not read"))
+
+    private def notTaken(declined: Vector[ToolCallId]): Vector[AguiEvent] =
+      Vector(
+        AguiEvent.Custom(
+          AguiMapper.MessageNotTaken,
+          ujson.Obj("declined" -> ujson.Arr.from(declined.map(_.asString)))
+        )
+      )
+
+    /** Resumes the thread with the client's `results` and `others`, the answers to its interrupts or to calls declined. */
+    private def answerClient(
+      suspension: Suspension,
+      results: Map[InterruptId, ClientToolResult],
+      others: Map[InterruptId, ujson.Value] = Map.empty,
+      opening: Vector[AguiEvent] = Vector.empty
+    ): Unit =
+      val answers  = others ++ results.map((id, result) => id -> upickle.default.writeJs(result))
+      val declined = suspension.clientCalls.count((id, _) => others.contains(id))
+      resumeWith(suspension, answers, opening) {
+        count(AguiMetrics.ClientTools, "answered", results.size)
+        count(AguiMetrics.ClientTools, "declined", declined)
+      }
+
+    private def resumeWith(
+      suspension: Suspension,
+      answers: Map[InterruptId, ujson.Value],
+      opening: Vector[AguiEvent] = Vector.empty
+    )(onStarted: => Unit): Unit =
+      follow(
+        AguiResumes.answering(suspension),
+        AguiResumes.clientOwned(suspension, served.loop.isClientCall),
+        suspension.clientCalls.map(_._1).toSet,
+        opening
+      ) { listener =>
+        agent.streamResume(threadId, answers, config, nested = false)(listener).tap(_.foreach(_ => onStarted))
+      }
 
     private def refuse(code: String, message: String): Unit =
       val m = refusal()
@@ -352,20 +521,25 @@ object AguiRun:
         case None => refuse(AguiMapper.Codes.InterruptNotPending, "the thread has no pending interrupt")
         case Some(suspension) =>
           AguiResumes.answers(suspension, input.resume) match
-            case Left(r) => refuse(r.code, r.message)
-            case Right(answers) =>
-              follow(AguiResumes.answering(suspension))(agent.streamResume(threadId, answers, config, nested = false))
+            case Left(r)        => refuse(r.code, r.message)
+            case Right(answers) => resumeWith(suspension, answers)(())
 
-    /** Input with no `resume` on a suspended thread: nothing runs, and its interrupts are sent again (decision 4). */
-    private def interruptsAgain(suspension: Suspension): Unit =
+    /**
+     * Input with no `resume` on a suspended thread: nothing runs, and its interrupts are sent again (decision 4), and
+     * the calls that wait on the client.
+     */
+    private def interruptsAgain(suspension: Suspension, opening: Vector[AguiEvent] = Vector.empty): Unit =
       val m = refusal()
-      send(m.started(None) ++ parked(m, suspension))
+      send(m.started(None) ++ opening ++ parked(m, suspension))
 
     /** The interrupt ending of a suspended thread no run of this request was followed on: its state read here. */
     private def parked(m: AguiMapper, suspension: Suspension): Vector[AguiEvent] =
       val closing = latest()
       def state   = if viewing then closing.flatMap(opened(m, _)) else None
-      m.ending(Right(suspended(suspension)), closing, state.getOrElse(ujson.Obj()))
+      val ending  = m.ending(Right(suspended(suspension)), closing, state.getOrElse(ujson.Obj()))
+      // a success that names the client's calls has no STATE_SNAPSHOT of its own
+      if ending.exists(_.isInstanceOf[AguiEvent.StateSnapshot]) then ending
+      else state.fold(ending)(s => m.stateEvents(s) ++ ending)
 
     /** The thread's pending interrupts as a result, for an interrupt ending built again; no messages of its own. */
     private def suspended(suspension: Suspension): AgentResult =
@@ -393,7 +567,7 @@ object AguiRun:
                       .abandon(threadId, config = config.withRunId(RunId.random()))
                       .flatMap(_ => agent.stream(threadId, message, config, history, nested = false)(listener))
                   case other => other
-              follow(Set.empty)(start)
+              follow(Set.empty, Set.empty, Set.empty)(start)
 
     /**
      * Under [[AguiIncomplete.Abandon]]: a thread whose last run stopped with an answer its `afterAgent` hooks have not
@@ -411,7 +585,7 @@ object AguiRun:
           case Left(error) => Some(() => refuse(codeOf(error), messageOf(error)))
           case Right(found)
               if found.headOption.exists(c => c.status == CheckpointStatus.Running && AguiTurns.unpassed(c)) =>
-            mapper = new AguiMapper(threadId, input.runId, Some(config.runId), options, Set.empty)
+            mapper = newMapper(Some(config.runId))
             mapped(_ => Vector.empty)
             recover() match
               case _ if gone => Some(() => ())
@@ -425,7 +599,7 @@ object AguiRun:
                     Some(() =>
                       mapped(
                         _.failed(
-                          "the thread waits on interrupts: answer them with resume",
+                          WaitsOnInterrupts,
                           AguiMapper.Codes.ResumeRequired
                         )
                       )
@@ -486,15 +660,24 @@ object AguiRun:
             )
           case Right(_) => Right(input.seed)
 
-    /** Starts the run with this session's listener, follows it to its end and closes it. */
-    private def follow(answering: Set[ToolCallId])(start: (StreamEvent => Unit) => Result[AgentRun]): Unit =
+    /**
+     * Starts the run with this session's listener, follows it to its end and closes it. `waited` are the client's calls
+     * that waited before it, and `opening` what is sent as soon as `RUN_STARTED` is.
+     */
+    private def follow(
+      answering: Set[ToolCallId],
+      clientOwned: Set[ToolCallId],
+      waited: Set[InterruptId],
+      opening: Vector[AguiEvent] = Vector.empty
+    )(start: (StreamEvent => Unit) => Result[AgentRun]): Unit =
       // a recovery before the turn has written RUN_STARTED already, with this mapper
       if !mapper.isStarted then
-        mapper = new AguiMapper(threadId, input.runId, Some(config.runId), options, answering)
+        mapper = newMapper(Some(config.runId), answering, clientOwned)
         // the state before the turn, read here and never on the listener; a new thread has none
         if viewing then initial = openingState(mapper)
       // after a recovery RUN_STARTED is out already: the state it left goes now, as the turn's opening snapshot
       else if viewing then mapped(m => openingState(m).fold(Vector.empty[AguiEvent])(m.stateEvents))
+      if opening.nonEmpty then mapped(_ => opening)
       start(listen) match
         case Left(error) if mapper.isStarted => mapped(_.failed(messageOf(error), codeOf(error)))
         case Left(error)                     => refuse(codeOf(error), messageOf(error))
@@ -510,7 +693,16 @@ object AguiRun:
                 stopFollowing()
                 mapped(_.failed("the run did not end after it was cancelled", AguiMapper.Codes.CancelTimeout))
             }
-          else uninterrupted(close(awaited))
+          else
+            awaited.toOption.map(_.status).foreach {
+              case AgentStatus.Suspended(suspension) => called(suspension, waited)
+              case _                                 => ()
+            }
+            uninterrupted(close(awaited))
+
+    /** Counts the client's calls a run ended waiting on that did not wait already: each is sent the first time. */
+    private def called(suspension: Suspension, waited: Set[InterruptId]): Unit =
+      count(AguiMetrics.ClientTools, "called", suspension.clientCalls.count((id, _) => !waited(id)))
 
     /** After a client gone or a listener failure: the run cancelled and awaited, so the thread is free. */
     private def release(run: AgentRun): Unit =
@@ -841,8 +1033,8 @@ object AguiRun:
       outbound.put(Item.Frame(event), size(event), interruptible)
       if terminal then probe.onTerminalQueued()
 
-    private def count(metric: org.llm4s.metrics.Metric.Counter, label: String): Unit =
-      options.metrics.foreach(_.increment(metric, Seq(agent.id.value, label)))
+    private def count(metric: org.llm4s.metrics.Metric.Counter, label: String, times: Int = 1): Unit =
+      if times > 0 then options.metrics.foreach(_.increment(metric, Seq(agent.id.value, label), times.toDouble))
 
     private def size(event: AguiEvent): Int = ujson.write(event.toJson).length
 

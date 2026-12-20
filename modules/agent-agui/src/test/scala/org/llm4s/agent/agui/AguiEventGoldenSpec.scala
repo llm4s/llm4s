@@ -66,6 +66,22 @@ class AguiEventGoldenSpec extends AnyFlatSpec with Matchers:
     )
   }
 
+  it should "name the client's pending calls in a success, and in the metadata of an interrupt" in {
+    golden(
+      AguiEvent
+        .RunFinished("t1", "run-a", None, AguiOutcome.ClientTools(Vector("c1", "c2"), Vector.empty), Vector.empty),
+      """{"type":"RUN_FINISHED","threadId":"t1","runId":"run-a",
+         "outcome":{"type":"success","pendingToolCallIds":["c1","c2"]}}"""
+    )
+    val approval = AguiInterrupt("i1", "tool_call")
+    golden(
+      AguiEvent.RunFinished("t1", "run-a", None, AguiOutcome.ClientTools(Vector("c1"), Vector(approval)), Vector.empty),
+      """{"type":"RUN_FINISHED","threadId":"t1","runId":"run-a",
+         "outcome":{"type":"interrupt","interrupts":[{"id":"i1","reason":"tool_call"}]},
+         "metadata":{"llm4s":{"pendingToolCallIds":["c1"]}}}"""
+    )
+  }
+
   "An Interrupt" should "carry subagentRunId and leave out what it does not have" in {
     golden(
       AguiEvent.RunFinished(

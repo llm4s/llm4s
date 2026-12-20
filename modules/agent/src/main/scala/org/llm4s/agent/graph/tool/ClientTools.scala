@@ -67,8 +67,11 @@ object ClientToolResult:
  * The loop's stand-in for a client tool: it runs nothing, and asks the client to. Its answer needs no more than the
  * call's name, so a run that does not repeat the tool can still take it ([[ClientTool.named]]).
  */
-final private[agent] class ClientTool private (tool: AgentToolSpec[ujson.Value])
-    extends AgentTool.Asking[ujson.Value, ujson.Value, ClientToolResult](tool):
+final private[agent] class ClientTool private (
+  tool: AgentToolSpec[ujson.Value],
+  /** The schema a call's arguments are checked against: the one the model is told, less what is let through unchecked. */
+  val checked: ujson.Value
+) extends AgentTool.Asking[ujson.Value, ujson.Value, ClientToolResult](tool):
 
   def execute(args: ujson.Value, context: ToolContext): ToolOutcome = ask(ClientTool.question(spec.name))
 
@@ -84,9 +87,11 @@ final private[agent] class ClientTool private (tool: AgentToolSpec[ujson.Value])
       case None => ToolOutcome.success(answer.content)
       case Some(error) =>
         val detail = answer.content match
-          case null                     => Vector.empty
-          case ToolContent.Json(value)  => Vector(ToolErrors.storedText(value))
-          case ToolContent.Parts(parts) => parts.collect { case ContentPart.Text(text) => text }
+          case null => Vector.empty
+          // stored as `""`, which says nothing after the error
+          case ToolContent.Json(ujson.Str("")) => Vector.empty
+          case ToolContent.Json(value)         => Vector(ToolErrors.storedText(value))
+          case ToolContent.Parts(parts)        => parts.collect { case ContentPart.Text(text) => text }
         ToolOutcome.Error((error +: detail).filter(_.trim.nonEmpty).mkString("\n"))
 
 private[agent] object ClientTool:
@@ -94,23 +99,53 @@ private[agent] object ClientTool:
   /** The question every client call asks: the tool's name, under a key no front end has to read. */
   def question(name: String): ujson.Value = ujson.Obj("clientTool" -> name)
 
-  def of(spec: ClientToolSpec): ClientTool =
-    new ClientTool(AgentToolSpec[ujson.Value](spec.name, spec.description, Schema.raw(spec.parameters)))
+  def of(spec: ClientToolSpec, lenient: Boolean = false): ClientTool =
+    new ClientTool(
+      AgentToolSpec[ujson.Value](spec.name, spec.description, Schema.raw(spec.parameters)),
+      if lenient then checkable(spec.parameters) else spec.parameters
+    )
+
+  /**
+   * `schema` without each `pattern` Java cannot compile, as a JavaScript one may be, and each `type` that JSON Schema
+   * does not have: a validator passes over the other keywords it does not support, but refuses every value for these,
+   * so the tool could never be called.
+   */
+  private def checkable(schema: ujson.Value): ujson.Value = schema match
+    case ujson.Obj(fields) =>
+      ujson.Obj.from(fields.toVector.collect {
+        case ("properties", ujson.Obj(props)) =>
+          "properties" -> ujson.Obj.from(props.toVector.map((name, sub) => name -> checkable(sub)))
+        case ("items", sub)                => "items" -> checkable(sub)
+        case ("anyOf", ujson.Arr(schemas)) => "anyOf" -> ujson.Arr.from(schemas.map(checkable))
+        case (key, value)
+            if !Set("pattern", "type")(key) || ToolArgumentValidator.default
+              .unsupported(ujson.Obj(key -> value))
+              .isEmpty =>
+          key -> value
+      })
+    case other => other
 
   /** The stand-in that takes the answer of a stored call to `name`, whatever the client declared. */
   def named(name: String): ClientTool =
-    new ClientTool(AgentToolSpec[ujson.Value](name, "", Schema.raw(ujson.Obj("type" -> "object"))))
+    val schema = ujson.Obj("type" -> "object")
+    new ClientTool(AgentToolSpec[ujson.Value](name, "", Schema.raw(schema)), schema)
 
 /** The client tools of one run, as `RunContext` carries them to the loop's nodes: never stored. */
-final private[agent] class ClientTools(val specs: Vector[ClientToolSpec], val tools: Vector[ClientTool]):
+final private[agent] class ClientTools(
+  val specs: Vector[ClientToolSpec],
+  val tools: Vector[ClientTool],
+  /** Whether a schema keyword the agent's validator does not support is let through, unchecked. */
+  val lenient: Boolean = false
+):
   private val byName: Map[String, ClientTool] = tools.map(t => t.spec.name -> t).toMap
   def isEmpty: Boolean                        = tools.isEmpty
   def get(name: String): Option[ClientTool]   = byName.get(name)
 
   /** These tools and `tool`, for the task that takes the answer to a call of it. */
   def including(tool: ClientTool): ClientTools =
-    new ClientTools(specs, tools.filterNot(_.spec.name == tool.spec.name) :+ tool)
+    new ClientTools(specs, tools.filterNot(_.spec.name == tool.spec.name) :+ tool, lenient)
 
 private[agent] object ClientTools:
-  val none: ClientTools                              = new ClientTools(Vector.empty, Vector.empty)
-  def of(specs: Vector[ClientToolSpec]): ClientTools = new ClientTools(specs, specs.map(ClientTool.of))
+  val none: ClientTools = new ClientTools(Vector.empty, Vector.empty)
+  def of(specs: Vector[ClientToolSpec], lenient: Boolean = false): ClientTools =
+    new ClientTools(specs, specs.map(ClientTool.of(_, lenient)), lenient)

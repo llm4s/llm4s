@@ -286,6 +286,36 @@ and client tools. *Mapping client calls from the live event*: the approval case 
 *Refusing results without `resume` entries in the mixed case*: the usual client would get an error after doing its
 part. *Importing the tool message as history*: trusts client content for any call id.
 
+**As built (slice C2).** Where the code departs from the above, or settles what it left open:
+
+- A call is a client tool's when the family can offer client tools and no agent of it offers a tool of that name. So a
+  request that approves or rejects one need not repeat the client's tools for the mapper to know it.
+- A run that waits on the client ends `AguiOutcome.ClientTools(pendingToolCallIds, interrupts)`, a new case, so
+  `Success` and `Interrupt` keep their shape.
+- A new message while an interrupt is pending beside the client calls declines nothing: the message could not run after
+  the calls either, so both are sent again, with `llm4s.message_not_taken`.
+- `ClientToolPolicy.none` still takes the result of a call that already waits, so turning client tools off strands no
+  thread.
+- Results with a new message are taken under `Decline`, and the message is not (`llm4s.message_not_taken`); only `Refuse`
+  answers `llm4s:unsupported_input`. A front end sends its whole list each time, so a refusal for what the list holds
+  would repeat for every later input: the lock open question 3 rejects.
+- For the same reason a result over its limit is an error the model reads, not `llm4s:client_result_too_large`.
+- A `tool` message is history when an answer and then a user message or another call follow it in the input, or a
+  message that uses its call id again: llm4s holds call ids unique within one message only. A result
+  with only an answer behind it is taken when the list has more results for that id than the thread holds: a client
+  whose list is behind the thread has no more. For the same reason a client call is also sent when its id was an
+  earlier call's in the same run. Two cases stay open, both under an id
+  used again: a client that resends only its newest result has it taken for the new call, and one that trims its list
+  and adds a text behind a new result has it refused.
+- A call refused before it starts (invalid arguments) has a live result and no live start. Its result is kept until the
+  durable `ToolExecuted` names the tool, and is not sent when it is the client's.
+- A result whose content llm4s does not hold (a video part) is an error the model reads, not a missing result.
+- A lenient schema's `pattern` that Java cannot compile, or `type` JSON Schema does not have, is left unchecked: the
+  validator would refuse every value.
+- The snapshot leaves out a client call answered in part of a batch until the batch is whole, since its result is not a
+  message of the thread yet.
+- The metric is `llm4s.agui.client.tools`: a metric's name takes no underscore.
+
 ### 6. Security and tenancy
 
 - **Scope.** Unchanged: `AguiScope` sets the run's tenant and principal, and `Agent.resume` refuses another tenant's
