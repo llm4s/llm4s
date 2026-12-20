@@ -89,13 +89,13 @@ class SecretLeakGuardrailSpec extends AnyFunSpec with Matchers with EitherValues
     }
 
     describe("SecretType sets") {
-      it("default set contains 7 types and excludes PrivateKeyPem") {
-        SecretType.default should have size 7
+      it("default set contains 12 types and excludes PrivateKeyPem") {
+        SecretType.default should have size 12
         SecretType.default should not contain SecretType.PrivateKeyPem
       }
 
-      it("all set contains 8 types including PrivateKeyPem") {
-        SecretType.all should have size 8
+      it("all set contains 13 types including PrivateKeyPem") {
+        SecretType.all should have size 13
         SecretType.all should contain(SecretType.PrivateKeyPem)
       }
     }
