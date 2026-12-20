@@ -15,7 +15,7 @@ source modules/agent-tools/src/main/resources/reference.conf 9cbae52a8d04b142a1e
 source modules/agent/src/main/resources/reference.conf 24864c40cf8a5372ba0cd985cb87ea66d1fe81a01344cc7876ee042a6e543d40
 source modules/anthropic/src/main/resources/reference.conf e686e73eab8f79586048b9c5c9c5ab26d8bcec3f3a47844f96b720f0980e2925
 source modules/core/src/main/resources/reference.conf 378b2a490ff4ef3567a07601b1f194875ff6047bf90e1e7336fa465c38353bf6
-source modules/deploy-service/src/main/resources/reference.conf 3a8f65fb35ca0de855b9c6c33374936491cc8f18964aadd800c02785e84b7bb1
+source modules/deploy-service/src/main/resources/reference.conf 913bf7b67066667298c9cf06a88db9acadfab1902408ae93cae2932f693f5747
 source modules/gemini/src/main/resources/reference.conf 04f3d28ff8020605023b89659ce533936b0656bb1c29061f3acf55ab19d4dc6e
 source modules/mcp/src/main/resources/reference.conf d623b675417e02db0662b3f63e34f6ba481c971e136cb9ff74c1f5a5ffa23b3b
 source modules/observability-prometheus/src/main/resources/reference.conf ff1830a0a2624c84a35bc69f3c1e8951ef20169b1c9a5d39be4b26cc7c8bc815
@@ -37,7 +37,7 @@ source modules/trace-opentelemetry/src/main/resources/reference.conf 0caaaaf2b78
 source modules/vectorstore-elasticsearch/src/main/resources/reference.conf a87eff0908a8fa705b01109e104768dd4da0f0f95eb8d91d779aa0bb11ad6469
 source modules/vectorstore-redis/src/main/resources/reference.conf e33a52da149c04730d536a2176975e9d775a9eb9509d2e48f2d45908759aa322
 source modules/workspace/workspaceClient/src/main/resources/reference.conf dbbe5a3723d9727c0b187ebecd876977952c1f7c2177fa6924232d8c8942680e
-page 274cb6f5b2bc9f4d6c90fc1af835fea56d73e13f4eda5fb0d1fbbcf25e96d0f5
+page cbdac3eddb447c7a5dbdcce3379fb545827c13e7020accf423f9eb0bac75705d
 -->
 
 # Configuration Keys
@@ -59,7 +59,7 @@ sections under `llm4s.providers`, which the application declares. Their keys are
 [configuration guide](../getting-started/configuration), and the same guide lists
 [every environment variable llm4s reads](../getting-started/configuration#environment-variables-llm4s-reads).
 
-210 keys from 28 `reference.conf` files.
+211 keys from 28 `reference.conf` files.
 
 1. TOC
 {:toc}
@@ -402,6 +402,7 @@ The example agent service in `modules/deploy-service` (not published).
 | `llm4s.deploy-service.events.pageSize` | int | `100` | - | `modules/deploy-service` (unpublished) | The most events one read returns. |
 | `llm4s.deploy-service.events.wait` | duration | `15 seconds` | - | `modules/deploy-service` (unpublished) | How long one read of the store waits for a commit before the stream sends a keep-alive comment. |
 | `llm4s.deploy-service.host` | string | `"0.0.0.0"` | - | `modules/deploy-service` (unpublished) | The address the HTTP server binds. |
+| `llm4s.deploy-service.maxBodyBytes` | size | `10 MiB` | `LLM4S_SERVICE_MAX_BODY_BYTES` | `modules/deploy-service` (unpublished) | The longest request body POST /threads/{threadId}/runs and POST /agui/threads/{threadId} read. |
 | `llm4s.deploy-service.metrics.enabled` | boolean | `true` | `LLM4S_SERVICE_METRICS` | `modules/deploy-service` (unpublished) | Whether GET /metrics is served. |
 | `llm4s.deploy-service.port` | int | `8080` | `PORT` | `modules/deploy-service` (unpublished) | The port the HTTP server listens on. |
 | `llm4s.deploy-service.schedule.cron` | - | - | `LLM4S_SERVICE_SCHEDULE_CRON` | `modules/deploy-service` (unpublished) | When it fires: a five-field cron expression, such as "0 9 * * MON-FRI". |

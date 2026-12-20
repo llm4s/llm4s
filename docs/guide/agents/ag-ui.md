@@ -236,7 +236,7 @@ Streaming text across instances needs a relay of live events, which is
 `modules/deploy-service` serves both on top of its run queue and worker:
 
 - `POST /agui/threads/{threadId}`: a `RunAgentInput` whose `threadId` is the path's, run in-process with
-  `Abandon`; `400` for a body that is not one.
+  `Abandon`; `400` for a body that is not one, `413` for one longer than `maxBodyBytes` (10 MiB by default).
 - `GET /agui/runs/{entryId}`: a run queued through `POST /threads/{threadId}/runs`, followed; `404` for an id
   never issued, `410` for an entry reclaimed or another tenant's, as the run queue answers both.
 
