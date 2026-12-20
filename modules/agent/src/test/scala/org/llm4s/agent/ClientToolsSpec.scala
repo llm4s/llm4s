@@ -80,6 +80,21 @@ class ClientToolsSpec
     failed.withError(None) shouldBe ok
   }
 
+  it should "keep the JSON a client sends and a checkpoint stores (RFC 0017, Wire formats)" in {
+    val parts = ToolContent.Parts(Vector(ContentPart.Text("blue")))
+    for (result, json) <- Seq(
+        ClientToolResult(ToolContent.Json(ujson.Str("blue"))) ->
+          """{"content":{"$type":"Json","value":"blue"}}""",
+        ClientToolResult(ToolContent.Json(ujson.Obj("hex" -> "#00f")), Some("denied")) ->
+          """{"content":{"$type":"Json","value":{"hex":"#00f"}},"error":"denied"}""",
+        ClientToolResult(parts) ->
+          """{"content":{"$type":"Parts","parts":[{"type":"text","text":"blue"}]}}"""
+      )
+    do
+      ujson.read(upickle.default.write(result)) shouldBe ujson.read(json)
+      upickle.default.read[ClientToolResult](json) shouldBe result
+  }
+
   // ---- offered, called, answered
 
   "A run with client tools" should "offer them after the agent's own, suspend on a call, and go on with its result" in {

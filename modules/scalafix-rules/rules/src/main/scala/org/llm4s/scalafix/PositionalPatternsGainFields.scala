@@ -326,8 +326,8 @@ object PositionalPatternsGainFields {
   )
 
   /**
-   * Each type's extractor arity in 1.1.0 and on main, where 1.1.0's differs from 1.0.0's: a pattern written against
-   * 1.1.0 does not have 1.0.0's arity, so this and [[arity10]] never both match. [[Llm4sMigrateFrom_1_0]] reads both.
+   * Each type's extractor arity in 1.1.0 and on main, where 1.1.0's differs from both 1.0.0's and main's: a pattern
+   * written against 1.1.0 does not have 1.0.0's arity, so this and [[arity10]] never both match. [[Llm4sMigrateFrom_1_0]] reads both.
    */
   val arity11: Map[String, (Int, Int)] = toCurrent(Map("org/llm4s/agent/Suspension" -> 6))
 

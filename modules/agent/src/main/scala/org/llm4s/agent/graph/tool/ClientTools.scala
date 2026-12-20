@@ -73,8 +73,8 @@ final private[agent] class ClientTool private (tool: AgentToolSpec[ujson.Value])
   def execute(args: ujson.Value, context: ToolContext): ToolOutcome = ask(ClientTool.question(spec.name))
 
   def resume(args: ujson.Value, question: ujson.Value, answer: ClientToolResult, context: ToolContext): ToolOutcome =
-    // JSON `null` decodes to `null`, as the answer, its content or the content's parts: past here it would fail the run,
-    // and the stored answer would fail every `recover` of the thread after it
+    // JSON `null` decodes to `null`. As the answer or its content it would fail the run past here, and the stored answer
+    // every `recover` of the thread after it; as the content's parts it is told the same way
     def empty = answer.content match
       case null | ToolContent.Parts(null) => true
       case _                              => false
