@@ -120,7 +120,8 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
       case None => Right(())
       case Some(config) =>
         val immediate = config.get("returnImmediately").flatMap(_.boolOpt).contains(true)
-        val modes     = config.get("acceptedOutputModes").flatMap(_.arrOpt).map(_.flatMap(_.strOpt).toSet)
+        val modes =
+          config.get("acceptedOutputModes").flatMap(_.arrOpt).map(_.flatMap(_.strOpt).map(A2aServer.mediaType).toSet)
         if immediate then
           Left(RpcError.unsupported("returnImmediately is not supported: use SendStreamingMessage for an early reply"))
         else if modes.exists(m => m.nonEmpty && !m.exists(A2aServer.TextModes.contains)) then
@@ -317,6 +318,13 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
 object A2aServer:
 
   private val TextModes = Set("text/plain", "text/*", "*/*")
+
+  /**
+   * An accepted output mode as the media type it names: without parameters such as `; charset=utf-8`, and in lower
+   * case, since type and subtype are case-insensitive (RFC 9110, 8.3.1).
+   */
+  private def mediaType(mode: String): String =
+    mode.takeWhile(_ != ';').trim.toLowerCase(java.util.Locale.ROOT)
 
   /**
    * A server for `agent`, refused when `card` is not valid ([[A2aAgentCard.validated]]) or one of `options.maxTasks`,
