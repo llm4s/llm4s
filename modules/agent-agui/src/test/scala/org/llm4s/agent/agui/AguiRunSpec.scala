@@ -463,6 +463,35 @@ class AguiRunSpec
     agent.pending(ThreadId("t-reload")).value shouldBe defined
   }
 
+  it should "send interrupts again without an empty MESSAGES_SNAPSHOT when the thread's latest checkpoint cannot be read" in {
+    // an empty snapshot would clear the client's message list; with no readable messages none is sent
+    (1 to 4).foreach { nth =>
+      val armed = new java.util.concurrent.atomic.AtomicBoolean(false)
+      val reads = new AtomicInteger(0)
+      val store = intercepted { (method, args) =>
+        val latest = method == "history" && args.contains(None)
+        Option.when(latest && armed.get && reads.incrementAndGet() == nth)(
+          Left(ValidationError("store", "a read that failed"))
+        )
+      }
+      val agent = built(
+        Agent
+          .builder("assistant", ScriptedLLMClient.of(calling(call("c1", "deploy", "prod"))))
+          .withToolSet(SpecTools.set(deploy(new CopyOnWriteArrayList[String]())))
+          .withMiddleware(new ApprovalMiddleware(request => Some(s"review ${request.call.id.asString}")))
+          .withRuntime(new GraphRuntime(store))
+      )
+      runAgui(agent, input(s"t-unread-$nth", "deploy"))
+      armed.set(true)
+      val again = runAgui(agent, input(s"t-unread-$nth", "something else"))
+      withClue(s"latest read $nth fails: ${types(again)}: ") {
+        again.collect { case MessagesSnapshot(ms) => ms } should not contain Vector.empty
+        types(again).last should (be("RUN_FINISHED").or(be("RUN_ERROR")))
+        agent.pending(ThreadId(s"t-unread-$nth")).value shouldBe defined // nothing ran: the interrupts still wait
+      }
+    }
+  }
+
   it should "before a resume commits, send the interrupts again and refuse a second resume; after, find none pending" in {
     // `Agent.pending` reads the suspension until the resume's first checkpoint (a note on #3545). The store holds that
     // commit; the thread is claimed, so a second resume is busy, in this runtime or another over the same store
