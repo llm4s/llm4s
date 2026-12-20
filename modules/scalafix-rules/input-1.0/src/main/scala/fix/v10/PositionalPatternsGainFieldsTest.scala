@@ -384,4 +384,13 @@ object PositionalPatternsGainFieldsTest {
     case TraceEvent.ToolExecuted(name, _, _, _, _, _) => Some(ModelName(name))
     case _ => None
   }
+
+  // ToolQuestion and ToolQuestionRequest gained `answerSchema` (#3456)
+  def questionCodecOf(question: org.llm4s.agent.graph.tool.ToolQuestion[String, String]): Any = question match {
+    case org.llm4s.agent.graph.tool.ToolQuestion(codec, _) => codec
+  }
+
+  def questionOf(request: org.llm4s.agent.graph.toolloop.ToolQuestionRequest): ujson.Value = request match {
+    case org.llm4s.agent.graph.toolloop.ToolQuestionRequest(_, _, question, _, _, _, _) => question
+  }
 }

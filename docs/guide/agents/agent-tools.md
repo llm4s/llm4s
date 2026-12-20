@@ -138,6 +138,43 @@ for showing it to a person. The question and answer types are part of the tool's
 an answer that does not decode as `Ans` is not refused by `resume` but becomes that call's error result, which the
 model sees. `resume` may itself `ask` again, or return any other outcome.
 
+### Give the answer a schema
+
+Pass the schema of `Ans` after the spec, and whoever shows the question knows what a valid answer looks like:
+
+```scala
+import org.llm4s.agent.graph.tool.{ AgentTool, AgentToolSpec, ToolContent, ToolContext, ToolOutcome }
+import org.llm4s.toolapi.{ Schema, SchemaDefinition }
+import upickle.default.ReadWriter
+
+final case class Deploy(app: String) derives ReadWriter
+final case class Pick(choice: String, reason: Option[String] = None) derives ReadWriter
+
+val deploySchema: SchemaDefinition[Deploy] =
+  Schema.`object`[Deploy]("Deploy").withRequiredField("app", Schema.string("The app to deploy"))
+
+val pickSchema: SchemaDefinition[Pick] =
+  Schema
+    .`object`[Pick]("Where to deploy")
+    .withRequiredField("choice", Schema.string("The environment").withEnum(Seq("staging", "prod")))
+    .withOptionalField("reason", Schema.string("Why"))
+
+final class DeployTool
+    extends AgentTool.Asking[Deploy, String, Pick](
+      AgentToolSpec[Deploy]("deploy", "Deploys an app", deploySchema),
+      pickSchema
+    ):
+  def execute(args: Deploy, context: ToolContext): ToolOutcome = ask(s"Where should ${args.app} go?")
+
+  def resume(args: Deploy, question: String, answer: Pick, context: ToolContext): ToolOutcome =
+    ToolOutcome.success(ToolContent.Json(ujson.Str(s"${args.app} is on ${answer.choice}")))
+```
+
+`ToolQuestionRequest.answerSchema` is that schema as JSON, stored with the question, so a client that reloads, or one
+answering a subagent's question, sees it too. The [AG-UI adapter](ag-ui#approvals-and-questions) sends it as the
+interrupt's `responseSchema`. It describes the answer and does not check it: the answer is still decoded as `Ans`, so
+keep the two in step, or derive the schema from `Ans` with `llm4s-schema-derivation` (`SchemaOf[Pick].definition`).
+
 Typed tools live in `llm4s-agent` because they need the agent loop: its thread state, approvals and questions.
 A tool that needs none of those, and that other code (an MCP server, a plain `complete` call) should be able to
 call too, is a core `ToolFunction` ([Build Your Own Tool](../custom-tools)); the agent adapts it.

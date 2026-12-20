@@ -13,10 +13,10 @@ module: llm4s-agent
 
 # RFC 0016: An answer schema on ToolQuestion, sent as AG-UI's responseSchema
 
-- **Status:** Proposed
+- **Status:** Proposed; implemented for 1.2.0, which is not released yet
 - **Author(s):** @Somay-kousis
 - **Tracking issue:** [#3456](https://github.com/llm4s/llm4s/issues/3456)
-- **Pull request:** [#4008](https://github.com/llm4s/llm4s/pull/4008); the implementation follows once it is accepted
+- **Pull request:** [#4008](https://github.com/llm4s/llm4s/pull/4008); the implementation is the pull request that closes [#3456](https://github.com/llm4s/llm4s/issues/3456)
 
 ## Summary
 

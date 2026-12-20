@@ -9,7 +9,7 @@ grand_parent: User Guide
 type: guide
 module: llm4s-agent-agui
 since: 1.1.0
-cites_open_issues: [3456, 3457, 3458]
+cites_open_issues: [3457, 3458]
 cites_issues: [2451]
 ---
 
@@ -130,7 +130,9 @@ pending approval, question or breakpoint ([Human Review](human-review)). The cli
 ```
 
 An approval takes `{approved: true}`, `{approved: true, editedArgs: {...}}` or `{approved: false, reason?: "..."}`.
-A tool question takes the tool's answer as JSON. The resumed run sends the approved call's `TOOL_CALL_RESULT` against
+A tool question takes the tool's answer as JSON. A tool that declares the schema of its answer
+([agent tools](agent-tools#give-the-answer-a-schema)) has it sent as the interrupt's `responseSchema`, so the front end
+can build a form; without one the client sees only the question, in `metadata.llm4s.question`. The resumed run sends the approved call's `TOOL_CALL_RESULT` against
 its original id, never a second `TOOL_CALL_START`.
 
 A client that reloads during a suspension has lost the interrupts. Input with no `resume` on a suspended thread
@@ -258,7 +260,7 @@ An `@ag-ui/client` `HttpAgent` pointed at `http://localhost:8080/agui/threads/<t
 
 - **Frontend tools** (`RunAgentInput.tools`) are ignored and counted (`llm4s.agui.ignored`); a tool that runs in the
   browser is [#3457](https://github.com/llm4s/llm4s/issues/3457). `context` and `forwardedProps` are ignored too.
-- **A tool question has no answer schema** in its interrupt yet ([#3456](https://github.com/llm4s/llm4s/issues/3456)).
+- **A middleware question has no answer schema** in its interrupt; a tool question has the one its tool declares (above).
 - **No reconnect to a running turn**: AG-UI defines none. A reload during a suspension is covered (above); a reload
   while a turn runs gets `llm4s:thread_busy` until it ends, or `llm4s:incomplete_run` on another instance under
   `Refuse`, except just after a `resume` starts (above).
