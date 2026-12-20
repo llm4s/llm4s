@@ -17,7 +17,8 @@ import scala.util.matching.Regex
  *     to each level of its backslash escapes decoded (`\"`, `\\`, `\n`, `"`, ...), up to `MaxDepth` levels.
  *     Beyond that, the rest of the enclosing literal is masked (the rest of the text, if it has none).
  *  2. '''Token detectors.''' Every match of a `SecretPatterns` detector (`sk-...`, `sk-ant-...`, `AIza...`, `pa-...`,
- *     Langfuse keys, `AKIA...`, JWTs, PEM private keys) is masked, as are `Bearer`/`Basic` tokens and the password of
+ *     Langfuse keys, `AKIA...`/`ASIA...`, `sk-or-v1-...`, `xai-...`, `gsk_...`, `pplx-...`, GitHub tokens, JWTs, PEM
+ *     private keys) is masked, as are `Bearer`/`Basic` tokens and the password of
  *     a URL's userinfo.
  *  3. '''Nothing else is promised.'''
  *
