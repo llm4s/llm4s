@@ -254,6 +254,56 @@ class AguiInputSpec extends AnyFlatSpec with Matchers with EitherValues with Opt
     in.message shouldBe Some(UserMessage("q"))
   }
 
+  // #4171: a body whose ignored `state` is `arrays` nested arrays around 1; the body object is level 1, so the body
+  // nests arrays + 1 deep
+  private def nestedBody(arrays: Int): String =
+    """{"threadId": "t1", "runId": "run-1", "messages": [{"id": "u", "role": "user", "content": "hi"}], "state": """ +
+      "[" * arrays + "1" + "]" * arrays + "}"
+
+  // #4171: an earlier assistant message whose one call's `arguments` string is `depth` nested arrays around 1
+  private def withArguments(depth: Int): ujson.Obj =
+    val arguments = "[" * depth + "1" + "]" * depth
+    body(
+      ujson.Obj(
+        "id"   -> "a1",
+        "role" -> "assistant",
+        "toolCalls" -> ujson.Arr(
+          ujson
+            .Obj("id" -> "c1", "type" -> "function", "function" -> ujson.Obj("name" -> "n", "arguments" -> arguments))
+        )
+      ),
+      user("q")
+    )()
+
+  it should "refuse a body nested more than 512 levels deep with a ValidationError, without an exception (#4171)" in {
+    Seq(513, 5000).foreach { depth =>
+      val refused = AguiInput.parse(nestedBody(depth - 1)).left.value
+      refused shouldBe a[ValidationError]
+      refused.message should include("512 levels deep")
+    }
+  }
+
+  it should "still accept a body nested exactly 512 levels deep (#4171)" in {
+    AguiInput.parse(nestedBody(511)).value.message shouldBe Some(UserMessage("hi"))
+  }
+
+  it should "refuse toolCalls[].function.arguments nested more than 512 levels deep with a ValidationError (#4171)" in {
+    Seq(513, 5000).foreach { depth =>
+      val refused = AguiInput.parse(withArguments(depth)).left.value
+      refused shouldBe a[ValidationError]
+      refused.message should include("messages[0].toolCalls[0].function.arguments")
+      refused.message should include("512 levels deep")
+    }
+    // the same input as text, where the arguments' brackets sit inside a string and the body itself is shallow
+    AguiInput.parse(ujson.write(withArguments(513))).left.value shouldBe a[ValidationError]
+  }
+
+  it should "still accept toolCalls[].function.arguments nested exactly 512 levels deep (#4171)" in {
+    val in = parsed(withArguments(512))
+    in.seed.loneElement shouldBe a[AssistantMessage]
+    in.unseedable shouldBe empty
+  }
+
   it should "take audio from data, and no part from an unknown source or a media type of the wrong kind" in {
     val wav = java.util.Base64.getEncoder.encodeToString(Array[Byte](9, 9))
     def single(part: ujson.Obj) =
