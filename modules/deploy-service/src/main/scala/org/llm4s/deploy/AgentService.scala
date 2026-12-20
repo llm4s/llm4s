@@ -6,6 +6,7 @@ import org.llm4s.agent.service.*
 import org.llm4s.error.{ ContentFilteredError, LLMError, ValidationError }
 import org.llm4s.trace.TraceContext
 import org.llm4s.types.Result
+import org.llm4s.util.BoundedJson
 import org.slf4j.LoggerFactory
 
 import java.nio.charset.StandardCharsets
@@ -221,8 +222,17 @@ object AgentService:
   private[deploy] def invalidCursor(raw: String): ValidationError =
     invalid("Last-Event-ID", s"must be a non-negative event number, was '${raw.take(32)}'")
 
+  /**
+   * The body as a JSON object. One nested deeper than [[BoundedJson.MaxDepth]] is refused before it is parsed, so nothing
+   * that handles it later overflows the stack (#4139).
+   */
   private def parse(body: String): Result[ujson.Obj] =
-    Try(ujson.read(body)).toOption.flatMap(_.objOpt.map(ujson.Obj(_))).toRight(invalid("body", "must be a JSON object"))
+    BoundedJson.read(body) match {
+      case Left(BoundedJson.TooDeep()) =>
+        Left(invalid("body", s"must not nest JSON more than ${BoundedJson.MaxDepth} levels deep"))
+      case parsed =>
+        parsed.toOption.flatMap(_.objOpt.map(ujson.Obj(_))).toRight(invalid("body", "must be a JSON object"))
+    }
 
   private def inputOf(json: ujson.Obj): Result[QueuedInput] =
     Vector("query", "answers", "recover").filter(json.value.contains) match
