@@ -276,6 +276,40 @@ class ToolOutputCompressorSpec extends AnyFlatSpec with Matchers {
     processed should include("[+20 additional stack frames]")
   }
 
+  it should "cut a large text that only mentions an exception or a log level, as it cuts any text" in {
+    // a page or document that names an exception, or says "INFO " or "WARN ", is classed as an error or a log; with
+    // no stack frames and few lines, the error and log compressors left it whole, at any size
+    val prose = (1 to 3000).map(i => s"word$i").mkString(" ")
+    val texts = Seq(
+      s"The guide explains when a NullPointerException is thrown. $prose",
+      s"ERROR: the page below could not be summarised. $prose",
+      (1 to 40).map(i => s"WARN line $i: " + ("detail " * 150)).mkString("\n")
+    )
+    texts.foreach { text =>
+      text.getBytes("UTF-8").length should be > 8192
+      val result = ToolOutputCompressor.compress(Seq(ToolMessage(text, ToolCallId("c"))), None).toOption.get.head
+      withClue(text.take(40)) {
+        result.content.length should be < 2048
+        result.content should startWith(text.take(20))
+      }
+    }
+  }
+
+  it should "still keep a short stack trace and a short log whole" in {
+    val frames = (1 to 8).map(i => s"\tat com.example.orders.OrderService.process(OrderService.java:$i)")
+    val trace  = (Seq("java.lang.IllegalStateException: " + ("the order was rejected " * 100)) ++ frames).mkString("\n")
+    val log    = (1 to 60).map(i => s"INFO  step $i of the nightly import finished").mkString("\n")
+    Seq(trace, log).foreach { text =>
+      text.getBytes("UTF-8").length should ((be > 2048).and(be <= 8192))
+      ToolOutputCompressor
+        .compress(Seq(ToolMessage(text, ToolCallId("c"))), None)
+        .toOption
+        .get
+        .head
+        .content shouldBe text
+    }
+  }
+
   // ============ Generic Text Compression ============
 
   private def compressedText(text: String): String = {
