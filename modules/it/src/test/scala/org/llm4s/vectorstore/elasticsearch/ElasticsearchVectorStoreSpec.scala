@@ -135,6 +135,17 @@ class ElasticsearchVectorStoreSpec extends AnyWordSpec with Matchers with Before
       store.count() shouldBe Right(1L)
     }
 
+    "write a record whose metadata value is longer than Lucene's term limit" in withElasticsearch {
+      val long   = "x" * 40000
+      val record = rec("doc-long", Array(1f, 0f, 0f), "lang" -> "en", "summary" -> long)
+
+      store.upsert(record) shouldBe Right(())
+      store.get("doc-long") shouldBe Right(Some(record))
+      // the long entry is kept but not indexed: other filters still match the record, one on that value does not
+      store.list(filter = Some(MetadataFilter.Equals("lang", "en"))).map(_.map(_.id)) shouldBe Right(Seq("doc-long"))
+      store.list(filter = Some(MetadataFilter.Equals("summary", long))).map(_.map(_.id)) shouldBe Right(Seq.empty)
+    }
+
     "delete by ID, by prefix and by filter" in withElasticsearch {
       store.upsertBatch(records) shouldBe Right(())
 

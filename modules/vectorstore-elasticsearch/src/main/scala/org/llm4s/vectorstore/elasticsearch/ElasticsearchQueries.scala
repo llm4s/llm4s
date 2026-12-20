@@ -20,10 +20,12 @@ import org.llm4s.vectorstore.MetadataFilter
  * key would be refused (#3167). Filters run on two `keyword` arrays instead: `metadata_keys`, every key as written,
  * for `HasKey`, and `metadata_entries`, each entry as [[entry]] encodes it, for `Equals`, `In` and `Contains`. An
  * entry is the key's length, `:`, the key and the value, so two entries are equal exactly when key and value are, and
- * a `Contains` is a `wildcard` behind the literal key prefix. A `flattened` field (Elasticsearch) would also keep keys
- * from being paths, but it reads `a.b` and a nested `a` → `b` as one key, has no OpenSearch counterpart that takes a
- * `wildcard`, and leaves no exact way to tell one key from another; nested `{key, value}` documents would cost one
- * hidden document per entry and a `nested` query inside every kNN filter.
+ * a `Contains` is a `wildcard` behind the literal key prefix. An entry longer than [[MaxIndexedLength]] characters is
+ * not indexed, so no filter matches it (a filter on such a value is `match_none`), but the record is still written.
+ * A `flattened` field (Elasticsearch) would also keep keys from being paths, but it reads `a.b` and a nested `a` → `b`
+ * as one key, has no OpenSearch counterpart that takes a `wildcard`, and leaves no exact way to tell one key from
+ * another; nested `{key, value}` documents would cost one hidden document per entry and a `nested` query inside every
+ * kNN filter.
  *
  * OpenSearch shares all of this but the vector field and the kNN query; those are in
  * [[org.llm4s.vectorstore.opensearch.OpenSearchQueries]].
@@ -36,7 +38,15 @@ private[vectorstore] object ElasticsearchQueries {
   val MetadataField  = "metadata"
   val EntriesField   = "metadata_entries"
   val KeysField      = "metadata_keys"
-  val SeqField       = "seq"
+
+  /**
+   * The longest entry or key, in characters, that is indexed for filtering. Lucene refuses a term over 32,766 UTF-8
+   * bytes and with it the whole document, so a longer entry is kept in `_source` but not indexed (`ignore_above`):
+   * the record is written and read back, and a filter on that value matches nothing. 8,191 characters stay under the
+   * limit for any text, at 4 bytes a character.
+   */
+  val MaxIndexedLength = 8191
+  val SeqField         = "seq"
 
   /** The body of `PUT /<index>`: the mapping, with the vector sized and the similarity set. */
   def indexDefinition(dimensions: Int, similarity: ElasticsearchSimilarity): ujson.Obj =
@@ -59,8 +69,8 @@ private[vectorstore] object ElasticsearchQueries {
         EmbeddingField -> vectorField,
         ContentField   -> ujson.Obj("type" -> "text"),
         MetadataField  -> ujson.Obj("type" -> "object", "enabled" -> false),
-        EntriesField   -> ujson.Obj("type" -> "keyword"),
-        KeysField      -> ujson.Obj("type" -> "keyword"),
+        EntriesField   -> ujson.Obj("type" -> "keyword", "ignore_above" -> MaxIndexedLength),
+        KeysField      -> ujson.Obj("type" -> "keyword", "ignore_above" -> MaxIndexedLength),
         SeqField       -> ujson.Obj("type" -> "long")
       )
     )
@@ -113,13 +123,25 @@ private[vectorstore] object ElasticsearchQueries {
   /** A query that matches no document. */
   val MatchNone: ujson.Obj = ujson.Obj("match_none" -> ujson.Obj())
 
-  /** The query DSL clause for `filter`. */
+  /** Whether `term` is short enough to be indexed; no indexed entry or key is longer (see [[MaxIndexedLength]]). */
+  private def indexable(term: String): Boolean = term.length <= MaxIndexedLength
+
+  /**
+   * The query DSL clause for `filter`. A value too long to be indexed matches nothing (`match_none`), as no indexed
+   * entry can equal or contain it; sent as a `term`, Elasticsearch would refuse the whole query.
+   */
   def filterQuery(filter: MetadataFilter): ujson.Obj = filter match {
     case MetadataFilter.All =>
       MatchAll
 
+    case MetadataFilter.Equals(key, value) if !indexable(entry(key, value)) =>
+      MatchNone
+
     case MetadataFilter.Equals(key, value) =>
       ujson.Obj("term" -> ujson.Obj(EntriesField -> entry(key, value)))
+
+    case MetadataFilter.Contains(key, substring) if !indexable(entry(key, substring)) =>
+      MatchNone
 
     case MetadataFilter.Contains(key, substring) =>
       ujson.Obj(
@@ -128,16 +150,16 @@ private[vectorstore] object ElasticsearchQueries {
         )
       )
 
+    case MetadataFilter.HasKey(key) if !indexable(key) =>
+      MatchNone
+
     case MetadataFilter.HasKey(key) =>
       ujson.Obj("term" -> ujson.Obj(KeysField -> key))
 
-    case MetadataFilter.In(_, values) if values.isEmpty =>
-      MatchNone
-
     case MetadataFilter.In(key, values) =>
-      ujson.Obj(
-        "terms" -> ujson.Obj(EntriesField -> ujson.Arr.from(values.toSeq.sorted.map(v => ujson.Str(entry(key, v)))))
-      )
+      val entries = values.toSeq.map(entry(key, _)).filter(indexable).sorted
+      if (entries.isEmpty) MatchNone
+      else ujson.Obj("terms" -> ujson.Obj(EntriesField -> ujson.Arr.from(entries.map(ujson.Str(_)))))
 
     case MetadataFilter.And(left, right) =>
       ujson.Obj("bool" -> ujson.Obj("filter" -> ujson.Arr(filterQuery(left), filterQuery(right))))

@@ -85,7 +85,7 @@ class OpenSearchVectorStoreHttpSpec extends AnyFlatSpec with Matchers with Eithe
     mapping("properties")("id")("type").str shouldBe "keyword"
     mapping("properties")("content")("type").str shouldBe "text"
     mapping("properties")("metadata") shouldBe ujson.Obj("type" -> "object", "enabled" -> false)
-    mapping("properties")("metadata_entries")("type").str shouldBe "keyword"
+    mapping("properties")("metadata_entries") shouldBe ujson.Obj("type" -> "keyword", "ignore_above" -> 8191)
 
     val bulk = fake.sent("POST", BulkUrl).head
     bulk.headers("Content-Type") shouldBe "application/x-ndjson"

@@ -82,8 +82,8 @@ class ElasticsearchVectorStoreHttpSpec extends AnyFlatSpec with Matchers with Ei
     mapping("properties")("content")("type").str shouldBe "text"
     mapping("properties")("seq")("type").str shouldBe "long"
     mapping("properties")("metadata") shouldBe ujson.Obj("type" -> "object", "enabled" -> false)
-    mapping("properties")("metadata_entries")("type").str shouldBe "keyword"
-    mapping("properties")("metadata_keys")("type").str shouldBe "keyword"
+    mapping("properties")("metadata_entries") shouldBe ujson.Obj("type" -> "keyword", "ignore_above" -> 8191)
+    mapping("properties")("metadata_keys") shouldBe ujson.Obj("type" -> "keyword", "ignore_above" -> 8191)
     mapping.obj.contains("dynamic_templates") shouldBe false
 
     val bulk = fake.sent("POST", s"$IndexUrl/_bulk?refresh=wait_for").head
@@ -456,6 +456,20 @@ class ElasticsearchVectorStoreHttpSpec extends AnyFlatSpec with Matchers with Ei
   it should "translate HasKey to a term query on the keys" in {
     ElasticsearchQueries.filterQuery(MetadataFilter.HasKey("author")) shouldBe
       ujson.Obj("term" -> ujson.Obj("metadata_keys" -> "author"))
+  }
+
+  it should "translate a filter on a value too long to be indexed to match_none, which Elasticsearch accepts" in {
+    val long = "x" * 9000
+    ElasticsearchQueries.filterQuery(MetadataFilter.Equals("summary", long)) shouldBe ElasticsearchQueries.MatchNone
+    ElasticsearchQueries.filterQuery(MetadataFilter.Contains("summary", long)) shouldBe ElasticsearchQueries.MatchNone
+    ElasticsearchQueries.filterQuery(MetadataFilter.HasKey(long)) shouldBe ElasticsearchQueries.MatchNone
+    ElasticsearchQueries.filterQuery(MetadataFilter.In("summary", Set(long))) shouldBe ElasticsearchQueries.MatchNone
+    ElasticsearchQueries.filterQuery(MetadataFilter.In("lang", Set("en", long))) shouldBe
+      ujson.Obj("terms" -> ujson.Obj("metadata_entries" -> ujson.Arr("4:langen")))
+    // the longest value that is indexed is still sent as a term
+    val longest = "x" * (ElasticsearchQueries.MaxIndexedLength - "4:lang".length)
+    ElasticsearchQueries.filterQuery(MetadataFilter.Equals("lang", longest)) shouldBe
+      ujson.Obj("term" -> ujson.Obj("metadata_entries" -> s"4:lang$longest"))
   }
 
   it should "translate In to a terms query, and an empty In to match_none" in {
