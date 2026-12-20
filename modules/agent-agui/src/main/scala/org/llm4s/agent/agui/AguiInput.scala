@@ -6,6 +6,7 @@ import org.llm4s.error.ValidationError
 import org.llm4s.llmconnect.model.*
 import org.llm4s.media.{ AudioMediaType, DocumentMediaType, ImageMediaType, MediaSource, MediaType }
 import org.llm4s.types.Result
+import org.llm4s.util.BoundedJson
 
 import java.net.URI
 import java.util.Base64
@@ -80,11 +81,17 @@ object AguiInput:
     ignored: Set[String] = Set.empty
   ): AguiInput = new AguiInput(threadId, runId, protocolVersion, message, seed, unseedable, resume, ignored)
 
-  /** [[parse]] of a request body; text that is not JSON is a `ValidationError`. */
+  /**
+   * [[parse]] of a request body; text that is not JSON is a `ValidationError`, as is a body nested deeper than
+   * [[BoundedJson.MaxDepth]], which is refused before it is parsed so nothing that handles it later overflows the stack
+   * (#4171).
+   */
   def parse(body: String): Result[AguiInput] =
-    Try(ujson.read(body)).toEither.left
-      .map(e => ValidationError("input", s"the body is not JSON (${e.getClass.getSimpleName})"))
-      .flatMap(parse)
+    BoundedJson.read(body) match
+      case Left(BoundedJson.TooDeep()) =>
+        Left(ValidationError("input", s"the body nests JSON more than ${BoundedJson.MaxDepth} levels deep"))
+      case Left(e)     => Left(ValidationError("input", s"the body is not JSON (${e.message})"))
+      case Right(json) => parse(json)
 
   /**
    * Decodes a `RunAgentInput`. `threadId`, `runId` and `messages` are required; every message must have the shape
@@ -170,11 +177,22 @@ object AguiInput:
               .flatMap(objectAt(_, where))
             name      <- string(function, "name", where)
             arguments <- string(function, "arguments", where)
-          yield Try(ujson.read(arguments)).toOption.map(ToolCall(ToolCallId(id), name, _))
+            parsed    <- argumentsOf(arguments, s"$where.function.arguments")
+          yield parsed.map(ToolCall(ToolCallId(id), name, _))
         }.map(calls => Option.when(calls.forall(_.isDefined))(calls.flatten))
       case _ => Left(ValidationError(at, "toolCalls is not an array"))
 
-  /** A message's `content`, a string or AG-UI parts; `None` when a part is one llm4s does not hold. */
+  /**
+   * A call's `arguments`, parsed: `None` when they are not JSON, which llm4s cannot hold. Arguments nested deeper than
+   * [[BoundedJson.MaxDepth]] are a `ValidationError` instead (#4171).
+   */
+  private def argumentsOf(arguments: String, at: String): Result[Option[ujson.Value]] =
+    BoundedJson.read(arguments) match
+      case Right(json) => Right(Some(json))
+      case Left(BoundedJson.TooDeep()) =>
+        Left(ValidationError(at, s"nested JSON more than ${BoundedJson.MaxDepth} levels deep"))
+      case Left(_) => Right(None)
+
   private def content(m: ujson.Obj, at: String): Result[Option[Vector[ContentPart]]] =
     m.value.get("content") match
       case Some(ujson.Str(text)) => Right(Some(Vector(ContentPart.Text(text))))
