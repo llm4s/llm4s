@@ -31,7 +31,8 @@ import scala.util.{ Try, Using }
  *    (`AguiRun.stream`) and its events come back as Server-Sent Events, text as it streams, ending with exactly one
  *    `RUN_FINISHED` or `RUN_ERROR`. A thread whose last run was cut off (its client left) is abandoned and the new
  *    turn runs (`AguiIncomplete.Abandon`); a suspended thread's interrupts are answered with `resume`, and input
- *    without one gets them again. `400` for a body that is not a `RunAgentInput`; what the run refuses is a `RUN_ERROR`.
+ *    without one gets them again. `400` for a body that is not a `RunAgentInput`, `413` for one longer than
+ *    `config.maxBodyBytes`, which is not parsed; what the run refuses is a `RUN_ERROR`.
  *  - `GET /agui/runs/{entryId}`: a run queued through `POST /threads/{threadId}/runs`, followed wherever a worker runs
  *    it (`AguiRun.follow`): no text events, which are never stored, then the closing `MESSAGES_SNAPSHOT` and terminal
  *    event. As for `GET /runs/{entryId}`: `404` for an id never issued, `410` for an entry reclaimed or
@@ -57,10 +58,14 @@ class AguiRoutes(agent: Agent, service: AgentService, config: AgentServiceConfig
   @cask.post("/agui/threads/:threadId")
   def run(threadId: String, request: cask.Request): cask.Response[geny.Writable] = {
     val scope = scopeOf(AgentRoutes.tenantOf(request))
-    inputOf(threadId, request.text()) match {
-      case Left(error) => refused(service.errorReply(error))
-      case Right(input) =>
-        stream(config.aguiKeepAlive)(emit => AguiRun.stream(agent, input, scope, options)(emit))
+    AgentRoutes.bodyOf(request, config.maxBodyBytes) match {
+      case None => refused(AgentRoutes.tooLarge(config.maxBodyBytes))
+      case Some(body) =>
+        inputOf(threadId, body) match {
+          case Left(error) => refused(service.errorReply(error))
+          case Right(input) =>
+            stream(config.aguiKeepAlive)(emit => AguiRun.stream(agent, input, scope, options)(emit))
+        }
     }
   }
 

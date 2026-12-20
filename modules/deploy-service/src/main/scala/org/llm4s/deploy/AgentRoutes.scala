@@ -14,7 +14,8 @@ import scala.util.Try
  *  - `POST /threads/{threadId}/runs`: queue a run - `{"query": "..."}`, `{"answers": {...}}` or `{"recover": true}`,
  *    with optional `"policy"` (`reject` | `enqueue` | `interrupt`), `"submissionKey"` and `"webhook"` (the configured
  *    endpoint's name, told when the entry closes). A `traceparent` header is
- *    continued by every attempt of the run. `202` with the ticket (`entryId`, `position`, `existing`).
+ *    continued by every attempt of the run. `202` with the ticket (`entryId`, `position`, `existing`); `413` for a
+ *    body longer than `config.maxBodyBytes`, which is not parsed.
  *  - `GET /runs/{entryId}`: the queue entry, open or closed with its outcome.
  *  - `GET /runs/{entryId}/events`: the run's events as Server-Sent Events, each with its thread sequence number as
  *    `id`, from after `Last-Event-ID` (or `?after=N`; from the thread's first event by default), live while the run
@@ -36,7 +37,11 @@ class AgentRoutes(service: AgentService, config: AgentServiceConfig, metrics: Op
 
   @cask.post("/threads/:threadId/runs")
   def submit(threadId: String, request: cask.Request): cask.Response[String] =
-    json(service.submit(tenantOf(request), threadId, request.text(), header(request, "traceparent")))
+    json(
+      bodyOf(request, config.maxBodyBytes).fold(tooLarge(config.maxBodyBytes)) { body =>
+        service.submit(tenantOf(request), threadId, body, header(request, "traceparent"))
+      }
+    )
 
   @cask.get("/runs/:entryId")
   def entry(entryId: String, request: cask.Request): cask.Response[String] =
@@ -104,6 +109,21 @@ object AgentRoutes {
 
   private[deploy] def tenantOf(request: cask.Request): Option[TenantId] =
     header(request, "x-tenant-id").map(TenantId(_))
+
+  /**
+   * The request's body as text, or `None` when it is longer than `maxBytes`. No more than `maxBytes` of it are read
+   * into memory, whatever the client sends, where `request.text()` reads all of it (#4172).
+   */
+  private[deploy] def bodyOf(request: cask.Request, maxBytes: Int): Option[String] = {
+    val in    = request.data
+    val bytes = in.readNBytes(maxBytes)
+    // one more byte tells a longer body from one of exactly `maxBytes`
+    Option.when(in.read() == -1)(new String(bytes, StandardCharsets.UTF_8))
+  }
+
+  /** The reply to a body [[bodyOf]] found longer than `maxBytes`. */
+  private[deploy] def tooLarge(maxBytes: Int): Reply =
+    Reply(413, ujson.Obj("error" -> "PayloadTooLarge", "message" -> s"the body must be at most $maxBytes bytes"))
 
   /** One Server-Sent Event: `id` and `event` lines when given, then the data, one line. */
   private[deploy] def frame(id: Option[Long], event: String, data: String): String =
