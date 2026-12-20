@@ -1106,7 +1106,7 @@ categories:
         anchor: "offline-context-pipeline"
         main: "org.llm4s.samples.context.OfflineContextPipelineExample"
         source: "modules/samples/src/main/scala/org/llm4s/samples/context/OfflineContextPipelineExample.scala"
-        description: "Runs the whole `ContextManager` pipeline with no model."
+        description: "Runs the whole `ContextManager` [pipeline](../guide/context-management) with no model."
         needs: "none"
         needs_detail: ""
         modules: ["llm4s-testkit"]

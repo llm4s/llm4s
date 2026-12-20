@@ -51,6 +51,7 @@ contributor section: [Writing a Provider](writing-a-provider).
 - **[Capability-Typed Clients](capabilities)** - Check once that a model can see images or call tools, and let the compiler refuse an unchecked client (experimental)
 - **[Cost Controls](cost-controls)** - Thinking and reasoning effort per provider, provider-side prompt caching and service tiers
 - **[Caching](caching)** - Cache embeddings (exact) and model responses (semantic): configuration, keys, TTL, eviction and what the cache reports
+- **[Context Management](context-management)** - `ContextManager`: fit a long conversation into a token budget in four stages: tool compaction, history digests, an optional LLM squeeze and a final trim
 - **[Your HTTP Client](http-transport)** - `llm4s-sttp` sends the provider clients' requests through the sttp backend your service already has
 - **[JSON Libraries](json-libraries)** - Use circe, play-json, zio-json or jsoniter-scala with LLM4S: converting at the boundary, structured output and tools
 

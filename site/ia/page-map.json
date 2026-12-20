@@ -78,6 +78,7 @@
   ["Guides", "Tools and MCP", "guide/custom-tools.md", "move", ""],
   ["Guides", "Tools and MCP", "guide/tapir-tools.md", "move", ""],
   ["Guides", "Tools and MCP", "guide/mcp.md", "move", ""],
+  ["Guides", "Tools and MCP", "guide/context-management.md", "new", "ContextManager (#3517): compacts and externalizes tool output; Calling models is at its ceiling"],
   ["Guides", "Tools and MCP", "guide/agents/ag-ui.md", "new", "AG-UI front ends (#2451): a protocol beside MCP; Agents is at its ceiling"],
   ["Guides", "Tools and MCP", "guide/agents/a2a.md", "new", "A2A (#2450): a protocol beside MCP and AG-UI; Agents is at its ceiling"],
   ["Guides", "RAG and data", "guide/rag.md", "keep", "Group index"],
