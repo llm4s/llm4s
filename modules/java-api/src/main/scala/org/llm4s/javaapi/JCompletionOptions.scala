@@ -17,10 +17,10 @@ import java.util.{ Objects, Optional, OptionalDouble, OptionalInt }
  * LlmResult<String> answer = client.complete(conversation, options);
  * }}}
  *
- * A setting left unset keeps core's default: temperature `0.7`, top-p `1.0`, no presence or frequency penalty,
- * and no token limit, reasoning level, thinking mode or service tier. A value that may be absent is read as an `Optional`
- * or `OptionalInt`, and set either directly or with one, so an empty `Optional` clears it. No Scala type appears
- * in a signature.
+ * A setting left unset is not sent, so the provider's default applies: no temperature, top-p, presence or frequency
+ * penalty, token limit, reasoning level, thinking mode or service tier. Every setting is read as an `Optional`,
+ * `OptionalInt` or `OptionalDouble`, and set either directly or with one, so an empty one clears it. No Scala type
+ * appears in a signature.
  *
  * A value: two are equal when every setting is. Tools and response formats are not options here yet.
  */
@@ -97,9 +97,17 @@ object JCompletionOptions {
     def temperature(value: Double): Builder =
       next(options.withTemperature(check(value, value >= 0, "temperature", "at least 0")))
 
+    /** Sets the sampling temperature, at least `0`, or clears it when the value is empty. */
+    def temperature(value: OptionalDouble): Builder =
+      next(options.withTemperature(optional(value, "temperature")(v => check(v, v >= 0, "temperature", "at least 0"))))
+
     /** Sets nucleus sampling; from `0` to `1`. */
     def topP(value: Double): Builder =
       next(options.withTopP(check(value, value >= 0 && value <= 1, "topP", "between 0 and 1")))
+
+    /** Sets nucleus sampling, from `0` to `1`, or clears it when the value is empty. */
+    def topP(value: OptionalDouble): Builder =
+      next(options.withTopP(optional(value, "topP")(v => check(v, v >= 0 && v <= 1, "topP", "between 0 and 1"))))
 
     /** Limits the completion to `value` tokens; at least `1`. */
     def maxTokens(value: Int): Builder = next(options.withMaxTokens(positive(value, "maxTokens")))
@@ -111,9 +119,19 @@ object JCompletionOptions {
     def presencePenalty(value: Double): Builder =
       next(options.withPresencePenalty(check(value, true, "presencePenalty", "finite")))
 
+    /** Sets the presence penalty, any finite value, or clears it when the value is empty. */
+    def presencePenalty(value: OptionalDouble): Builder =
+      next(options.withPresencePenalty(optional(value, "presencePenalty")(check(_, true, "presencePenalty", "finite"))))
+
     /** Sets the frequency penalty; any finite value, the range being the provider's. */
     def frequencyPenalty(value: Double): Builder =
       next(options.withFrequencyPenalty(check(value, true, "frequencyPenalty", "finite")))
+
+    /** Sets the frequency penalty, any finite value, or clears it when the value is empty. */
+    def frequencyPenalty(value: OptionalDouble): Builder =
+      next(
+        options.withFrequencyPenalty(optional(value, "frequencyPenalty")(check(_, true, "frequencyPenalty", "finite")))
+      )
 
     /** Asks for this level of reasoning. */
     def reasoning(effort: JReasoningEffort): Builder =
@@ -173,6 +191,11 @@ object JCompletionOptions {
   private def positive(value: OptionalInt, name: String): Option[Int] = {
     val present = Objects.requireNonNull(value, s"$name must not be null")
     if (present.isPresent) Some(positive(present.getAsInt, name)) else None
+  }
+
+  private def optional(value: OptionalDouble, name: String)(checked: Double => Double): Option[Double] = {
+    val present = Objects.requireNonNull(value, s"$name must not be null")
+    if (present.isPresent) Some(checked(present.getAsDouble)) else None
   }
 
   private def optionalInt(value: Option[Int]): OptionalInt = value.fold(OptionalInt.empty())(OptionalInt.of)

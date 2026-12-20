@@ -31,9 +31,13 @@ final class CompletionOptionsCheck {
         .build();
   }
 
-  /** The values that may be absent, set through {@code Optional} and {@code OptionalInt}. */
+  /** Every setting, set through {@code Optional}, {@code OptionalInt} and {@code OptionalDouble}. */
   static JCompletionOptions throughOptionals() {
     return JCompletionOptions.builder()
+        .temperature(OptionalDouble.of(0.3))
+        .topP(OptionalDouble.of(0.8))
+        .presencePenalty(OptionalDouble.of(0.1))
+        .frequencyPenalty(OptionalDouble.of(-0.1))
         .maxTokens(OptionalInt.of(256))
         .reasoning(Optional.of(JReasoningEffort.LOW))
         .thinking(Optional.of(JThinking.adaptive()))
@@ -41,9 +45,13 @@ final class CompletionOptionsCheck {
         .build();
   }
 
-  /** {@code options} with every absent-able value cleared by an empty {@code Optional}. */
+  /** {@code options} with every setting cleared by an empty {@code Optional}. */
   static JCompletionOptions cleared(JCompletionOptions options) {
     return options.toBuilder()
+        .temperature(OptionalDouble.empty())
+        .topP(OptionalDouble.empty())
+        .presencePenalty(OptionalDouble.empty())
+        .frequencyPenalty(OptionalDouble.empty())
         .maxTokens(OptionalInt.empty())
         .reasoning(Optional.empty())
         .thinking(Optional.empty())
