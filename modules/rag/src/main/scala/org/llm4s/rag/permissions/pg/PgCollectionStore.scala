@@ -490,29 +490,35 @@ final class PgCollectionStore(
    */
   override def ensureExists(config: CollectionConfig): Result[Collection] =
     get(config.path).flatMap {
-      case Some(existing) if existing.queryableBy != config.queryableBy || existing.isLeaf != config.isLeaf =>
-        Left(
-          ValidationError(
-            "collection",
-            s"${config.path.value} exists with different settings (queryableBy ${existing.queryableBy.size} " +
-              s"principal(s), leaf ${existing.isLeaf}) from the ones asked for (queryableBy " +
-              s"${config.queryableBy.size}, leaf ${config.isLeaf}); update it with updateVisibility, or ask for " +
-              "the settings it has"
-          )
-        )
-      case Some(existing) => Right(existing)
+      case Some(existing) => checkSettings(existing, config)
       case None           =>
-        // Need to ensure parent exists first
+        // Need to ensure parent exists first. The collection createOrFind returns may be one a concurrent caller
+        // created between the get above and our insert, so it gets the same check (#4169).
         config.parentPath match {
           case Some(parent) =>
             for {
               _    <- ensureAncestor(parent)
               coll <- createOrFind(config)
-            } yield coll
+              same <- checkSettings(coll, config)
+            } yield same
           case None =>
-            createOrFind(config)
+            createOrFind(config).flatMap(checkSettings(_, config))
         }
     }
+
+  /** `existing` if its `queryableBy` and `isLeaf` are `config`'s, else the `ValidationError` [[ensureExists]] refuses with. */
+  private def checkSettings(existing: Collection, config: CollectionConfig): Result[Collection] =
+    if (existing.queryableBy != config.queryableBy || existing.isLeaf != config.isLeaf)
+      Left(
+        ValidationError(
+          "collection",
+          s"${config.path.value} exists with different settings (queryableBy ${existing.queryableBy.size} " +
+            s"principal(s), leaf ${existing.isLeaf}) from the ones asked for (queryableBy " +
+            s"${config.queryableBy.size}, leaf ${config.isLeaf}); update it with updateVisibility, or ask for " +
+            "the settings it has"
+        )
+      )
+    else Right(existing)
 
   /** `create`, or the collection a concurrent caller created first, rather than its unique violation (#3015). */
   private def createOrFind(config: CollectionConfig): Result[Collection] =
