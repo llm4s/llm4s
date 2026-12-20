@@ -17,14 +17,19 @@ import scala.collection.mutable
  */
 class PgCollectionStoreEnsureExistsRaceSpec extends AnyFlatSpec with Matchers with EitherValues {
 
-  private val path = CollectionPath.create("secrets").toOption.get
+  private val path   = CollectionPath.create("secrets").toOption.get
+  private val nested = CollectionPath.create("parent/secrets").toOption.get
+  private val p42    = PrincipalId.stored(42)
 
   /** A row of `llm4s_collections` as the stub returns it. */
-  private case class Row(queryableBy: Array[Integer], isLeaf: Boolean)
+  private case class Row(path: String, queryableBy: Array[Integer], isLeaf: Boolean)
 
-  private val publicLeaf     = Row(Array.empty, isLeaf = true)
-  private val restrictedLeaf = Row(Array[Integer](42), isLeaf = true)
-  private val publicParent   = Row(Array.empty, isLeaf = false)
+  private val publicLeaf       = Row("secrets", Array.empty, isLeaf = true)
+  private val restrictedLeaf   = Row("secrets", Array[Integer](42), isLeaf = true)
+  private val publicParent     = Row("secrets", Array.empty, isLeaf = false)
+  private val nestedPublic     = Row("parent/secrets", Array.empty, isLeaf = true)
+  private val nestedRestricted = Row("parent/secrets", Array[Integer](42), isLeaf = true)
+  private val parentRow        = Row("parent", Array.empty, isLeaf = false)
 
   private def stub[A](iface: Class[A])(handler: PartialFunction[(String, Array[AnyRef]), AnyRef]): A =
     Proxy
@@ -58,7 +63,7 @@ class PgCollectionStoreEnsureExistsRaceSpec extends AnyFlatSpec with Matchers wi
         served = true
         java.lang.Boolean.valueOf(onRow)
       case ("getInt", _)     => Integer.valueOf(1)
-      case ("getString", a)  => if (a(0) == "path") path.value else null
+      case ("getString", a)  => if (a(0) == "path") row.map(_.path).orNull else null
       case ("getBoolean", _) => java.lang.Boolean.valueOf(row.get.isLeaf)
       case ("getArray", _) =>
         val values = row.get.queryableBy
@@ -67,48 +72,107 @@ class PgCollectionStoreEnsureExistsRaceSpec extends AnyFlatSpec with Matchers wi
   }
 
   /**
-   * A store whose first `get` finds nothing, whose `INSERT` fails with a unique violation (SQLState 23505), as when a
-   * concurrent caller inserted the path first, and whose next `get` finds `raced`. `statements` records the SQL run.
+   * A store over a stubbed database. `rows` says, per path, what each `get` of that path finds, in order; once a path's
+   * list runs out, its last answer repeats. Every `INSERT` fails with a unique violation (SQLState 23505), as when a
+   * concurrent caller inserted the path first, unless `insertWins`. `statements` records the SQL run.
    */
-  private def lostRace(raced: Row, statements: mutable.Buffer[String]): PgCollectionStore = {
-    var gets = 0
+  private def store(
+    rows: Map[String, Seq[Option[Row]]],
+    statements: mutable.Buffer[String],
+    insertWins: Boolean = false
+  ): PgCollectionStore = {
+    val answers = mutable.Map.from(rows.view.mapValues(mutable.Queue.from(_)))
     def connection(): Connection = stub(classOf[Connection]) {
       case ("getAutoCommit", _) => java.lang.Boolean.TRUE
       case ("prepareStatement", a) =>
         val sql = a(0).asInstanceOf[String]
         statements += sql.trim.linesIterator.next().trim
+        var queried: Option[String] = None
+        var inserted: Option[Row]   = None
         stub(classOf[PreparedStatement]) {
+          case ("setString", a) if a(0) == Integer.valueOf(1) && sql.trim.startsWith("SELECT") =>
+            queried = Some(a(1).asInstanceOf[String])
+            null
+          case ("setString", a) if a(0) == Integer.valueOf(1) && sql.contains("INSERT") =>
+            inserted = Some(Row(a(1).asInstanceOf[String], Array.empty, isLeaf = true))
+            null
           case ("executeQuery", _) if sql.contains("INSERT") =>
-            throw new SQLException("duplicate key value violates unique constraint", "23505")
+            if (insertWins) resultSet(inserted) else throw new SQLException("duplicate key", "23505")
           case ("executeQuery", _) =>
-            gets += 1
-            resultSet(if (gets == 1) None else Some(raced))
+            val queue = answers.getOrElse(queried.get, mutable.Queue.empty[Option[Row]])
+            val row   = if (queue.size > 1) queue.dequeue() else queue.headOption.flatten
+            resultSet(row)
         }
     }
     new PgCollectionStore(() => connection())
   }
 
+  /** First `get` finds nothing, the `INSERT` loses the race, and the next `get` finds `raced`. */
+  private def lostRace(raced: Row, statements: mutable.Buffer[String]): PgCollectionStore =
+    store(Map(raced.path -> Seq(None, Some(raced))), statements)
+
   "ensureExists" should "refuse a collection a concurrent caller created with different queryableBy (#4169)" in {
     val statements = mutable.Buffer.empty[String]
-    val store      = lostRace(publicLeaf, statements)
-    val refused    = store.ensureExists(CollectionConfig.restrictedLeaf(path, Set(PrincipalId.stored(42))))
+    val refused    = lostRace(publicLeaf, statements).ensureExists(CollectionConfig.restrictedLeaf(path, Set(p42)))
     statements.exists(_.startsWith("INSERT")) shouldBe true
     refused.left.value shouldBe a[ValidationError]
     refused.left.value.message should include("exists with different settings")
   }
 
   it should "refuse a collection a concurrent caller created with a different isLeaf (#4169)" in {
-    val store   = lostRace(publicParent, mutable.Buffer.empty)
-    val refused = store.ensureExists(CollectionConfig.publicLeaf(path))
+    val refused = lostRace(publicParent, mutable.Buffer.empty).ensureExists(CollectionConfig.publicLeaf(path))
     refused.left.value shouldBe a[ValidationError]
     refused.left.value.message should include("exists with different settings")
   }
 
   it should "return a collection a concurrent caller created with the same settings (#4169)" in {
-    val store = lostRace(restrictedLeaf, mutable.Buffer.empty)
-    val found = store.ensureExists(CollectionConfig.restrictedLeaf(path, Set(PrincipalId.stored(42)))).value
+    val found = lostRace(restrictedLeaf, mutable.Buffer.empty)
+      .ensureExists(CollectionConfig.restrictedLeaf(path, Set(p42)))
+      .value
     found.path shouldBe path
-    found.queryableBy shouldBe Set(PrincipalId.stored(42))
+    found.queryableBy shouldBe Set(p42)
     found.isLeaf shouldBe true
   }
+
+  it should "refuse a nested collection a concurrent caller created with different settings (#4169)" in {
+    val statements = mutable.Buffer.empty[String]
+    val s = store(Map("parent/secrets" -> Seq(None, Some(nestedPublic)), "parent" -> Seq(Some(parentRow))), statements)
+    val refused = s.ensureExists(CollectionConfig.restrictedLeaf(nested, Set(p42)))
+    statements.exists(_.contains("FOR UPDATE")) shouldBe true
+    refused.left.value shouldBe a[ValidationError]
+    refused.left.value.message should include("parent/secrets exists with different settings")
+  }
+
+  it should "return a nested collection a concurrent caller created with the same settings (#4169)" in {
+    val s = store(
+      Map("parent/secrets" -> Seq(None, Some(nestedRestricted)), "parent" -> Seq(Some(parentRow))),
+      mutable.Buffer.empty
+    )
+    val found = s.ensureExists(CollectionConfig.restrictedLeaf(nested, Set(p42))).value
+    found.path shouldBe nested
+    found.queryableBy shouldBe Set(p42)
+  }
+
+  it should "return a nested collection it creates itself under an existing parent (#4169)" in {
+    val s = store(Map("parent/secrets" -> Seq(None), "parent" -> Seq(Some(parentRow))), mutable.Buffer.empty, true)
+    s.ensureExists(CollectionConfig.publicLeaf(nested)).value.path.value shouldBe "parent/secrets"
+  }
+
+  it should "return a collection that already exists with the same settings, without inserting (#4169)" in {
+    val statements = mutable.Buffer.empty[String]
+    val s          = store(Map("secrets" -> Seq(Some(restrictedLeaf))), statements)
+    val found      = s.ensureExists(CollectionConfig.restrictedLeaf(path, Set(p42))).value
+    found.queryableBy shouldBe Set(p42)
+    statements.exists(_.startsWith("INSERT")) shouldBe false
+  }
+
+  it should "refuse a collection that already exists with different settings (#4169)" in {
+    val statements = mutable.Buffer.empty[String]
+    val s          = store(Map("secrets" -> Seq(Some(publicLeaf))), statements)
+    val refused    = s.ensureExists(CollectionConfig.restrictedLeaf(path, Set(p42)))
+    refused.left.value shouldBe a[ValidationError]
+    refused.left.value.message should include("exists with different settings")
+    statements.exists(_.startsWith("INSERT")) shouldBe false
+  }
+
 }
