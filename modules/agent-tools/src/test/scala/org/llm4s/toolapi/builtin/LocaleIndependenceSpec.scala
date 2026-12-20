@@ -16,6 +16,9 @@ class LocaleIndependenceSpec extends AnyFlatSpec with Matchers {
 
   private val Sources = "modules/agent-tools/src/main/scala"
 
+  /** A number conversion in the `f` interpolator, such as `%6d` or `%.2f`. */
+  private val NumberConversion = """%[-+0,(#]*[0-9]*(\.[0-9]+)?[dfeEgG]""".r
+
   /**
    * `toLowerCase` / `toUpperCase` without arguments, `String.format` / `"...".format` without a locale, and the `f`
    * interpolator with a number conversion (`f"$n%6d"`, `f"$x%.2f"`), which cannot take one (#4125). `%x` and `%s` do
@@ -23,7 +26,26 @@ class LocaleIndependenceSpec extends AnyFlatSpec with Matchers {
    */
   private val DefaultLocaleCall =
     ("""\.to(Lower|Upper)Case\b(?!\s*\()|String\.format\((?!\s*(java\.util\.)?Locale\.)|"\s*\.format\(""" +
-      """|(?<![A-Za-z0-9_])f".*%[-+0,(#]*[0-9]*(\.[0-9]+)?[dfeEgG]""").r
+      """|(?<![A-Za-z0-9_])f".*""" + NumberConversion.regex).r
+
+  /** An `f` interpolator in triple quotes, which may run over several lines. */
+  private val TripleQuotedF = "(?s)(?<![A-Za-z0-9_])f\"\"\"(.*?)\"\"\"".r
+
+  /**
+   * The lines of `source`, counted from 1, that format with the default locale. Each line is searched on its own, and
+   * an `f` interpolator in triple quotes as a whole: its number conversions can sit on a later line than its `f`.
+   */
+  private def offendingLines(source: String): Seq[Int] = {
+    val inOneLine = source.linesIterator.zipWithIndex.collect {
+      case (line, i) if DefaultLocaleCall.findFirstIn(line).isDefined => i + 1
+    }.toSeq
+    val inTripleQuotes = for {
+      literal <- TripleQuotedF.findAllMatchIn(source).toSeq
+      // `%%` is a percent sign, not the start of a conversion
+      conversion <- NumberConversion.findAllMatchIn(literal.group(1).replace("%%", "  "))
+    } yield source.take(literal.start(1) + conversion.start).count(_ == '\n') + 1
+    (inOneLine ++ inTripleQuotes).distinct.sorted
+  }
 
   "Every case change and number format in llm4s-agent-tools" should "name its locale" in {
     val root = GuideMirror.root.resolve(Sources)
@@ -35,10 +57,9 @@ class LocaleIndependenceSpec extends AnyFlatSpec with Matchers {
       .toVector
       .sorted
       .flatMap { file =>
-        Files.readAllLines(file).asScala.zipWithIndex.collect {
-          case (line, i) if DefaultLocaleCall.findFirstIn(line).isDefined =>
-            s"${GuideMirror.root.relativize(file)}:${i + 1}: ${line.trim}"
-        }
+        val source = Files.readString(file)
+        val lines  = source.linesIterator.toVector
+        offendingLines(source).map(n => s"${GuideMirror.root.relativize(file)}:$n: ${lines(n - 1).trim}")
       }
     withClue(offenders.mkString("\n"))(offenders shouldBe empty)
   }
@@ -51,6 +72,19 @@ class LocaleIndependenceSpec extends AnyFlatSpec with Matchers {
     caught("""f"U+${c.toInt}%04X"""") shouldBe false
     caught("""f"$name%-20s $value"""") shouldBe false
     caught("""s"$done%% done"""") shouldBe false
+  }
+
+  it should "catch a number conversion on a later line of an f interpolator in triple quotes" in {
+    val quotes = "\"\"\""
+    val source = Seq(
+      "val report =",
+      s"  f${quotes}Files: $$count%6d",
+      "     |Share: $share%.1f%% of all",
+      "     |Name:  $name%-20s",
+      s"     |$quotes.stripMargin"
+    ).mkString("\n")
+    offendingLines(source) shouldBe Seq(2, 3)
+    offendingLines(s"f$quotes$$name%-20s\n100%% done\n$$code%04x$quotes") shouldBe empty
   }
 
 }
