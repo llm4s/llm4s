@@ -36,14 +36,15 @@ class LocaleIndependenceSpec extends AnyFlatSpec with Matchers {
    * an `f` interpolator in triple quotes as a whole: its number conversions can sit on a later line than its `f`.
    */
   private def offendingLines(source: String): Seq[Int] = {
-    val inOneLine = source.linesIterator.zipWithIndex.collect {
+    // `%%` is a percent sign, not the start of a conversion
+    val text = source.replace("%%", "  ")
+    val inOneLine = text.linesIterator.zipWithIndex.collect {
       case (line, i) if DefaultLocaleCall.findFirstIn(line).isDefined => i + 1
     }.toSeq
     val inTripleQuotes = for {
-      literal <- TripleQuotedF.findAllMatchIn(source).toSeq
-      // `%%` is a percent sign, not the start of a conversion
-      conversion <- NumberConversion.findAllMatchIn(literal.group(1).replace("%%", "  "))
-    } yield source.take(literal.start(1) + conversion.start).count(_ == '\n') + 1
+      literal    <- TripleQuotedF.findAllMatchIn(text).toSeq
+      conversion <- NumberConversion.findAllMatchIn(literal.group(1))
+    } yield text.take(literal.start(1) + conversion.start).count(_ == '\n') + 1
     (inOneLine ++ inTripleQuotes).distinct.sorted
   }
 
@@ -85,6 +86,13 @@ class LocaleIndependenceSpec extends AnyFlatSpec with Matchers {
     ).mkString("\n")
     offendingLines(source) shouldBe Seq(2, 3)
     offendingLines(s"f$quotes$$name%-20s\n100%% done\n$$code%04x$quotes") shouldBe empty
+  }
+
+  it should "read %% as a percent sign, across lines and in one line" in {
+    val quotes = "\"\"\""
+    offendingLines(s"f${quotes}Done:\n50%%d$quotes") shouldBe empty
+    offendingLines(s"f${quotes}50%%d$quotes") shouldBe empty
+    offendingLines(s"f${quotes}Share:\n50%% of $$count%d$quotes") shouldBe Seq(2)
   }
 
 }
