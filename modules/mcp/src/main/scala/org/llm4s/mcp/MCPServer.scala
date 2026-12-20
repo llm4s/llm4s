@@ -4,7 +4,7 @@ import com.sun.net.httpserver.{ HttpExchange, HttpHandler, HttpServer }
 import org.llm4s.error.CancelledError
 import org.llm4s.security.Secret
 import org.llm4s.toolapi.{ ToolFunction, ToolHintSource, ToolRegistry }
-import org.llm4s.util.DurationRounding
+import org.llm4s.util.{ BoundedJson, DurationRounding }
 import org.slf4j.LoggerFactory
 
 import java.net.InetSocketAddress
@@ -491,9 +491,13 @@ class MCPServer(
         send(errorReply(ujson.Null, MCPErrorCodes.INVALID_REQUEST, "Payload too large"))
         loop()
       case MCPServer.Line.Text(text) =>
-        if (text.trim.nonEmpty) Try(ujson.read(text)) match {
-          case Failure(_) => send(errorReply(ujson.Null, MCPErrorCodes.PARSE_ERROR, "Parse error"))
-          case Success(json) =>
+        // a line nested deeper than BoundedJson.MaxDepth is valid JSON, but an invalid request: refused unparsed, so
+        // nothing that handles it later overflows the stack (#4139)
+        if (text.trim.nonEmpty) BoundedJson.read(text) match {
+          case Left(BoundedJson.TooDeep()) =>
+            send(errorReply(ujson.Null, MCPErrorCodes.INVALID_REQUEST, tooDeepMessage))
+          case Left(_) => send(errorReply(ujson.Null, MCPErrorCodes.PARSE_ERROR, "Parse error"))
+          case Right(json) =>
             classify(json) match {
               case Incoming.Request(request, id) if request.method == "tools/call" =>
                 // registered before it runs, so a cancel read next is never lost
@@ -575,6 +579,10 @@ class MCPServer(
     }
     ujson.write(reply)
   }
+
+  /** The `Invalid Request` message for a request nested deeper than [[BoundedJson.MaxDepth]] (#4139). */
+  private val tooDeepMessage =
+    s"Request nests JSON more than ${BoundedJson.MaxDepth} levels deep"
 
   private def errorReply(id: ujson.Value, code: Int, message: String): String =
     renderReply(id, JsonRpcResponse(id = idText(id), error = Some(JsonRpcError(code, message, None))))
@@ -819,10 +827,8 @@ class MCPServer(
               // 404, as for a Streamable HTTP session: the client opens a new stream (#3081)
               sendErrorResponse(exchange, 404, "Unknown SSE session")
             case Some(conn) =>
-              val result = for {
-                bodyStr <- readBodyWithLimit(exchange, MaxPayloadSize)
-                json    <- Try(ujson.read(bodyStr))
-              } yield (bodyStr, json)
+              val result =
+                readBodyWithLimit(exchange, MaxPayloadSize).map(bodyStr => (bodyStr, BoundedJson.read(bodyStr)))
 
               result match {
                 case Failure(e) if Option(e.getMessage).contains("Payload too large") =>
@@ -830,7 +836,10 @@ class MCPServer(
                 case Failure(e) =>
                   logger.error(s"SSE($sid) bad request: ${e.getMessage}")
                   sendErrorResponse(exchange, 400, "Bad request")
-                case Success((_, json)) =>
+                // nested deeper than BoundedJson.MaxDepth: refused as a bad request, as malformed JSON is (#4139)
+                case Success((_, Left(_))) =>
+                  sendErrorResponse(exchange, 400, "Bad request")
+                case Success((_, Right(json))) =>
                   classify(json) match {
                     case Incoming.Request(request, id) =>
                       logger.debug(s"SSE request: ${request.method} (id=${request.id})")
@@ -887,13 +896,28 @@ class MCPServer(
         return
       }
 
-      val result = for {
-        bodyStr <- readBodyWithLimit(exchange, MaxPayloadSize)
-        json    <- Try(ujson.read(bodyStr))
-      } yield (bodyStr, json)
+      val result = readBodyWithLimit(exchange, MaxPayloadSize).map(bodyStr => (bodyStr, BoundedJson.read(bodyStr)))
 
       result match {
-        case Success((_, json)) =>
+        // nested deeper than BoundedJson.MaxDepth: valid JSON, but an invalid request, refused unparsed (#4139)
+        case Success((_, Left(BoundedJson.TooDeep()))) =>
+          sendResponse(
+            exchange,
+            400,
+            "application/json",
+            errorReply(ujson.Null, MCPErrorCodes.INVALID_REQUEST, tooDeepMessage)
+          )
+
+        case Success((_, Left(e))) =>
+          logger.error(s"Failed to parse JSON: ${e.message}")
+          sendResponse(
+            exchange,
+            400,
+            "application/json",
+            errorReply(ujson.Null, MCPErrorCodes.PARSE_ERROR, "Parse error")
+          )
+
+        case Success((_, Right(json))) =>
           classify(json) match {
             case Incoming.Request(request, id) =>
               logger.debug(s"Request: ${request.method} (id: ${request.id})")
@@ -918,7 +942,7 @@ class MCPServer(
           sendErrorResponse(exchange, 413, "Payload too large")
 
         case Failure(e) =>
-          logger.error(s"Failed to parse JSON: ${e.getMessage}")
+          logger.error(s"Failed to read the request body: ${e.getMessage}")
           sendResponse(
             exchange,
             400,
