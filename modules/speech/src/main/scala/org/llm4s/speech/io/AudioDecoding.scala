@@ -6,6 +6,7 @@ import org.llm4s.speech.stt.STTError
 import org.llm4s.types.Result
 import org.llm4s.syntax.toResult
 
+import java.io.InputStream
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import scala.util.Try
@@ -54,8 +55,24 @@ object AudioDecoding {
     if (!isWav(bytes)) None
     else Some(readChunks(bytes))
 
-  /** The audio of `input` as 16-bit PCM, by the rule above. */
-  def decode(input: AudioInput): Result[Pcm] =
+  /**
+   * The most bytes read from a `StreamAudio` when the engine has no smaller limit of its own: 256 MiB, the size
+   * [[org.llm4s.speech.processing.AudioPreprocessing]] caps its output at. A longer stream is a `ValidationError`
+   * after at most this many bytes plus one are read, never an `OutOfMemoryError` (#4138).
+   */
+  private[speech] val MaxStreamBytes: Long = 256L * 1024 * 1024
+
+  /** The largest array the JVM allocates. */
+  private val MaxArrayBytes: Long = Int.MaxValue - 8L
+
+  /**
+   * The audio of `input` as 16-bit PCM, by the rule above. A `StreamAudio` longer than 256 MiB is a
+   * `ValidationError`, read no further than its first 256 MiB and one byte.
+   */
+  def decode(input: AudioInput): Result[Pcm] = decode(input, MaxStreamBytes)
+
+  /** [[decode]], reading at most `maxStreamBytes` from a `StreamAudio`. */
+  private[speech] def decode(input: AudioInput, maxStreamBytes: Long): Result[Pcm] =
     input match {
       case AudioInput.FileAudio(path) =>
         read(Files.readAllBytes(path), s"audio file $path").flatMap { bytes =>
@@ -71,7 +88,7 @@ object AudioDecoding {
         }
       case AudioInput.BytesAudio(bytes, rate, channels) => fromBytes(bytes, rate, channels)
       case AudioInput.StreamAudio(stream, rate, channels) =>
-        read(stream.readAllBytes(), "audio stream").flatMap(fromBytes(_, rate, channels))
+        readStream(stream, maxStreamBytes).flatMap(fromBytes(_, rate, channels))
     }
 
   /** `pcm` as a canonical 44-byte-header WAV file. */
@@ -80,14 +97,28 @@ object AudioDecoding {
 
   /**
    * The bytes to upload to an engine that takes a container (a cloud API, the Whisper CLI): a `FileAudio`, or bytes
-   * that already are a WAV file, as they are; raw PCM wrapped in the WAV header it lacks, at its declared format.
+   * that already are a WAV file, as they are; raw PCM wrapped in the WAV header it lacks, at its declared format. A
+   * `StreamAudio` longer than 256 MiB is a `ValidationError`, as in [[decode]].
    */
-  def uploadBytes(input: AudioInput): Result[Array[Byte]] =
+  def uploadBytes(input: AudioInput): Result[Array[Byte]] = uploadBytes(input, MaxStreamBytes)
+
+  /** [[uploadBytes]], reading at most `maxStreamBytes` from a `StreamAudio`. */
+  private[speech] def uploadBytes(input: AudioInput, maxStreamBytes: Long): Result[Array[Byte]] =
     input match {
       case AudioInput.FileAudio(path)                   => read(Files.readAllBytes(path), s"audio file $path")
       case AudioInput.BytesAudio(bytes, rate, channels) => asUpload(bytes, rate, channels)
       case AudioInput.StreamAudio(stream, rate, channels) =>
-        read(stream.readAllBytes(), "audio stream").flatMap(asUpload(_, rate, channels))
+        readStream(stream, maxStreamBytes).flatMap(asUpload(_, rate, channels))
+    }
+
+  /**
+   * At most `limit` bytes of `stream`. One byte more is read to tell a stream of exactly `limit` bytes from a longer
+   * one, which is a `ValidationError`; the rest of a longer stream is never read (#4138).
+   */
+  private def readStream(stream: InputStream, limit: Long): Result[Array[Byte]] =
+    read(stream.readNBytes(math.min(limit + 1, MaxArrayBytes).toInt), "audio stream").flatMap { bytes =>
+      if (bytes.length.toLong <= limit) Right(bytes)
+      else Left(ValidationError("audio", s"the audio stream is longer than $limit bytes, the most read from one"))
     }
 
   private def asUpload(bytes: Array[Byte], rate: Int, channels: Int): Result[Array[Byte]] =
