@@ -83,7 +83,7 @@ object AguiInput:
 
   /**
    * [[parse]] of a request body; text that is not JSON is a `ValidationError`, as is a body nested deeper than
-   * [[BoundedJson.MaxDepth]], which is refused before it is parsed so nothing that handles it later overflows the stack
+   * `BoundedJson.MaxDepth`, which is refused before it is parsed so nothing that handles it later overflows the stack
    * (#4171).
    */
   def parse(body: String): Result[AguiInput] =
@@ -184,7 +184,7 @@ object AguiInput:
 
   /**
    * A call's `arguments`, parsed: `None` when they are not JSON, which llm4s cannot hold. Arguments nested deeper than
-   * [[BoundedJson.MaxDepth]] are a `ValidationError` instead (#4171).
+   * `BoundedJson.MaxDepth` are a `ValidationError` instead (#4171).
    */
   private def argumentsOf(arguments: String, at: String): Result[Option[ujson.Value]] =
     BoundedJson.read(arguments) match
