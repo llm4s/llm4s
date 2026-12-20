@@ -167,9 +167,9 @@ object AguiInput:
             function <- call.value
               .get("function")
               .toRight(ValidationError(where, "no function"))
-              .flatMap(objectAt(_, where))
-            name      <- string(function, "name", where)
-            arguments <- string(function, "arguments", where)
+              .flatMap(objectAt(_, s"$where.function"))
+            name      <- string(function, "name", s"$where.function")
+            arguments <- string(function, "arguments", s"$where.function")
           yield Try(ujson.read(arguments)).toOption.map(ToolCall(ToolCallId(id), name, _))
         }.map(calls => Option.when(calls.forall(_.isDefined))(calls.flatten))
       case _ => Left(ValidationError(at, "toolCalls is not an array"))
@@ -189,12 +189,13 @@ object AguiInput:
       string(p, "type", at).flatMap {
         case "text" => string(p, "text", at).map(t => Some(ContentPart.Text(t)))
         case kind @ ("image" | "audio" | "document") =>
-          p.value.get("source").toRight(ValidationError(at, "no source")).flatMap(objectAt(_, at)).flatMap { s =>
+          val source = s"$at.source"
+          p.value.get("source").toRight(ValidationError(at, "no source")).flatMap(objectAt(_, source)).flatMap { s =>
             for
-              sort  <- string(s, "type", at)
-              value <- string(s, "value", at)
-              mime  <- optString(s, "mimeType", at)
-              prov  <- optString(s, "provider", at)
+              sort  <- string(s, "type", source)
+              value <- string(s, "value", source)
+              mime  <- optString(s, "mimeType", source)
+              prov  <- optString(s, "provider", source)
             yield media(kind, sort, value, mime, prov)
           }
         case "video" => Right(None)
