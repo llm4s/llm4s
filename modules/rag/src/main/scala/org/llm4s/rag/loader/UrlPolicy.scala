@@ -1,6 +1,7 @@
 package org.llm4s.rag.loader
 
 import org.llm4s.annotation.Experimental
+import org.llm4s.http.UrlAuthority
 import org.llm4s.security.NetworkSecurity
 import org.llm4s.error.NetworkError
 
@@ -76,8 +77,10 @@ object UrlPolicy {
           allowedSchemes.contains(scheme),
           s"Protocol '$scheme' is not allowed. Allowed: ${allowedSchemes.toSeq.sorted.mkString(", ")}"
         )
-        host <- Option(url.getHost)
-          .map(h => normalizeHost(h.stripPrefix("[").stripSuffix("]")))
+        // not `url.getHost`, which is null for a name with an underscore (`docs_site`, #4200)
+        host <- UrlAuthority
+          .of(url)
+          .map(authority => normalizeHost(authority.host.stripPrefix("[").stripSuffix("]")))
           .filter(_.nonEmpty) match {
           case Some(h) => Right(h)
           case None    => blocked("URL has no host")

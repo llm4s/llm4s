@@ -1,5 +1,7 @@
 package org.llm4s.rag.loader.internal
 
+import org.llm4s.http.UrlAuthority
+
 import java.net.URI
 import scala.util.Try
 
@@ -12,6 +14,9 @@ import scala.util.Try
  * - Path normalization (remove trailing slash, decode/encode consistently)
  * - Fragment removal
  * - Optional query parameter handling
+ *
+ * The host and port are read with `UrlAuthority`, so a host name with an underscore (`docs_site`), which
+ * `URI.getHost` gives as null, is a host here too (#4200).
  */
 object UrlNormalizer {
 
@@ -24,12 +29,13 @@ object UrlNormalizer {
    */
   def normalize(url: String, includeQueryParams: Boolean = false): String =
     Try {
-      val uri = new URI(url)
+      val uri       = new URI(url)
+      val authority = UrlAuthority.of(uri)
 
       // Normalize components
       val scheme = Option(uri.getScheme).map(_.toLowerCase(java.util.Locale.ROOT)).getOrElse("http")
-      val host   = Option(uri.getHost).map(_.toLowerCase(java.util.Locale.ROOT)).getOrElse("")
-      val port   = normalizePort(scheme, uri.getPort)
+      val host   = authority.map(_.host.toLowerCase(java.util.Locale.ROOT)).getOrElse("")
+      val port   = normalizePort(scheme, authority.fold(-1)(_.port))
       val path   = normalizePath(Option(uri.getRawPath).getOrElse(""))
       val query  = if (includeQueryParams) Option(uri.getRawQuery) else None
 
@@ -62,9 +68,7 @@ object UrlNormalizer {
    * @return Domain string (lowercase), or None if invalid
    */
   def extractDomain(url: String): Option[String] =
-    Try {
-      new URI(url).getHost.toLowerCase(java.util.Locale.ROOT)
-    }.toOption
+    Try(UrlAuthority.of(new URI(url))).toOption.flatten.map(_.host.toLowerCase(java.util.Locale.ROOT))
 
   /**
    * Check if a URL belongs to one of the allowed domains.
@@ -88,7 +92,7 @@ object UrlNormalizer {
     Try {
       val uri    = new URI(url)
       val scheme = Option(uri.getScheme).map(_.toLowerCase(java.util.Locale.ROOT))
-      scheme.exists(s => s == "http" || s == "https") && uri.getHost != null
+      scheme.exists(s => s == "http" || s == "https") && UrlAuthority.of(uri).isDefined
     }.getOrElse(false)
 
   /**

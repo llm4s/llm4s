@@ -194,6 +194,16 @@ class UrlLoaderSpec extends AnyFlatSpec with Matchers {
     }
   }
 
+  it should "load from a host name with an underscore (#4200)" in {
+    withServer("/doc.md" -> Reply(200, "# Guide", Map("Content-Type" -> "text/markdown"))) { server =>
+      val policy = loopbackPolicy.withResolver(fakeDns("docs_site"))
+      val result = UrlLoader(s"${server.url("docs_site")}/doc.md").withUrlPolicy(policy).load().next()
+
+      result.asInstanceOf[LoadResult.Success].document.content shouldBe "# Guide"
+      server.requests.map(_.host) shouldBe Seq(Some(s"docs_site:${server.port}"))
+    }
+  }
+
   it should "load a page whose Content-Type has no media type, and the URLs after it (#3936)" in {
     val contentTypes = Seq(";", ";;", " ; charset=utf-8")
     val routes = contentTypes.zipWithIndex.map { case (contentType, i) =>
