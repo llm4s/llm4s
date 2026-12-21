@@ -91,8 +91,8 @@ LiteLLM: `gpt-4o`, `gpt-4o-mini` and their snapshots `gpt-4o-2024-08-06`, `gpt-4
 
 Patches give every `zai/` model what the Z.ai client does with it: `supports_response_schema: false`, since
 Z.ai documents no `json_schema` and the client sends `json_object` with the schema as an instruction; and the
-reasoning levels and thinking-off of the model's family: GLM-5.3 and its Flash variant `low`, `high` and `max` with
-thinking always on, GLM-5.2 `low` to `high` and `max` with thinking off, and GLM-4.5 to GLM-5.1 no level but
+reasoning levels and thinking-off of the model's family: GLM-5.3, its Flash variant and GLM-5.4 `low`, `high` and
+`max` with thinking always on, GLM-5.2 `low` to `high` and `max` with thinking off, and GLM-4.5 to GLM-5.1 no level but
 thinking off. The client decides by model name, so it is the source of truth; `ZaiCatalogAgreementSpec` fails
 when a `zai/` entry disagrees with it, or a refreshed snapshot adds one without its patch.
 

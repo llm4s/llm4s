@@ -109,8 +109,8 @@ val reply = for {
 - **Reasoning and thinking:** DeepSeek, Z.ai, OpenRouter and Mistral return the model's reasoning on
   the message's `thinking` and send it back on later turns. `CompletionOptions.reasoning` is sent by
   OpenRouter (`reasoning_effort` for OpenAI reasoning models, a `thinking` budget for Anthropic ones)
-  and Z.ai (`reasoning_effort` or `thinking.type`, by GLM model family; GLM-5.3 cannot disable
-  thinking, so `Thinking.Off` sends `low`, reported on the completion as adjusted).
+  and Z.ai (`reasoning_effort` or `thinking.type`, by GLM model family; GLM-5.3 and GLM-5.4 cannot
+  disable thinking, so `Thinking.Off` sends `low`, reported on the completion as adjusted).
 - **Model listing:** the generic provider, `deepseek`, `openrouter` and `mistral` can list models;
   `zai` and `cohere` cannot.
 
