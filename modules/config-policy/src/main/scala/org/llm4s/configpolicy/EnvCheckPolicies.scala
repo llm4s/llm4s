@@ -30,8 +30,9 @@ object EnvCheckPolicies {
 
   def parseArgs(args: Array[String]): Options =
     args.foldLeft(Options()) { (acc, arg) =>
-      if (arg.startsWith("--env=")) acc.copy(env = arg.stripPrefix("--env=").trim.toLowerCase)
-      else if (arg.startsWith("--preset=")) acc.copy(preset = arg.stripPrefix("--preset=").trim.toLowerCase)
+      if (arg.startsWith("--env=")) acc.copy(env = arg.stripPrefix("--env=").trim.toLowerCase(Locale.ROOT))
+      else if (arg.startsWith("--preset="))
+        acc.copy(preset = arg.stripPrefix("--preset=").trim.toLowerCase(Locale.ROOT))
       else if (arg == "--verbose") acc.copy(verbose = true)
       else acc
     }

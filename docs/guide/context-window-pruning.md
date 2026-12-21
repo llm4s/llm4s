@@ -663,3 +663,6 @@ val config = ContextWindowConfig(
 
 Choose **AdaptiveWindowing**, built from the model registry, when the model changes between deployments. Choose
 **OldestFirst** with a `maxTokens` for everything else.
+
+Pruning drops whole messages. To keep more of what the old turns said, compact tool output and condense old history
+into digests before anything is dropped, with [Context management](context-management).

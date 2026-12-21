@@ -118,9 +118,9 @@ class SSETransportImplSpec extends AnyFlatSpec with Matchers with EitherValues {
       _ => 202 -> ("event: message\n" + Seq.fill(11)(s"data: ${"x" * (1024 * 1024)}\n").mkString + "\n")
     )
   ) { server =>
-    using(transportFor(server, 30.seconds))(_.sendRequest(request("tools/list")).left.value.message) should include(
-      "reply exceeds"
-    )
+    val message = using(transportFor(server, 30.seconds))(_.sendRequest(request("tools/list")).left.value.message)
+    message should include("reply exceeds")
+    (message should include).regex("GET http://[^ ]+/sse: reply exceeds") // the stream was opened with a GET (#4083)
   }
 
   it should "send the configured headers and bearer key on the GET and every POST, and Accept on a notification" in

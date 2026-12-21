@@ -5,7 +5,7 @@ import org.llm4s.agent.graph.*
 import org.llm4s.agent.graph.tool.{ ClientToolResult, ToolContent }
 import org.llm4s.agent.service.{ EntryId, RunSubmitter }
 import org.llm4s.annotation.Experimental
-import org.llm4s.error.{ CancelledError, LLMError, ValidationError }
+import org.llm4s.error.{ CancelledError, LLMError, ProcessingError, ValidationError }
 import org.llm4s.llmconnect.model.{ Message, ToolCallId, UsageSummary, UserMessage }
 import org.llm4s.types.Result
 
@@ -532,11 +532,17 @@ object AguiRun:
       val m = refusal()
       send(m.started(None) ++ opening ++ parked(m, suspension))
 
-    /** The interrupt ending of a suspended thread no run of this request was followed on: its state read here. */
+    /**
+     * The interrupt ending of a suspended thread no run of this request was followed on: its state read here. The
+     * result built for it holds no messages, so when the latest checkpoint cannot be read the ending is an error, which
+     * sends no `MESSAGES_SNAPSHOT`: an empty one would clear the client's list (as `AguiFollow` does).
+     */
     private def parked(m: AguiMapper, suspension: Suspension): Vector[AguiEvent] =
       val closing = latest()
       def state   = if viewing then closing.flatMap(opened(m, _)) else None
-      val ending  = m.ending(Right(suspended(suspension)), closing, state.getOrElse(ujson.Obj()))
+      val result =
+        closing.toRight(ProcessingError("interrupts", "the thread's latest checkpoint could not be read"))
+      val ending = m.ending(result.map(_ => suspended(suspension)), closing, state.getOrElse(ujson.Obj()))
       // a success that names the client's calls has no STATE_SNAPSHOT of its own
       if ending.exists(_.isInstanceOf[AguiEvent.StateSnapshot]) then ending
       else state.fold(ending)(s => m.stateEvents(s) ++ ending)

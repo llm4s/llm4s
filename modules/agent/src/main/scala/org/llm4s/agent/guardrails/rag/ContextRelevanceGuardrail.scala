@@ -9,6 +9,8 @@ import org.llm4s.llmconnect.model._
 import org.llm4s.types.Result
 import org.slf4j.LoggerFactory
 
+import java.util.Locale
+
 import org.llm4s.util.Margin.margin
 import org.llm4s.util.Redaction
 
@@ -154,9 +156,9 @@ class ContextRelevanceGuardrail(
           ValidationError.invalid(
             "context_relevance",
             s"Retrieved context not sufficiently relevant to query. " +
-              s"Overall score: ${"%.2f".format(result.overallScore)}, " +
+              s"Overall score: ${"%.2f".formatLocal(Locale.ROOT, result.overallScore)}, " +
               s"Relevant chunks: ${result.relevantChunkCount}/${result.chunkScores.size} " +
-              s"(${"%.0f".format(relevantRatio * 100)}% < ${"%.0f".format(minRelevantRatio * 100)}% required)"
+              s"(${"%.0f".formatLocal(Locale.ROOT, relevantRatio * 100)}% < ${"%.0f".formatLocal(Locale.ROOT, minRelevantRatio * 100)}% required)"
           )
         )
 
@@ -173,9 +175,10 @@ class ContextRelevanceGuardrail(
   // The scores and counts only: what the chunks say is not logged
   private def warnNotRelevant(result: ContextRelevanceResult, relevantRatio: Double, outcome: String): Unit =
     logger.warn(
-      s"$name: retrieved context not sufficiently relevant (overall score ${"%.2f".format(result.overallScore)}, " +
+      s"$name: retrieved context not sufficiently relevant (overall score ${"%.2f".formatLocal(Locale.ROOT, result.overallScore)}, " +
         s"relevant chunks ${result.relevantChunkCount}/${result.chunkScores.size}, " +
-        s"${"%.0f".format(relevantRatio * 100)}% < ${"%.0f".format(minRelevantRatio * 100)}% required) - $outcome"
+        s"${"%.0f".formatLocal(Locale.ROOT, relevantRatio * 100)}% < ${"%.0f"
+            .formatLocal(Locale.ROOT, minRelevantRatio * 100)}% required) - $outcome"
     )
 
   /**

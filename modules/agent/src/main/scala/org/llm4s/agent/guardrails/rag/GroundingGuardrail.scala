@@ -142,15 +142,16 @@ class GroundingGuardrail(
           ValidationError.invalid(
             "grounding",
             s"Response not sufficiently grounded in context. " +
-              s"Score: ${"%.2f".format(result.score)} (threshold: ${"%.2f".format(threshold)}).${claims}"
+              s"Score: ${"%.2f".formatLocal(Locale.ROOT, result.score)} (threshold: ${"%.2f"
+                  .formatLocal(Locale.ROOT, threshold)}).${claims}"
           )
         )
 
       case GuardrailAction.Warn =>
         // The score, the threshold and how many claims - not the claims, which quote the response
         logger.warn(
-          s"$name: response not sufficiently grounded (score ${"%.2f".format(result.score)}, " +
-            s"threshold ${"%.2f".format(threshold)}, strict mode: $strictMode, " +
+          s"$name: response not sufficiently grounded (score ${"%.2f".formatLocal(Locale.ROOT, result.score)}, " +
+            s"threshold ${"%.2f".formatLocal(Locale.ROOT, threshold)}, strict mode: $strictMode, " +
             s"${result.ungroundedClaims.size} ungrounded claim(s)) - passing through in warn mode"
         )
         Right(output)
@@ -161,7 +162,7 @@ class GroundingGuardrail(
           ValidationError.invalid(
             "grounding",
             s"Response not sufficiently grounded. Cannot auto-fix grounding issues. " +
-              s"Score: ${"%.2f".format(result.score)}"
+              s"Score: ${"%.2f".formatLocal(Locale.ROOT, result.score)}"
           )
         )
     }

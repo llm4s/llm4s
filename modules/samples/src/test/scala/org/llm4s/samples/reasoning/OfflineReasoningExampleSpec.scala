@@ -8,7 +8,7 @@ import org.scalatest.matchers.should.Matchers
 class OfflineReasoningExampleSpec extends AnyFlatSpec with Matchers {
   import OfflineReasoningExample.*
 
-  private val result = OfflineReasoningExample.run().fold(error => fail(error.formatted), identity)
+  private lazy val result = OfflineReasoningExample.run().fold(error => fail(error.formatted), identity)
 
   "OfflineReasoningExample" should "record the reasoning and thinking options passed on each call" in {
     result.calls.size shouldBe 4

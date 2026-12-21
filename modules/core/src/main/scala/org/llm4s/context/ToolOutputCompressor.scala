@@ -146,7 +146,7 @@ object ToolOutputCompressor {
     def externalizeEach(artifactStore: ArtifactStore): Result[Vector[ContentPart]] =
       rewriteEach(text => externalizeToolOutput(text, artifactStore, detectContentType(text)))
     def inline: Result[Vector[ContentPart]] =
-      rewriteEach(text => compressInlineContent(text, detectContentType(text)))
+      rewriteEach(text => compressInlineContent(text, detectContentType(text), threshold))
     val binary = texts.size == 1 && detectContentType(texts.head) == "binary"
 
     val rewritten: Option[Result[Vector[ContentPart]]] =
@@ -190,14 +190,23 @@ object ToolOutputCompressor {
     } yield createContentPointer(externalizedInfo)
   }
 
-  private def compressInlineContent(content: String, contentType: String): Result[String] =
+  private def compressInlineContent(content: String, contentType: String, threshold: Long): Result[String] =
     contentType match {
       case "json"          => compressStructuredData(content)
-      case "log" | "trace" => compressLogContent(content)
-      case "error"         => compressErrorContent(content)
+      case "log" | "trace" => compressLogContent(content).flatMap(cutIfUntouched(content, _, threshold))
+      case "error"         => compressErrorContent(content).flatMap(cutIfUntouched(content, _, threshold))
       case "binary"        => Right(content) // never cut: it would be useless, and nothing could restore it
       case _               => compressGenericText(content)
     }
+
+  /**
+   * The log and error compressors keep a log of few lines, or a trace of few frames, whole. Text is classed as a log or
+   * an error by a word it contains ("INFO ", "Exception", ...), so a web page or document that only mentions one would
+   * be kept whole at any size: one the compressor left untouched that is over `threshold` is cut as text instead (#4143).
+   */
+  private def cutIfUntouched(content: String, compressed: String, threshold: Long): Result[String] =
+    if (compressed == content && ContentSize.fromString(content).asBytes > threshold) compressGenericText(content)
+    else Right(compressed)
 
   /** The fewest characters a run of base64 needs before it counts as binary. */
   private val MinBase64Run = 256

@@ -13,7 +13,8 @@ final class ServiceFixture(
   eventsWait: FiniteDuration = 200.millis,
   webhooks: Option[WebhookEndpoints] = None,
   approval: Boolean = false,
-  aguiKeepAlive: FiniteDuration = 15.seconds
+  aguiKeepAlive: FiniteDuration = 15.seconds,
+  maxBodyBytes: Int = AgentServiceConfig.DefaultMaxBodyBytes
 ) {
 
   val config: AgentServiceConfig =
@@ -22,7 +23,8 @@ final class ServiceFixture(
       eventsWait = eventsWait,
       pageSize = 3,
       approval = approval,
-      aguiKeepAlive = aguiKeepAlive
+      aguiKeepAlive = aguiKeepAlive,
+      maxBodyBytes = maxBodyBytes
     )
 
   val store: InMemoryCheckpointer = new InMemoryCheckpointer()

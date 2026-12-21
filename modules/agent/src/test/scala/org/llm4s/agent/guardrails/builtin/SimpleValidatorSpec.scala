@@ -1,5 +1,6 @@
 package org.llm4s.agent.guardrails.builtin
 
+import org.llm4s.agent.guardrails.DefaultLocale
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -145,7 +146,7 @@ class SimpleValidatorSpec extends AnyFlatSpec with Matchers {
   }
 
   it should "detect upper-case bad words under a Turkish default locale" in {
-    TurkishLocale {
+    DefaultLocale("tr-TR") {
       // the default-locale toLowerCase would fold "I" to the dotless "ı" and miss both words
       val filter = ProfanityFilter.withCustomWords(Set("idiot"))
       filter.validate("INAPPROPRIATE behavior").isLeft shouldBe true

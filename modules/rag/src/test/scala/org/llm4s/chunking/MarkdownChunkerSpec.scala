@@ -215,6 +215,35 @@ class MarkdownChunkerSpec extends AnyFlatSpec with Matchers {
     code.map(_.metadata.language) shouldBe Seq(Some("py"))
   }
 
+  it should "fence a block again with more backticks than any line of its content, so that line does not close it" in {
+    val example = "```scala\nval x = 1\n```"
+    Seq("````markdown\n" + example + "\n````", "~~~markdown\n" + example + "\n~~~").foreach { block =>
+      withClue(block) {
+        val chunks = chunker.chunk("Intro.\n\n" + block + "\n\nOutro.", ChunkingConfig(minChunkSize = 0))
+        chunks.filter(_.metadata.isCodeBlock).map(_.content) shouldBe Seq("````markdown\n" + example + "\n````")
+      }
+    }
+    // a line of five backticks takes a fence of six; a run inside a line closes nothing, so three still do
+    val five = chunker.chunk("~~~\n`````\n~~~", ChunkingConfig(minChunkSize = 0))
+    five.map(_.content) shouldBe Seq("``````\n`````\n``````")
+    val inline = chunker.chunk("````\nuse ```` here\n````", ChunkingConfig(minChunkSize = 0))
+    inline.map(_.content) shouldBe Seq("```\nuse ```` here\n```")
+  }
+
+  it should "use that longer fence on every part of a code block it splits" in {
+    val lines  = (1 to 40).map(i => s"val v$i = $i")
+    val text   = "````markdown\n```scala\n" + lines.mkString("\n") + "\n```\n````"
+    val chunks = chunker.chunk(text, ChunkingConfig(targetSize = 100, maxSize = 120, overlap = 0, minChunkSize = 0))
+    chunks.size should be > 1
+    chunks.foreach { c =>
+      c.content should startWith("````markdown\n")
+      c.content should endWith("\n````")
+      c.content.length should be <= 120
+    }
+    // nothing of the block is lost: its lines come back in order from the parts' bodies
+    chunks.flatMap(_.content.linesIterator.toVector.drop(1).dropRight(1)) shouldBe ("```scala" +: lines :+ "```")
+  }
+
   it should "preserve list structure" in {
     val text = """# Shopping List
                  |

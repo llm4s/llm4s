@@ -139,8 +139,8 @@ class SourceAttributionGuardrail(
           ValidationError.invalid(
             "source_attribution",
             s"Response does not properly attribute sources. " +
-              s"Attribution score: ${"%.2f".format(result.attributionScore)} " +
-              s"(required: ${"%.2f".format(minAttributionScore)}).${uncitedInfo}"
+              s"Attribution score: ${"%.2f".formatLocal(Locale.ROOT, result.attributionScore)} " +
+              s"(required: ${"%.2f".formatLocal(Locale.ROOT, minAttributionScore)}).${uncitedInfo}"
           )
         )
 
@@ -159,7 +159,7 @@ class SourceAttributionGuardrail(
   private def warnNotAttributed(result: SourceAttributionResult, outcome: String): Unit =
     logger.warn(
       s"$name: response does not properly attribute sources (attribution score " +
-        s"${"%.2f".format(result.attributionScore)}, required ${"%.2f".format(minAttributionScore)}, " +
+        s"${"%.2f".formatLocal(Locale.ROOT, result.attributionScore)}, required ${"%.2f".formatLocal(Locale.ROOT, minAttributionScore)}, " +
         s"${result.uncitedClaims.size} uncited claim(s)) - $outcome"
     )
 

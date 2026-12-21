@@ -110,7 +110,7 @@ final class ConversationTokenCounter private (tokenizer: StringTokenizer) {
     MessageTokenInfo(
       role = message.role,
       tokens = countMessage(message),
-      preview = message.content.take(50)
+      preview = HistoryCompressor.preview(message.content)
     )
 
   private val messageOverhead      = 4
@@ -210,7 +210,7 @@ final case class TokenBreakdown private (
 
   private def formatMessageLine(msgWithIndex: (MessageTokenInfo, Int)): String = {
     val (msgInfo, index) = msgWithIndex
-    "%2d. [%9s] %3d tokens: %s...\n"
+    "%2d. [%9s] %3d tokens: %s\n"
       .formatLocal(java.util.Locale.ROOT, index + 1, msgInfo.role.name, msgInfo.tokens, msgInfo.preview)
   }
 }

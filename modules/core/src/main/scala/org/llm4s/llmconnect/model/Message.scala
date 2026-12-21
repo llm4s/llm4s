@@ -196,9 +196,12 @@ object Message {
     messages.zipWithIndex.foreach { case (message, index) =>
       message match {
         case _: SystemMessage =>
-          // System messages should be at the beginning
-          if (index > 0 && messages.take(index).exists(_.isInstanceOf[SystemMessage])) {
-            errors += s"Multiple system messages found - system message at index $index should be first"
+          // System messages belong at the start: any number of them may lead, as a system prompt followed by history
+          // digests does, and every client sends each one (#4148). One after the conversation has begun is refused
+          // when another system message leads, as before; a lone one stays accepted, as it always was.
+          val before = messages.take(index)
+          if (before.exists(_.isInstanceOf[SystemMessage]) && before.exists(m => !m.isInstanceOf[SystemMessage])) {
+            errors += s"System message at index $index follows a non-system message - system messages belong at the start"
           }
 
         case toolMsg: ToolMessage =>
@@ -256,6 +259,25 @@ object Message {
         case _ => // Other message types don't affect tool call consistency
       }
     }
+
+    // Each call has exactly one response: two results answering the same call (the latest assistant message before
+    // them that made it) are refused: which of the two a provider reads is not defined (#4148). A provider may reuse a call id in a
+    // later message, so a result is matched to its own call, not to every call with its id.
+    messages.zipWithIndex
+      .collect { case (toolMsg: ToolMessage, index) =>
+        val owner = messages.take(index).lastIndexWhere {
+          case a: AssistantMessage => a.toolCalls.exists(_.id == toolMsg.toolCallId)
+          case _                   => false
+        }
+        (owner, toolMsg.toolCallId) -> index
+      }
+      .groupBy(_._1)
+      .toSeq
+      .collect { case ((owner, id), answers) if owner >= 0 && answers.size > 1 => (owner, id, answers.map(_._2)) }
+      .sortBy(_._1)
+      .foreach { case (owner, id, at) =>
+        errors += s"Tool call '$id' at $owner has ${at.size} tool responses, at messages ${at.mkString(", ")}; it must have exactly one"
+      }
 
     // Check for tool calls without responses
     toolCalls.foreach { case (toolCallId, (assistantMsg, assistantIndex)) =>

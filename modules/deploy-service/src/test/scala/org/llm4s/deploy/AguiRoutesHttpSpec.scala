@@ -49,12 +49,15 @@ class AguiRoutesHttpSpec extends AnyFlatSpec with TestTimeLimit with Matchers wi
   private val approving = new ServiceFixture(toolDelay = 50.millis, approval = true)
   private val dropping  = new ServiceFixture(toolDelay = 1.second, aguiKeepAlive = 50.millis)
   private val busy      = new ServiceFixture(toolDelay = 20.millis, aguiKeepAlive = 2.millis)
-  private val fixtures  = Seq(plain, approving, dropping, busy)
+  private val MaxBody   = 512
+  private val capped    = new ServiceFixture(toolDelay = 20.millis, maxBodyBytes = MaxBody)
+  private val fixtures  = Seq(plain, approving, dropping, busy, capped)
 
   private val plainAt     = instance(plain)
   private val approvingAt = instance(approving)
   private val droppingAt  = instance(dropping)
   private val busyAt      = instance(busy)
+  private val cappedAt    = instance(capped)
 
   /** A second instance over `plain`'s store: its own runtime and agent, and no worker, as another machine would be. */
   private val otherAt = {
@@ -64,7 +67,7 @@ class AguiRoutesHttpSpec extends AnyFlatSpec with TestTimeLimit with Matchers wi
     new Instance(plain, agent, new AgentService(plain.submitter, plain.store, plain.config.agentId, None))
   }
 
-  private val instances = Seq(plainAt, approvingAt, droppingAt, busyAt, otherAt)
+  private val instances = Seq(plainAt, approvingAt, droppingAt, busyAt, cappedAt, otherAt)
 
   private val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()
 
@@ -450,5 +453,31 @@ class AguiRoutesHttpSpec extends AnyFlatSpec with TestTimeLimit with Matchers wi
     val es = aguiRun(plainAt, t, input(t, "hi", runId = "not valid!"))
     types(es) shouldBe Vector("RUN_STARTED", "RUN_ERROR")
     es.last("code").str shouldBe "llm4s:invalid_run_id"
+  }
+
+  // #4172: the body was read whole, whatever its size
+  it should "run a body of exactly maxBodyBytes, and answer a longer one 413 without parsing it" in {
+    val t     = thread()
+    val text  = "a" * (MaxBody - ujson.write(input(t, "")).length)
+    val atCap = input(t, text)
+    ujson.write(atCap).getBytes(StandardCharsets.UTF_8).length shouldBe MaxBody
+    snapshot(aguiRun(cappedAt, t, atCap)).last shouldBe ("assistant" -> s"Echo: $text")
+
+    Seq(
+      ujson.write(input(t, text + "a")),
+      // parsed, this one would be a 400
+      "x" * (MaxBody + 1),
+      "x" * (4 * 1024 * 1024)
+    ).foreach { body =>
+      withClue(s"${body.length} bytes") {
+        val response = post(cappedAt, s"/agui/threads/$t", body)
+        response.statusCode shouldBe 413
+        response.headers().firstValue("Content-Type").orElse("") should startWith("application/json")
+        ujson.read(response.body) shouldBe
+          ujson.Obj("error" -> "PayloadTooLarge", "message" -> s"the body must be at most $MaxBody bytes")
+      }
+    }
+    // the server still answers after the bodies it refused
+    types(aguiRun(cappedAt, t, input(t, "again"))).last shouldBe "RUN_FINISHED"
   }
 }

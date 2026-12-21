@@ -703,7 +703,7 @@ agent.flatMap(_.run("Get user details"))
 |------|---------|-----------|
 | Email | `user@domain.com` | `[REDACTED_EMAIL]` |
 | SSN | `123-45-6789` | `[REDACTED_SSN]` |
-| Credit Card | `4111-1111-1111-1111`, `3782 822463 10005` (15-digit American Express) | `[REDACTED_CARD]` |
+| Credit Card | `4111-1111-1111-1111`, `3782 822463 10005` (15-digit American Express), `6445 0000 0000 0004` (Discover), `4111 1111 1111 1111 123` (19 digits) | `[REDACTED_CARD]` |
 | Phone | `(555) 123-4567`, `+44 20 7946 0958` | `[REDACTED_PHONE]` |
 | IP Address | `192.168.1.1` | `[REDACTED_IP]` |
 

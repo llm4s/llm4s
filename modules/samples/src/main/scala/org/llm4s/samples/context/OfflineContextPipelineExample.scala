@@ -5,7 +5,7 @@ import org.llm4s.testkit.{ Reply, ScriptedLLMClient }
 import org.llm4s.types.Result
 
 /**
- * Runs the whole `ContextManager` pipeline with no model. `ConversationFixtures.largeRealistic` is fitted into a
+ * Runs the whole `ContextManager` [pipeline](../guide/context-management) with no model. `ConversationFixtures.largeRealistic` is fitted into a
  * small budget, which tries all four stages: tool-output compaction, history digests, the LLM squeeze of the digests,
  * and the final trim. The squeeze is the one stage that needs a model, so a scripted client answers it with a short
  * digest. The sample prints each stage (applied or skipped, tokens before and after) and how many times the scripted

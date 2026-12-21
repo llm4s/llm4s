@@ -125,6 +125,33 @@ class AgentServiceConfigSpec extends AnyFlatSpec with Matchers {
 
   // ---- the one webhook endpoint (#2447, slice H4) ----
 
+  it should "read maxBodyBytes as a size or a number of bytes, 10 MiB by default" in {
+    AgentServiceConfig.default.maxBodyBytes shouldBe 10 * 1024 * 1024
+    AgentServiceConfig.load(source()).map(_.maxBodyBytes) shouldBe Right(10 * 1024 * 1024)
+    AgentServiceConfig.load(source("maxBodyBytes = 64 KiB")).map(_.maxBodyBytes) shouldBe Right(65536)
+    AgentServiceConfig.load(source("maxBodyBytes = 1")).map(_.maxBodyBytes) shouldBe Right(1)
+    AgentServiceConfig.load(source(s"maxBodyBytes = ${Int.MaxValue}")).map(_.maxBodyBytes) shouldBe
+      Right(Int.MaxValue)
+  }
+
+  it should "refuse a maxBodyBytes below 1, above what one array holds or not a size, naming the key and the value" in {
+    Seq("0" -> "was 0", "-1" -> "-1", "2 GiB" -> "was 2147483648", """"plenty"""" -> "plenty").foreach {
+      (value, shown) =>
+        withClue(value) {
+          val message =
+            AgentServiceConfig
+              .load(source(s"maxBodyBytes = $value"))
+              .left
+              .map(_.message)
+              .left
+              .getOrElse(fail("accepted"))
+          message should include("llm4s.deploy-service.maxBodyBytes")
+          message should include(shown)
+        }
+    }
+    an[IllegalArgumentException] should be thrownBy AgentServiceConfig.default.copy(maxBodyBytes = 0)
+  }
+
   it should "configure no webhook endpoint when no url is set" in {
     AgentServiceConfig.load(source()).map(_.webhook) shouldBe Right(None)
     AgentServiceConfig.load(source(s"""webhook { name = "default", secret = "$SecretText" }""")).map(_.webhook) shouldBe

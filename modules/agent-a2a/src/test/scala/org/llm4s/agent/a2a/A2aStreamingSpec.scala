@@ -2,6 +2,7 @@ package org.llm4s.agent.a2a
 
 import org.llm4s.agent.{ Agent, AgentFixture, CompletionFixture, ScriptedLLMClient, SpecTools }
 import org.llm4s.agent.SpecTools.{ call, calling }
+import org.llm4s.agent.graph.{ ClaimRequest, ForwardingCheckpointer, GraphRuntime, InMemoryCheckpointer, ThreadId }
 import org.llm4s.agent.graph.middleware.ApprovalMiddleware
 import org.llm4s.agent.graph.tool.{ ToolContent, ToolOutcome }
 import org.llm4s.llmconnect.LLMClient
@@ -14,7 +15,8 @@ import org.scalatest.matchers.should.Matchers
 
 import java.time.Instant
 import java.util.concurrent.{ CopyOnWriteArrayList, CountDownLatch, TimeUnit }
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.{ AtomicBoolean, AtomicInteger, AtomicReference }
+import scala.concurrent.duration.DurationInt
 import scala.jdk.CollectionConverters._
 
 /** `SendStreamingMessage`: the task, the answer's text as artifact updates, the final status; and `CancelTask`. */
@@ -128,6 +130,88 @@ class A2aStreamingSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
     errorCode(s.rpcCall("CancelTask", ujson.Obj("id" -> taskId))) shouldBe -32002
 
     answerText(task(s.send(userMessage(Seq(text("again")), Some("c"))))) shouldBe "after"
+  }
+
+  it should "report the task canceled only once its context can take the next message" in {
+    val entered   = new CountDownLatch(1)
+    val closing   = new CountDownLatch(1)
+    val mayClose  = new CountDownLatch(1)
+    val cancelled = new AtomicBoolean(false)
+    // holds the claim that abandons the canceled turn: the first one after the run's own
+    val store = new ForwardingCheckpointer(new InMemoryCheckpointer) {
+      override def claim(threadId: ThreadId, request: ClaimRequest) =
+        if cancelled.getAndSet(false) then
+          closing.countDown()
+          mayClose.await(10, TimeUnit.SECONDS)
+        super.claim(threadId, request)
+    }
+    val slow = SpecTools.tool("slow") { (_, _) =>
+      entered.countDown()
+      Thread.sleep(60_000) // interrupted by the cancel
+      ToolOutcome.success(ToolContent.Json(ujson.Str("never")))
+    }
+    val client = ScriptedLLMClient.of(calling(call("c1", "slow")), CompletionFixture.simple("after"))
+    val s = server(
+      AgentFixture.built(
+        Agent.builder("assistant", client).withToolSet(SpecTools.set(slow)).withRuntime(new GraphRuntime(store))
+      )
+    )
+    val seen = new CopyOnWriteArrayList[String]()
+    val writer = Thread.ofVirtual().start { () =>
+      s.handle(
+        rpc("SendStreamingMessage", sendParams(userMessage(Seq(text("go")), Some("c")))),
+        A2aScope.Unscoped
+      ) match
+        case A2aReply.Events(write) =>
+          write { json =>
+            val _ = seen.add(json)
+          }
+        case _ => ()
+    }
+    entered.await(10, TimeUnit.SECONDS) shouldBe true
+    val id = ujson.Obj("id" -> ujson.read(seen.get(0))("result")("task")("id"))
+
+    cancelled.set(true)
+    val canceled = new AtomicReference[ujson.Value](null)
+    val canceler = Thread.ofVirtual().start(() => canceled.set(s.rpcCall("CancelTask", id)))
+    closing.await(10, TimeUnit.SECONDS) shouldBe true
+    // the turn is not closed yet, so neither the stream, nor CancelTask, nor GetTask says the task is over
+    state(s.rpcCall("GetTask", id)("result")) shouldBe "TASK_STATE_WORKING"
+    canceler.join(200) // whichever of the two callers does not close the turn waits for the one that does
+    canceled.get shouldBe null
+    seen.size shouldBe 1
+
+    mayClose.countDown()
+    canceler.join(10_000)
+    writer.join(10_000)
+    state(canceled.get()("result")) shouldBe "TASK_STATE_CANCELED"
+    ujson.read(seen.asScala.last)("result")("statusUpdate")("status")("state").str shouldBe "TASK_STATE_CANCELED"
+    answerText(task(s.send(userMessage(Seq(text("again")), Some("c"))))) shouldBe "after"
+  }
+
+  "The end of a run" should "be one caller's to close, and the others wait for it even when interrupted" in {
+    val store = new TaskStore(10, 1.minute)
+    val task  = new TaskRecord("t", "c", ThreadId("a2a/c"), A2aScope.Unscoped)
+    val run = AgentFixture
+      .plain(ScriptedLLMClient.of(CompletionFixture.simple("done")))
+      .start(ThreadId("a2a/c"), "hi")
+      .fold(e => fail(e.message), identity)
+    store.reserve(task) shouldBe true
+    store.started(task, run)
+    store.ending(task, run) shouldBe true
+
+    val other = new AtomicReference[(Boolean, Boolean)](null)
+    val waiter = Thread.ofPlatform().start { () =>
+      val mine = store.ending(task, run)
+      other.set(mine -> Thread.currentThread().isInterrupted)
+    }
+    waiter.interrupt()
+    waiter.join(200)
+    other.get shouldBe null
+
+    store.settle(task, TaskState.Completed, Some("done"), None, Vector.empty)
+    waiter.join(10_000)
+    other.get shouldBe (false -> true)
   }
 
   "A SendMessage whose thread is interrupted" should "stop the run before the task is canceled" in {

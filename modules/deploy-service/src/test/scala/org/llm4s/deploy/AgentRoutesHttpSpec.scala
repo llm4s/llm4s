@@ -8,8 +8,10 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.time.{ Millis, Seconds, Span }
 
+import java.io.ByteArrayInputStream
 import java.net.{ InetSocketAddress, URI }
 import java.net.http.{ HttpClient, HttpRequest, HttpResponse }
+import java.nio.charset.StandardCharsets
 import java.time.Duration
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
@@ -24,7 +26,8 @@ class AgentRoutesHttpSpec extends AnyFlatSpec with TestTimeLimit with Matchers w
   implicit override val patienceConfig: PatienceConfig =
     PatienceConfig(timeout = Span(10, Seconds), interval = Span(20, Millis))
 
-  private val fixture = new ServiceFixture(toolDelay = 200.millis)
+  private val MaxBody = 1024
+  private val fixture = new ServiceFixture(toolDelay = 200.millis, maxBodyBytes = MaxBody)
   private val routes  = new AgentRoutes(fixture.service, fixture.config, Some(() => "llm4s_test_metric 1.0\n"))
   private val app    = new DeployApp(DeployServiceConfig("127.0.0.1", 0), () => LlmCheckOutcome.Ready("x"), Seq(routes))
   private val server = Undertow.builder().addHttpListener(0, "127.0.0.1").setHandler(app.defaultHandler).build()
@@ -132,6 +135,40 @@ class AgentRoutesHttpSpec extends AnyFlatSpec with TestTimeLimit with Matchers w
     all.last("event") shouldBe "end"
     // the run takes about its tool delay; before the fix the stream waited out the full 15 s after the close
     took should be < 5.seconds
+  }
+
+  // #4172: the body was read whole, whatever its size
+  "POST /threads/{id}/runs" should "queue a body of exactly maxBodyBytes, and answer a longer one 413 without parsing it" in {
+    def query(bytes: Int): String = s"""{"query":"${"a" * (bytes - """{"query":""}""".length)}"}"""
+    query(MaxBody).getBytes(StandardCharsets.UTF_8).length shouldBe MaxBody
+    post(s"/threads/${thread()}/runs", query(MaxBody)).statusCode() shouldBe 202
+
+    Seq(
+      query(MaxBody + 1),
+      // parsed, this one would be a 400
+      "x" * (MaxBody + 1),
+      "x" * (4 * 1024 * 1024)
+    ).foreach { body =>
+      withClue(s"${body.length} bytes") {
+        val response = post(s"/threads/${thread()}/runs", body)
+        response.statusCode() shouldBe 413
+        response.headers().firstValue("Content-Type").orElse("") should startWith("application/json")
+        ujson.read(response.body()) shouldBe
+          ujson.Obj("error" -> "PayloadTooLarge", "message" -> s"the body must be at most $MaxBody bytes")
+      }
+    }
+    // a body sent in chunks, with no Content-Length, is counted as it is read
+    val chunked = client.send(
+      request(s"/threads/${thread()}/runs")
+        .POST(
+          HttpRequest.BodyPublishers.ofInputStream(() => new ByteArrayInputStream(Array.fill(MaxBody + 1)('x'.toByte)))
+        )
+        .build(),
+      HttpResponse.BodyHandlers.ofString()
+    )
+    chunked.statusCode() shouldBe 413
+    // the server still answers after the bodies it refused
+    post(s"/threads/${thread()}/runs", """{"query": "again"}""").statusCode() shouldBe 202
   }
 
   "GET /runs/{entry}/events" should "answer 404 for an unknown entry and 400 for a bad Last-Event-ID" in {

@@ -149,7 +149,7 @@ class StabilityAIClient(config: StabilityAIConfig, httpClient: HttpClient) exten
    * so we use a minimal user account request as a health check.
    */
   override def health(): Either[LLMError, ServiceStatus] = config.currentApiKey().flatMap { apiKey =>
-    val healthUrl = s"${config.baseUrl}/v1/user/account"
+    val healthUrl = ImageUrls.endpoint(config.baseUrl, "/v1/user/account")
 
     httpClient
       .get(
@@ -263,7 +263,7 @@ class StabilityAIClient(config: StabilityAIConfig, httpClient: HttpClient) exten
         options.samplerName.map(name => "sampler" -> ujson.Str(name))
     val requestBody = ujson.Obj.from(requestFields)
 
-    val url = s"${config.baseUrl}/v1/generation/${config.model}/text-to-image"
+    val url = ImageUrls.endpoint(config.baseUrl, s"/v1/generation/${config.model}/text-to-image")
 
     httpClient
       .post(

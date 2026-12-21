@@ -7,16 +7,17 @@ import scala.util.matching.Regex
  * Regex patterns for detecting Personally Identifiable Information (PII).
  *
  * These patterns are designed for common US formats, plus international phone numbers written with a leading
- * `+` and 15-digit American Express card numbers, and can detect:
+ * `+`, 15-digit American Express and 19-digit card numbers, and can detect:
  * - Social Security Numbers (SSN)
  * - Credit Card Numbers
  * - Email Addresses
  * - Phone Numbers
  * - IP Addresses
  * - Passport Numbers
- * - Driver's License Numbers
  * - Bank Account Numbers
- * - Medical Record Numbers
+ * - Dates of Birth
+ *
+ * There is no driver's licence or medical record number type: their formats differ by issuer (#4192).
  *
  * Note: These patterns favor recall over precision - they may have false
  * positives but minimize false negatives for security-sensitive use cases.
@@ -79,16 +80,23 @@ object PIIPatterns {
 
     /**
      * Credit Card Numbers (major providers: Visa, MasterCard, Amex, Discover)
-     * Supports common formats with spaces, dashes, dots, or no separators: 16 digits as 4-4-4-4, and the 15-digit
-     * American Express layout 4-6-5 (prefix 34 or 37). As for an SSN, groups on separate lines are not joined.
+     * Supports common formats with spaces, dashes, dots, or no separators: 16 digits as 4-4-4-4, 19 digits as
+     * 4-4-4-4-3 (Visa and Discover issue both lengths), and the 15-digit American Express layout 4-6-5 (prefix 34 or
+     * 37). As for an SSN, groups on separate lines are not joined.
+     *
+     * The prefixes are Visa's `4`, Mastercard's `51`-`55` and `2221`-`2720`, American Express's `34` and `37`, and
+     * Discover's `6011`, `644`-`649`, `65` and `622` (#4192). A 19-digit number is masked whole; four digits after a
+     * 16-digit card are not taken as its last group, so `4111 1111 1111 1111 1234` masks the first 16.
      *
      * The check digit is not validated: a number shaped like a card is masked.
      */
     case object CreditCard extends PIIType {
       val name = "Credit Card"
-      // Visa: 4xxx, MC: 51-55xx/2221-2720, Amex: 34/37xx, Discover: 6011/65xx; then the 15-digit Amex layout
+      // Visa: 4xxx, MC: 51-55xx/2221-2720, Amex: 34/37xx, Discover: 6011/644-649/65xx/622x, 16 or 19 digits; then
+      // the 15-digit Amex layout
       val pattern =
-        ("""(?<!\d)(?:4\d{3}|5[1-5]\d{2}|2[2-7]\d{2}|3[47]\d{2}|6(?:011|5\d{2}))[-.\h]?\d{4}[-.\h]?\d{4}[-.\h]?\d{4}(?!\d)""" +
+        ("""(?<!\d)(?:4\d{3}|5[1-5]\d{2}|2[2-7]\d{2}|3[47]\d{2}|6(?:011|4[4-9]\d|5\d{2}|22\d))""" +
+          """[-.\h]?\d{4}[-.\h]?\d{4}[-.\h]?\d{4}(?:[-.\h]?\d{3})?(?!\d)""" +
           """|(?<!\d)3[47]\d{2}[-.\h]?\d{6}[-.\h]?\d{5}(?!\d)""").r
       def mask(value: String): String = "[REDACTED_CARD]"
     }
@@ -168,7 +176,8 @@ object PIIPatterns {
     }
 
     /**
-     * All PII types for comprehensive scanning.
+     * Every PII type but [[BankAccount]], whose bare run of 8 to 17 digits matches most long numbers: add it, or use
+     * [[sensitive]], to scan for account numbers too (#4192).
      */
     val all: Seq[PIIType] = Seq(SSN, CreditCard, Email, Phone, IPAddress, Passport, DateOfBirth)
 
