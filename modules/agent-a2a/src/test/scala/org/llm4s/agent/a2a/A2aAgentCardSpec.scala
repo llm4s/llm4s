@@ -68,6 +68,15 @@ class A2aAgentCardSpec extends AnyFlatSpec with Matchers:
     card.validated shouldBe Right(card)
   }
 
+  it should "accept a host name with an underscore, and a scheme in another case" in {
+    // a Docker Compose service name, for which java.net.URI gives no host
+    Seq("http://agent_service:8080/a2a", "http://agent_service/a2a", "HTTPS://agents.example.com/a2a").foreach { url =>
+      withClue(url)(card.withUrl(url).validated shouldBe Right(card.withUrl(url)))
+    }
+    Seq("http://", "http:///a2a", "http://agent_service:abc/a2a", "http://a_b:80:81/a2a", "mailto:a_b@example.com")
+      .foreach(url => withClue(url)(card.withUrl(url).validated.isLeft shouldBe true))
+  }
+
   it should "have setters that replace each field" in {
     val changed = card
       .withName("n")

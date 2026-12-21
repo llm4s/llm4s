@@ -2,6 +2,7 @@ package org.llm4s.agent.a2a
 
 import org.llm4s.annotation.Experimental
 import org.llm4s.error.ValidationError
+import org.llm4s.http.UrlAuthority
 import org.llm4s.types.Result
 
 /**
@@ -153,10 +154,12 @@ object A2aAgentCard:
     iconUrl: Option[String] = None
   ): A2aAgentCard = new A2aAgentCard(name, description, url, version, skills, provider, documentationUrl, iconUrl)
 
+  /** The host is read with [[org.llm4s.http.UrlAuthority]]: `URI.getHost` is `null` for a name with an underscore. */
   private def isHttpUrl(value: String): Boolean =
     scala.util
       .Try(java.net.URI.create(value))
       .toOption
       .exists(u =>
-        u.isAbsolute && Set("http", "https").contains(Option(u.getScheme).getOrElse("")) && u.getHost != null
+        Option(u.getScheme).exists(s => s.equalsIgnoreCase("http") || s.equalsIgnoreCase("https")) &&
+          UrlAuthority.of(u).isDefined
       )
