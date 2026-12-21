@@ -74,8 +74,8 @@ object LLMCompressor {
    * @param tokenCounter Token counter calibrated to the target model's tokenizer
    * @param llmClient    LLM client used to perform the compression inference call
    * @param capTokens    Maximum allowed tokens for all digest messages combined
-   * @return             Compressed messages on success (a digest the model answers with a blank reply, or with one
-   *                     that is not shorter in tokens, is kept as it is), or a [[org.llm4s.error.ContextError]] if
+   * @return             Compressed messages on success (a digest is kept as it is when the model's reply is blank,
+   *                     cut off at its token limit, or not shorter in tokens), or a [[org.llm4s.error.ContextError]] if
    *                     an LLM call fails, in which case no call is made for the digests after it
    */
   def squeezeDigest(
@@ -155,10 +155,11 @@ object LLMCompressor {
       }
       .map { completion =>
         val compressed = completion.message.content
-        // a blank reply (a length cut-off, a content filter, a reasoning model with no final text) compresses
-        // nothing: the digest is kept, so the history it records is not replaced by an empty block
         if (compressed.trim.isEmpty) {
           logger.warn("Digest compression returned a blank reply; keeping the digest as it is")
+          digestMessage
+        } else if (completion.finishReason == FinishReason.Length) {
+          logger.warn("Digest compression was cut off at its token limit; keeping the digest as it is")
           digestMessage
         } else {
           // a digest is always a SystemMessage (HistorySummaryMarker.isDigest), so its replacement is one too
