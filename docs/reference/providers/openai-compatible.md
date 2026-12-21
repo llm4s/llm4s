@@ -387,6 +387,36 @@ uberllm-main {
 - UberLLM puts a `usage` object on the last chunk of a stream, so streamed token usage is
   reported.
 
+### Hopscotch
+
+[Hopscotch](https://hopscotchlabs.ai) is an OpenAI-compatible gateway in front of several
+vendors' models:
+
+```hocon
+hopscotch-main {
+  provider = "openai-compatible"
+  baseUrl = "https://api.hopscotchlabs.ai/v1"
+  model = "z-ai/glm-5.3"
+  apiKey = ${?HOPSCOTCH_API_KEY}   # keys at https://platform.hopscotchlabs.ai/keys
+  contextWindow = 1000000          # uniblock.context_window_tokens in GET /v1/models
+}
+```
+
+- Keep `contextWindow`: `api.hopscotchlabs.ai` is not one of the hosts the model registry provider
+  is inferred from, so without it the provider would use `8192`. `GET /v1/models` requires the API
+  key and lists each model's `uniblock.context_window_tokens`.
+- `HOPSCOTCH_API_KEY` is only this page's choice of environment variable name; Hopscotch
+  authenticates requests with `Authorization: Bearer`.
+- Model ids must be provider-pinned (`provider/model`, e.g. `z-ai/glm-5.3`,
+  `google-aistudio/gemini-4-neon`, `anthropic/claude-sonnet-5-5`); a bare id returns
+  `400 model_id_not_pinned`.
+- Hopscotch has no embeddings endpoint (`POST /v1/embeddings` returns `404`), so configure another
+  provider for embeddings.
+- The generic `openai-compatible` client sends `max_tokens` (not `max_completion_tokens`) when
+  `maxTokens` is set, and omits `temperature` unless explicitly configured (useful for models
+  such as Claude 5.5 that reject a custom `temperature`, and GLM-5.3 / Kimi models that expect
+  `max_tokens`).
+
 ## Local servers
 
 A local server usually takes no API key: leave `apiKey` out and no `Authorization` header is
@@ -651,6 +681,7 @@ The sources for the values above:
   [authentication](https://uberllm.dev/docs/authentication),
   [models and routing](https://uberllm.dev/docs/models-and-routing),
   [streaming](https://uberllm.dev/docs/streaming)
+- Hopscotch: [integrations overview](https://docs.hopscotchlabs.ai/integrations/overview)
 - vLLM: [OpenAI-compatible server](https://docs.vllm.ai/en/latest/serving/online_serving/openai_compatible_server/),
   [`vllm serve`](https://docs.vllm.ai/en/latest/cli/serve/),
   [tool calling](https://docs.vllm.ai/en/latest/features/tool_calling/)
