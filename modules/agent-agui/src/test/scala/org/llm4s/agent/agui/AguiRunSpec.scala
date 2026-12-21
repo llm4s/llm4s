@@ -2508,7 +2508,7 @@ object AguiRunSpec {
     }
 
   /** An in-memory store asked `before` first, with the method's name and arguments: its answer, if any, is returned. */
-  private def intercepted(before: (String, Seq[AnyRef]) => Option[AnyRef]): Checkpointer = {
+  private[agui] def intercepted(before: (String, Seq[AnyRef]) => Option[AnyRef]): Checkpointer = {
     val real = new InMemoryCheckpointer()
     java.lang.reflect.Proxy
       .newProxyInstance(

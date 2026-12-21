@@ -20,6 +20,7 @@ import org.llm4s.agent.agui.AguiRunSpec.{
 import org.llm4s.agent.graph.*
 import org.llm4s.agent.graph.middleware.{ AgentMiddleware, ApprovalMiddleware, MiddlewareId, ToolCallRequest }
 import org.llm4s.agent.graph.tool.{ ToolContent, ToolContext, ToolOutcome }
+import org.llm4s.error.ValidationError
 import org.llm4s.llmconnect.model.*
 import org.llm4s.testutil.TestTimeLimit
 import org.scalatest.{ EitherValues, LoneElement, OptionValues }
@@ -27,7 +28,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import java.util.concurrent.{ CountDownLatch, TimeUnit }
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.{ AtomicBoolean, AtomicInteger }
 
 /**
  * Slice C2 of RFC 0017 (#3457): frontend tools over AG-UI. The expected values come from the design
@@ -576,6 +577,43 @@ class AguiClientToolsSpec
     client.callCount shouldBe 3
   }
 
+  it should "not take that result either when the thread cannot be read to tell, whichever read fails" in {
+    (1 to 4).foreach { nth =>
+      withClue(s"latest read $nth fails: ") {
+        val thread = s"t-behind-unread-$nth"
+        val client = ScriptedLLMClient.of(
+          callsPick("call_0"),
+          CompletionFixture.simple("first"),
+          callsPick("call_0"),
+          CompletionFixture.simple("second")
+        )
+        val unread = new UnreadLatest(nth)
+        val agent  = supporting(client, _.withRuntime(new GraphRuntime(unread.store)))
+        request(agent, withTools(input(thread), pick))
+        val behind = input(thread)
+        behind("messages") =
+          ujson.Arr.from(snapshot(request(agent, answering(thread, toolResult("call_0", "blue")), Set("call_0"))))
+        request(agent, withTools(input(thread, "again"), pick))
+        unread.armed.set(true)
+        request(agent, behind)
+        client.callCount shouldBe 3
+        agent.pending(ThreadId(thread)).value.value.clientCalls should have size 1
+      }
+    }
+  }
+
+  it should "end in an error, not an empty list, when it is sent again and the thread cannot be read" in {
+    val unread = new UnreadLatest(1)
+    val agent  = supporting(ScriptedLLMClient.of(callsPick("c1")), _.withRuntime(new GraphRuntime(unread.store)))
+    request(agent, withTools(input("t-again-unread"), pick))
+    unread.armed.set(true)
+    val events = request(agent, answering("t-again-unread"))
+    codeOf(events) shouldBe "llm4s:failed"
+    starts(events) shouldBe empty
+    events.exists(_.isInstanceOf[MessagesSnapshot]) shouldBe false
+    pendingIds(request(agent, answering("t-again-unread"))) shouldBe Vector("c1")
+  }
+
   it should "take a new result under an id used before, from a list that is up to date and has a text behind it" in {
     val client = ScriptedLLMClient.of(
       callsPick("call_0"),
@@ -1057,6 +1095,17 @@ object AguiClientToolsSpec {
   /** The `tool` messages of the last request the model was sent, by call id. */
   def toolMessages(client: ScriptedLLMClient): Map[String, String] =
     client.sent.last.collect { case t: ToolMessage => t.toolCallId.asString -> t.content }.toMap
+
+  /** A store whose `nth` read of a thread's latest checkpoint fails, counted once [[armed]]. */
+  final class UnreadLatest(nth: Int) {
+    val armed         = new AtomicBoolean(false)
+    private val reads = new AtomicInteger(0)
+    val store: Checkpointer = AguiRunSpec.intercepted { (method, args) =>
+      Option.when(method == "history" && args.contains(None) && armed.get && reads.incrementAndGet() == nth)(
+        Left(ValidationError("store", "a read that failed"))
+      )
+    }
+  }
 
   /** Refuses every call before it runs, asking nobody. */
   final class Denying extends AgentMiddleware {

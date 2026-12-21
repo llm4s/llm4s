@@ -424,14 +424,27 @@ object AguiRun:
      * again when the run ends. A new user message cannot be taken, since the thread waits: [[AguiOptions.onUnanswered]]
      * says whether the input is refused, or its results taken, the missing ones declined and the message left. While an
      * interrupt is pending too, the message could not run after the calls either, so nothing is declined for it.
+     *
+     * Refused with `llm4s:failed`, nothing resumed, when a result may be an earlier call's and the thread cannot be read
+     * to tell: a wrong result would stay in the thread.
      */
     private def clientCalls(suspension: Suspension): Unit =
       val waiting = suspension.clientCalls.map((id, request) => request.call.id -> id)
       // of a client whose list is behind the thread, an earlier call's result, its id used again: the thread holds as
       // many for that id as the list has. A list that is up to date has one more
       val doubted = input.answeredResults.filter((call, _) => waiting.exists(_._1 == call))
-      val held    = if doubted.isEmpty then Vector.empty else latest().fold(Vector.empty)(AguiMessages.results)
-      val stale   = doubted.filter((call, sent) => sent <= held.count(_ == call)).keySet
+      val held    = if doubted.isEmpty then Some(Vector.empty) else latest().map(AguiMessages.results)
+      held match
+        case None => refuse(AguiMapper.Codes.Failed, AguiMapper.FailedMessage)
+        case Some(answered) =>
+          clientCalls(suspension, waiting, doubted.filter((call, sent) => sent <= answered.count(_ == call)).keySet)
+
+    /** [[clientCalls]], the results of `stale` calls left out. */
+    private def clientCalls(
+      suspension: Suspension,
+      waiting: Vector[(ToolCallId, InterruptId)],
+      stale: collection.Set[ToolCallId]
+    ): Unit =
       val results = waiting
         .filterNot((call, _) => stale(call))
         .flatMap((call, id) => input.clientResults.get(call).map(r => id -> within(r)))
@@ -533,7 +546,8 @@ object AguiRun:
       send(m.started(None) ++ opening ++ parked(m, suspension))
 
     /**
-     * The interrupt ending of a suspended thread no run of this request was followed on: its state read here. The
+     * The ending of a suspended thread, on interrupts or on the client's own tools, that no run of this request was
+     * followed on: its state read here. The
      * result built for it holds no messages, so when the latest checkpoint cannot be read the ending is an error, which
      * sends no `MESSAGES_SNAPSHOT`: an empty one would clear the client's list (as `AguiFollow` does).
      */
