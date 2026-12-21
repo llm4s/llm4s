@@ -1,5 +1,6 @@
 package org.llm4s.agent.agui
 
+import org.llm4s.agent.agui.AguiInput.given
 import org.llm4s.agent.graph.{ Checkpoint, ThreadId }
 import org.llm4s.agent.graph.toolloop.StoredMessage
 import org.llm4s.llmconnect.model.{
@@ -16,6 +17,7 @@ import org.llm4s.llmconnect.model.{
 import org.llm4s.media.{ MediaSource, MediaType }
 
 import java.util.Base64
+import scala.collection.immutable.{ TreeMap, TreeSet }
 import scala.util.Try
 
 /**
@@ -42,7 +44,7 @@ private[agui] object AguiMessages:
     calls.sortBy(c => made.indexOf(c.id))
 
   /** The calls whose results the thread holds: in a message, or kept until the rest of their batch has one. */
-  def answered(checkpoint: Checkpoint): Set[ToolCallId] = results(checkpoint).toSet
+  def answered(checkpoint: Checkpoint): Set[ToolCallId] = TreeSet.from(results(checkpoint))
 
   /** [[answered]], each call once for every result: an id is unique within one message only. */
   def results(checkpoint: Checkpoint): Vector[ToolCallId] =
@@ -90,7 +92,7 @@ private[agui] object AguiMessages:
     unsent: ToolCall => Boolean = _ => false
   ): Vector[ujson.Obj] =
     val indexed = messages.toVector.zipWithIndex
-    val answers = indexed.collect { case (t: ToolMessage, i) => t.toolCallId -> i }.toMap
+    val answers = TreeMap.from(indexed.collect { case (t: ToolMessage, i) => t.toolCallId -> i })
     indexed.flatMap { (message, index) =>
       val id = s"${threadId.value}.$index"
       message match

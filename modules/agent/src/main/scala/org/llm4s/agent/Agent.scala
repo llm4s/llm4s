@@ -882,7 +882,8 @@ final class Agent private[agent] (
    * [[start]] on `threadId` only if the thread is new, checked atomically at admission: an existing thread is
    * `GraphError.ThreadExists`, no run started. For `BoundAgent.run` on a caller-chosen thread (#2077), which must
    * never start a second turn on a thread another caller has created since its read, and which records the run's
-   * identity on the thread with `record`, written with its first checkpoint (#2086).
+   * identity on the thread with `record`, written with its first checkpoint (#2086). It offers no client tools (RFC
+   * 0017): a `BoundAgent` is made by `TypedAgent.bind`, which gives its agent none, as a subagent has none.
    */
   private[agent] def startNew(
     threadId: ThreadId,

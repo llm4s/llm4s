@@ -366,10 +366,37 @@ class AguiInputSpec extends AnyFlatSpec with Matchers with EitherValues with Opt
     val said: ujson.Value = ujson.Obj("id" -> "a", "role" -> "assistant", "content" -> "ok")
     def parsed(messages: Vector[ujson.Value]) =
       AguiInput.parse(ujson.Obj("threadId" -> "t", "runId" -> "r", "messages" -> ujson.Arr.from(messages))).value
-    // one megabyte or so each: every result behind one text, and a text behind each result of a call sent again
-    val many = Vector.tabulate(40000)(tool) :+ said
-    LinearTime.timed("many results, a text behind them")(parsed(many).answeredResults should have size 40000)
-    val mixed = many.take(20000) ++ Vector.fill(20000)(Vector(said, tool(0))).flatten
-    LinearTime.timed("a text between results")(parsed(mixed).clientResults should have size 20000)
+    // a few megabytes each: every result behind one text, and a text behind each result of a call sent again
+    val many = Vector.tabulate(80000)(tool) :+ said
+    LinearTime.timed("many results, a text behind them")(parsed(many).answeredResults should have size 80000)
+    val mixed = many.take(50000) ++ Vector.fill(50000)(Vector(said, tool(0))).flatten
+    LinearTime.timed("a text between results")(parsed(mixed).clientResults should have size 50000)
+  }
+
+  they should "be results only of the turn that goes on: an answer and more behind them, or their id used again, ends one" in {
+    def result(content: String): ujson.Value =
+      ujson.Obj("id" -> "m", "role" -> "tool", "toolCallId" -> "c1", "content" -> content)
+    def called(id: String): ujson.Value = ujson.Obj(
+      "id"   -> "a",
+      "role" -> "assistant",
+      "toolCalls" -> ujson.Arr(
+        ujson.Obj("id" -> id, "type" -> "function", "function" -> ujson.Obj("name" -> "f", "arguments" -> "{}"))
+      )
+    )
+    val said: ujson.Value  = ujson.Obj("id" -> "a", "role" -> "assistant", "content" -> "ok")
+    val asked: ujson.Value = ujson.Obj("id" -> "u", "role" -> "user", "content" -> "and?")
+    def taken(messages: ujson.Value*) =
+      val in =
+        AguiInput.parse(ujson.Obj("threadId" -> "t", "runId" -> "r", "messages" -> ujson.Arr.from(messages))).value
+      in.clientResults.keySet.map(_.asString) -> in.answeredResults.map((id, n) => id.asString -> n)
+    val none = Set.empty[String] -> Map.empty[String, Int]
+    taken(called("c1"), result("x")) shouldBe Set("c1")               -> Map.empty
+    taken(called("c1"), result("x"), asked) shouldBe Set("c1")        -> Map.empty
+    taken(called("c1"), result("x"), called("c2")) shouldBe Set("c1") -> Map.empty
+    taken(called("c1"), result("x"), said) shouldBe Set("c1")         -> Map("c1" -> 1)
+    taken(called("c1"), result("x"), said, asked) shouldBe none
+    taken(called("c1"), result("x"), said, called("c2")) shouldBe none
+    taken(called("c1"), result("x"), called("c1")) shouldBe none
+    taken(called("c1"), result("x"), called("c1"), result("y"), said) shouldBe Set("c1") -> Map("c1" -> 2)
   }
 }

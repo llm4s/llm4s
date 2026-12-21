@@ -306,7 +306,7 @@ part. *Importing the tool message as history*: trusts client content for any cal
   whose list is behind the thread has no more. For the same reason a client call is also sent when its id was an
   earlier call's in the same run. Two cases stay open, both under an id
   used again: a client that resends only its newest result has it taken for the new call, and one that trims its list
-  and adds a text behind a new result has it refused.
+  and adds a text behind a new result has it left out, and the call sent again.
 - A call refused before it starts (invalid arguments) has a live result and no live start. Its result is kept until the
   durable `ToolExecuted` names the tool, and is not sent when it is the client's.
 - A result whose content llm4s does not hold (a video part) is an error the model reads, not a missing result.

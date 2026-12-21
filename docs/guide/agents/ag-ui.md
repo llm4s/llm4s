@@ -306,7 +306,8 @@ An `@ag-ui/client` `HttpAgent` pointed at `http://localhost:8080/agui/threads/<t
   (above). The example service allows none yet ([#3457](https://github.com/llm4s/llm4s/issues/3457)).
 - **Browser tools need call ids that do not repeat.** A server behind the OpenAI-compatible client that sends no ids gets
   `call_0` in every step. If a client then resends a result, llm4s can take it for the next call with that id. And a
-  client that trims its list and adds a text of its own behind a new result can have that result refused as an old one.
+  client that trims its list and adds a text of its own behind a new result can have that result taken for an old one:
+  it is left out, and the call is sent again.
 - **A middleware question has no answer schema** in its interrupt; a tool question has the one its tool declares (above).
 - **No reconnect to a running turn**: AG-UI defines none. A reload during a suspension is covered (above); a reload
   while a turn runs gets `llm4s:thread_busy` until it ends, or `llm4s:incomplete_run` on another instance under

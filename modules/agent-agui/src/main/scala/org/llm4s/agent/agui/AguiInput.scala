@@ -11,6 +11,7 @@ import org.llm4s.util.BoundedJson
 
 import java.net.URI
 import java.util.Base64
+import scala.collection.immutable.TreeMap
 import scala.util.Try
 
 /**
@@ -82,6 +83,9 @@ final case class AguiInput private (
 
 @Experimental
 object AguiInput:
+
+  /** Call ids in the order of their text, for sorted maps keyed by them. */
+  private[agui] given Ordering[ToolCallId] = Ordering.by(_.asString)
 
   /** The fields llm4s ignores: client state is not written into the thread, and `tools` needs a [[ClientToolPolicy]]. */
   val IgnoredFields: Vector[String] = Vector("state", "tools", "context", "forwardedProps")
@@ -176,9 +180,10 @@ object AguiInput:
     val sent = indexed.collect {
       case ((raw, _), i) if raw("role").str == "tool" => ToolCallId(raw("toolCallId").str) -> i
     }
-    val last = sent.toMap
-    val made =
-      indexed.collect { case ((_, Decoded.Taken(a: AssistantMessage)), i) => a.toolCalls.map(_.id -> i) }.flatten.toMap
+    val last = TreeMap.from(sent)
+    val made = TreeMap.from(indexed.collect { case ((_, Decoded.Taken(a: AssistantMessage)), i) =>
+      a.toolCalls.map(_.id -> i)
+    }.flatten)
     // the last answer, and the last one that the conversation goes on after
     val answers = indexed.collect { case ((_, Decoded.Taken(a: AssistantMessage)), i) if a.toolCalls.isEmpty => i }
     val goesOn = indexed.reverseIterator.collectFirst {
@@ -190,10 +195,15 @@ object AguiInput:
     val current    = last.filter((id, i) => i > turnEnd && !made.get(id).exists(_ > i))
     // a call has one result, so one id's in a row are the same one, sent twice
     val groups = messages.scanLeft(0)((n, m) => if m._1("role").str == "tool" then n else n + 1)
-    val counts = sent.map((id, i) => id -> groups(i)).distinct.groupMapReduce(_._1)(_ => 1)(_ + _)
+    val counts = sent.foldLeft(TreeMap.empty[ToolCallId, (Int, Int)]) { case (counted, (id, i)) =>
+      counted.get(id) match
+        case Some((group, _)) if group == groups(i) => counted
+        case Some((_, n))                           => counted.updated(id, groups(i) -> (n + 1))
+        case None                                   => counted.updated(id, groups(i) -> 1)
+    }
     (
       current.map((id, i) => id -> resultOf(messages(i))),
-      current.collect { case (id, i) if i < lastAnswer => id -> counts(id) }
+      current.collect { case (id, i) if i < lastAnswer => id -> counts(id)._2 }
     )
 
   private def resultOf(message: (ujson.Value, Decoded)): ClientToolResult =
