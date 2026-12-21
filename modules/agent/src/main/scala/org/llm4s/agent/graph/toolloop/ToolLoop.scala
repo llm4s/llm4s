@@ -860,6 +860,9 @@ object ToolLoop:
   /** The tool a durable `ToolExecuted` names for a call to a tool the agent does not have. */
   val UnknownTool: String = "<unknown>"
 
+  /** What the model is told of a call to `name`, a tool nobody has. */
+  private[agent] def unknownTool(name: String): String = s"Unknown tool '$name'"
+
   /** A pending question, decoded as the asking tool's question type `Q`. */
   def question[Q: ReadWriter](request: ToolQuestionRequest): Result[Q] =
     Try(upickle.default.read[Q](request.question)).toResult
@@ -1772,7 +1775,7 @@ object ToolLoop:
     b.implement(nodes.callTool, writes = callWrites) { (task, state, context) =>
       withUsage(context) {
         pipeline.resolve(task.call.name, context) match
-          case None       => pipeline.error(task, s"Unknown tool '${task.call.name}'", context)
+          case None       => pipeline.error(task, unknownTool(task.call.name), context)
           case Some(tool) => pipeline.admit(tool, task, state, context)
       }
     }
@@ -2758,7 +2761,7 @@ object ToolLoop:
       answers: Vector[GivenAnswer]
     ): NodeResult =
       resolve(call.name, context) match
-        case None => error(task, s"Unknown tool '${call.name}'", context)
+        case None => error(task, unknownTool(call.name), context)
         case Some(tool) =>
           checked(tool, task, call, context) match
             case Left(refused) => refused

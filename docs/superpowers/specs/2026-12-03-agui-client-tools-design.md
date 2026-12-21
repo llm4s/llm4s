@@ -319,7 +319,8 @@ part. *Importing the tool message as history*: trusts client content for any cal
   Nothing more is stored: a waiting call names its message. The model keeps its own ids. The id is at most 40 characters
   of `[a-zA-Z0-9_-]`, since a client's list may seed another thread and providers bound theirs. So a `tool` message counts
   only by its id, wherever in the list it is. The interrupt of a call still held has the model's id in `metadata.llm4s`,
-  as a delegated one does: the client has not been sent that call.
+  as a delegated one does: the client has not been sent that call. A call to a tool nobody has keeps the model's id: its
+  events were sent under it. Deleting a thread and making it again under its id starts the ids over.
 - When the closing checkpoint cannot be read, a run whose messages hold a client call ends with no `MESSAGES_SNAPSHOT`:
   the result's own messages have no ids to tell the calls' from.
 - A call refused before it starts (invalid arguments) has a live result and no live start. Its result is kept until the

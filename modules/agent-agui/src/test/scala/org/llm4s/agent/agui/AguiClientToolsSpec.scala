@@ -33,7 +33,7 @@ import org.scalatest.matchers.should.Matchers
 
 import java.util.concurrent.{ CountDownLatch, TimeUnit }
 import java.util.concurrent.atomic.{ AtomicBoolean, AtomicInteger }
-import scala.concurrent.duration.DurationInt
+import scala.concurrent.duration.{ DurationInt, DurationLong }
 
 /**
  * Slice C2 of RFC 0017 (#3457): frontend tools over AG-UI. The expected values come from the design
@@ -221,6 +221,15 @@ class AguiClientToolsSpec
     val events = request(supporting(client), withTools(input("t-made-up"), pick))
     starts(events) should contain theSameElementsAs Vector("x1", "s1")
     results(events).map(_._1) should contain theSameElementsAs Vector("x1", "s1")
+
+    // by the same ids in the snapshot, also a later one's
+    val again   = ScriptedLLMClient.of(calling(made), CompletionFixture.simple("done"), CompletionFixture.simple("bye"))
+    val agent   = supporting(again)
+    val invents = exchange(agent, withTools(input("t-made-up-ids"), pick))
+    starts(invents) shouldBe Vector("x1")
+    shownCalls(invents) shouldBe Vector("x1")
+    shownResults(invents).keySet shouldBe Set("x1")
+    shownCalls(exchange(agent, input("t-made-up-ids", "bye"))) shouldBe Vector("x1")
   }
 
   it should "not be bound to a middleware's question or a breakpoint that holds it" in {
@@ -474,6 +483,40 @@ class AguiClientToolsSpec
     codeOf(events) shouldBe "llm4s:blocked"
     notTaken(events) shouldBe Vector(ujson.Obj())
     client.callCount shouldBe 2
+  }
+
+  it should "take back the state of a turn whose resumed run is blocked, when the view shows nothing without it" in {
+    val noSecrets = new OutputGuardrail {
+      val name: String = "no_secrets"
+      def validate(value: String): Result[String] =
+        if value.contains("secret") then Left(ValidationError("output", "secret")) else Right(value)
+    }
+    val count = AguiStateView { c =>
+      val n = c.snapshot.state.get("messages").fold(0)(_.value.arr.size)
+      Right(Option.when(n > 0)(ujson.Obj("messages" -> n)))
+    }
+    val client  = ScriptedLLMClient.of(callsPick("c1"), CompletionFixture.simple("a secret"))
+    val agent   = supporting(client, _.withOutputGuardrails(noSecrets))
+    val options = Options.withStateView(count)
+    request(agent, withTools(input("t-blocked-state"), pick), options = options)
+    val both   = input("t-blocked-state", "and?", earlier = Seq(toolResult("c1", "blue")))
+    val events = request(agent, both, Set("c1"), options)
+    codeOf(events) shouldBe "llm4s:blocked"
+    snapshot(events) shouldBe empty
+    events.collect { case StateSnapshot(state) => state }.last shouldBe ujson.Obj()
+  }
+
+  it should "not wait out the drain timeout between the runs" in {
+    val client =
+      ScriptedLLMClient.of(callsPick("c1"), CompletionFixture.simple("done"), CompletionFixture.simple("four"))
+    val agent = supporting(client)
+    request(agent, withTools(input("t-prompt"), pick))
+    val began = System.nanoTime()
+    val both  = input("t-prompt", "and?", earlier = Seq(toolResult("c1", "blue")))
+    finishedResult(request(agent, both, Set("c1"), Options.withDrainTimeout(60.seconds))) shouldBe Some(
+      ujson.Str("four")
+    )
+    (System.nanoTime() - began).nanos should be < 20.seconds
   }
 
   it should "give the usage of both runs" in {

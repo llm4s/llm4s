@@ -340,7 +340,9 @@ object AguiRun:
           if run.cancelAndAwaitEnd(options.drainTimeout) then
             val _ = run.awaitEnded()
         }
-        mapped(_.failed(AguiMapper.FailedMessage, AguiMapper.Codes.Failed))
+        mapped(m =>
+          m.runOver(UsageSummary()) ++ leftOut() ++ m.failed(AguiMapper.FailedMessage, AguiMapper.Codes.Failed)
+        )
       else stopFollowing()
       if gone && !terminalSent.get then count(AguiMetrics.Runs, "client_gone")
       outbound.put(Item.Done, 0, interruptible = false)
@@ -542,7 +544,7 @@ object AguiRun:
           result.status match
             case AgentStatus.Suspended(again) =>
               called(again, Set.empty)
-              mapped(m => m.runOver(result.runUsage) ++ notTaken ++ parked(m, again))
+              mapped(m => m.runOver(result.runUsage) ++ leftOut() ++ parked(m, again))
             case AgentStatus.Blocked(_, _) => endedFirst(Right(result), UsageSummary())
             case _ =>
               mapped(_.nextRun(result.runUsage))
@@ -552,11 +554,23 @@ object AguiRun:
      * Ends the request on the first of its two runs, its message not taken: the state there first, as that run marks none
      * for the writer. `used` is the usage `result` does not have.
      */
-    private def endedFirst(result: Result[AgentResult], used: UsageSummary): Unit =
+    private def endedFirst(result: Result[AgentResult], used: UsageSummary): Unit = uninterrupted {
       val closing = latest()
       mapped { m =>
-        val state = if viewing then closing.flatMap(opened(m, _)) else None
-        m.runOver(used) ++ state.toVector.flatMap(m.stateEvents) ++ notTaken ++ m.finished(result, closing)
+        val state = if viewing then closing.flatMap(shown(m, _)) else None
+        m.runOver(used) ++ state.toVector.flatMap(m.stateEvents) ++ leftOut() ++ m.finished(result, closing)
+      }
+    }
+
+    /**
+     * The state at `closing`, of a run the writer was given no marks of. A turn that was retracted may leave one that
+     * shows nothing: the client then goes back to the state before the turn, or to `{}`, as [[stateAt]] takes it.
+     */
+    private def shown(m: AguiMapper, closing: Checkpoint): Option[ujson.Value] =
+      shown(m, closing, Map.empty, None).toOption.flatMap {
+        case Shown.Nothing if m.standing.nonEmpty && closing.status == CheckpointStatus.Failed =>
+          Some(beforeTurn(m, closing).getOrElse(ujson.Obj()))
+        case state => valueOf(state)
       }
 
     /**

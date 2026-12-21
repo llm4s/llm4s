@@ -190,7 +190,8 @@ llm4s's own, one per call, because some providers repeat theirs; the model still
   checked once the request has been read and parsed, so give your route its own limit on the request body too.
 - **A reload** gets the waiting calls again, with nothing run.
 - **A result sent twice** is taken once, also when the request is retried after the agent has gone on to another call. When
-  nothing waits for it any more, input that brings only that result is `RUN_ERROR` `llm4s:no_user_message`.
+  nothing waits for it any more, input that brings only that result is `RUN_ERROR` `llm4s:no_user_message`. A thread you
+  delete and make again under the same id starts its call ids over, so give it a new id.
 - **Names and schemas.** A tool named like one of the agent's own, or with a schema keyword llm4s cannot check (`oneOf`,
   `$ref`), is refused with `llm4s:invalid_client_tool`. `withLenientSchemas(true)` keeps such a keyword unchecked.
 - **Not for queued runs.** A queued run has no client to offer tools for, and neither has a subagent.
