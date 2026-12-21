@@ -308,6 +308,21 @@ final class AguiMapper private[agui] (
       ended = true
       close() :+ AguiEvent.RunFinished(threadId.value, runId, None, AguiOutcome.Success, Vector.empty)
 
+  /**
+   * Goes on with another llm4s run of the same AG-UI run: the open message is closed, and what is kept by task is
+   * forgotten, since the next run's tasks are its own.
+   */
+  private[agui] def nextRun(): Vector[AguiEvent] =
+    if ended || !begun then Vector.empty
+    else
+      val closed = close()
+      parentText = None
+      attempts = Map.empty
+      textSegments = Map.empty
+      reasoningSegments = Map.empty
+      unnamed = Vector.empty
+      closed
+
   /** Whether the run's terminal event has been answered: a `RUN_ERROR`, or [[finished]]'s. */
   private[agui] def isEnded: Boolean = ended
 
@@ -512,11 +527,10 @@ object AguiMapper:
     val ThreadBusy: String          = "llm4s:thread_busy"
     val CancelTimeout: String       = "llm4s:cancel_timeout"
 
-    // AguiRun's for client tools (RFC 0017): tools its policy or the agent refuses, and, under AguiUnanswered.Refuse,
-    // a message with a result missing or with every result
+    // AguiRun's for client tools (RFC 0017): tools its policy or the agent refuses, and a message with a result missing
+    // under AguiUnanswered.Refuse
     val InvalidClientTool: String   = "llm4s:invalid_client_tool"
     val ClientResultMissing: String = "llm4s:client_result_missing"
-    val UnsupportedInput: String    = "llm4s:unsupported_input"
 
     // AguiRun.follow's, for a suspended entry whose interrupts cannot be offered though the run did not fail: its
     // closing checkpoint was pruned, or a later turn on its thread answered some or all of them
@@ -538,9 +552,9 @@ object AguiMapper:
   val HandedOff: String = "llm4s.handed_off"
 
   /**
-   * `CUSTOM` `llm4s.message_not_taken`: the input's user message was not taken, because the thread waited on client
-   * tools; send it again once the thread no longer waits. `{declined: [...]}` lists the calls answered with an error for
-   * want of a result ([[AguiUnanswered.Decline]]); if the run then cannot start (`llm4s:thread_busy`), none was.
+   * `CUSTOM` `llm4s.message_not_taken`: the input's user message was not taken, because the thread that waited on client
+   * tools still waits: on an approval or a question beside them, or on what the run that took their results came to.
+   * Send it again with the answers to those.
    */
   val MessageNotTaken: String = "llm4s.message_not_taken"
 

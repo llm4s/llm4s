@@ -149,15 +149,11 @@ object ClientToolPolicy:
 enum AguiUnanswered:
 
   /**
-   * The default: the results the input has are taken, each missing call is answered with an error the model reads, and
-   * the resumed turn runs. The message is not taken: `CUSTOM` `llm4s.message_not_taken` says so, and the client sends
-   * it again, to a thread that no longer waits. While an approval or a question is pending too, nothing is declined:
-   * everything is sent again.
+   * The default: each missing call is answered with an error the model reads and the resumed turn runs, then the message,
+   * in the same request. While an approval or a question is pending too, nothing is declined: everything is sent again,
+   * and the message is not taken ([[AguiMapper.MessageNotTaken]]).
    */
   case Decline
 
-  /**
-   * `RUN_ERROR` `llm4s:client_result_missing`, or `llm4s:unsupported_input` when every result came with the message, or
-   * some beside a `resume`: the thread waits for input that has the results and no new message.
-   */
+  /** `RUN_ERROR` `llm4s:client_result_missing`: the thread waits until the input has every result. */
   case Refuse

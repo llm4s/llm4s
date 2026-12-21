@@ -296,10 +296,19 @@ part. *Importing the tool message as history*: trusts client content for any cal
   the calls either, so both are sent again, with `llm4s.message_not_taken`.
 - `ClientToolPolicy.none` still takes the result of a call that already waits, so turning client tools off strands no
   thread.
-- Results with a new message are taken under `Decline`, and the message is not (`llm4s.message_not_taken`); only `Refuse`
-  answers `llm4s:unsupported_input`. A front end sends its whole list each time, so a refusal for what the list holds
-  would repeat for every later input: the lock open question 3 rejects.
-- For the same reason a result over its limit is an error the model reads, not `llm4s:client_result_too_large`.
+- **A new message with results runs, in the same AG-UI run** (open question 5, decided the other way): the thread is
+  resumed with the results, then the message is its next turn, and both stream. The design called this input rare. It is
+  not: CopilotKit 1.93 runs a tool after the run has ended, and when the tool throws, or is marked `followUp: false`, it
+  sends the result only with the user's next message. Leaving that message out lost it: the closing snapshot replaces
+  the client's list, so it went from the user's screen unanswered. `RUN_STARTED` names the turn's run. Under `Decline` a
+  missing result is an error the model reads and the message still runs; `Refuse` refuses only an input with one missing.
+  `llm4s.message_not_taken` is left for a thread that waits again after its results.
+- **When a client runs a frontend tool** (left open above, and wrong in the reasoning): CopilotKit 1.93 runs it once the
+  run has ended, from the messages the run added, also when the run ended on an interrupt. So a held call must stay out
+  of the events and of the snapshot, as built. With an interrupt pending it keeps the results and sends them with the
+  `resume`. The first was run against the example service (slice C3); what it does on an interrupt was read in its source.
+- A front end sends its whole list each time, so a refusal for what the list holds would repeat for every later input:
+  a result over its limit is an error the model reads, not `llm4s:client_result_too_large`.
 - A `tool` message is history when an answer and then a user message or another call follow it in the input, or a
   message that uses its call id again: llm4s holds call ids unique within one message only. A result
   with only an answer behind it is taken when the list has more results for that id than the thread holds: a client

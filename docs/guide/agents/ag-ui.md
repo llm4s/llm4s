@@ -175,12 +175,15 @@ runs the tool and sends its next input with a `tool` message for that id, and th
   rejected, or refused by a middleware, it is never sent.
 - **Approvals beside it.** A run that waits on both ends with the `interrupt` outcome, and the calls' ids are in the
   event's `metadata.llm4s.pendingToolCallIds`. The client can send its results and its `resume` together or apart.
-- **A new message while calls wait.** By default the results that came with it are used, each missing call is answered
-  with an error, the model goes on, and the message is **not taken**: a `CUSTOM` `llm4s.message_not_taken` event says so, and the client must send it again.
-  A client that ignores it loses the message. `AguiOptions.withOnUnanswered(AguiUnanswered.Refuse)` refuses such input
-  instead, with `RUN_ERROR` `llm4s:client_result_missing`, or `llm4s:unsupported_input` when every result was there or a
-  `resume` came with some.
-  Beside a `resume` with no result, a trailing user message is read as the list as it was, and nothing is said of it.
+- **A new message while calls wait** runs after them, in the same request. The results that came with it are used, a
+  call without one is answered with an error, the agent takes those, and then your user's message is the next turn. Both
+  answers stream. A front end does this all the time: CopilotKit sends a tool's result with the next message when the
+  tool threw or is marked `followUp: false`.
+  `AguiOptions.withOnUnanswered(AguiUnanswered.Refuse)` refuses a message with a result missing instead, with `RUN_ERROR`
+  `llm4s:client_result_missing`.
+- **When the thread still waits** after that, on an approval or on another call, the message is not taken: a `CUSTOM`
+  `llm4s.message_not_taken` event says so. Send it again with the next answers. Beside a `resume` with no tool result, a
+  trailing user message is read as the list as it was.
 - **A result that is too large**, or holds content llm4s does not, reaches the model as an error.
 - **A reload** gets the waiting calls again, with nothing run.
 - **A result sent twice** is taken once, as long as your provider gives every call its own id. When nothing waits for it

@@ -245,9 +245,12 @@ class AguiClientToolsSpec
   // ---- an approval and a client call pending together
 
   /** `deploy` waits for an approval, `pick_color` for the client. */
-  private def mixed(thread: String): (ScriptedLLMClient, Agent, AguiInterrupt, Vector[AguiEvent]) = {
-    val client =
-      ScriptedLLMClient.of(calling(call("s1", "echo", "prod"), pickCall("c1")), CompletionFixture.simple("ok"))
+  private def mixed(
+    thread: String,
+    more: Completion*
+  ): (ScriptedLLMClient, Agent, AguiInterrupt, Vector[AguiEvent]) = {
+    val script = Seq(calling(call("s1", "echo", "prod"), pickCall("c1")), CompletionFixture.simple("ok")) ++ more
+    val client = ScriptedLLMClient.of(script*)
     val agent = supporting(
       client,
       _.withMiddleware(new ApprovalMiddleware(r => Option.when(r.call.name == "echo")("review")))
@@ -310,7 +313,7 @@ class AguiClientToolsSpec
     val events                   = request(agent, input("t-mixed-message", "and now?"))
     interrupts(events).loneElement shouldBe held
     starts(events) shouldBe Vector("c1")
-    notTaken(events) shouldBe Vector(ujson.Obj("declined" -> ujson.Arr()))
+    notTaken(events) shouldBe Vector(ujson.Obj())
     client.callCount shouldBe 1
     agent.pending(ThreadId("t-mixed-message")).value.value.clientCalls should have size 1
   }
@@ -330,29 +333,36 @@ class AguiClientToolsSpec
 
   // ---- input that does not answer
 
-  it should "be declined by a new message that brings no result: the resumed turn runs, the message is not taken" in {
+  it should "be declined by a new message that brings no result, which then runs in the same request" in {
     val client =
-      ScriptedLLMClient.of(callsPick("c1"), CompletionFixture.simple("moving on"), CompletionFixture.simple("hi again"))
+      ScriptedLLMClient.of(callsPick("c1"), CompletionFixture.simple("moving on"), CompletionFixture.simple("four"))
     val agent = supporting(client)
     request(agent, withTools(input("t-decline"), pick))
-    val second = request(agent, input("t-decline", "never mind"))
-    notTaken(second) shouldBe Vector(ujson.Obj("declined" -> ujson.Arr("c1")))
-    second.map(_.eventType).take(2) shouldBe Vector("RUN_STARTED", "CUSTOM")
+    val second = request(agent, input("t-decline", "what is 2+2?"))
+    notTaken(second) shouldBe empty
     starts(second) shouldBe empty
-    finishedResult(second) shouldBe Some(ujson.Str("moving on"))
+    finishedResult(second) shouldBe Some(ujson.Str("four"))
     ujson.read(toolMessages(client)("c1")) shouldBe ujson.Obj("error" -> "the client returned no result for this call")
-    client.sent.last.collect { case u: UserMessage => u.content } shouldBe Seq("go")
-
-    finishedResult(request(agent, input("t-decline", "never mind"))) shouldBe Some(ujson.Str("hi again"))
-    client.sent.last.collect { case u: UserMessage => u.content } shouldBe Seq("go", "never mind")
+    texts(second) shouldBe Vector(
+      "user"      -> "go",
+      "assistant" -> "",
+      "tool"      -> toolMessages(client)("c1"),
+      "assistant" -> "moving on",
+      "user"      -> "what is 2+2?",
+      "assistant" -> "four"
+    )
   }
 
   it should "be declined only where the message's input brings no result for it" in {
-    val client = ScriptedLLMClient.of(calling(pickCall("c1"), pickCall("c2")), CompletionFixture.simple("done"))
-    val agent  = supporting(client)
+    val client = ScriptedLLMClient.of(
+      calling(pickCall("c1"), pickCall("c2")),
+      CompletionFixture.simple("done"),
+      CompletionFixture.simple("bye")
+    )
+    val agent = supporting(client)
     request(agent, withTools(input("t-some"), pick))
     val second = request(agent, input("t-some", "and?", earlier = Seq(toolResult("c1", "blue"))))
-    notTaken(second) shouldBe Vector(ujson.Obj("declined" -> ujson.Arr("c2")))
+    finishedResult(second) shouldBe Some(ujson.Str("bye"))
     toolMessages(client)("c1") shouldBe "blue"
     toolMessages(client)("c2") should include("no result for this call")
   }
@@ -370,22 +380,86 @@ class AguiClientToolsSpec
       Some(ujson.Str("done"))
   }
 
-  it should "be answered by a result with a new message behind it, the message not taken, or refuse both under Refuse" in {
-    // a front end sends its whole list each time: were this refused, every later input with the list would be too
-    val client = ScriptedLLMClient.of(callsPick("c1"), CompletionFixture.simple("done"))
-    val agent  = supporting(client)
-    request(agent, withTools(input("t-both"), pick))
-    val both    = input("t-both", "and then?", earlier = Seq(toolResult("c1", "blue")))
-    val refused = request(agent, both, options = Options.withOnUnanswered(AguiUnanswered.Refuse))
-    codeOf(refused) shouldBe "llm4s:unsupported_input"
-    agent.pending(ThreadId("t-both")).value.value.clientCalls should have size 1
-    client.callCount shouldBe 1
+  // CopilotKit sends a result with the user's next message when its tool threw, or is marked `followUp: false`
+  it should "be answered by a result with a new message behind it, both runs streamed, whatever onUnanswered says" in {
+    for unanswered <- Seq(AguiUnanswered.Decline, AguiUnanswered.Refuse) do
+      withClue(unanswered) {
+        val thread = s"t-both-$unanswered"
+        val client = ScriptedLLMClient.of(
+          callsPick("c1"),
+          CompletionFixture.simple("Painted it blue"),
+          CompletionFixture.simple("It is four")
+        )
+        val agent = built(
+          Agent.builder("assistant", new StreamingClient(client)).withClientToolSupport().withStreaming()
+        )
+        request(agent, withTools(input(thread), pick))
+        val both   = input(thread, "what is 2+2?", earlier = Seq(toolResult("c1", "blue")))
+        val events = request(agent, both, Set("c1"), Options.withOnUnanswered(unanswered))
+        notTaken(events) shouldBe empty
+        streamed(events) shouldBe Vector("Painted it blue", "It is four")
+        finishedResult(events) shouldBe Some(ujson.Str("It is four"))
+        toolMessages(client) shouldBe Map("c1" -> "blue")
+        texts(events).takeRight(4) shouldBe Vector(
+          "tool"      -> "blue",
+          "assistant" -> "Painted it blue",
+          "user"      -> "what is 2+2?",
+          "assistant" -> "It is four"
+        )
+      }
+  }
 
-    val taken = request(agent, both, Set("c1"))
-    notTaken(taken) shouldBe Vector(ujson.Obj("declined" -> ujson.Arr()))
-    finishedResult(taken) shouldBe Some(ujson.Str("done"))
-    toolMessages(client) shouldBe Map("c1" -> "blue")
-    client.sent.last.collect { case u: UserMessage => u.content } shouldBe Seq("go")
+  it should "keep the message out when its result leads to another call, and take it with that call's result" in {
+    val client = ScriptedLLMClient.of(
+      callsPick("c1"),
+      callsPick("c2"),
+      CompletionFixture.simple("done"),
+      CompletionFixture.simple("four")
+    )
+    val agent = supporting(client)
+    request(agent, withTools(input("t-more"), pick))
+    def next(results: ujson.Obj*) = withTools(input("t-more", "what is 2+2?", earlier = results), pick)
+    val second                    = request(agent, next(toolResult("c1", "blue")), Set("c1"))
+    pendingIds(second) shouldBe Vector("c2")
+    starts(second) shouldBe Vector("c2")
+    notTaken(second) shouldBe Vector(ujson.Obj())
+    texts(second).map(_._2) should not contain "what is 2+2?"
+
+    val third = request(agent, next(toolResult("c1", "blue"), toolResult("c2", "red")), Set("c2"))
+    finishedResult(third) shouldBe Some(ujson.Str("four"))
+  }
+
+  it should "end in the error of a resumed run that fails, the message not run" in {
+    val client =
+      new ScriptedLLMClient(Right(callsPick("c1")), Left(ValidationError("model", "down"): org.llm4s.error.LLMError))
+    val agent = supporting(client)
+    request(agent, withTools(input("t-fails"), pick))
+    val events = request(agent, input("t-fails", "what is 2+2?", earlier = Seq(toolResult("c1", "blue"))), Set("c1"))
+    codeOf(events) shouldBe "llm4s:failed"
+    client.callCount shouldBe 2
+  }
+
+  it should "take an approval, a result and a new message in one input, the state shown at each step" in {
+    val yes                      = resolved(ujson.Obj("approved" -> true))
+    val view                     = AguiStateView(c => Right(Some(ujson.Obj("at" -> c.status.toString))))
+    val (client, agent, held, _) = mixed("t-three", CompletionFixture.simple("four"))
+    val all                      = input("t-three", "what is 2+2?", earlier = Seq(toolResult("c1", "blue")))
+    all("resume") = ujson.Arr(answer(held.id, yes))
+    val events = request(agent, all, Set("s1", "c1"), Options.withStateView(view))
+    finishedResult(events) shouldBe Some(ujson.Str("four"))
+    results(events).map(_._1) shouldBe Vector("s1")
+    toolMessages(client).keySet shouldBe Set("s1", "c1")
+  }
+
+  it should "free the thread when the client leaves during the first of the two runs" in {
+    val client = ScriptedLLMClient.of(callsPick("c1"), CompletionFixture.simple("done"), CompletionFixture.simple("x"))
+    val agent  = supporting(client)
+    request(agent, withTools(input("t-left"), pick))
+    val both = AguiInput.parse(input("t-left", "and?", earlier = Seq(toolResult("c1", "blue")))).value
+    AguiRun.stream(agent, both, AguiScope.Unscoped, Options)(_ => throw new java.io.IOException("gone"))
+    client.callCount should be <= 2 // the message never ran
+    // whatever the first run got to, nothing holds the thread
+    (agent.recover(ThreadId("t-left")) should not).matchPattern { case Left(_: GraphError.ThreadBusy) => }
   }
 
   it should "be sent again to input with neither a result nor a message, running nothing" in {
@@ -687,7 +761,8 @@ class AguiClientToolsSpec
       callsPick("call_0"),
       CompletionFixture.simple("first"),
       calling(pickCall("call_0"), pickCall("call_1")),
-      CompletionFixture.simple("second")
+      CompletionFixture.simple("second"),
+      CompletionFixture.simple("third")
     )
     val agent = supporting(client)
     request(agent, withTools(input("t-unseen"), pick))
@@ -696,7 +771,7 @@ class AguiClientToolsSpec
     again("messages") = ujson.Arr.from(list :+ ujson.Obj("id" -> "n", "role" -> "user", "content" -> "again"))
     request(agent, again) // the client loses this answer, and sends the same list
     val events = request(agent, again, Set("call_0", "call_1"))
-    notTaken(events) shouldBe Vector(ujson.Obj("declined" -> ujson.Arr("call_0", "call_1")))
+    finishedResult(events) shouldBe Some(ujson.Str("third"))
     client.sent.last.collect { case t: ToolMessage => t.content }.takeRight(2).foreach { told =>
       ujson.read(told) shouldBe ujson.Obj("error" -> "the client returned no result for this call")
     }
@@ -977,7 +1052,8 @@ class AguiClientToolsSpec
       ScriptedLLMClient.of(
         calling(pickCall("c1"), pickCall("c2")),
         callsPick("c3"),
-        CompletionFixture.simple("done")
+        CompletionFixture.simple("done"),
+        CompletionFixture.simple("stopped")
       )
     )
     request(agent, withTools(input("t-count"), pick, tool("other")), options = options)
@@ -1120,6 +1196,16 @@ object AguiClientToolsSpec {
     case other                                                   => fail(s"expected an interrupt, got $other")
 
   def coreTypes(events: Vector[AguiEvent]): Vector[String] = events.map(_.eventType).filterNot(_ == "CUSTOM")
+
+  /** The closing snapshot's messages, as role and text. */
+  def texts(events: Vector[AguiEvent]): Vector[(String, String)] =
+    snapshot(events).map(m => m("role").str -> m.value.get("content").fold("")(_.str))
+
+  /** The text messages streamed, each whole, in order. */
+  def streamed(events: Vector[AguiEvent]): Vector[String] =
+    events
+      .collect { case TextMessageStart(id) => id }
+      .map(id => events.collect { case TextMessageContent(`id`, delta) => delta }.mkString)
 
   def notTaken(events: Vector[AguiEvent]): Vector[ujson.Value] =
     events.collect { case Custom("llm4s.message_not_taken", value) => value }
