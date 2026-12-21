@@ -19,11 +19,13 @@ import org.llm4s.agent.graph.{
   StreamEvent,
   ThreadId
 }
-import org.llm4s.agent.{ Agent, AgentRun }
+import org.llm4s.agent.{ Agent, AgentRun, AgentStatus }
+import org.llm4s.agent.graph.middleware.ApprovalMiddleware
 import org.llm4s.agent.testkit.Fixtures
 import org.llm4s.error.{ CancelledError, NetworkError, ProcessingError, ValidationError }
 import org.llm4s.llmconnect.LLMClient
-import org.llm4s.llmconnect.model.{ AssistantMessage, Completion }
+import org.llm4s.llmconnect.model.{ AssistantMessage, Completion, ToolCall, ToolCallId }
+import org.llm4s.toolapi.{ Schema, ToolBuilder, ToolRegistry }
 import org.llm4s.types.Result
 import org.scalatest.concurrent.Eventually
 import org.scalatest.exceptions.TestFailedException
@@ -381,6 +383,44 @@ class AgentIOStreamSpec extends AnyFlatSpec with TestTimeLimit with Matchers wit
     val items = agentIO.streamRecover(threadId).compile.toVector.unsafeRunSync()
     items.last match {
       case AgentStreamItem.Done(r) => r.answer shouldBe Some("back")
+      case other                   => fail(s"last item was $other")
+    }
+    durableEvents(items).last shouldBe RunEvent.RunCompleted
+  }
+
+  "AgentIO.streamResume" should "stream a parked run to Done" in {
+    val echoTool = ToolBuilder[String](
+      "echo",
+      "echoes",
+      Schema.`object`[Map[String, Any]]("params").withRequiredField("v", Schema.string("value"))
+    ).withHandler(_.getString("v")).build().fold(e => fail(s"could not build tool: $e"), identity)
+    val tools = ToolRegistry.of(Seq(echoTool)).fold(e => fail(s"could not build registry: $e"), identity)
+    val toolReply = Completion(
+      id = "t0",
+      created = Instant.EPOCH,
+      model = ModelName("m"),
+      message =
+        AssistantMessage("", Seq(ToolCall(id = ToolCallId("call-0"), name = "echo", arguments = ujson.Obj("v" -> "x"))))
+    )
+    val calls = new AtomicInteger(0)
+    val client = new Fixtures.Scripted(
+      _ => Right(if (calls.getAndIncrement() == 0) toolReply else completion("shipped")),
+      () => Right(if (calls.getAndIncrement() == 0) toolReply else completion("shipped"))
+    )
+    val agentIO = AgentIO[IO](
+      Fixtures.agentOf(client)(
+        _.withTools(tools).withMiddleware(new ApprovalMiddleware(r => Some(s"review ${r.call.id}")))
+      )
+    )
+    val parked = agentIO.run("go").unsafeRunSync()
+    val ids = parked.status match {
+      case AgentStatus.Suspended(suspension) => suspension.approvals.map(_._1)
+      case other                             => fail(s"expected Suspended, got $other")
+    }
+    ids should have size 1
+    val items = agentIO.streamResume(parked.threadId, Map(parked.approve(ids.head))).compile.toVector.unsafeRunSync()
+    items.last match {
+      case AgentStreamItem.Done(r) => r.status shouldBe AgentStatus.Completed("shipped")
       case other                   => fail(s"last item was $other")
     }
     durableEvents(items).last shouldBe RunEvent.RunCompleted

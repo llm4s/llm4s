@@ -15,10 +15,13 @@ import org.llm4s.agent.graph.{
   StreamEvent,
   ThreadId
 }
+import org.llm4s.agent.AgentStatus
+import org.llm4s.agent.graph.middleware.ApprovalMiddleware
 import org.llm4s.agent.testkit.Fixtures
 import org.llm4s.error.{ CancelledError, NetworkError, ProcessingError, ValidationError }
 import org.llm4s.llmconnect.LLMClient
-import org.llm4s.llmconnect.model.{ AssistantMessage, Completion }
+import org.llm4s.llmconnect.model.{ AssistantMessage, Completion, ToolCall, ToolCallId }
+import org.llm4s.toolapi.{ Schema, ToolBuilder, ToolRegistry }
 import org.llm4s.types.Result
 import zio.{ Chunk, ZIO, durationInt }
 import zio.test.*
@@ -327,6 +330,47 @@ object AgentZStreamSpec extends ZIOSpecDefault {
           case _                       => false
         }
         assertTrue(failed.isLeft, doneOk, durableEvents(items).last == RunEvent.RunCompleted)
+      }
+    },
+    test("streamResume streams a parked run to Done") {
+      val echoTool = ToolBuilder[String](
+        "echo",
+        "echoes",
+        Schema.`object`[Map[String, Any]]("params").withRequiredField("v", Schema.string("value"))
+      ).withHandler(_.getString("v")).build().fold(e => throw new IllegalStateException(e.toString), identity)
+      val tools = ToolRegistry.of(Seq(echoTool)).fold(e => throw new IllegalStateException(e.toString), identity)
+      val toolReply = Completion(
+        id = "t0",
+        created = Instant.EPOCH,
+        model = ModelName("m"),
+        message = AssistantMessage(
+          "",
+          Seq(ToolCall(id = ToolCallId("call-0"), name = "echo", arguments = ujson.Obj("v" -> "x")))
+        )
+      )
+      val calls = new AtomicInteger(0)
+      val client = new Fixtures.Scripted(
+        _ => Right(if (calls.getAndIncrement() == 0) toolReply else completion("shipped")),
+        () => Right(if (calls.getAndIncrement() == 0) toolReply else completion("shipped"))
+      )
+      val agentZ = AgentZ(
+        Fixtures.agentOf(client)(
+          _.withTools(tools).withMiddleware(new ApprovalMiddleware(r => Some(s"review ${r.call.id}")))
+        )
+      )
+      for {
+        parked <- agentZ.run("go")
+        ids = parked.status match {
+          case AgentStatus.Suspended(suspension) => suspension.approvals.map(_._1)
+          case _                                 => Vector.empty
+        }
+        items <- agentZ.streamResume(parked.threadId, Map(parked.approve(ids.head))).runCollect
+      } yield {
+        val doneOk = items.last match {
+          case AgentStreamItem.Done(r) => r.status == AgentStatus.Completed("shipped")
+          case _                       => false
+        }
+        assertTrue(ids.size == 1, doneOk, durableEvents(items).last == RunEvent.RunCompleted)
       }
     }
   ) @@ TestAspect.timeout(120.seconds)
