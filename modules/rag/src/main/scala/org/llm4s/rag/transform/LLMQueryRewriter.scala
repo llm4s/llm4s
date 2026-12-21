@@ -49,6 +49,9 @@ final class LLMQueryRewriter(
     llmClient
       .complete(conversation, CompletionOptions(temperature = Some(0.0)))
       .map(_.content.trim)
+      // A blank reply (length cut-off, content filter, reasoning-only answer)
+      // falls back to the original query, as QuestionCondenser does.
+      .map(rewritten => if (rewritten.isEmpty) query else rewritten)
       .left
       .map { error =>
         ProcessingError(
