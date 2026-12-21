@@ -1,5 +1,7 @@
 package org.llm4s.llmconnect.utils
 
+import org.llm4s.util.CodePointBoundary
+
 import scala.collection.mutable.ListBuffer
 import scala.concurrent.duration.FiniteDuration
 

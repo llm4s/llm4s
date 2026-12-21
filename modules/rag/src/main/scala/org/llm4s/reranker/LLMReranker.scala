@@ -2,7 +2,7 @@ package org.llm4s.reranker
 
 import org.llm4s.error.{ AuthenticationError, CancelledError, LLMError }
 import org.llm4s.llmconnect.{ JsonReply, LLMClient }
-import org.llm4s.llmconnect.utils.CodePointBoundary
+import org.llm4s.util.CodePointBoundary
 import org.llm4s.llmconnect.model.{ Conversation, SystemMessage, UserMessage }
 import org.llm4s.rag.Fencing
 import org.llm4s.syntax.toResult

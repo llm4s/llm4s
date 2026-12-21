@@ -5,7 +5,7 @@ import java.util.Locale
 import org.llm4s.error.ContextError
 import org.llm4s.llmconnect.model.{ ContentPart, Message, ToolMessage }
 import org.llm4s.types.{ ArtifactKey, ContentSize, Result }
-import org.llm4s.util.BoundedJson
+import org.llm4s.util.{ BoundedJson, CodePointBoundary }
 import org.slf4j.LoggerFactory
 import ujson._
 
@@ -349,8 +349,8 @@ object ToolOutputCompressor {
           words.take(50).mkString(" ") + s" ... [+${words.length - 70} words] ... " + words.takeRight(20).mkString(" ")
         if (words.length > 70 && byWords.length < content.length) Right(byWords)
         else {
-          val headEnd   = codePointBoundary(content, 500)
-          val tailStart = codePointBoundary(content, content.length - 200)
+          val headEnd   = CodePointBoundary.floor(content, 500)
+          val tailStart = CodePointBoundary.floor(content, content.length - 200)
           Right(
             content.substring(0, headEnd) +
               s" ... [+${tailStart - headEnd} characters] ... " +
@@ -358,14 +358,6 @@ object ToolOutputCompressor {
           )
         }
     }
-
-  /** `index`, moved back one when it would split a surrogate pair. */
-  private def codePointBoundary(s: String, index: Int): Int =
-    if (
-      index > 0 && index < s.length && Character.isLowSurrogate(s.charAt(index)) &&
-      Character.isHighSurrogate(s.charAt(index - 1))
-    ) index - 1
-    else index
 
   /**
    * Collapses each run of identical lines into one line, written `line ×count` when the run is longer than one. The
@@ -397,7 +389,7 @@ object ToolOutputCompressor {
       case "error" =>
         val firstLine = content.split("\n").headOption.getOrElse("Error")
         // never cut inside an emoji: the summary goes to the model (#4051)
-        val shown = firstLine.substring(0, codePointBoundary(firstLine, math.min(firstLine.length, 100)))
+        val shown = firstLine.substring(0, CodePointBoundary.floor(firstLine, math.min(firstLine.length, 100)))
         s"Error: $shown, $size bytes"
       case _ =>
         s"${contentType.capitalize} content, $size bytes"

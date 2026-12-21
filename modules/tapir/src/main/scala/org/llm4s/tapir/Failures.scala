@@ -1,5 +1,6 @@
 package org.llm4s.tapir
 
+import org.llm4s.util.CodePointBoundary
 import sttp.tapir.DecodeResult
 
 /** Decode failures as sentences a model can act on. */
@@ -35,7 +36,7 @@ private[tapir] object Text {
   def truncate(text: String): String =
     if (text.length <= Limit) text
     else {
-      val end = if (Character.isHighSurrogate(text.charAt(Limit - 1))) Limit - 1 else Limit
-      s"${text.substring(0, end)}... (${text.length - end} more characters)"
+      val kept = CodePointBoundary.take(text, Limit)
+      s"$kept... (${text.length - kept.length} more characters)"
     }
 }

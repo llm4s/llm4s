@@ -1,5 +1,7 @@
 package org.llm4s.knowledgegraph.extraction
 
+import org.llm4s.util.CodePointBoundary
+
 /**
  * Splits a long document into pieces of at most `maxChars` characters for extraction (#2978): at blank lines when it
  * can, then at sentence ends, then at the last space, and only then mid-word. Pieces carry no overlap, so a reference
@@ -41,13 +43,10 @@ private[extraction] object TextChunks {
    * Moves a cut that falls between the two halves of a surrogate pair one character back, so neither piece holds a
    * lone surrogate (#3638). A cut at 1 takes the whole pair instead, so the loop always makes progress.
    */
-  private def keepSurrogatePair(s: String, cut: Int): Int = {
-    val splitsPair = cut > 0 && cut < s.length &&
-      Character.isHighSurrogate(s.charAt(cut - 1)) && Character.isLowSurrogate(s.charAt(cut))
-    if (!splitsPair) cut
+  private def keepSurrogatePair(s: String, cut: Int): Int =
+    if (!CodePointBoundary.splitsPair(s, cut)) cut
     else if (cut > 1) cut - 1
     else cut + 1
-  }
 
   /** Joins consecutive pieces with `sep` while the result stays within `maxChars`. */
   private def pack(pieces: Vector[String], maxChars: Int, sep: String): Vector[String] =

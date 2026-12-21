@@ -14,6 +14,7 @@ import org.llm4s.agent.graph.toolloop.Messages
 import org.llm4s.annotation.Experimental
 import org.llm4s.llmconnect.model.{ ContentPart, ToolMessage }
 import org.llm4s.types.Result
+import org.llm4s.util.CodePointBoundary
 import upickle.default.ReadWriter
 
 import java.time.Instant
@@ -116,7 +117,7 @@ final class ToolOutputOffload(
   private def capped(text: String): String =
     val note =
       s"\n[cut: this tool result is ${text.length} characters, over this agent's limit of $thresholdTokens tokens]"
-    SummarizationMiddleware.cut(text, thresholdChars - note.length) + note
+    CodePointBoundary.take(text, thresholdChars - note.length) + note
 
   /** What the model is shown in place of `full`: where it is stored, and its first lines. */
   private def preview(result: OffloadedResult, full: String, wrapped: Boolean): String =
@@ -265,7 +266,7 @@ object ToolOutputOffload:
       start = if nl < 0 then s.length else nl + 1
     (head.result(), count)
 
-  private def cutChars(line: String): String = SummarizationMiddleware.cut(line, PreviewLineChars.toLong)
+  private def cutChars(line: String): String = CodePointBoundary.take(line, PreviewLineChars)
 
   /**
    * The text the loop sends for a result: for JSON, a non-blank string as itself and anything else rendered as JSON;

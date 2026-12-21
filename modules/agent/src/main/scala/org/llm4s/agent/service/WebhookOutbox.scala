@@ -5,6 +5,7 @@ import org.llm4s.agent.graph.{ TenantId, ThreadId }
 import org.llm4s.annotation.Experimental
 import org.llm4s.trace.TraceContext
 import org.llm4s.types.Result
+import org.llm4s.util.CodePointBoundary
 
 import java.time.Instant
 import scala.concurrent.duration.FiniteDuration
@@ -223,6 +224,4 @@ private[llm4s] object WebhookPayload:
     case other => other
 
   /** `text`'s first [[MaxText]] characters, never ending inside a surrogate pair. */
-  private def cut(text: String): String =
-    if text.length <= MaxText then text
-    else text.substring(0, if Character.isHighSurrogate(text.charAt(MaxText - 1)) then MaxText - 1 else MaxText)
+  private def cut(text: String): String = CodePointBoundary.take(text, MaxText)

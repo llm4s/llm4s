@@ -1,7 +1,7 @@
 package org.llm4s.rag.benchmark
 
 import org.llm4s.chunking.{ ChunkerFactory, ChunkingConfig }
-import org.llm4s.llmconnect.utils.CodePointBoundary
+import org.llm4s.util.CodePointBoundary
 import org.llm4s.vectorstore.FusionStrategy
 
 /**

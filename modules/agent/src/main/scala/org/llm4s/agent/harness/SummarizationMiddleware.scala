@@ -14,6 +14,7 @@ import org.llm4s.agent.graph.toolloop.{ Messages, StoredMessage, ToolResultRule 
 import org.llm4s.annotation.Experimental
 import org.llm4s.llmconnect.model.{ Message, MessageRole, UserMessage }
 import org.llm4s.types.Result
+import org.llm4s.util.CodePointBoundary
 import upickle.default.ReadWriter
 
 /**
@@ -194,14 +195,8 @@ object SummarizationMiddleware:
   private def summaryMessage(text: String): Message = UserMessage(s"$SummaryHeader\n$text")
 
   /** `text` cut to `maxTokens` estimated tokens at four characters a token, on a code point boundary. */
-  private[harness] def clamp(text: String, maxTokens: Int): String = cut(text, maxTokens.toLong * 4)
-
-  /** `text` cut to at most `maxChars` characters, on a code point boundary. */
-  private[harness] def cut(text: String, maxChars: Long): String =
-    if text.length.toLong <= maxChars then text
-    else
-      val end = math.max(0L, maxChars).toInt
-      text.substring(0, if end > 0 && Character.isHighSurrogate(text.charAt(end - 1)) then end - 1 else end)
+  private[harness] def clamp(text: String, maxTokens: Int): String =
+    CodePointBoundary.take(text, maxTokens.toLong * 4)
 
   /**
    * For each request message, the index of the stored message it is, if any: matched from the end, each to the latest

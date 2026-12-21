@@ -17,6 +17,7 @@ import org.llm4s.llmconnect.model.{
   UserMessage
 }
 import org.llm4s.types.Result
+import org.llm4s.util.CodePointBoundary
 
 /**
  * Writes the summary a [[SummarizationMiddleware]] keeps (design §4.34).
@@ -109,7 +110,7 @@ object SummaryCompressor:
             if old.isEmpty || extended.length.toLong <= room then Right(extended)
             else digestOf(UserMessage(old) +: messages, math.max(1L, room / 4).toInt)
           }
-          .map(body => (media.toVector :+ SummarizationMiddleware.cut(body, room)).filter(_.nonEmpty).mkString("\n"))
+          .map(body => (media.toVector :+ CodePointBoundary.take(body, room)).filter(_.nonEmpty).mkString("\n"))
 
     /**
      * The digest of `messages`. Media parts are first named by kind in their message's text, so `HistoryCompressor`
@@ -248,7 +249,7 @@ object SummaryCompressor:
         if line.length.toLong <= maxChars then line
         else
           // the marker is at most CutMarkerChars, so a cut line fits its chunk whenever the chunk can hold a marker
-          val kept = SummarizationMiddleware.cut(line, maxChars - CutMarkerChars)
+          val kept = CodePointBoundary.take(line, maxChars - CutMarkerChars)
           s"$kept ... [cut: ${line.length - kept.length} more characters]"
       }
       cut.foldLeft(Vector.empty[Vector[String]]) { (acc, line) =>

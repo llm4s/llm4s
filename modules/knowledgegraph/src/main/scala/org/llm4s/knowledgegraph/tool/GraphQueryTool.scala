@@ -1,12 +1,12 @@
 package org.llm4s.knowledgegraph.tool
 
 import org.llm4s.error.ValidationError
-import org.llm4s.knowledgegraph.TextCut
 import org.llm4s.knowledgegraph.query.{ GraphQAConfig, GraphQAPipeline, GraphQAResult }
 import org.llm4s.knowledgegraph.storage.GraphStore
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.toolapi._
 import org.llm4s.types.Result
+import org.llm4s.util.CodePointBoundary
 import upickle.default._
 
 /**
@@ -155,7 +155,7 @@ object GraphQueryTool {
   private def cut(s: String, max: Int): String =
     if (s.length <= max) s
     else {
-      val kept = TextCut.prefix(s, max)
+      val kept = CodePointBoundary.take(s, max)
       kept + s"... [${s.length - kept.length} more chars]"
     }
 }

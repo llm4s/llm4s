@@ -1,4 +1,4 @@
-package org.llm4s.llmconnect.utils
+package org.llm4s.util
 
 /**
  * Cut points in a `String` that never fall inside a UTF-16 surrogate pair (#1711).
@@ -7,9 +7,9 @@ package org.llm4s.llmconnect.utils
  * Extension B, ...) leaves a lone surrogate on each side. That is invalid text: an embedding API rejects it or
  * replaces it with U+FFFD, and the character is lost from both pieces.
  *
- * Every helper here returns its input unchanged unless the index sits exactly between a high and a low surrogate, so
- * text without astral characters is cut exactly as before. Lone surrogates already present in the input are left
- * alone.
+ * This is the one place the rule is written (#4056): the chunkers, the prompt and tool-result cuts and the error
+ * excerpts all call it. Text without astral characters is cut exactly where the caller asked. `splitsPair`, `floor`
+ * and `ceil` leave a lone surrogate already in the input alone; `take` drops one that would be left last.
  */
 private[llm4s] object CodePointBoundary {
 
@@ -28,11 +28,16 @@ private[llm4s] object CodePointBoundary {
     if (splitsPair(text, index)) index + 1 else index
 
   /**
-   * At most `n` UTF-16 units from the start of `text`, never ending on the high half of a pair: the cut moves back by
-   * one instead, so the result is never longer than `n` (it can be one shorter).
+   * At most `n` UTF-16 units from the start of `text`: all of it when it fits, nothing for an `n` below 1, and one
+   * unit fewer than `n` when the last one kept would be a high surrogate, the first half of a pair. So the result is
+   * never longer than `n` and never ends on half a pair.
    */
   def take(text: String, n: Int): String =
     if (n >= text.length) text
     else if (n <= 0) ""
-    else text.substring(0, floor(text, n))
+    else text.substring(0, if (Character.isHighSurrogate(text.charAt(n - 1))) n - 1 else n)
+
+  /** `take` for a limit worked out as a `Long`, such as a character budget less what is already used. */
+  def take(text: String, n: Long): String =
+    if (n >= text.length) text else take(text, math.max(0L, n).toInt)
 }

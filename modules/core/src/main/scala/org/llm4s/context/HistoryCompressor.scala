@@ -3,6 +3,7 @@ package org.llm4s.context
 import org.llm4s.annotation.Experimental
 import org.llm4s.llmconnect.model._
 import org.llm4s.types.{ Result, SemanticBlockId }
+import org.llm4s.util.CodePointBoundary
 import org.slf4j.LoggerFactory
 import scala.util.matching.Regex
 
@@ -201,15 +202,15 @@ object HistoryCompressor {
 
     // Add constraints and decisions
     if (info.constraints.nonEmpty) {
-      builder.append(s"Rules[${clip(info.constraints.head, 50)}...] ")
+      builder.append(s"Rules[${CodePointBoundary.take(info.constraints.head, 50)}...] ")
     }
     if (info.decisions.nonEmpty) {
-      builder.append(s"Decision[${clip(info.decisions.head, 50)}...] ")
+      builder.append(s"Decision[${CodePointBoundary.take(info.decisions.head, 50)}...] ")
     }
 
     // Add errors and status codes
     if (info.errors.nonEmpty) {
-      builder.append(s"Error[${clip(info.errors.head, 40)}...] ")
+      builder.append(s"Error[${CodePointBoundary.take(info.errors.head, 40)}...] ")
     }
     if (info.statusCodes.nonEmpty) {
       builder.append(s"Status[${info.statusCodes.mkString(",")}] ")
@@ -220,7 +221,7 @@ object HistoryCompressor {
       builder.append(s"Tools[${info.toolUsage.length} used] ")
     }
     if (info.outcomes.nonEmpty) {
-      builder.append(s"Result[${clip(info.outcomes.head, 40)}...] ")
+      builder.append(s"Result[${CodePointBoundary.take(info.outcomes.head, 40)}...] ")
     }
 
     // Add URLs if present
@@ -242,7 +243,7 @@ object HistoryCompressor {
 
     val truncated =
       if (consolidatedContent.length > targetTokens * 4) // ~4 chars per token
-        clip(consolidatedContent, targetTokens * 4) + "..."
+        CodePointBoundary.take(consolidatedContent, targetTokens * 4) + "..."
       else
         consolidatedContent
 
@@ -253,21 +254,11 @@ object HistoryCompressor {
   }
 
   /**
-   * At most `max` characters of `text`, never ending on the high half of a surrogate pair (an emoji): the digest goes
-   * to the model, and a cut inside the pair would send it an unpaired surrogate (#4051).
-   */
-  private[context] def clip(text: String, max: Int): String =
-    if (text.length <= max) text
-    else if (max <= 0) ""
-    else if (Character.isHighSurrogate(text.charAt(max - 1))) text.substring(0, max - 1)
-    else text.substring(0, max)
-
-  /**
-   * The first `max` characters of `text` for a human-readable preview, cut with [[clip]] so an emoji is never split,
-   * and followed by `...` only when something was cut (#4078).
+   * The first `max` characters of `text` for a human-readable preview, cut with `CodePointBoundary.take` so an
+   * emoji is never split, and followed by `...` only when something was cut (#4078).
    */
   private[context] def preview(text: String, max: Int = 50): String = {
-    val kept = clip(text, max)
+    val kept = CodePointBoundary.take(text, max)
     if (kept.length < text.length) kept + "..." else kept
   }
 }

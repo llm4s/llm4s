@@ -3,7 +3,7 @@ package org.llm4s.knowledgegraph.graphrag
 import org.llm4s.error.{ ConfigurationError, ProcessingError, ValidationError }
 import org.llm4s.knowledgegraph.storage.GraphStore
 import org.llm4s.knowledgegraph.{ Edge, Graph, Node, PromptFence }
-import org.llm4s.llmconnect.utils.CodePointBoundary
+import org.llm4s.util.CodePointBoundary
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model.{ CompletionOptions, Conversation, SystemMessage, UserMessage }
 import org.llm4s.rag.BoundedParallel
