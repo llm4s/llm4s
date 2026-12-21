@@ -439,19 +439,55 @@ class RAGReingestSpec extends AnyFlatSpec with Matchers {
     indexedIds(rag).map(_.takeWhile(_ != '-')) shouldBe Set("abc", "ab]")
   }
 
-  // Chunks are named "<docId>-chunk-<n>" and the stores can only delete by prefix, so deleting "a" removes
-  // every id that starts with "a-chunk-": including the chunks of a document that is itself called "a-chunk-1".
-  // Fixing it needs an exact-id delete (or a per-document chunk-id listing) in the store API; until then this
-  // pending test records the gap and starts failing, forcing its promotion, the day it is fixed.
-  it should "not delete another document whose id looks like one of its chunks (known limitation)" in {
-    pendingUntilFixed {
-      val rag = build()
-      rag.ingestText(oneChunk, "a").fold(e => fail(e.message), identity)
-      rag.ingestText(oneChunk, "a-chunk-1").fold(e => fail(e.message), identity)
+  // Chunks are named "<docId>-chunk-<n>": a document whose id looks like "a-chunk-1" has chunks that start with
+  // "a-chunk-", the prefix deleting "a" used to delete by (#4187).
+  it should "not delete another document whose id looks like one of its chunks" in {
+    val (store, keywords, searcher) = flakyStores()
+    val rag                         = build(searcher = Some(searcher))
+    rag.ingestText(fiveChunks, "a").fold(e => fail(e.message), identity)
+    rag.ingestText(fiveChunks, "a-chunk-1").fold(e => fail(e.message), identity)
+    val ownIds       = (0 until 5).map(i => s"a-chunk-$i")
+    val lookalikeIds = (0 until 5).map(i => s"a-chunk-1-chunk-$i")
+    val before       = contents(store, keywords, lookalikeIds)
 
-      rag.deleteDocument("a").fold(e => fail(e.message), identity)
+    rag.deleteDocument("a").fold(e => fail(e.message), identity)
 
-      indexedIds(rag) should contain("a-chunk-1-chunk-0")
-    }
+    val (ownVectors, ownKeywords) = contents(store, keywords, ownIds)
+    ownVectors shouldBe empty
+    ownKeywords shouldBe empty
+    contents(store, keywords, lookalikeIds) shouldBe before
+  }
+
+  it should "delete only its own chunks when its id looks like one of another document's chunks" in {
+    val (store, keywords, searcher) = flakyStores()
+    val rag                         = build(searcher = Some(searcher))
+    rag.ingestText(fiveChunks, "a").fold(e => fail(e.message), identity)
+    rag.ingestText(fiveChunks, "a-chunk-1").fold(e => fail(e.message), identity)
+    val ownIds   = (0 until 5).map(i => s"a-chunk-1-chunk-$i")
+    val otherIds = (0 until 5).map(i => s"a-chunk-$i")
+    val before   = contents(store, keywords, otherIds)
+
+    rag.deleteDocument("a-chunk-1").fold(e => fail(e.message), identity)
+
+    val (ownVectors, ownKeywords) = contents(store, keywords, ownIds)
+    ownVectors shouldBe empty
+    ownKeywords shouldBe empty
+    contents(store, keywords, otherIds) shouldBe before
+  }
+
+  it should "finish deleting a document on a retry after its vector delete failed" in {
+    val (store, keywords, searcher) = flakyStores()
+    val rag                         = build(searcher = Some(searcher))
+    rag.ingestText(fiveChunks, "doc-a").fold(e => fail(e.message), identity)
+
+    store.failingDeletes = true
+    rag.deleteDocument("doc-a").isLeft shouldBe true
+    store.failingDeletes = false
+
+    rag.deleteDocument("doc-a").fold(e => fail(e.message), identity)
+
+    val (vectors, keyword) = contents(store, keywords, fiveIds)
+    vectors shouldBe empty
+    keyword shouldBe empty
   }
 }
