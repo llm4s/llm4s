@@ -570,9 +570,10 @@ final class ToolLoop private (
    * Whether a run may offer `specs` (RFC 0017): an agent of the family must be able to, and no tool may share a name
    * with another of them or with anything any agent of the family offers - a handoff would make it shadow that - or
    * have a schema keyword an offering agent's validator does not support. The names known are the built agents': a
-   * tool only a `wrapModelCall` middleware adds to a request is not among them.
+   * tool only a `wrapModelCall` middleware adds to a request is not among them. `lenient` lets such a keyword through:
+   * the validator checks what it supports of the schema and leaves the rest.
    */
-  private[agent] def offerable(specs: Vector[ClientToolSpec]): Result[Unit] =
+  private[agent] def offerable(specs: Vector[ClientToolSpec], lenient: Boolean = false): Result[Unit] =
     if specs.isEmpty then Right(())
     else
       val names = specs.map(_.name)
@@ -588,7 +589,7 @@ final class ToolLoop private (
         yield s"client tool '$name': agent '${agent.value}' has a tool of that name"
       val unsupported =
         for
-          spec       <- specs
+          spec       <- if lenient then Vector.empty else specs
           (_, tools) <- family.filter((agent, _) => clientNodes.contains(agent))
           path       <- tools.validator.unsupported(spec.parameters)
         yield s"client tool '${spec.name}': unsupported schema keyword at ${ClientToolSpec.shownPath(path)}"
@@ -598,6 +599,14 @@ final class ToolLoop private (
       val more     = Option.when(problems.size > listed)(s"and ${problems.size - listed} more")
       if problems.isEmpty then Right(())
       else Left(ValidationError("client tools", (problems.take(listed) ++ more).toList))
+
+  /**
+   * Whether a call to `name` is one a client tool takes (RFC 0017): the family can offer them, and no agent of it
+   * offers a tool of that name - a client tool never shares one. So a call is told without the request that declared
+   * the tool; a name the model made up reads as one too, and its call ends in an error, never with the client.
+   */
+  private[agent] def isClientCall(name: String): Boolean =
+    clientNodes.nonEmpty && !offeredSets.valuesIterator.exists(_.get(name).isDefined)
 
   /** Whether a tool of the family declares a compensation, so the graph keeps the compensation journal (#2454). */
   private[agent] def compensates: Boolean = compensating
@@ -2849,15 +2858,16 @@ object ToolLoop:
             .fromThrowable(thrown, s"tool ${tool.spec.name}")
             .fold[Refusal](Refusal.Invalid(describe(thrown)))(Refusal.Cancelled(_))
         }
+      val schema = tool match
+        case client: ClientTool => client.checked
+        case _                  => tool.spec.argumentSchema
       for
-        violations <- code(
-          tools.validatorOf(tool.spec.name).validate(tool.spec.argumentSchema, argumentsOf(tool, call))
-        )
-        _         <- Either.cond(violations.isEmpty, (), Refusal.Invalid(violations.mkString("; ")))
-        args      <- decode(tool, call).left.map(Refusal.Invalid(_))
-        check     <- code(tool.spec.validateDecoded(args))
-        _         <- check.left.map(e => Refusal.Invalid(e.message))
-        resources <- code(tool.spec.resourcesOf(args))
+        violations <- code(tools.validatorOf(tool.spec.name).validate(schema, argumentsOf(tool, call)))
+        _          <- Either.cond(violations.isEmpty, (), Refusal.Invalid(violations.mkString("; ")))
+        args       <- decode(tool, call).left.map(Refusal.Invalid(_))
+        check      <- code(tool.spec.validateDecoded(args))
+        _          <- check.left.map(e => Refusal.Invalid(e.message))
+        resources  <- code(tool.spec.resourcesOf(args))
       yield (args, resources)
 
     /** The resources a call with decoded `args` touches, from its tool's `withResources`. */

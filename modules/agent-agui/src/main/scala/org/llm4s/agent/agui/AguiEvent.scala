@@ -92,6 +92,11 @@ enum AguiEvent:
         result.filter(_ != ujson.Null).foreach(r => obj("result") = ujson.copy(r))
         obj("outcome") = outcome.toJson
         if usage.nonEmpty then obj("usage") = ujson.Arr.from(usage.map(ujson.copy))
+        outcome match
+          // an interrupt outcome has no field for them
+          case AguiOutcome.ClientTools(ids, interrupts) if interrupts.nonEmpty =>
+            obj("metadata") = ujson.Obj("llm4s" -> ujson.Obj("pendingToolCallIds" -> ujson.Arr.from(ids)))
+          case _ => ()
       case RunError(message, code) =>
         obj("message") = message
         code.foreach(c => obj("code") = c)
@@ -150,10 +155,19 @@ object AguiEvent:
 enum AguiOutcome:
   case Success
   case Interrupt(interrupts: Vector[AguiInterrupt])
+
+  /**
+   * The run waits on the client to run the tool calls `pendingToolCallIds`, in the order they were made (RFC 0017): a
+   * `success` that names them. With `interrupts`, approvals or questions pending beside them, an `interrupt`, and the
+   * ids are in the event's `metadata.llm4s.pendingToolCallIds`, since AG-UI's interrupt outcome has no field for them.
+   */
+  case ClientTools(pendingToolCallIds: Vector[String], interrupts: Vector[AguiInterrupt])
   case Cancelled
 
   /** The outcome's AG-UI JSON. */
   def toJson: ujson.Obj = this match
     case Success       => ujson.Obj("type" -> "success")
     case Interrupt(is) => ujson.Obj("type" -> "interrupt", "interrupts" -> ujson.Arr.from(is.map(_.toJson)))
-    case Cancelled     => ujson.Obj("type" -> "cancelled")
+    case ClientTools(ids, Vector()) => ujson.Obj("type" -> "success", "pendingToolCallIds" -> ujson.Arr.from(ids))
+    case ClientTools(_, is)         => Interrupt(is).toJson
+    case Cancelled                  => ujson.Obj("type" -> "cancelled")
