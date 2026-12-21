@@ -8,8 +8,13 @@ package org.llm4s.util
  * replaces it with U+FFFD, and the character is lost from both pieces.
  *
  * This is the one place the rule is written (#4056): the chunkers, the prompt and tool-result cuts and the error
- * excerpts all call it. Text without astral characters is cut exactly where the caller asked. `splitsPair`, `floor`
- * and `ceil` leave a lone surrogate already in the input alone; `take` drops one that would be left last.
+ * excerpts all call it. Text without astral characters is cut exactly where the caller asked.
+ *
+ * The rule keeps a pair whole. It does not repair text that is already malformed: a surrogate with no other half is
+ * handled as any other unit. `splitsPair`, `floor` and `ceil` do not move an index for one, and `take` returns text
+ * that fits as it is, also when it ends on one. The one case `take` treats differently is a high surrogate with no
+ * low half that would be the last unit kept after a cut: it is left out, as the first half of a pair is. A caller
+ * that needs well-formed text has to check its input itself.
  */
 private[llm4s] object CodePointBoundary {
 
@@ -30,7 +35,7 @@ private[llm4s] object CodePointBoundary {
   /**
    * At most `n` UTF-16 units from the start of `text`: all of it when it fits, nothing for an `n` below 1, and one
    * unit fewer than `n` when the last one kept would be a high surrogate, the first half of a pair. So the result is
-   * never longer than `n` and never ends on half a pair.
+   * never longer than `n`, and for well-formed text it never ends on half a pair.
    */
   def take(text: String, n: Int): String =
     if (n >= text.length) text
