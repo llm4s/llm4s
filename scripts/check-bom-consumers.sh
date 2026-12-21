@@ -41,7 +41,7 @@ gradle_project() { # <dir> <with-bom: yes|no>
   local dir="$1" platform=""
   mkdir -p "$dir"
   if [ "$2" = yes ]; then platform="    implementation(platform(\"org.llm4s:llm4s-bom:$VERSION\"))"; fi
-  echo 'rootProject.name = "bom-consumer"' >"$dir/settings.gradle.kts"
+  echo "rootProject.name = \"${3:-bom-consumer}\"" >"$dir/settings.gradle.kts"
   cat >"$dir/build.gradle.kts" <<EOF
 plugins { java }
 
@@ -80,7 +80,7 @@ else
 fi
 
 # ---- Gradle control, without the BOM: the versionless dependencies must not resolve
-gradle_project "$WORK/gradle-nobom" no
+gradle_project "$WORK/gradle-nobom" no bom-consumer-control-must-fail
 if (cd "$WORK/gradle-nobom" && gradle -q --no-daemon -Dmaven.repo.local="$REPO" compileJava >"$WORK/nobom.log" 2>&1); then
   note "FAIL  gradle control: built without the BOM, so the check above does not prove the BOM supplies the versions"
   fail=1
