@@ -24,7 +24,8 @@ class PIIPatternsScalingSpec extends AnyFlatSpec with Matchers {
 
   private val n = 5000
 
-  private val adversarialUnits = Seq("a", "7", "a.", "a@")
+  // "1:" and "a::" are runs the IPv6 alternative of the IP Address pattern reads (#4209)
+  private val adversarialUnits = Seq("a", "7", "a.", "a@", "1:", "a::", "1.")
 
   private def run(unit: String, length: Int): String = unit * (length / unit.length)
 
@@ -50,7 +51,7 @@ class PIIPatternsScalingSpec extends AnyFlatSpec with Matchers {
     }
 
   (PIIType.all :+ PIIType.BankAccount).foreach { piiType =>
-    s"The ${piiType.name} pattern" should "take linear time on long runs of letters, digits, a. and a@" taggedAs PerformanceTest in {
+    s"The ${piiType.name} pattern" should "take linear time on long runs of letters, digits, a., a@, 1:, a:: and 1." taggedAs PerformanceTest in {
       checkScaling(piiType)
     }
   }
