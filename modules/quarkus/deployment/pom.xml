@@ -31,7 +31,7 @@
       <artifactId>quarkus-smallrye-health-spi</artifactId>
     </dependency>
 
-    <!-- The tests: QuarkusUnitTest apps over the Ollama provider module and a loopback stub server, no model, no key. -->
+    <!-- The tests: QuarkusExtensionTest apps over the Ollama provider module and a loopback stub server, no model, no key. -->
     <dependency>
       <groupId>io.quarkus</groupId>
       <artifactId>quarkus-junit-internal</artifactId>

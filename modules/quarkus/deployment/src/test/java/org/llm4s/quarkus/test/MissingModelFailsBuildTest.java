@@ -2,7 +2,7 @@ package org.llm4s.quarkus.test;
 
 import static org.junit.jupiter.api.Assertions.fail;
 
-import io.quarkus.test.QuarkusUnitTest;
+import io.quarkus.test.QuarkusExtensionTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
@@ -13,7 +13,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 class MissingModelFailsBuildTest {
 
     @RegisterExtension
-    static final QuarkusUnitTest app = new QuarkusUnitTest()
+    static final QuarkusExtensionTest app = new QuarkusExtensionTest()
         .overrideConfigKey("llm4s.defaultProvider", "mian")
         .overrideConfigKey("llm4s.providers.main.provider", "ollama")
         .assertException(failure -> Failures.assertMessageNames(

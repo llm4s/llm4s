@@ -26,5 +26,5 @@ cd modules/quarkus
 mvn install
 ```
 
-The tests are `QuarkusUnitTest` applications over `llm4s-ollama` and a stub Ollama server on a loopback port: no model,
+The tests are `QuarkusExtensionTest` applications over `llm4s-ollama` and a stub Ollama server on a loopback port: no model,
 no key, no Docker. CI's `Kotlin, Java and framework consumers` job runs them, then builds and tests the sample against the extension.
