@@ -4,6 +4,7 @@ package org.llm4s.runner
 import scala.concurrent.duration.{ DurationLong, FiniteDuration }
 
 import org.llm4s.shared._
+import org.llm4s.util.CodePointBoundary
 
 import java.nio.charset.StandardCharsets
 import java.nio.file.{ Files, Path, Paths, StandardOpenOption }
@@ -2574,12 +2575,9 @@ private[runner] object WorkspaceAgentInterfaceImpl {
   def clipLine(line: String, around: Int = 0): String =
     if (line.length <= MaxSearchLineChars) line
     else {
-      def boundary(i: Int): Int =
-        if (i > 0 && i < line.length && Character.isLowSurrogate(line.charAt(i)) && line.charAt(i - 1).isHighSurrogate)
-          i - 1
-        else i
-      val start = boundary(math.max(0, math.min(around - MaxSearchLineChars / 4, line.length - MaxSearchLineChars)))
-      line.substring(start, boundary(start + MaxSearchLineChars))
+      val from  = math.max(0, math.min(around - MaxSearchLineChars / 4, line.length - MaxSearchLineChars))
+      val start = CodePointBoundary.floor(line, from)
+      line.substring(start, CodePointBoundary.floor(line, start + MaxSearchLineChars))
     }
 
   /** The bytes `s` takes in the JSON a response is carried in, as [[WebSocketCommandExecutor.encodedWidth]] counts. */

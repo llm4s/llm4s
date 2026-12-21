@@ -1,7 +1,7 @@
 package org.llm4s.chunking
 
 import org.llm4s.chunking.ForceSplit.Part
-import org.llm4s.llmconnect.utils.CodePointBoundary
+import org.llm4s.util.CodePointBoundary
 
 import scala.util.matching.Regex
 

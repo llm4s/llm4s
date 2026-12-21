@@ -13,7 +13,7 @@ import org.llm4s.error.{
 }
 import org.llm4s.types.ProviderModelTypes.ProviderId
 import org.llm4s.http.HttpHeaders
-import org.llm4s.util.BoundedJson
+import org.llm4s.util.{ BoundedJson, CodePointBoundary }
 
 import java.time.Clock
 import scala.concurrent.duration.FiniteDuration
@@ -267,10 +267,7 @@ object HttpErrorMapper {
     if (trimmed.length <= MaxErrorDetailLength) trimmed
     else {
       // Do not cut between the two halves of a surrogate pair: an emoji at the limit would leave a lone surrogate.
-      val end =
-        if Character.isHighSurrogate(trimmed.charAt(MaxErrorDetailLength - 1)) then MaxErrorDetailLength - 1
-        else MaxErrorDetailLength
-      trimmed.take(end) + "…[truncated]"
+      CodePointBoundary.take(trimmed, MaxErrorDetailLength) + "…[truncated]"
     }
   }
 }
