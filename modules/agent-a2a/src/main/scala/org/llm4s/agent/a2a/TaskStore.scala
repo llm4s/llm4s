@@ -2,8 +2,10 @@ package org.llm4s.agent.a2a
 
 import org.llm4s.agent.AgentRun
 import org.llm4s.agent.graph.ThreadId
+import org.llm4s.error.CancelledError
 
 import java.time.Instant
+import scala.annotation.tailrec
 import scala.concurrent.duration.FiniteDuration
 
 /**
@@ -108,8 +110,9 @@ final private[a2a] class TaskStore(maxTasks: Int, inputTimeout: FiniteDuration):
   }
 
   /**
-   * The task's state and run, for `CancelTask`. A task claimed for a resume is working before its run exists, so this
-   * waits out that moment, until the resume has started ([[resumed]]) or been refused ([[release]]).
+   * The task's state and run, for `CancelTask`. A task is working without a run while a resume of it is starting, and
+   * while its ended run is being closed ([[ending]]), so this waits out that moment, until the resume has started
+   * ([[resumed]]) or been refused ([[release]]), or the task is settled ([[settle]]).
    */
   def current(task: TaskRecord): (TaskState, Option[AgentRun]) = synchronized {
     while task.state == TaskState.Working && task.run.isEmpty do wait()
@@ -123,24 +126,36 @@ final private[a2a] class TaskStore(maxTasks: Int, inputTimeout: FiniteDuration):
     waiting
   }
 
-  /** Records how `run` ended, unless that was recorded already; `true` for the call that recorded it. */
+  /**
+   * Takes `run`'s end for the one caller that then closes its turn and [[settle]]s the task: `true` for that caller.
+   * The task stays working until it is settled, and any other caller waits for that, so none reports a task over whose
+   * context cannot take its next message yet. An interrupt does not end the wait; the flag is set again after it.
+   */
+  def ending(task: TaskRecord, run: AgentRun): Boolean = synchronized {
+    val mine = task.run.exists(_ eq run)
+    if mine then task.run = None
+    else
+      @tailrec def settled(interrupted: Boolean): Boolean =
+        if task.state != TaskState.Working || task.run.nonEmpty then interrupted
+        else settled(CancelledError.catchInterrupt(wait()).isLeft || interrupted)
+      if settled(interrupted = false) then Thread.currentThread().interrupt()
+    mine
+  }
+
+  /** Records how the run taken by [[ending]] ended. */
   def settle(
     task: TaskRecord,
-    run: AgentRun,
     state: TaskState,
     answer: Option[String],
     message: Option[ujson.Obj],
     pending: Vector[PendingInterrupt]
-  ): Boolean = synchronized {
-    if !task.run.exists(_ eq run) then false
-    else
-      task.run = None
-      task.state = state
-      task.answer = answer
-      task.message = message
-      task.pending = pending
-      task.waitingSince = Option.when(state == TaskState.InputRequired)(Instant.now())
-      true
+  ): Unit = synchronized {
+    task.state = state
+    task.answer = answer
+    task.message = message
+    task.pending = pending
+    task.waitingSince = Option.when(state == TaskState.InputRequired)(Instant.now())
+    notifyAll()
   }
 
   def read[A](task: TaskRecord)(f: TaskRecord => A): A = synchronized(f(task))
