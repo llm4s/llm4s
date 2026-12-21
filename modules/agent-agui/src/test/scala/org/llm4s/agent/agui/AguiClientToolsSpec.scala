@@ -20,15 +20,19 @@ import org.llm4s.agent.agui.AguiRunSpec.{
 import org.llm4s.agent.graph.*
 import org.llm4s.agent.graph.middleware.{ AgentMiddleware, ApprovalMiddleware, MiddlewareId, ToolCallRequest }
 import org.llm4s.agent.graph.tool.{ ClientToolResult, ToolContent, ToolContext, ToolOutcome }
+import org.llm4s.agent.graph.toolloop.StoredMessage
+import org.llm4s.agent.guardrails.OutputGuardrail
 import org.llm4s.error.ValidationError
 import org.llm4s.llmconnect.model.*
 import org.llm4s.testutil.TestTimeLimit
+import org.llm4s.types.Result
 import org.scalatest.{ EitherValues, LoneElement, OptionValues }
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import java.util.concurrent.{ CountDownLatch, TimeUnit }
 import java.util.concurrent.atomic.{ AtomicBoolean, AtomicInteger }
+import scala.concurrent.duration.DurationInt
 
 /**
  * Slice C2 of RFC 0017 (#3457): frontend tools over AG-UI. The expected values come from the design
@@ -436,7 +440,93 @@ class AguiClientToolsSpec
     request(agent, withTools(input("t-fails"), pick))
     val events = request(agent, input("t-fails", "what is 2+2?", earlier = Seq(toolResult("c1", "blue"))), Set("c1"))
     codeOf(events) shouldBe "llm4s:failed"
+    // the closing snapshot has no such message, so the client is told
+    notTaken(events) shouldBe Vector(ujson.Obj())
     client.callCount shouldBe 2
+  }
+
+  it should "show the state the resumed run left when it fails, before the error" in {
+    val client =
+      new ScriptedLLMClient(Right(callsPick("c1")), Left(ValidationError("model", "down"): org.llm4s.error.LLMError))
+    val agent   = supporting(client)
+    val view    = AguiStateView(c => Right(Some(ujson.Obj("checkpoint" -> c.id))))
+    val options = Options.withStateView(view)
+    request(agent, withTools(input("t-fails-state"), pick), options = options)
+    val both   = input("t-fails-state", "and?", earlier = Seq(toolResult("c1", "blue")))
+    val events = request(agent, both, Set("c1"), options)
+    val latest = agent.runtime.history(ThreadId("t-fails-state"), limit = 1).value.loneElement.id
+    ujson.write(events.collect { case StateSnapshot(s) => s; case StateDelta(p) => ujson.Arr.from(p) }.last) should
+      include(latest)
+  }
+
+  it should "end in the block of a resumed run a guardrail blocks, the message not run" in {
+    val noSecrets = new OutputGuardrail {
+      val name: String = "no_secrets"
+      def validate(value: String): Result[String] =
+        if value.contains("secret") then Left(ValidationError("output", "secret")) else Right(value)
+    }
+    val client =
+      ScriptedLLMClient.of(callsPick("c1"), CompletionFixture.simple("a secret"), CompletionFixture.simple("x"))
+    val agent = supporting(client, _.withOutputGuardrails(noSecrets))
+    request(agent, withTools(input("t-blocked"), pick))
+    val events = request(agent, input("t-blocked", "and?", earlier = Seq(toolResult("c1", "blue"))), Set("c1"))
+    codeOf(events) shouldBe "llm4s:blocked"
+    notTaken(events) shouldBe Vector(ujson.Obj())
+    client.callCount shouldBe 2
+  }
+
+  it should "give the usage of both runs" in {
+    val client =
+      ScriptedLLMClient.of(callsPick("c1"), CompletionFixture.simple("done"), CompletionFixture.simple("four"))
+    val agent = supporting(client)
+    request(agent, withTools(input("t-usage"), pick))
+    val events = request(agent, input("t-usage", "and?", earlier = Seq(toolResult("c1", "blue"))), Set("c1"))
+    // 30 tokens each
+    events.last.asInstanceOf[RunFinished].usage.loneElement("totalTokens") shouldBe ujson.Num(60)
+  }
+
+  it should "end in one error, on one RUN_STARTED, when the thread cannot be read between the runs" in {
+    val unread  = new UnreadLatest(1)
+    val client  = ScriptedLLMClient.of(callsPick("c1"), CompletionFixture.simple("done"), CompletionFixture.simple("x"))
+    val agent   = supporting(client, _.withRuntime(new GraphRuntime(unread.store)))
+    val abandon = Options.withOnIncomplete(AguiIncomplete.Abandon)
+    request(agent, withTools(input("t-between"), pick), options = abandon)
+    val sent = pendingIds(exchange(agent, answering("t-between"), options = abandon)).loneElement
+    unread.armed.set(true)
+    // `exchange` refuses a second RUN_STARTED
+    val both   = input("t-between", "and?", earlier = Seq(toolResult(sent, "blue")))
+    val events = exchange(agent, both, Set(sent), abandon)
+    codeOf(events) shouldBe "llm4s:failed"
+    notTaken(events) shouldBe Vector(ujson.Obj())
+    client.callCount shouldBe 2
+  }
+
+  it should "stream both runs whole to a slow client, and start no message twice to one too slow for the first" in {
+    for (drain, n) <- Seq(10.seconds, 50.millis).zipWithIndex do
+      withClue(s"drain timeout $drain: ") {
+        val script = ScriptedLLMClient.of(
+          callsPick("c1"),
+          CompletionFixture.simple("Painted it blue"),
+          CompletionFixture.simple("It is four")
+        )
+        val agent = built(
+          Agent.builder("assistant", new StreamingClient(script)).withClientToolSupport().withStreaming()
+        )
+        val thread = s"t-slow-$n"
+        val sent   = pendingIds(exchange(agent, withTools(input(thread), pick))).loneElement
+        val both   = AguiInput.parse(input(thread, "and?", earlier = Seq(toolResult(sent, "blue")))).value
+        val seen   = new Seen
+        // one frame waits at a time, and the first text's start holds the client for a while
+        val slow = Options.withOutboundBytes(1).withDrainTimeout(drain)
+        AguiRun.stream(agent, both, AguiScope.Unscoped, slow) { event =>
+          if event.isInstanceOf[TextMessageStart] && seen.all.forall(!_.isInstanceOf[TextMessageStart]) then
+            Thread.sleep(600)
+          seen.emit(event)
+        }
+        AguiOrdering.violations(seen.all, Set(sent)) shouldBe empty
+        finishedResult(seen.all) shouldBe Some(ujson.Str("It is four"))
+        if n == 0 then streamed(seen.all) shouldBe Vector("Painted it blue", "It is four")
+      }
   }
 
   it should "take an approval, a result and a new message in one input, the state shown at each step" in {
@@ -570,6 +660,73 @@ class AguiClientToolsSpec
     metrics.counts("llm4s.agui.client.tools" -> Seq("assistant", "answered")) shouldBe 1.0
   }
 
+  it should "have an id no other call has, the same wherever the client meets it, and the model its own" in {
+    val client = ScriptedLLMClient.of(
+      callsPick("call_0"),
+      CompletionFixture.simple("first"),
+      callsPick("call_0"),
+      callsPick("call_0"),
+      CompletionFixture.simple("second")
+    )
+    val agent = supporting(client)
+    def called(events: Vector[AguiEvent]): String = {
+      val id = pendingIds(events).loneElement
+      starts(events) shouldBe Vector(id)
+      events.collect { case ToolCallArgs(i, _) => i; case ToolCallEnd(i) => i }.toSet shouldBe Set(id)
+      shownCalls(events).last shouldBe id
+      id should fullyMatch.regex("[a-zA-Z0-9_-]{1,40}")
+      id
+    }
+    val one = called(exchange(agent, withTools(input("t-ids"), pick)))
+    called(exchange(agent, answering("t-ids"))) shouldBe one
+    val done = exchange(agent, answering("t-ids", toolResult(one, "blue")), Set(one))
+    shownCalls(done) shouldBe Vector(one)
+    shownResults(done) shouldBe Map(one -> "blue")
+    val two    = called(exchange(agent, withTools(input("t-ids", "again"), pick)))
+    val events = exchange(agent, withTools(answering("t-ids", toolResult(two, "red")), pick), Set(two))
+    val three  = called(events)
+    shownCalls(events) shouldBe Vector(one, two, three)
+    shownResults(events) shouldBe Map(one -> "blue", two -> "red")
+    Set(one, two, three) should have size 3
+    exchange(agent, answering("t-ids", toolResult(three, "teal")), Set(three))
+    client.sent.last.collect { case t: ToolMessage => t.toolCallId.asString -> t.content } shouldBe
+      Seq("call_0" -> "blue", "call_0" -> "red", "call_0" -> "teal")
+
+    // nor does another thread's first call share it
+    val other = supporting(ScriptedLLMClient.of(callsPick("call_0")))
+    called(exchange(other, withTools(input("t-ids-other"), pick))) should not be one
+  }
+
+  it should "take no result sent under the model's own id" in {
+    val client = ScriptedLLMClient.of(callsPick("call_0"), CompletionFixture.simple("wrong"))
+    val agent  = supporting(client)
+    val first  = exchange(agent, withTools(input("t-own-id"), pick))
+    pendingIds(exchange(agent, answering("t-own-id", toolResult("call_0", "blue")))) shouldBe pendingIds(first)
+    client.callCount shouldBe 1
+  }
+
+  it should "keep its id to itself when a guardrail took the turn of the call before it back" in {
+    val noSecrets = new OutputGuardrail {
+      val name: String = "no_secrets"
+      def validate(value: String): Result[String] =
+        if value.contains("secret") then Left(ValidationError("output", "secret")) else Right(value)
+    }
+    val client = ScriptedLLMClient.of(
+      callsPick("call_0"),
+      CompletionFixture.simple("a secret"),
+      callsPick("call_0"),
+      CompletionFixture.simple("wrong")
+    )
+    val agent = supporting(client, _.withOutputGuardrails(noSecrets))
+    val one   = pendingIds(exchange(agent, withTools(input("t-back"), pick))).loneElement
+    val old   = answering("t-back", toolResult(one, "blue"))
+    codeOf(exchange(agent, old, Set(one))) shouldBe "llm4s:blocked"
+    val two = pendingIds(exchange(agent, withTools(input("t-back", "again"), pick)))
+    two should not be Vector(one)
+    pendingIds(exchange(agent, old)) shouldBe two
+    client.callCount shouldBe 3
+  }
+
   it should "not take an old call's result for a new call the model gave the same id" in {
     val client = ScriptedLLMClient.of(
       callsPick("call_0"),
@@ -578,19 +735,19 @@ class AguiClientToolsSpec
       CompletionFixture.simple("second")
     )
     val agent = supporting(client)
-    request(agent, withTools(input("t-reused"), pick))
-    request(agent, answering("t-reused", toolResult("call_0", "blue")), Set("call_0"))
-    val third = request(agent, withTools(input("t-reused", "again"), pick))
-    pendingIds(third) shouldBe Vector("call_0")
+    val old   = pendingIds(exchange(agent, withTools(input("t-reused"), pick))).loneElement
+    exchange(agent, answering("t-reused", toolResult(old, "blue")), Set(old))
+    val third = exchange(agent, withTools(input("t-reused", "again"), pick))
     // a reload: the client's list, with the old result in it
     val messages = snapshot(third)
     val reload   = input("t-reused")
     reload("messages") = ujson.Arr.from(messages)
-    val fourth = request(agent, reload)
-    pendingIds(fourth) shouldBe Vector("call_0")
+    val fourth = exchange(agent, reload)
+    pendingIds(fourth) shouldBe pendingIds(third)
     client.callCount shouldBe 3
-    reload("messages") = ujson.Arr.from(messages :+ toolResult("call_0", "green"))
-    finishedResult(request(agent, reload, Set("call_0"))) shouldBe Some(ujson.Str("second"))
+    val now = pendingIds(third).loneElement
+    reload("messages") = ujson.Arr.from(messages :+ toolResult(now, "green"))
+    finishedResult(exchange(agent, reload, Set(now))) shouldBe Some(ujson.Str("second"))
     client.sent.last.collect { case t: ToolMessage => t.content }.last shouldBe "green"
   }
 
@@ -628,6 +785,36 @@ class AguiClientToolsSpec
     toolMessages(client) shouldBe Map("c1" -> "blue")
   }
 
+  // a retried request is the same body twice; a client may also send the old result with no list around it
+  Vector[(String, (String, Vector[ujson.Obj], ujson.Obj) => ujson.Obj)](
+    "the request that answered an earlier one is sent again" -> { (thread, list, result) =>
+      val body = input(thread)
+      body("messages") = ujson.Arr.from(list :+ result)
+      body
+    },
+    "an earlier one's result is sent again by itself" -> ((thread, _, result) => answering(thread, result))
+  ).zipWithIndex.foreach { case ((what, retry), n) =>
+    it should s"leave a new call pending, its id used before, when $what" in {
+      val client = ScriptedLLMClient.of(
+        callsPick("call_0"),
+        CompletionFixture.simple("first"),
+        callsPick("call_0"),
+        CompletionFixture.simple("wrong")
+      )
+      val agent  = supporting(client)
+      val thread = s"t-retried-$n"
+      val first  = exchange(agent, withTools(input(thread), pick))
+      val sent   = pendingIds(first).loneElement
+      val old    = retry(thread, snapshot(first), toolResult(sent, "blue"))
+      finishedResult(exchange(agent, old, Set(sent))) shouldBe Some(ujson.Str("first"))
+      val second = exchange(agent, withTools(input(thread, "again"), pick))
+      pendingIds(second) should have size 1
+      // the late copy
+      pendingIds(exchange(agent, old)) shouldBe pendingIds(second)
+      client.callCount shouldBe 3
+    }
+  }
+
   it should "not take an earlier call's result from a client whose list is behind the thread" in {
     val client = ScriptedLLMClient.of(
       callsPick("call_0"),
@@ -635,78 +822,56 @@ class AguiClientToolsSpec
       callsPick("call_0"),
       CompletionFixture.simple("second")
     )
-    val agent = supporting(client)
-    request(agent, withTools(input("t-behind"), pick))
+    val agent  = supporting(client)
+    val old    = pendingIds(exchange(agent, withTools(input("t-behind"), pick))).loneElement
     val behind = input("t-behind")
     behind("messages") =
-      ujson.Arr.from(snapshot(request(agent, answering("t-behind", toolResult("call_0", "blue")), Set("call_0"))))
-    // another tab goes on, and its call waits under the id used before
-    request(agent, withTools(input("t-behind", "again"), pick))
-    pendingIds(request(agent, behind)) shouldBe Vector("call_0")
-    // nor with the old result in its list twice: a call has one result
+      ujson.Arr.from(snapshot(exchange(agent, answering("t-behind", toolResult(old, "blue")), Set(old))))
+    // another tab goes on, and its call waits under the model's id used before
+    val waiting = pendingIds(exchange(agent, withTools(input("t-behind", "again"), pick)))
+    pendingIds(exchange(agent, behind)) shouldBe waiting
+    // nor with the old result in its list twice
     val messages = behind("messages").arr.toVector
     val at       = messages.indexWhere(_("role").str == "tool")
     behind("messages") = ujson.Arr.from(messages.take(at + 1) ++ messages.drop(at))
-    pendingIds(request(agent, behind)) shouldBe Vector("call_0")
+    pendingIds(exchange(agent, behind)) shouldBe waiting
     client.callCount shouldBe 3
   }
 
-  it should "not take that result either when the thread cannot be read to tell, whichever read fails" in {
-    // the first read tells whose result it is, the second is for sending the call again
-    (1 to 2).foreach { nth =>
-      withClue(s"latest read $nth fails: ") {
-        val thread = s"t-behind-unread-$nth"
+  it should "end in an error, not an empty list, when it is sent again and the thread cannot be read" in {
+    val unread = new UnreadLatest(1)
+    val agent  = supporting(ScriptedLLMClient.of(callsPick("c1")), _.withRuntime(new GraphRuntime(unread.store)))
+    val first  = exchange(agent, withTools(input("t-again-unread"), pick))
+    unread.armed.set(true)
+    val events = exchange(agent, answering("t-again-unread"))
+    codeOf(events) shouldBe "llm4s:failed"
+    starts(events) shouldBe empty
+    events.exists(_.isInstanceOf[MessagesSnapshot]) shouldBe false
+    pendingIds(exchange(agent, answering("t-again-unread"))) shouldBe pendingIds(first)
+  }
+
+  it should "take a new result with a text behind it, whether the client's list is whole or trimmed" in {
+    for trimmed <- Seq(false, true) do
+      withClue(s"trimmed: $trimmed ") {
         val client = ScriptedLLMClient.of(
           callsPick("call_0"),
           CompletionFixture.simple("first"),
           callsPick("call_0"),
           CompletionFixture.simple("second")
         )
-        val unread = new UnreadLatest(nth)
-        val agent  = supporting(client, _.withRuntime(new GraphRuntime(unread.store)))
-        request(agent, withTools(input(thread), pick))
-        val behind = input(thread)
-        behind("messages") =
-          ujson.Arr.from(snapshot(request(agent, answering(thread, toolResult("call_0", "blue")), Set("call_0"))))
-        request(agent, withTools(input(thread, "again"), pick))
-        unread.armed.set(true)
-        val events = request(agent, behind)
-        codeOf(events) shouldBe "llm4s:failed"
-        starts(events) shouldBe empty
-        client.callCount shouldBe 3
-        agent.pending(ThreadId(thread)).value.value.clientCalls should have size 1
+        val agent  = supporting(client)
+        val thread = s"t-current-$trimmed"
+        val old    = pendingIds(exchange(agent, withTools(input(thread), pick))).loneElement
+        exchange(agent, answering(thread, toolResult(old, "blue")), Set(old))
+        val second = exchange(agent, withTools(input(thread, "again"), pick))
+        val now    = pendingIds(second).loneElement
+        val list   = if trimmed then snapshot(second).takeRight(1) else snapshot(second)
+        val said   = ujson.Obj("id" -> "x", "role" -> "assistant", "content" -> "Picked green")
+        val json   = input(thread)
+        json("messages") = ujson.Arr.from(list :+ toolResult(now, "green") :+ said)
+        finishedResult(exchange(agent, json, Set(now))) shouldBe Some(ujson.Str("second"))
+        client.sent.last.collect { case t: ToolMessage => t.content } shouldBe Seq("blue", "green")
       }
-    }
-  }
-
-  it should "end in an error, not an empty list, when it is sent again and the thread cannot be read" in {
-    val unread = new UnreadLatest(1)
-    val agent  = supporting(ScriptedLLMClient.of(callsPick("c1")), _.withRuntime(new GraphRuntime(unread.store)))
-    request(agent, withTools(input("t-again-unread"), pick))
-    unread.armed.set(true)
-    val events = request(agent, answering("t-again-unread"))
-    codeOf(events) shouldBe "llm4s:failed"
-    starts(events) shouldBe empty
-    events.exists(_.isInstanceOf[MessagesSnapshot]) shouldBe false
-    pendingIds(request(agent, answering("t-again-unread"))) shouldBe Vector("c1")
-  }
-
-  it should "take a new result under an id used before, from a list that is up to date and has a text behind it" in {
-    val client = ScriptedLLMClient.of(
-      callsPick("call_0"),
-      CompletionFixture.simple("first"),
-      callsPick("call_0"),
-      CompletionFixture.simple("second")
-    )
-    val agent = supporting(client)
-    request(agent, withTools(input("t-current"), pick))
-    request(agent, answering("t-current", toolResult("call_0", "blue")), Set("call_0"))
-    val list = snapshot(request(agent, withTools(input("t-current", "again"), pick)))
-    val said = ujson.Obj("id" -> "x", "role" -> "assistant", "content" -> "Picked green")
-    val now  = input("t-current")
-    now("messages") = ujson.Arr.from(list :+ toolResult("call_0", "green") :+ said)
-    finishedResult(request(agent, now, Set("call_0"))) shouldBe Some(ujson.Str("second"))
-    client.sent.last.collect { case t: ToolMessage => t.content } shouldBe Seq("blue", "green")
   }
 
   it should "leave its id free for a server tool's call once it was rejected, which is sent from its start" in {
@@ -746,13 +911,12 @@ class AguiClientToolsSpec
   it should "not take the result of a call for the next one of the same turn, made with the same id" in {
     val client = ScriptedLLMClient.of(callsPick("call_0"), callsPick("call_0"), CompletionFixture.simple("done"))
     val agent  = supporting(client)
-    request(agent, withTools(input("t-same-turn"), pick))
-    val second = request(agent, withTools(answering("t-same-turn", toolResult("call_0", "blue")), pick))
-    pendingIds(second) shouldBe Vector("call_0")
+    val old    = pendingIds(exchange(agent, withTools(input("t-same-turn"), pick))).loneElement
+    val second = exchange(agent, withTools(answering("t-same-turn", toolResult(old, "blue")), pick), Set(old))
     // no answer lies between the two calls in the list the client resends
     val reload = input("t-same-turn")
     reload("messages") = ujson.Arr.from(snapshot(second))
-    pendingIds(request(agent, reload)) shouldBe Vector("call_0")
+    pendingIds(exchange(agent, reload)) shouldBe pendingIds(second)
     client.callCount shouldBe 2
   }
 
@@ -765,12 +929,12 @@ class AguiClientToolsSpec
       CompletionFixture.simple("third")
     )
     val agent = supporting(client)
-    request(agent, withTools(input("t-unseen"), pick))
-    val list  = snapshot(request(agent, answering("t-unseen", toolResult("call_0", "blue")), Set("call_0")))
+    val old   = pendingIds(exchange(agent, withTools(input("t-unseen"), pick))).loneElement
+    val list  = snapshot(exchange(agent, answering("t-unseen", toolResult(old, "blue")), Set(old)))
     val again = withTools(input("t-unseen"), pick)
     again("messages") = ujson.Arr.from(list :+ ujson.Obj("id" -> "n", "role" -> "user", "content" -> "again"))
-    request(agent, again) // the client loses this answer, and sends the same list
-    val events = request(agent, again, Set("call_0", "call_1"))
+    val lost   = exchange(agent, again) // the client loses this answer, and sends the same list
+    val events = exchange(agent, again, pendingIds(lost).toSet)
     finishedResult(events) shouldBe Some(ujson.Str("third"))
     client.sent.last.collect { case t: ToolMessage => t.content }.takeRight(2).foreach { told =>
       ujson.read(told) shouldBe ujson.Obj("error" -> "the client returned no result for this call")
@@ -1142,7 +1306,63 @@ object AguiClientToolsSpec {
     json("resume") = ujson.Arr(entries*)
     json
 
+  /**
+   * [[exchange]] for a test that names calls as its model does ("c1"): a client tool's call has an id of its own on the
+   * wire, so the ids in `json` and `answering` are replaced by those of the thread's last call with each, and the ones
+   * in the events by the model's. The tests of the ids themselves use [[exchange]].
+   */
   def request(
+    agent: Agent,
+    json: ujson.Value,
+    answering: Set[String] = Set.empty,
+    options: AguiOptions = Options,
+    scope: AguiScope = AguiScope.Unscoped
+  ): Vector[AguiEvent] =
+    val thread = json("threadId").str
+    val before = wireIds(agent, thread, scope).toMap
+    // `messages` alone: a test may nest a tool's schema very deep
+    val sent = ujson.Obj.from(json.obj.toVector.map {
+      case ("messages", ms) => "messages" -> replaced(ms, Set("toolCallId", "id"), before)
+      case other            => other
+    })
+    val events            = exchange(agent, sent, answering.map(id => before.getOrElse(id, id)), options, scope)
+    val models            = wireIds(agent, thread, scope).map(_.swap).toMap
+    def model(id: String) = models.getOrElse(id, id)
+    events.map {
+      case ToolCallStart(id, name, parent) => ToolCallStart(model(id), name, parent)
+      case ToolCallArgs(id, args)          => ToolCallArgs(model(id), args)
+      case ToolCallEnd(id)                 => ToolCallEnd(model(id))
+      case MessagesSnapshot(ms)            => MessagesSnapshot(ms.map(replaced(_, Set("toolCallId", "id"), models).obj))
+      case f @ RunFinished(_, _, _, AguiOutcome.ClientTools(ids, is), _) =>
+        f.copy(outcome = AguiOutcome.ClientTools(ids.map(model), is))
+      case other => other
+    }
+
+  /** The model's id and the wire's, of each call in the thread that is not a server tool's, in order. */
+  private def wireIds(agent: Agent, thread: String, scope: AguiScope): Vector[(String, String)] =
+    val config = scope match
+      case AguiScope.Tenant(tenant, principal) => RunConfig().withTenantId(tenant).withPrincipal(principal)
+      case AguiScope.Unscoped                  => RunConfig()
+    for
+      checkpoint <- agent.runtime.history(ThreadId(thread), limit = 1, config = config).toOption.toVector.flatten
+      messages   <- checkpoint.snapshot.state.get("messages").toVector
+      stored     <- upickle.default.read[Vector[StoredMessage]](messages.value)
+      call <- stored.message match
+        case a: AssistantMessage => a.toolCalls.filter(_.name != "echo").toVector
+        case _                   => Vector.empty
+    yield call.id.asString -> AguiMessages.clientId(ThreadId(thread), stored.id, call.id)
+
+  private def replaced(json: ujson.Value, keys: Set[String], ids: Map[String, String]): ujson.Value = json match
+    case ujson.Obj(fields) =>
+      ujson.Obj.from(fields.toVector.map {
+        case (key, ujson.Str(id)) if keys(key) => key -> ujson.Str(ids.getOrElse(id, id))
+        case (key, value)                      => key -> replaced(value, keys, ids)
+      })
+    case ujson.Arr(items) => ujson.Arr.from(items.map(replaced(_, keys, ids)))
+    case other            => other
+
+  /** One request, its events as the client gets them, each checked against the schema and the ordering rules. */
+  def exchange(
     agent: Agent,
     json: ujson.Value,
     answering: Set[String] = Set.empty,

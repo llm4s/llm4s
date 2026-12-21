@@ -302,21 +302,26 @@ part. *Importing the tool message as history*: trusts client content for any cal
   sends the result only with the user's next message. Leaving that message out lost it: the closing snapshot replaces
   the client's list, so it went from the user's screen unanswered. `RUN_STARTED` names the turn's run. Under `Decline` a
   missing result is an error the model reads and the message still runs; `Refuse` refuses only an input with one missing.
-  `llm4s.message_not_taken` is left for a thread that waits again after its results.
+  `llm4s.message_not_taken` is left for a thread that waits again after its results, and for results whose run fails, is
+  blocked by a guardrail or is cancelled: the request then ends with that and the message does not run. The terminal
+  event's `usage` is both runs'. `RunConfig`'s budgets hold for each run.
 - **When a client runs a frontend tool** (left open above, and wrong in the reasoning): CopilotKit 1.93 runs it once the
   run has ended, from the messages the run added, also when the run ended on an interrupt. So a held call must stay out
   of the events and of the snapshot, as built. With an interrupt pending it keeps the results and sends them with the
   `resume`. The first was run against the example service (slice C3); what it does on an interrupt was read in its source.
 - A front end sends its whole list each time, so a refusal for what the list holds would repeat for every later input:
   a result over its limit is an error the model reads, not `llm4s:client_result_too_large`.
-- A `tool` message is history when an answer and then a user message or another call follow it in the input, or a
-  message that uses its call id again: llm4s holds call ids unique within one message only. A result
-  with only an answer behind it is taken when the list has more results for that id than the thread holds: a client
-  whose list is behind the thread has no more. When the thread cannot be read to compare, the input is refused with
-  `llm4s:failed` and nothing is resumed. For the same reason a client call is also sent when its id was an
-  earlier call's in the same run. Two cases stay open, both under an id
-  used again: a client that resends only its newest result has it taken for the new call, and one that trims its list
-  and adds a text behind a new result has it left out, and the call sent again.
+- **A client call has an id of its own on the wire**, in the events, the snapshots and `pendingToolCallIds`: a digest of the
+  thread, the id of the stored message that made the call, and the model's call id. llm4s holds the model's ids unique
+  within one message only, and the OpenAI-compatible client makes `call_0` in every step for a server that sends none, so
+  a request sent again after the thread had moved on answered a later call with the old result. A message's id is never
+  used again in its thread, not even once a guardrail's block takes a turn back, which counting the calls would miss.
+  Nothing more is stored: a waiting call names its message. The model keeps its own ids. The id is at most 40 characters
+  of `[a-zA-Z0-9_-]`, since a client's list may seed another thread and providers bound theirs. So a `tool` message counts
+  only by its id, wherever in the list it is. The interrupt of a call still held has the model's id in `metadata.llm4s`,
+  as a delegated one does: the client has not been sent that call.
+- When the closing checkpoint cannot be read, a run whose messages hold a client call ends with no `MESSAGES_SNAPSHOT`:
+  the result's own messages have no ids to tell the calls' from.
 - A call refused before it starts (invalid arguments) has a live result and no live start. Its result is kept until the
   durable `ToolExecuted` names the tool, and is not sent when it is the client's.
 - A result whose content llm4s does not hold (a video part) is an error the model reads, not a missing result.
