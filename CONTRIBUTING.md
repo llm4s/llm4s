@@ -184,7 +184,7 @@ and `scripts/check-workflow-security.sh` (Quick Checks) holds a pull request to 
 
 See [CLAUDE.md](CLAUDE.md) for detailed guidelines. Key points:
 
-- **Naming:** Types `PascalCase`, values `camelCase`, constants `SCREAMING_SNAKE_CASE`
+- **Naming:** Types `PascalCase`, values `camelCase`, constants `PascalCase` (an external identifier keeps its spelling, as in `TokenizerId.CL100K_BASE`)
 - **Error handling:** Use `Result[A]`, not exceptions
 - **Configuration:** Only at app edge (samples, CLIs, tests) - never in core code
 - **Type safety:** Use newtypes for domain values (`ApiKey`, `ModelName`)
