@@ -80,6 +80,21 @@ class ClientToolsSpec
     failed.withError(None) shouldBe ok
   }
 
+  it should "keep the JSON a client sends and a checkpoint stores (RFC 0017, Wire formats)" in {
+    val parts = ToolContent.Parts(Vector(ContentPart.Text("blue")))
+    for (result, json) <- Seq(
+        ClientToolResult(ToolContent.Json(ujson.Str("blue"))) ->
+          """{"content":{"$type":"Json","value":"blue"}}""",
+        ClientToolResult(ToolContent.Json(ujson.Obj("hex" -> "#00f")), Some("denied")) ->
+          """{"content":{"$type":"Json","value":{"hex":"#00f"}},"error":"denied"}""",
+        ClientToolResult(parts) ->
+          """{"content":{"$type":"Parts","parts":[{"type":"text","text":"blue"}]}}"""
+      )
+    do
+      ujson.read(upickle.default.write(result)) shouldBe ujson.read(json)
+      upickle.default.read[ClientToolResult](json) shouldBe result
+  }
+
   // ---- offered, called, answered
 
   "A run with client tools" should "offer them after the agent's own, suspend on a call, and go on with its result" in {
@@ -200,12 +215,16 @@ class ClientToolsSpec
   }
 
   it should "answer a call with an error the model can read when the result is null or not a ClientToolResult" in {
+    val nullParts = ujson.Obj("$type" -> "Parts", "parts" -> ujson.Null)
     for (name, json, problem) <- Seq(
         ("null", ujson.Null, "Invalid answer for 'pick_color'"),
         ("shape", ujson.Obj("colour" -> "blue"), "Invalid answer for 'pick_color'"),
         // accepted, then failing inside the loop, it would leave the thread incomplete for good
         ("null-content", ujson.Obj("content" -> ujson.Null), "Invalid answer for 'pick_color'"),
-        ("null-content-failed", ujson.Obj("content" -> ujson.Null, "error" -> "denied"), "denied")
+        ("null-content-failed", ujson.Obj("content" -> ujson.Null, "error" -> "denied"), "denied"),
+        ("null-parts", ujson.Obj("content" -> nullParts), "Invalid answer for 'pick_color'"),
+        ("null-parts-failed", ujson.Obj("content" -> nullParts, "error" -> "denied"), "denied"),
+        ("blank-error", ujson.Obj("content" -> ujson.Null, "error" -> " "), "gave no reason")
       )
     do
       val client = ScriptedLLMClient.of(
