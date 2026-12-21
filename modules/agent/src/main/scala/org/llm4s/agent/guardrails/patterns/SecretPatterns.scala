@@ -117,8 +117,25 @@ object SecretPatterns {
     /** Langfuse public and secret keys: `pk-lf-...` / `sk-lf-...` */
     case object LangfuseKey extends SecretType("Langfuse API Key", CorePatterns.LangfuseKey, "[REDACTED_LANGFUSE_KEY]")
 
-    /** AWS Access Key IDs: `AKIA...` (20 uppercase alphanumeric chars) */
+    /** AWS access key ids: a long-term `AKIA...` or a temporary `ASIA...` key (20 uppercase alphanumeric chars) */
     case object AwsAccessKey extends SecretType("AWS Access Key ID", CorePatterns.AwsAccessKey, "[REDACTED_AWS_KEY]")
+
+    /** OpenRouter API keys: `sk-or-v1-` and 64 lowercase hex characters (#4190) */
+    case object OpenRouterKey
+        extends SecretType("OpenRouter API Key", CorePatterns.OpenRouterKey, "[REDACTED_OPENROUTER_KEY]")
+
+    /** xAI API keys: `xai-...` (#4190) */
+    case object XaiKey extends SecretType("xAI API Key", CorePatterns.XaiKey, "[REDACTED_XAI_KEY]")
+
+    /** Groq API keys: `gsk_...` (#4190) */
+    case object GroqKey extends SecretType("Groq API Key", CorePatterns.GroqKey, "[REDACTED_GROQ_KEY]")
+
+    /** Perplexity API keys: `pplx-...` (#4190) */
+    case object PerplexityKey
+        extends SecretType("Perplexity API Key", CorePatterns.PerplexityKey, "[REDACTED_PERPLEXITY_KEY]")
+
+    /** GitHub tokens: `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_` and fine-grained `github_pat_` tokens (#4190) */
+    case object GitHubToken extends SecretType("GitHub Token", CorePatterns.GitHubToken, "[REDACTED_GITHUB_TOKEN]")
 
     /**
      * JWT tokens: three base64url segments separated by dots.
@@ -134,7 +151,7 @@ object SecretPatterns {
     case object PrivateKeyPem
         extends SecretType("PEM Private Key", CorePatterns.PrivateKeyPem, "[REDACTED_PRIVATE_KEY]")
 
-    /** The 7 types checked by default (excludes [[PrivateKeyPem]]). */
+    /** The 12 types checked by default (excludes [[PrivateKeyPem]]). */
     val default: Seq[SecretType] = Seq(
       OpenAIKey,
       AnthropicKey,
@@ -142,10 +159,15 @@ object SecretPatterns {
       VoyageKey,
       LangfuseKey,
       AwsAccessKey,
-      JwtToken
+      JwtToken,
+      OpenRouterKey,
+      XaiKey,
+      GroqKey,
+      PerplexityKey,
+      GitHubToken
     )
 
-    /** All 8 built-in types, including [[PrivateKeyPem]]. */
+    /** All 13 built-in types, including [[PrivateKeyPem]]. */
     val all: Seq[SecretType] = default :+ PrivateKeyPem
   }
 

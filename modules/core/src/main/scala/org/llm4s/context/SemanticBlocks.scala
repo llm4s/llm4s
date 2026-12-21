@@ -26,10 +26,12 @@ import org.slf4j.LoggerFactory
  *
  * The grouping algorithm uses a tail-recursive state machine:
  *
- * 1. '''UserMessage''': Starts a new block expecting an assistant response
- * 2. '''AssistantMessage''': Completes a user block, or becomes standalone
- * 3. '''ToolMessage''': Attaches to the current block or becomes standalone
- * 4. '''SystemMessage''': Treated similarly to assistant (can complete blocks)
+ * 1. '''UserMessage''': Closes the open block, if any, and starts a new one expecting an assistant response
+ * 2. '''AssistantMessage''': Completes a user block still expecting one, which closes the pair; otherwise closes the
+ *    open block and starts a standalone one
+ * 3. '''ToolMessage''': Joins the open block (a user block still expecting its answer, or a standalone block); after a
+ *    completed pair there is none, so it starts a standalone tool block
+ * 4. '''SystemMessage''': Treated like an assistant message (it can complete a user block)
  *
  * @example
  * {{{
@@ -40,7 +42,9 @@ import org.slf4j.LoggerFactory
  *   AssistantMessage("It's 72 degrees.")
  * )
  * val blocks = SemanticBlocks.groupIntoSemanticBlocks(messages)
- * // Result: One UserAssistantPair block containing all 4 messages
+ * // Result: three blocks. The pair ends at the first assistant message, so the tool result and the final answer
+ * // get a block each:
+ * //   UserAssistantPair(user, assistant), StandaloneTool(tool), StandaloneAssistant(answer)
  * }}}
  *
  * @see [[HistoryCompressor]] which uses semantic blocks for history compression
@@ -162,13 +166,16 @@ final case class SemanticBlock private (
   def addToolMessage(msg: ToolMessage): SemanticBlock =
     copy(messages = messages :+ msg)
 
+  /** The first message's first 50 characters, `...` marking a cut (#4078). */
+  private def firstPreview: String =
+    messages.headOption.map(m => HistoryCompressor.preview(m.content)).getOrElse("No content")
+
   def getBlockSummary: String =
     blockType match {
       case SemanticBlockType.UserAssistantPair =>
-        val userContent = messages.headOption.map(_.content.take(50)).getOrElse("No content")
-        s"Q&A pair: '$userContent...'"
+        s"Q&A pair: '$firstPreview'"
       case SemanticBlockType.StandaloneAssistant =>
-        s"Assistant message: '${messages.headOption.map(_.content.take(50)).getOrElse("No content")}...'"
+        s"Assistant message: '$firstPreview'"
       case SemanticBlockType.StandaloneTool =>
         s"Tool interaction: ${messages.headOption.map(_.getClass.getSimpleName).getOrElse("no messages")}"
       case SemanticBlockType.Other =>

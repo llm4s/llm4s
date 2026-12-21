@@ -32,8 +32,30 @@ private[llm4s] object SecretPatterns {
   /** Langfuse public and secret keys: `pk-lf-...` / `sk-lf-...` */
   val LangfuseKey: Regex = """(?:pk|sk)-lf-[A-Za-z0-9]{10,}""".r
 
-  /** AWS Access Key IDs: `AKIA` and 16 uppercase alphanumeric characters. */
-  val AwsAccessKey: Regex = """AKIA[A-Z0-9]{16}""".r
+  /**
+   * AWS access key ids: a long-term key's `AKIA` or a temporary (STS) key's `ASIA`, and 16 uppercase alphanumeric
+   * characters (#4190).
+   */
+  val AwsAccessKey: Regex = """A(?:KI|SI)A[A-Z0-9]{16}""".r
+
+  /** OpenRouter API keys: `sk-or-v1-` and 64 lowercase hexadecimal characters (#4190). */
+  val OpenRouterKey: Regex = """sk-or-v1-[0-9a-f]{64}""".r
+
+  /** xAI API keys: `xai-` and an alphanumeric body (#4190). */
+  val XaiKey: Regex = """xai-[A-Za-z0-9]{32,}""".r
+
+  /** Groq API keys: `gsk_` and an alphanumeric body (#4190). */
+  val GroqKey: Regex = """gsk_[A-Za-z0-9]{32,}""".r
+
+  /** Perplexity API keys: `pplx-` and an alphanumeric body (#4190). */
+  val PerplexityKey: Regex = """pplx-[A-Za-z0-9]{32,}""".r
+
+  /**
+   * GitHub tokens, as an MCP server's configuration holds them (#4190): a classic, OAuth, user-to-server,
+   * server-to-server or refresh token (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_` and 36 or more alphanumeric
+   * characters), and a fine-grained personal access token (`github_pat_`, which also holds `_`).
+   */
+  val GitHubToken: Regex = """gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}""".r
 
   /**
    * JWT tokens: three base64url segments separated by dots, the first two starting `eyJ` (a JSON object). Group 1
@@ -65,7 +87,20 @@ private[llm4s] object SecretPatterns {
 
   /** The patterns `Redaction` applies: every one but [[PrivateKeyPem]]. */
   val default: Vector[Regex] =
-    Vector(OpenAIKey, AnthropicKey, GoogleApiKey, VoyageKey, LangfuseKey, AwsAccessKey, JwtToken)
+    Vector(
+      OpenAIKey,
+      AnthropicKey,
+      GoogleApiKey,
+      VoyageKey,
+      LangfuseKey,
+      AwsAccessKey,
+      JwtToken,
+      OpenRouterKey,
+      XaiKey,
+      GroqKey,
+      PerplexityKey,
+      GitHubToken
+    )
 
   /** The group of `pattern` that holds the secret: 1 when it has a capturing group, else 0, the whole match. */
   def secretGroup(pattern: Regex): Int =

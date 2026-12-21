@@ -1,5 +1,6 @@
 package org.llm4s.agent.graph
 
+import org.llm4s.agent.graph.tool.ClientTools
 import org.llm4s.annotation.Experimental
 import org.llm4s.agent.delegation.ChildRef
 import org.llm4s.error.{ CancelledError, LLMError, ValidationError }
@@ -480,6 +481,17 @@ final class GraphRuntime(
     observer: Option[Observer] = None
   ): Result[RunHandle[O]] = startOn(threadId, graph, input, config, durability, None, observer, None)
 
+  /** [[start]], the run offering `clientTools` (RFC 0017). */
+  private[agent] def startOffering[I, O](
+    threadId: ThreadId,
+    graph: CompiledGraph[I, O],
+    input: I,
+    config: RunConfig,
+    observer: Option[Observer],
+    clientTools: ClientTools
+  ): Result[RunHandle[O]] =
+    startOn(threadId, graph, input, config, Durability.Sync, None, observer, None, clientTools = clientTools)
+
   /**
    * Starts a run on `threadId` only if the thread is new: an existing thread of the caller's tenant
    * is refused with `existing`, no run started. Checked during admission, under the thread's
@@ -494,9 +506,21 @@ final class GraphRuntime(
     config: RunConfig,
     existing: => LLMError,
     observer: Option[Observer] = None,
-    amend: ThreadState => Result[StateUpdate] = _ => Right(StateUpdate.empty)
+    amend: ThreadState => Result[StateUpdate] = _ => Right(StateUpdate.empty),
+    clientTools: ClientTools = ClientTools.none
   ): Result[RunHandle[O]] =
-    startOn(threadId, graph, input, config, Durability.Sync, Some(() => existing), observer, None, amend = amend)
+    startOn(
+      threadId,
+      graph,
+      input,
+      config,
+      Durability.Sync,
+      Some(() => existing),
+      observer,
+      None,
+      amend = amend,
+      clientTools = clientTools
+    )
 
   /**
    * Starts the first run of the child thread `threadId`, recording `origin` - its `startedAt` stamped now, by the
@@ -564,7 +588,8 @@ final class GraphRuntime(
         Some(origin),
         None,
         amend,
-        parentClaim.map(origin.parent -> _)
+        parentClaim.map(origin.parent -> _),
+        ClientTools.none
       )
     )
 
@@ -579,9 +604,22 @@ final class GraphRuntime(
     origin: Option[RunOrigin],
     notAfter: Option[Instant] = None,
     amend: ThreadState => Result[StateUpdate] = _ => Right(StateUpdate.empty),
-    parentFence: Option[(ThreadId, FencingToken)] = None
+    parentFence: Option[(ThreadId, FencingToken)] = None,
+    clientTools: ClientTools = ClientTools.none
   ): Result[RunHandle[O]] = exclusively(threadId, config, observer)(
-    startAdmission(threadId, graph, input, config, durability, newOnly, origin, notAfter, amend, parentFence)
+    startAdmission(
+      threadId,
+      graph,
+      input,
+      config,
+      durability,
+      newOnly,
+      origin,
+      notAfter,
+      amend,
+      parentFence,
+      clientTools
+    )
   )
 
   /** A start's admission, for [[exclusively]] (a run that is launched) or [[registering]] (a child that is not). */
@@ -595,7 +633,8 @@ final class GraphRuntime(
     origin: Option[RunOrigin],
     notAfter: Option[Instant],
     amend: ThreadState => Result[StateUpdate],
-    parentFence: Option[(ThreadId, FencingToken)]
+    parentFence: Option[(ThreadId, FencingToken)],
+    clientTools: ClientTools
   )(admitting: Admitting): Result[Run[I, O]] = {
     // a top-level start sets the thread's metadata (design 4.52) in its claim commit; a child's never does
     val metadata =
@@ -616,7 +655,8 @@ final class GraphRuntime(
             0,
             admitting,
             origin.map(_.withStartedAt(clock.instant())),
-            notAfter
+            notAfter,
+            clientTools = clientTools
           )
             // the child's first commit is fenced by its parent's claim (#2071)
             .admit(
@@ -643,7 +683,16 @@ final class GraphRuntime(
                     case CheckpointStatus.Suspended => Left(pendingInterrupts(threadId, stored))
                     case CheckpointStatus.Completed | CheckpointStatus.Failed =>
                       graph.restoreAtRest(stored.checkpoint.snapshot).flatMap { done =>
-                        newRun(graph, threadId, config, durability, done.superstep, admitting, None)
+                        newRun(
+                          graph,
+                          threadId,
+                          config,
+                          durability,
+                          done.superstep,
+                          admitting,
+                          None,
+                          clientTools = clientTools
+                        )
                           .admit(
                             graph.startAt(done.superstep, done.state, input),
                             Some(stored.checkpoint.id),
@@ -668,6 +717,16 @@ final class GraphRuntime(
     durability: Durability = Durability.Sync,
     observer: Option[Observer] = None
   ): Result[RunHandle[O]] = recoverOn(threadId, graph, config, durability, observer, child = false)
+
+  /** [[recover]], the run offering `clientTools` (RFC 0017). */
+  private[agent] def recoverOffering[I, O](
+    threadId: ThreadId,
+    graph: CompiledGraph[I, O],
+    config: RunConfig,
+    observer: Option[Observer],
+    clientTools: ClientTools
+  ): Result[RunHandle[O]] =
+    recoverOn(threadId, graph, config, Durability.Sync, observer, child = false, clientTools = clientTools)
 
   /**
    * [[recover]] on a child thread (design 4.41), which `recover` refuses: for the child runner (K2), reattaching a
@@ -712,7 +771,8 @@ final class GraphRuntime(
     child: Boolean,
     amend: ThreadState => Result[StateUpdate] = _ => Right(StateUpdate.empty),
     notAfter: Option[Instant] = None,
-    parentClaim: Option[FencingToken] = None
+    parentClaim: Option[FencingToken] = None,
+    clientTools: ClientTools = ClientTools.none
   ): Result[RunHandle[O]] = exclusively(threadId, config, observer) { admitting =>
     graph.checkBreakpoints(config).flatMap(_ => checkpointer.latest(threadId)).flatMap {
       case None => Left(GraphError.NothingToRecover(threadId.value))
@@ -736,7 +796,8 @@ final class GraphRuntime(
                     admitting,
                     stored.checkpoint.origin,
                     notAfter,
-                    continued.traceContext
+                    continued.traceContext,
+                    clientTools
                   )
                     .admit(
                       execution,
@@ -787,6 +848,17 @@ final class GraphRuntime(
     observer: Option[Observer] = None
   ): Result[RunHandle[O]] = resumeOn(threadId, graph, answers, config, durability, observer, child = false)
 
+  /** [[resume]], the run offering `clientTools` (RFC 0017). */
+  private[agent] def resumeOffering[I, O](
+    threadId: ThreadId,
+    graph: CompiledGraph[I, O],
+    answers: Map[InterruptId, ujson.Value],
+    config: RunConfig,
+    observer: Option[Observer],
+    clientTools: ClientTools
+  ): Result[RunHandle[O]] =
+    resumeOn(threadId, graph, answers, config, Durability.Sync, observer, child = false, clientTools = clientTools)
+
   /**
    * [[resume]] on a child thread (design 4.41), which `resume` refuses: for the child runner (K2). A top-level
    * thread is refused with a `ValidationError`. `amend` adds an update to the resumed state, committed with the run's
@@ -825,7 +897,8 @@ final class GraphRuntime(
     child: Boolean,
     notAfter: Option[Instant] = None,
     parentClaim: Option[FencingToken] = None,
-    amend: ThreadState => Result[StateUpdate] = _ => Right(StateUpdate.empty)
+    amend: ThreadState => Result[StateUpdate] = _ => Right(StateUpdate.empty),
+    clientTools: ClientTools = ClientTools.none
   ): Result[RunHandle[O]] = exclusively(threadId, config, observer) { admitting =>
     graph.checkBreakpoints(config).flatMap(_ => checkpointer.latest(threadId)).flatMap {
       case None => Left(GraphError.NotSuspended(threadId.value))
@@ -849,7 +922,8 @@ final class GraphRuntime(
                   admitting,
                   stored.checkpoint.origin,
                   notAfter,
-                  continued.traceContext
+                  continued.traceContext,
+                  clientTools
                 )
                   .admit(
                     resumed,
@@ -2702,7 +2776,8 @@ final class GraphRuntime(
     admitting: Admitting,
     origin: Option[RunOrigin],
     notAfter: Option[Instant] = None,
-    continuing: Option[org.llm4s.trace.TraceContext] = None
+    continuing: Option[org.llm4s.trace.TraceContext] = None,
+    clientTools: ClientTools
   ): Run[I, O] =
     new Run(
       graph,
@@ -2713,7 +2788,8 @@ final class GraphRuntime(
       admitting,
       origin,
       notAfter,
-      continuing
+      continuing,
+      clientTools
     )
 
   /**
@@ -3277,7 +3353,9 @@ final class GraphRuntime(
      */
     notAfter: Option[Instant] = None,
     /** The trace of the work this run continues (a recover or resume), copied onto its checkpoints (design 4.58). */
-    continuing: Option[org.llm4s.trace.TraceContext] = None
+    continuing: Option[org.llm4s.trace.TraceContext] = None,
+    /** The client tools the run offers, given to each of its tasks (RFC 0017). */
+    clientTools: ClientTools = ClientTools.none
   ):
     private val signal = admitting.signal
     val runId          = config.runId
@@ -3993,7 +4071,8 @@ final class GraphRuntime(
         deadline = deadlineAt,
         admitted = admittedState,
         // a recorded stop cancels the task as its interrupt does, also once the node swallowed that (#3253)
-        stopped = () => stopRecorded
+        stopped = () => stopRecorded,
+        clientTools = clientTools
       )
       def settled(executed: Result[TaskResult]): Result[Settled] =
         executed.flatMap(result => graph.encodeWrite(checkpointId, task, result).map(result -> _)) match

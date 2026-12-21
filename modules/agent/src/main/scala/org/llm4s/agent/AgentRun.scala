@@ -355,8 +355,17 @@ private[agent] object AgentRun:
           middleware  <- loop.middlewareQuestions(suspended)
           breakpoints <- loop.breakpoints(suspended)
           delegated   <- delegatedOf(loop, suspended)
+          clientCalls <- loop.clientCalls(suspended)
         yield AgentStatus.Suspended(
-          Suspension(approvals, questions, middleware, breakpoints, delegated.flatMap(_._2), taskCalls(delegated))
+          Suspension(
+            approvals,
+            questions,
+            middleware,
+            breakpoints,
+            delegated.flatMap(_._2),
+            taskCalls(delegated),
+            clientCalls
+          )
         )
       case RunResult.Failed(_, blocked: GuardrailBlocked) if isBlock =>
         val live = refused.filter(_.guardrail == blocked.guardrail).flatMap(_.reason)

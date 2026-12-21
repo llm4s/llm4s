@@ -25,7 +25,10 @@ A new breaking change adds its note to the next release's page (now [Upgrading f
 
 ## From 1.1 to 1.2 (unreleased) {#from-11-to-12}
 
-On [Upgrading from 1.1 to 1.2](https://llm4s.org/migrations/1-1-to-1-2). No notes yet.
+On [Upgrading from 1.1 to 1.2](https://llm4s.org/migrations/1-1-to-1-2).
+
+- <a id="toolquestion-gains-an-answer-schema-3456"></a>[`ToolQuestion` and `ToolQuestionRequest` gain an answer schema](https://llm4s.org/migrations/1-1-to-1-2#toolquestion-gains-an-answer-schema-3456) ([#3456](https://github.com/llm4s/llm4s/issues/3456))
+- <a id="suspension-gains-clientcalls-3457"></a>[`Suspension` gains `clientCalls`](https://llm4s.org/migrations/1-1-to-1-2#suspension-gains-clientcalls-3457) ([#3457](https://github.com/llm4s/llm4s/issues/3457))
 
 ## From 1.0.0 to 1.1 {#from-100-to-11}
 

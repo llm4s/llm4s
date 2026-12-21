@@ -490,6 +490,23 @@ class AguiMapperSpec extends AnyFlatSpec with Matchers:
     )
   }
 
+  it should "carry its tool's answer schema as responseSchema, a delegated one too (RFC 0016)" in {
+    val schema = ujson.Obj("type" -> "object", "properties" -> ujson.Obj("ok" -> ujson.Obj("type" -> "boolean")))
+    val plain  = ToolQuestionRequest("am", call, ujson.Obj("ask" -> "which?"), idemKey)
+    def of(q: ToolQuestionRequest) = interruptsOf(
+      Suspension(
+        questions = Vector(InterruptId("q1") -> q),
+        delegated = Vector(InterruptId("p~q") -> DelegatedRequest(child, ChildInterrupt.Question(InterruptId("q"), q)))
+      )
+    )
+    val declared = of(plain.withAnswerSchema(schema))
+    declared.map(_.responseSchema) shouldBe Vector(Some(schema), Some(schema))
+    declared.foreach(_.toJson("responseSchema") shouldBe schema)
+    // nothing else of the interrupt changes, and without a schema the key is left out
+    declared.map(_.withResponseSchema(None)) shouldBe of(plain)
+    of(plain).foreach(_.toJson.obj.keySet should not contain "responseSchema")
+  }
+
   "A middleware question" should "be llm4s:middleware_question, bound to its call only when raised around one" in {
     val around = MiddlewareQuestionRequest(
       AgentId.unsafe("a"),

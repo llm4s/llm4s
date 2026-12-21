@@ -141,8 +141,10 @@ final case class AgentToolSpec[A] private (
   def defaultResource: ToolResource = ToolResource(Operation.Invoke, name)
 
   /** Declares the question this tool asks and the answer it takes; only [[AgentTool.Asking]] calls it. */
-  private[tool] def withQuestion[Q: ReadWriter, Ans: ReadWriter]: AgentToolSpec[A] =
-    copy(question = Some(ToolQuestion(summon[ReadWriter[Q]], summon[ReadWriter[Ans]])))(using codec)
+  private[tool] def withQuestion[Q: ReadWriter, Ans: ReadWriter](
+    answerSchema: Option[SchemaDefinition[Ans]]
+  ): AgentToolSpec[A] =
+    copy(question = Some(ToolQuestion(summon[ReadWriter[Q]], summon[ReadWriter[Ans]], answerSchema)))(using codec)
 
   /**
    * The schema arguments are validated against, `schema.toJsonSchema(strict = false)`, rendered
@@ -241,9 +243,32 @@ final private[agent] class CallTimeout:
   override def equals(other: Any): Boolean = other.isInstanceOf[CallTimeout]
   override def hashCode: Int               = 0
 
-/** The codecs of a tool's question and of the answer it takes. */
+/**
+ * The codecs of a tool's question and of the answer it takes, and the JSON Schema of that answer when the tool declares
+ * one (RFC 0016): a description for whoever answers, kept with the pending question as
+ * [[org.llm4s.agent.graph.toolloop.ToolQuestionRequest.answerSchema]], never a check of the answer, which `answerCodec`
+ * decodes. Built with `ToolQuestion(...)`.
+ */
 @Experimental
-final case class ToolQuestion[Q, Ans](questionCodec: ReadWriter[Q], answerCodec: ReadWriter[Ans])
+final case class ToolQuestion[Q, Ans] private (
+  questionCodec: ReadWriter[Q],
+  answerCodec: ReadWriter[Ans],
+  answerSchema: Option[SchemaDefinition[Ans]]
+):
+  def withAnswerSchema(schema: SchemaDefinition[Ans]): ToolQuestion[Q, Ans]         = withAnswerSchema(Some(schema))
+  def withAnswerSchema(schema: Option[SchemaDefinition[Ans]]): ToolQuestion[Q, Ans] = copy(answerSchema = schema)
+
+@Experimental
+object ToolQuestion:
+  def apply[Q, Ans](questionCodec: ReadWriter[Q], answerCodec: ReadWriter[Ans]): ToolQuestion[Q, Ans] =
+    new ToolQuestion(questionCodec, answerCodec, None)
+
+  def apply[Q, Ans](
+    questionCodec: ReadWriter[Q],
+    answerCodec: ReadWriter[Ans],
+    answerSchema: Option[SchemaDefinition[Ans]]
+  ): ToolQuestion[Q, Ans] =
+    new ToolQuestion(questionCodec, answerCodec, answerSchema)
 
 /**
  * What a tool call knows: the run, the call's id, the call's [[org.llm4s.toolapi.IdempotencyKey IdempotencyKey]], the thread state
@@ -521,9 +546,22 @@ object AgentTool:
    * A tool that asks questions of type `Q` and takes answers of type `Ans`. Its spec is `base`
    * with that question declared, so the loop encodes `Ask(q)` and decodes the answer with these
    * codecs, then calls `resume`.
+   *
+   * `answerSchema`, when given, tells whoever is asked what an answer looks like: the pending question carries it
+   * ([[ToolQuestion]]), and an AG-UI front end gets it as the interrupt's `responseSchema`. Keep it in step with `Ans`.
    */
-  abstract class Asking[A, Q: ReadWriter, Ans: ReadWriter](base: AgentToolSpec[A]) extends AgentTool[A]:
-    final val spec: AgentToolSpec[A] = base.withQuestion[Q, Ans]
+  abstract class Asking[A, Q: ReadWriter, Ans: ReadWriter](
+    base: AgentToolSpec[A],
+    answerSchema: Option[SchemaDefinition[Ans]]
+  ) extends AgentTool[A]:
+
+    /** A tool that declares no schema of its answer. */
+    def this(base: AgentToolSpec[A]) = this(base, None)
+
+    /** A tool whose answer has the schema `answerSchema`. */
+    def this(base: AgentToolSpec[A], answerSchema: SchemaDefinition[Ans]) = this(base, Some(answerSchema))
+
+    final val spec: AgentToolSpec[A] = base.withQuestion[Q, Ans](answerSchema)
 
     /** Continues the call `args` after `question` was answered with `answer`. */
     def resume(args: A, question: Q, answer: Ans, context: ToolContext): ToolOutcome

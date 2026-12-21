@@ -8,6 +8,8 @@ import org.llm4s.llmconnect.model._
 import org.llm4s.types.Result
 import org.llm4s.util.Redaction
 
+import java.util.Locale
+
 /**
  * Base trait for LLM-based guardrails (the LLM-as-Judge pattern).
  *
@@ -174,7 +176,8 @@ trait LLMGuardrail extends OutputGuardrail {
           Left(
             ValidationError.invalid(
               "output",
-              s"LLM judge score (${"%.2f".format(score.bigDecimal)}) below threshold (${"%.2f".format(cutOff)}) for $name"
+              s"LLM judge score (${"%.2f".formatLocal(Locale.ROOT, score.bigDecimal)}) below threshold (${"%.2f"
+                  .formatLocal(Locale.ROOT, cutOff)}) for $name"
             )
           )
         }

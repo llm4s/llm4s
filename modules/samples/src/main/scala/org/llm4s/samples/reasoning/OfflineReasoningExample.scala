@@ -21,12 +21,12 @@ import java.util.concurrent.atomic.AtomicReference
  */
 object OfflineReasoningExample {
 
-  val ThinkingText: String = "Let's compute 15% of 847: 10% is 84.7, 5% is 42.35, and 84.7 + 42.35 = 127.05."
-  val AnswerText: String   = "15% of 847 is 127.05."
-  val PromptTokens: Int    = 24
-  val CompletionTokens     = 12
-  val ThinkingTokens: Int  = 48
-  val TotalTokens: Int     = PromptTokens + CompletionTokens + ThinkingTokens
+  val ThinkingText: String  = "Let's compute 15% of 847: 10% is 84.7, 5% is 42.35, and 84.7 + 42.35 = 127.05."
+  val AnswerText: String    = "15% of 847 is 127.05."
+  val PromptTokens: Int     = 24
+  val CompletionTokens: Int = 12
+  val ThinkingTokens: Int   = 48
+  val TotalTokens: Int      = PromptTokens + CompletionTokens + ThinkingTokens
 
   final case class CallRecord(label: String, receivedOptions: CompletionOptions, completion: Completion)
 

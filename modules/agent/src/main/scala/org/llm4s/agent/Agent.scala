@@ -1,5 +1,6 @@
 package org.llm4s.agent
 
+import org.llm4s.agent.graph.tool.{ ClientToolSpec, ClientTools }
 import org.llm4s.annotation.{ Experimental, Stable }
 import org.llm4s.agent.delegation.{ ChildRef, DelegatedAnswers, DelegatedRequest, DelegationPlan }
 import org.llm4s.agent.graph.*
@@ -55,8 +56,41 @@ final class Agent private[agent] (
   interruptAfter: Set[NodeId] = Set.empty,
   retention: Option[RetentionPolicy] = None,
   childRetention: Option[Int] = None,
-  delegationPlan: DelegationPlan = DelegationPlan.empty
+  delegationPlan: DelegationPlan = DelegationPlan.empty,
+  clientTools: ClientTools = ClientTools.none
 ):
+
+  /**
+   * This agent, offering `tools` on each run it starts, resumes or recovers (RFC 0017): tools a request's caller
+   * declares and runs itself, such as an AG-UI front end's. It shares the graph, the runtime and everything else with
+   * this one, so it costs no `build()`: make one per request. `tools` replace any given before.
+   *
+   * A call to one suspends the run, listed in [[Suspension.clientCalls]] - after the tool-call middleware, so an
+   * approval comes first - and [[resume]] takes a [[org.llm4s.agent.graph.tool.ClientToolResult ClientToolResult]] as
+   * its answer, through an agent with or without the tools, and an approval of the call can come through either. A run
+   * whose tools share a name with each other or with anything the handoff family offers, have a schema keyword the
+   * agent's validator does not support, or that no agent built [[AgentBuilder.withClientToolSupport]] can offer, is
+   * refused with a `ValidationError` before it starts.
+   * Nothing of `tools` is stored: a run made through an agent without them has none, and records a call the model made
+   * to one as an unknown tool. A subagent is never offered them.
+   */
+  @Experimental
+  def withClientTools(tools: Vector[ClientToolSpec]): Agent =
+    new Agent(
+      id,
+      toolLoop,
+      runtime,
+      tracing,
+      interruptBefore,
+      interruptAfter,
+      retention,
+      childRetention,
+      delegationPlan,
+      ClientTools.of(tools)
+    )
+
+  /** Runs `begin` unless the run may not offer this agent's client tools; before any thread is claimed. */
+  private def offering[A](begin: => Result[A]): Result[A] = loop.offerable(clientTools.specs).flatMap(_ => begin)
 
   /**
    * What this agent's subagents run with (design 4.45): for each, its tools (own or granted), middleware, ancestors'
@@ -262,8 +296,12 @@ final class Agent private[agent] (
 
   /** [[recover]], returning at once with the running turn - to cancel it, or to await its result. */
   def startRecover(threadId: ThreadId, config: RunConfig = RunConfig()): Result[AgentRun] =
-    holdingContent(threadId, config)(
-      runtime.recover(threadId, loop.graph, configured(config)).map(agentRun(_, None, drain = false))
+    offering(
+      holdingContent(threadId, config)(
+        runtime
+          .recoverOffering(threadId, loop.graph, configured(config), None, clientTools)
+          .map(agentRun(_, None, drain = false))
+      )
     )
 
   /**
@@ -445,9 +483,11 @@ final class Agent private[agent] (
     answers: Map[InterruptId, ujson.Value],
     config: RunConfig = RunConfig()
   ): Result[AgentRun] =
-    routed(threadId, answers, config).flatMap(grouped =>
+    offering(routed(threadId, answers, config)).flatMap(grouped =>
       holdingContent(threadId, config)(
-        runtime.resume(threadId, loop.graph, grouped, configured(config)).map(agentRun(_, None, drain = false))
+        runtime
+          .resumeOffering(threadId, loop.graph, grouped, configured(config), None, clientTools)
+          .map(agentRun(_, None, drain = false))
       )
     )
 
@@ -625,11 +665,11 @@ final class Agent private[agent] (
     config: RunConfig,
     listening: Listening
   ): Result[AgentRun] =
-    routed(threadId, answers, config).flatMap { grouped =>
+    offering(routed(threadId, answers, config)).flatMap { grouped =>
       val (observer, scope) = observed(config, listening)
       holdingContent(threadId, config)(
         runtime
-          .resume(threadId, loop.graph, grouped, configured(config), observer = Some(observer))
+          .resumeOffering(threadId, loop.graph, grouped, configured(config), Some(observer), clientTools)
           .map(agentRun(_, Some(scope), listening.drain))
       )
     }
@@ -650,12 +690,14 @@ final class Agent private[agent] (
     else begin.flatMap(Agent.awaitBlocking)
 
   private def recoverWith(threadId: ThreadId, config: RunConfig, listening: Listening): Result[AgentRun] =
-    val (observer, scope) = observed(config, listening)
-    holdingContent(threadId, config)(
-      runtime
-        .recover(threadId, loop.graph, configured(config), observer = Some(observer))
-        .map(agentRun(_, Some(scope), listening.drain))
-    )
+    offering {
+      val (observer, scope) = observed(config, listening)
+      holdingContent(threadId, config)(
+        runtime
+          .recoverOffering(threadId, loop.graph, configured(config), Some(observer), clientTools)
+          .map(agentRun(_, Some(scope), listening.drain))
+      )
+    }
 
   private def startWith(
     threadId: ThreadId,
@@ -702,6 +744,7 @@ final class Agent private[agent] (
     // a refused input stores nothing it carried: neither the history it would import nor its media
     val withoutRefused = if input.refusedBy.isDefined then input.withMedia(Vector.empty) else input
     for
+      _        <- loop.offerable(clientTools.specs)
       _        <- if history.isEmpty then Right(()) else importable(history)
       admitted <- admitting(threadId, withoutRefused.withHistory(history), config)
       watching = listening.map(observed(config, _))
@@ -710,7 +753,7 @@ final class Agent private[agent] (
         if history.isEmpty then
           holdingContent(threadId, config)(
             runtime
-              .start(threadId, loop.graph, admitted.input, configured(config), observer = observer)
+              .startOffering(threadId, loop.graph, admitted.input, configured(config), observer, clientTools)
               .map(agentRun(_, watching.map(_._2), listening.exists(_.drain), refused = admitted.refused))
           )
         else
@@ -725,7 +768,8 @@ final class Agent private[agent] (
                     admitted.input,
                     configured(config),
                     Agent.notNew,
-                    observer
+                    observer,
+                    clientTools = clientTools
                   )
                   .map(agentRun(_, watching.map(_._2), listening.exists(_.drain)))
               )

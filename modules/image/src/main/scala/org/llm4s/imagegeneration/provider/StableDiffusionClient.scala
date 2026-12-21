@@ -208,7 +208,7 @@ class StableDiffusionClient(config: StableDiffusionConfig, httpClient: HttpClien
   private def makeImg2ImgRequest(
     payload: ujson.Value
   ): Either[LLMError, HttpResponse] = config.currentApiKey().flatMap { apiKey =>
-    val url = s"${config.baseUrl}/sdapi/v1/img2img"
+    val url = ImageUrls.endpoint(config.baseUrl, "/sdapi/v1/img2img")
     val headers = Map(
       "Content-Type" -> "application/json"
     ) ++ StableDiffusionClient.authHeader(apiKey)
@@ -229,7 +229,7 @@ class StableDiffusionClient(config: StableDiffusionConfig, httpClient: HttpClien
   }
 
   override def health(): Either[LLMError, ServiceStatus] = config.currentApiKey().flatMap { apiKey =>
-    val url = s"${config.baseUrl}/sdapi/v1/options"
+    val url = ImageUrls.endpoint(config.baseUrl, "/sdapi/v1/options")
     httpClient
       .get(url, StableDiffusionClient.authHeader(apiKey), 5.seconds)
       .toEither
@@ -268,7 +268,7 @@ class StableDiffusionClient(config: StableDiffusionConfig, httpClient: HttpClien
 
   private def makeHttpRequest(payload: ujson.Value): Either[LLMError, HttpResponse] =
     config.currentApiKey().flatMap { apiKey =>
-      val url = s"${config.baseUrl}/sdapi/v1/txt2img"
+      val url = ImageUrls.endpoint(config.baseUrl, "/sdapi/v1/txt2img")
       val headers = Map(
         "Content-Type" -> "application/json"
       ) ++ StableDiffusionClient.authHeader(apiKey)

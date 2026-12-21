@@ -111,9 +111,9 @@ object PositionalPatternsGainFieldsTest {
     case RunResumedDetails(answered, _, _, _, _) => answered
   }
 
-  // Suspension gained `taskCalls` (#2451)
+  // Suspension gained `taskCalls` (#2451) and `clientCalls` (#3457)
   def approvalCount(suspension: Suspension): Int = suspension match {
-    case Suspension(approvals, _, _, _, _, _) => approvals.size
+    case Suspension(approvals, _, _, _, _, _, _) => approvals.size
   }
 
   // AnthropicConfig gained `headers` (#3133)
@@ -380,5 +380,14 @@ object PositionalPatternsGainFieldsTest {
     case TraceEvent.CompletionReceived(_, model, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) => Some(model)
     case TraceEvent.ToolExecuted(name, _, _, _, _, _, _, _) => Some(ModelName(name))
     case _ => None
+  }
+
+  // ToolQuestion and ToolQuestionRequest gained `answerSchema` (#3456)
+  def questionCodecOf(question: org.llm4s.agent.graph.tool.ToolQuestion[String, String]): Any = question match {
+    case org.llm4s.agent.graph.tool.ToolQuestion(codec, _, _) => codec
+  }
+
+  def questionOf(request: org.llm4s.agent.graph.toolloop.ToolQuestionRequest): ujson.Value = request match {
+    case org.llm4s.agent.graph.toolloop.ToolQuestionRequest(_, _, question, _, _, _, _, _) => question
   }
 }

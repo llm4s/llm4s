@@ -1106,7 +1106,7 @@ categories:
         anchor: "offline-context-pipeline"
         main: "org.llm4s.samples.context.OfflineContextPipelineExample"
         source: "modules/samples/src/main/scala/org/llm4s/samples/context/OfflineContextPipelineExample.scala"
-        description: "Runs the whole `ContextManager` pipeline with no model."
+        description: "Runs the whole `ContextManager` [pipeline](../guide/context-management) with no model."
         needs: "none"
         needs_detail: ""
         modules: ["llm4s-testkit"]
@@ -1483,6 +1483,15 @@ categories:
     anchor: "durable-examples"
     aliases: []
     samples:
+      - name: "EncryptedCheckpointsExample"
+        anchor: "encryptedcheckpointsexample"
+        main: "org.llm4s.samples.durable.EncryptedCheckpointsExample"
+        source: "modules/samples/src/main/scala/org/llm4s/samples/durable/EncryptedCheckpointsExample.scala"
+        description: "Checkpoint encryption with keys held in memory: an `EncryptingCheckpointer` over an `InMemoryCheckpointer` seals what the user said before the store sees it, a key rotation writes the next turn with a new key while the old turn still reads, and a key source without the retired key cannot open the old turn at all."
+        needs: "none"
+        needs_detail: ""
+        modules: ["llm4s-agent"]
+        run: "sbt \"samples/runMain org.llm4s.samples.durable.EncryptedCheckpointsExample\""
       - name: "SqliteRestartRecoveryExample"
         anchor: "sqlite-restart-recovery"
         main: "org.llm4s.samples.durable.SqliteRestartRecoveryExample"

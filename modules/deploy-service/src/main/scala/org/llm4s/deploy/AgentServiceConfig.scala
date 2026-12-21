@@ -39,6 +39,7 @@ final case class ExampleSchedule(
  *   agent   { id = "assistant", model = "demo", toolDelay = 2 seconds }  # LLM4S_SERVICE_MODEL, LLM4S_SERVICE_TOOL_DELAY
  *   agent.approval = false                                                 # LLM4S_SERVICE_APPROVAL
  *   agui    { keepAlive = 15 seconds }
+ *   maxBodyBytes = 10 MiB                                                  # LLM4S_SERVICE_MAX_BODY_BYTES
  *   events  { wait = 15 seconds, pageSize = 100 }
  *   metrics { enabled = true }                                             # LLM4S_SERVICE_METRICS
  *   webhook { name = "default", url = ..., secret = ..., allowPrivateAddresses = false }
@@ -65,6 +66,7 @@ final case class ExampleSchedule(
  * @param schedule       the schedule the service creates at start; `None` when no `cron` is set
  * @param approval       whether the demo model's `pause` call waits for a person's approval, so a run suspends on it
  * @param aguiKeepAlive  how often an AG-UI response sends a keep-alive comment, which also finds a client that left
+ * @param maxBodyBytes   the longest body a POST route reads; a longer one is answered `413` and is not parsed
  */
 final case class AgentServiceConfig(
   agentId: AgentId,
@@ -76,7 +78,8 @@ final case class AgentServiceConfig(
   webhook: Option[(WebhookName, WebhookEndpoint)] = None,
   schedule: Option[ExampleSchedule] = None,
   approval: Boolean = false,
-  aguiKeepAlive: FiniteDuration = 15.seconds
+  aguiKeepAlive: FiniteDuration = 15.seconds,
+  maxBodyBytes: Int = AgentServiceConfig.DefaultMaxBodyBytes
 ):
   // built in code too, not only by `load`: no event stream may stay silent long enough for the write timeout.
   // A thrown `require`, not a `Result`, deliberately: this is an unpublished example, `load` already returns these
@@ -90,6 +93,7 @@ final case class AgentServiceConfig(
     AgentServiceConfig.withinWriteTimeout(aguiKeepAlive),
     s"aguiKeepAlive must be at most ${AgentServiceConfig.MaxSilence}, was $aguiKeepAlive"
   )
+  require(maxBodyBytes >= 1, s"maxBodyBytes must be at least 1, was $maxBodyBytes")
 
 object AgentServiceConfig:
 
@@ -110,6 +114,12 @@ object AgentServiceConfig:
   val MaxSilence: FiniteDuration = WriteTimeout / 2
 
   private[deploy] def withinWriteTimeout(gap: FiniteDuration): Boolean = gap <= MaxSilence
+
+  /**
+   * `maxBodyBytes` when the configuration does not set it: 10 MiB, the limit `MCPServer` has for a request. Defined
+   * before [[default]], which is built with it.
+   */
+  val DefaultMaxBodyBytes: Int = 10 * 1024 * 1024
 
   /** The defaults of `reference.conf`, for tests that build a service in code. */
   val default: AgentServiceConfig =
@@ -153,7 +163,27 @@ object AgentServiceConfig:
         _ <- Either
           .cond(keepAlive > Duration.Zero, (), invalid(s"$Path.agui.keepAlive", s"must be positive, was $keepAlive"))
         _ <- belowWriteTimeout("agui.keepAlive", keepAlive)
-      yield AgentServiceConfig(agentId, model, delay, wait, pageSize, metrics, webhook, schedule, approval, keepAlive)
+        maxBody <-
+          if !c.hasPath("maxBodyBytes") then Right(DefaultMaxBodyBytes.toLong)
+          else field("maxBodyBytes")(c.getBytes("maxBodyBytes").longValue)
+        _ <- Either.cond(
+          maxBody >= 1 && maxBody <= Int.MaxValue,
+          (),
+          invalid(s"$Path.maxBodyBytes", s"must be 1 to ${Int.MaxValue} bytes, was $maxBody")
+        )
+      yield AgentServiceConfig(
+        agentId,
+        model,
+        delay,
+        wait,
+        pageSize,
+        metrics,
+        webhook,
+        schedule,
+        approval,
+        keepAlive,
+        maxBody.toInt
+      )
     }
 
   /**

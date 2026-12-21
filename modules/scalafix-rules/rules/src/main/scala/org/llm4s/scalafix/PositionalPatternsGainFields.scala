@@ -65,7 +65,9 @@ object PositionalPatternsGainFields {
     "org/llm4s/agent/graph/RunOrigin"                           -> 7,
     "org/llm4s/agent/graph/ClaimRequest"                        -> 4,
     "org/llm4s/agent/graph/RunResumedDetails"                   -> 5,
-    "org/llm4s/agent/Suspension"                                -> 6,
+    "org/llm4s/agent/Suspension"                                -> 7,
+    "org/llm4s/agent/graph/tool/ToolQuestion"                   -> 3,
+    "org/llm4s/agent/graph/toolloop/ToolQuestionRequest"        -> 8,
     "org/llm4s/agent/memory/MemoryBounds"                       -> 3,
     "org/llm4s/agent/memory/PostgresMemoryStore.Config"         -> 9,
     "org/llm4s/agent/memory/ConsolidationConfig"                -> 3,
@@ -188,13 +190,15 @@ object PositionalPatternsGainFields {
     "org/llm4s/vectorstore/VectorStoreFactory.Config"               -> (4  -> 5)
   ) ++ toCurrent(
     Map(
-      "org/llm4s/llmconnect/config/OpenAIConfig"    -> 9,
-      "org/llm4s/rag/RAGConfig"                     -> 25,
-      "org/llm4s/agent/graph/Commit"                -> 6,
-      "org/llm4s/agent/graph/ClaimRequest"          -> 3,
-      "org/llm4s/chunking/ChunkMetadata"            -> 6,
-      "org/llm4s/llmconnect/config/AnthropicConfig" -> 7,
-      "org/llm4s/llmconnect/config/VertexAIConfig"  -> 8
+      "org/llm4s/llmconnect/config/OpenAIConfig"           -> 9,
+      "org/llm4s/rag/RAGConfig"                            -> 25,
+      "org/llm4s/agent/graph/Commit"                       -> 6,
+      "org/llm4s/agent/graph/ClaimRequest"                 -> 3,
+      "org/llm4s/chunking/ChunkMetadata"                   -> 6,
+      "org/llm4s/llmconnect/config/AnthropicConfig"        -> 7,
+      "org/llm4s/llmconnect/config/VertexAIConfig"         -> 8,
+      "org/llm4s/agent/graph/tool/ToolQuestion"            -> 2,
+      "org/llm4s/agent/graph/toolloop/ToolQuestionRequest" -> 7
     )
   )
 
@@ -222,7 +226,7 @@ object PositionalPatternsGainFields {
    * `interval` (#3040), `RAGConfig` `legFailurePolicy` (#2995), `embeddingBatching` (#3001), `answerContext` (#3024) and `graphExtraction` (#2980), `RAGAnswerResult`
    * `citations`, `droppedForBudget` and `droppedAsDuplicates` (#3024), `EvalResult` `failedMetrics` and
    * `EvalSummary` `failures` (#3017), `Commit` `id`
-   * (#3262), `ClaimRequest` `id` (#3338), `RunResumedDetails` `skipped` and `edited` (#1749), `Suspension` `taskCalls` (#2451), `WriteConfig` `blockedPaths` and `blockedNames` (#3055), `DateTimeResult` `rfc3339` and `epochSeconds`
+   * (#3262), `ClaimRequest` `id` (#3338), `RunResumedDetails` `skipped` and `edited` (#1749), `Suspension` `taskCalls` (#2451) and `clientCalls` (#3457), `ToolQuestion` and `ToolQuestionRequest` `answerSchema` (#3456), `WriteConfig` `blockedPaths` and `blockedNames` (#3055), `DateTimeResult` `rfc3339` and `epochSeconds`
    * (#3065), `HTTPResult` `binary` (#3057), `ChunkMetadata` `sectionHeadings` (#3010), and `TraceEvent.CompletionReceived`
    * and `TraceEvent.ToolExecuted` `span` (#2950) and `agentContent` (#3459), `RunOrigin` `background` (#2452),
    * `AnthropicConfig` `headers` (#3133), `VertexAIConfig` `baseUrl` (#3134), `StringSchema` `pattern` (#2954),
@@ -248,6 +252,8 @@ object PositionalPatternsGainFields {
       "org/llm4s/agent/graph/ClaimRequest"                        -> 3,
       "org/llm4s/agent/graph/RunResumedDetails"                   -> 3,
       "org/llm4s/agent/Suspension"                                -> 5,
+      "org/llm4s/agent/graph/tool/ToolQuestion"                   -> 2,
+      "org/llm4s/agent/graph/toolloop/ToolQuestionRequest"        -> 7,
       "org/llm4s/agent/memory/MemoryBounds"                       -> 2,
       "org/llm4s/agent/memory/PostgresMemoryStore.Config"         -> 7,
       "org/llm4s/agent/memory/ConsolidationConfig"                -> 2,
@@ -318,6 +324,12 @@ object PositionalPatternsGainFields {
       "org/llm4s/shared/WorkspaceSandboxConfig"                   -> 8
     )
   )
+
+  /**
+   * Each type's extractor arity in 1.1.0 and on main, where 1.1.0's differs from both 1.0.0's and main's: a pattern
+   * written against 1.1.0 does not have 1.0.0's arity, so this and [[arity10]] never both match. [[Llm4sMigrateFrom_1_0]] reads both.
+   */
+  val arity11: Map[String, (Int, Int)] = toCurrent(Map("org/llm4s/agent/Suspension" -> 6))
 
   /** The maps the rule of [[Llm4sMigrateFrom_0_5]] and [[Llm4sMigrateFrom_0_6]] reads. */
   private[scalafix] val since05: List[Map[String, (Int, Int)]] = List(arity, arity06)

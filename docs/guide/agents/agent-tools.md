@@ -138,6 +138,101 @@ for showing it to a person. The question and answer types are part of the tool's
 an answer that does not decode as `Ans` is not refused by `resume` but becomes that call's error result, which the
 model sees. `resume` may itself `ask` again, or return any other outcome.
 
+### Give the answer a schema
+
+Pass the schema of `Ans` after the spec, and whoever shows the question knows what a valid answer looks like:
+
+```scala
+import org.llm4s.agent.graph.tool.{ AgentTool, AgentToolSpec, ToolContent, ToolContext, ToolOutcome }
+import org.llm4s.toolapi.{ Schema, SchemaDefinition }
+import upickle.default.ReadWriter
+
+final case class Deploy(app: String) derives ReadWriter
+final case class Pick(choice: String, reason: Option[String] = None) derives ReadWriter
+
+val deploySchema: SchemaDefinition[Deploy] =
+  Schema.`object`[Deploy]("Deploy").withRequiredField("app", Schema.string("The app to deploy"))
+
+val pickSchema: SchemaDefinition[Pick] =
+  Schema
+    .`object`[Pick]("Where to deploy")
+    .withRequiredField("choice", Schema.string("The environment").withEnum(Seq("staging", "prod")))
+    .withOptionalField("reason", Schema.string("Why"))
+
+final class DeployTool
+    extends AgentTool.Asking[Deploy, String, Pick](
+      AgentToolSpec[Deploy]("deploy", "Deploys an app", deploySchema),
+      pickSchema
+    ):
+  def execute(args: Deploy, context: ToolContext): ToolOutcome = ask(s"Where should ${args.app} go?")
+
+  def resume(args: Deploy, question: String, answer: Pick, context: ToolContext): ToolOutcome =
+    ToolOutcome.success(ToolContent.Json(ujson.Str(s"${args.app} is on ${answer.choice}")))
+```
+
+`ToolQuestionRequest.answerSchema` is that schema as JSON, stored with the question, so a client that reloads, or one
+answering a subagent's question, sees it too. The [AG-UI adapter](ag-ui#approvals-and-questions) sends it as the
+interrupt's `responseSchema`. It describes the answer and does not check it: the answer is still decoded as `Ans`, so
+keep the two in step, or derive the schema from `Ans` with `llm4s-schema-derivation` (`SchemaOf[Pick].definition`).
+
+### Let the caller run a tool
+
+Some tools can only run where the caller is: picking a colour in a browser, reading a file on a user's machine. A
+*client tool* is one the caller of a run declares with that run. The model calls it like any other, the run suspends,
+and the caller's result resumes it. Build the agent `withClientToolSupport()`, then give each request's tools to the
+runs it makes:
+
+```scala
+import org.llm4s.agent.{ Agent, AgentResult, AgentStatus }
+import org.llm4s.agent.graph.ThreadId
+import org.llm4s.agent.graph.tool.{ ClientToolResult, ClientToolSpec, ToolContent }
+import org.llm4s.llmconnect.LLMClient
+import org.llm4s.types.Result
+
+def painter(client: LLMClient): Result[Agent] =
+  Agent.builder("painter", client).withClientToolSupport().build()
+
+// `agent` is built once; `withClientTools` is per request and shares everything with it
+def ask(agent: Agent, thread: ThreadId): Result[AgentResult] =
+  for
+    pick <- ClientToolSpec.of(
+      "pick_color",
+      "Opens the colour picker",
+      ujson.Obj("type" -> "object", "properties" -> ujson.Obj("current" -> ujson.Obj("type" -> "string")))
+    )
+    result <- agent.withClientTools(Vector(pick)).run(thread, "Paint the wall")
+  yield result
+
+// `run` is the caller's own code: it takes the call's name and arguments, and answers with JSON
+def answer(agent: Agent, suspended: AgentResult)(run: (String, ujson.Value) => ujson.Value): Result[AgentResult] =
+  suspended.status match
+    case AgentStatus.Suspended(suspension) =>
+      val results = suspension.clientCalls.map { (id, request) =>
+        val value = run(request.call.name, request.call.arguments)
+        suspended.reply(id, ClientToolResult(ToolContent.Json(value)))
+      }
+      agent.resume(suspended.threadId, results.toMap)
+    case _ => Right(suspended)
+```
+
+- **A call is checked first.** Its arguments must match the client's schema, and tool-call middleware wraps it: an
+  approval holds it in `approvals` before it reaches `clientCalls`. Arguments a reviewer edits are checked against the
+  schema only if the reviewer's request gives the tools again, so the caller should check what it is asked to run.
+- **A failed call** is `ClientToolResult(content).withError(message)`: the model sees the error, then the content.
+- **Names are never shadowed.** A run is refused, before anything is stored, when a client tool is named like another
+  or like any tool, middleware tool or handoff of the agent's handoff family. A tool that a `wrapModelCall` middleware
+  adds to single requests is not known then, so give it a name no client may use.
+- **Nothing is kept.** The tools belong to the request. The result, or a reviewer's approval, can come through an agent
+  without them, but to offer them again on the resumed turn, give them again. A `recover` without them records a call
+  the model made before the crash as an unknown tool, and so does going on from a breakpoint before the tool node,
+  where the call has not been looked up yet. Subagents are never offered them.
+- **Support is part of the agent.** `withClientToolSupport()` adds a node to its graph. Threads at rest carry over when
+  you add it, and none carries over when you take it out again, so do not use it as a switch.
+
+{: .warning }
+> A client's tool names, descriptions and schemas go into the model's request without passing the input guardrails.
+> Check them, or allow only names you know, before you pass on what a client sends.
+
 Typed tools live in `llm4s-agent` because they need the agent loop: its thread state, approvals and questions.
 A tool that needs none of those, and that other code (an MCP server, a plain `complete` call) should be able to
 call too, is a core `ToolFunction` ([Build Your Own Tool](../custom-tools)); the agent adapts it.

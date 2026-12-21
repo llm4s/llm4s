@@ -144,6 +144,23 @@ class AgentServiceSpec extends AnyFlatSpec with TestTimeLimit with Matchers with
     service.submit(None, " ", """{"query": "a"}""", None).status shouldBe 400
   }
 
+  // a body whose "extra" is `arrays` nested arrays around 1: the body object is level 1, so it nests arrays + 1 deep
+  private def nestedBody(arrays: Int): String =
+    """{"query": "x", "extra": """ + "[" * arrays + "1" + "]" * arrays + "}"
+
+  it should "answer 400 for a body nested more than 512 levels deep, without an exception (#4139)" in {
+    Seq(nestedBody(512), nestedBody(5000)).foreach { body =>
+      val reply = service.submit(None, thread(), body, None)
+      reply.status shouldBe 400
+      reply.body("error").str shouldBe "ValidationError"
+      reply.body("message").str should include("512 levels deep")
+    }
+  }
+
+  it should "still accept a body nested exactly 512 levels deep (#4139)" in {
+    submitted(service.submit(None, thread(), nestedBody(511), None))
+  }
+
   // ---- webhooks (#2447, slice H4) ----
 
   private def withWebhooks[A](body: ServiceFixture => A): A = {
