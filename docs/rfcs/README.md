@@ -87,6 +87,7 @@ An accepted RFC can be amended by a later pull request; a change of direction is
 | [0015](0015-live-event-relay) | A relay for live events across instances: the `LiveRelay` SPI, a `relay` parameter on `GraphRuntime` and a `ReadWriter` for `LiveEvent` in the frozen `llm4s-agent`, all `@Experimental` | Proposed | [#3458](https://github.com/llm4s/llm4s/issues/3458); design [#3534](https://github.com/llm4s/llm4s/pull/3534) |
 | [0016](0016-tool-question-answer-schema) | An answer schema on `ToolQuestion`, sent as AG-UI's `responseSchema`; the pending question stores it rendered | Proposed; implemented for 1.2.0 | [#3456](https://github.com/llm4s/llm4s/issues/3456) |
 | [0017](0017-agui-client-tools) | Client tools: `Agent.withClientTools`, `AgentBuilder.withClientToolSupport` and `Suspension.clientCalls` in the frozen `llm4s-agent`, all `@Experimental`, for AG-UI frontend tools that suspend | Proposed; partly implemented for 1.2.0 | [#3457](https://github.com/llm4s/llm4s/issues/3457); design [#3536](https://github.com/llm4s/llm4s/pull/3536) |
+| [0018](0018-http-redirects-and-pinned-addresses) | A per-request redirect policy and a vetted address to connect to on `HttpRequest` in the frozen `llm4s-core`, honoured by the JDK and sttp clients | Proposed | [#3712](https://github.com/llm4s/llm4s/issues/3712) |
 
 Rows 0002 to 0006 were decided before this process existed. They are listed so that the log is complete from the
 start; each links to where the decision was made and has no file of its own. Write one only if the decision is
