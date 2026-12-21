@@ -29,10 +29,12 @@ import org.slf4j.LoggerFactory
  * }}}
  *
  * @param server Underlying HTTP server
+ * @param host Host the server was bound to, or None for every interface
  * @param port Port the server is listening on
  */
 final class PrometheusEndpoint private (
   private val server: HTTPServer,
+  val host: Option[String],
   val port: Int
 ) {
 
@@ -45,7 +47,10 @@ final class PrometheusEndpoint private (
    * `http://localhost:9090/metrics` when the endpoint was started on port
    * 9090.
    */
-  def url: String = s"http://localhost:$port/metrics"
+  def url: String = {
+    val shown = host.fold("localhost")(h => if (h.contains(":") && !h.startsWith("[")) s"[$h]" else h)
+    s"http://$shown:$port/metrics"
+  }
 
   /**
    * Stop the HTTP server.
@@ -79,40 +84,35 @@ object PrometheusEndpoint {
    * @return Right(endpoint) on success, Left(error) if port unavailable or other failure
    */
   def start(port: Int, registry: PrometheusRegistry): Result[PrometheusEndpoint] =
+    startServer(None, port, registry)
+
+  /** Like `start(port, registry)`, but listens only on `host`. */
+  def start(host: String, port: Int, registry: PrometheusRegistry): Result[PrometheusEndpoint] =
+    startServer(Some(host), port, registry)
+
+  private def startServer(
+    host: Option[String],
+    port: Int,
+    registry: PrometheusRegistry
+  ): Result[PrometheusEndpoint] =
     try {
-      val server = HTTPServer
-        .builder()
-        .port(port)
-        .registry(registry)
-        .buildAndStart()
-      // HTTPServer binds immediately, so we can get actual port
-      val actualPort = if (port == 0) {
-        // When port is 0, OS assigns it - need to get it from the bound server
-        try
-          server.getPort
-        catch {
-          case _: Exception => port // fallback to requested port if fails
-        }
-      } else port
-
-      val endpoint = new PrometheusEndpoint(server, actualPort)
-
+      val builder = HTTPServer.builder().port(port).registry(registry)
+      host.foreach(h => builder.hostname(h))
+      val server     = builder.buildAndStart()
+      val actualPort = if (port == 0) server.getPort else port
+      val endpoint   = new PrometheusEndpoint(server, host, actualPort)
       logger.info(s"Prometheus metrics endpoint started: ${endpoint.url}")
-
       Right(endpoint)
     } catch {
-      case _: java.net.BindException =>
+      case _: java.net.BindException if host.isEmpty =>
         Left(
           ConfigurationError(
             s"Failed to start Prometheus endpoint on port $port: Port already in use. " +
-              s"Make sure no other service is using this port."
+              "Make sure no other service is using this port."
           )
         )
       case e: Exception =>
-        Left(
-          ConfigurationError(
-            s"Failed to start Prometheus endpoint on port $port: ${e.getMessage}"
-          )
-        )
+        val target = host.fold(s"port $port")(h => s"host $h, port $port")
+        Left(ConfigurationError(s"Failed to start Prometheus endpoint on $target: ${e.getMessage}"))
     }
 }
