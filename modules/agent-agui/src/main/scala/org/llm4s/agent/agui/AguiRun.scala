@@ -10,7 +10,6 @@ import org.llm4s.error.{ CancelledError, LLMError, ProcessingError, ValidationEr
 import org.llm4s.llmconnect.model.{ Message, ToolCallId, UsageSummary, UserMessage }
 import org.llm4s.types.Result
 
-import java.util.concurrent.{ CountDownLatch, TimeUnit }
 import java.util.concurrent.atomic.{ AtomicBoolean, AtomicReference }
 import java.util.concurrent.locks.ReentrantLock
 import scala.annotation.tailrec
@@ -313,9 +312,8 @@ object AguiRun:
     private val runRef                 = new AtomicReference[AgentRun](null)
 
     // a user message behind client tools' results is the request's second run ([[answeredFirst]]): whether the first
-    // still maps (under mapLock), when its subscription has ended, and whether the message is yet to be taken
+    // still maps (under mapLock), and whether the message is yet to be taken
     private var leading               = false
-    private val leadEnded             = new CountDownLatch(1)
     @volatile private var messageLeft = false
 
     def run(): Unit =
@@ -530,7 +528,6 @@ object AguiRun:
           .streamResume(threadId, answersOf(results, others), config.withRunId(RunId.random()), nested = false)(lead)
           .tap(_.foreach(_ => answered(suspension, results, others)))
       }
-      if first.isRight then awaitLead()
       locked(mapLock) { leading = false }
       first match
         case _ if gone => ()
@@ -565,23 +562,15 @@ object AguiRun:
     /**
      * The listener of the first of two runs ([[answeredFirst]]): it maps, and does no I/O. Its state is not marked for
      * the writer, which reads it when the second starts. A subscription that ends early is not opened again: the closing
-     * snapshot repairs what it missed. Once that run is over it maps nothing more: what it sent would open messages the
+     * snapshot repairs what it missed. The run's `await` waits for a slow client a while; once that run is over it maps nothing more: what it sent would open messages the
      * mapper has closed.
      */
     private def lead(event: StreamEvent): Unit =
+      probe.onListen(event)
       event match
         case StreamEvent.Disconnected(_, reason) if reason != DisconnectReason.Lagging => ()
         case _ =>
           locked(mapLock)(if leading then mapper.onEvent(event).foreach(enqueue(_, interruptible = true)))
-      event match
-        case StreamEvent.Disconnected(_, _) => leadEnded.countDown()
-        case _                              => ()
-
-    /** Waits, within the drain timeout, until a slow client has room for the rest of the first run's events. */
-    private def awaitLead(): Unit =
-      CancelledError.catchInterrupt(leadEnded.await(options.drainTimeout.toNanos, TimeUnit.NANOSECONDS)) match
-        case Left(_)  => reinterrupt = true
-        case Right(_) => ()
 
     private def resumeWith(
       suspension: Suspension,

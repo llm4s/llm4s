@@ -17,6 +17,7 @@ import org.llm4s.agent.agui.AguiRunSpec.{
   Seen,
   StreamingClient
 }
+import org.llm4s.agent.events.AgentEvents
 import org.llm4s.agent.graph.*
 import org.llm4s.agent.graph.middleware.{ AgentMiddleware, ApprovalMiddleware, MiddlewareId, ToolCallRequest }
 import org.llm4s.agent.graph.tool.{ ClientToolResult, ToolContent, ToolContext, ToolOutcome }
@@ -501,9 +502,10 @@ class AguiClientToolsSpec
     client.callCount shouldBe 2
   }
 
-  it should "stream both runs whole to a slow client, and start no message twice to one too slow for the first" in {
-    for (drain, n) <- Seq(10.seconds, 50.millis).zipWithIndex do
-      withClue(s"drain timeout $drain: ") {
+  it should "stream both runs whole to a slow client, and nothing more of the first to one too slow for it" in {
+    // the first run's events come late: its second delta is held at the listener, for a while or into the second run
+    for late <- Seq(false, true) do
+      withClue(s"into the second run: $late ") {
         val script = ScriptedLLMClient.of(
           callsPick("c1"),
           CompletionFixture.simple("Painted it blue"),
@@ -512,20 +514,25 @@ class AguiClientToolsSpec
         val agent = built(
           Agent.builder("assistant", new StreamingClient(script)).withClientToolSupport().withStreaming()
         )
-        val thread = s"t-slow-$n"
+        val thread = s"t-slow-$late"
         val sent   = pendingIds(exchange(agent, withTools(input(thread), pick))).loneElement
         val both   = AguiInput.parse(input(thread, "and?", earlier = Seq(toolResult(sent, "blue")))).value
-        val seen   = new Seen
-        // one frame waits at a time, and the first text's start holds the client for a while
-        val slow = Options.withOutboundBytes(1).withDrainTimeout(drain)
-        AguiRun.stream(agent, both, AguiScope.Unscoped, slow) { event =>
-          if event.isInstanceOf[TextMessageStart] && seen.all.forall(!_.isInstanceOf[TextMessageStart]) then
-            Thread.sleep(600)
-          seen.emit(event)
-        }
+        val deltas = new AtomicInteger(0)
+        val probe = AguiRun.Probe(onListen = {
+          case AgentEvents.TextDelta(_) if deltas.incrementAndGet() == 2 =>
+            Thread.sleep(300)
+            // longer than the first run waits for its listener
+            if late then
+              val until = System.nanoTime() + 20.seconds.toNanos
+              while script.callCount < 3 && System.nanoTime() < until do Thread.sleep(5)
+          case _ => ()
+        })
+        val seen = new Seen
+        AguiRun.probed(agent, both, AguiScope.Unscoped, Options, RunConfig(), probe)(seen.emit)
         AguiOrdering.violations(seen.all, Set(sent)) shouldBe empty
         finishedResult(seen.all) shouldBe Some(ujson.Str("It is four"))
-        if n == 0 then streamed(seen.all) shouldBe Vector("Painted it blue", "It is four")
+        streamed(seen.all) shouldBe Vector(if late then "Painted" else "Painted it blue", "It is four")
+        texts(seen.all).map(_._2) should contain("Painted it blue")
       }
   }
 
