@@ -2,7 +2,7 @@ package org.llm4s.agent.agui
 
 import org.llm4s.agent.agui.AguiInput.given
 import org.llm4s.agent.graph.{ Checkpoint, ThreadId }
-import org.llm4s.agent.graph.toolloop.{ StoredMessage, ToolLoop, ToolQuestionRequest }
+import org.llm4s.agent.graph.toolloop.{ StoredMessage, ToolQuestionRequest }
 import org.llm4s.llmconnect.model.{
   AssistantMessage,
   ContentPart,
@@ -63,15 +63,17 @@ private[agui] object AguiMessages:
    * The model's own id is not enough, as it is unique within one message only (some servers send `call_0` each step): a
    * result sent twice would answer a later call. A message's id is not used again in its thread, not even once a
    * guardrail's block has taken its turn back; only deleting the thread and making it again starts them over. The model
-   * never sees this id, unless the client's list seeds another
-   * thread, so it is as short, and of the characters, that providers take.
+   * never sees this id, unless the client's list seeds another thread, so it is as short, and of the characters, that
+   * providers take.
+   *
+   * A call to a tool nobody has gets one too, as by its name it may be a client tool's of an earlier request.
    */
   def clientId(threadId: ThreadId, messageId: String, call: ToolCallId): String =
     val named  = ujson.write(ujson.Arr(threadId.value, messageId, call.asString), escapeUnicode = true)
     val digest = MessageDigest.getInstance("SHA-256").digest(named.getBytes(StandardCharsets.US_ASCII))
     s"call_${HexFormat.of().formatHex(digest, 0, 16)}"
 
-  /** The id the client knows a call that waits on it by: its [[clientId]], or the model's when `isClient` knows no such tool. */
+  /** The id the client knows a call that waits on it by: its [[clientId]], or the model's if no client tool is `isClient`. */
   def waitingId(threadId: ThreadId, request: ToolQuestionRequest, isClient: String => Boolean): String =
     if isClient(request.call.name) then clientId(threadId, request.assistantMessageId, request.call.id)
     else request.call.id.asString
@@ -82,36 +84,15 @@ private[agui] object AguiMessages:
     isClient: String => Boolean
   ): Vector[Map[ToolCallId, String]] =
     messages
-      .zip(madeUp(messages))
-      .scanLeft[Map[ToolCallId, String]](TreeMap.empty[ToolCallId, String]) { case (ids, (stored, unknown)) =>
+      .scanLeft[Map[ToolCallId, String]](TreeMap.empty[ToolCallId, String]) { (ids, stored) =>
         stored.message match
           case a: AssistantMessage =>
             a.toolCalls.foldLeft(ids) { (known, c) =>
-              if isClient(c.name) && !unknown(c.id) then known.updated(c.id, clientId(threadId, stored.id, c.id))
-              else known.removed(c.id)
+              if isClient(c.name) then known.updated(c.id, clientId(threadId, stored.id, c.id)) else known.removed(c.id)
             }
           case _ => ids
       }
       .tail
-
-  /**
-   * For each message, its calls to a tool nobody had, as their results say. By the name alone such a call may be a client
-   * tool's of an earlier request, but it was never the client's to run: its events were sent under the model's id.
-   */
-  private def madeUp(messages: Vector[StoredMessage]): Vector[Set[ToolCallId]] =
-    messages
-      .scanRight((TreeMap.empty[ToolCallId, String], Set.empty[ToolCallId])) { case (stored, (later, _)) =>
-        stored.message match
-          case t: ToolMessage => (later.updated(t.toolCallId, t.content), Set.empty)
-          case a: AssistantMessage =>
-            val unknown = a.toolCalls.filter(c =>
-              later.get(c.id).contains(ujson.Obj("error" -> ToolLoop.unknownTool(c.name)).render())
-            )
-            (later -- a.toolCalls.map(_.id), unknown.map(_.id).toSet)
-          case _ => (later, Set.empty)
-      }
-      .init
-      .map(_._2)
 
   /** `calls` in the order the last message that makes any made them; they wait in the order they suspended. */
   def inOrder(calls: Vector[ToolQuestionRequest], messages: Option[Held]): Vector[ToolQuestionRequest] =

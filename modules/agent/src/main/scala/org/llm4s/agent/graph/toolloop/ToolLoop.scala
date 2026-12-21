@@ -860,8 +860,8 @@ object ToolLoop:
   /** The tool a durable `ToolExecuted` names for a call to a tool the agent does not have. */
   val UnknownTool: String = "<unknown>"
 
-  /** What the model is told of a call to `name`, a tool nobody has. */
-  private[agent] def unknownTool(name: String): String = s"Unknown tool '$name'"
+  /** The id of the message that model task `taskId` stores, which its calls name as their `assistantMessageId`. */
+  private[agent] def assistantMessageId(taskId: String): String = s"$taskId/assistant"
 
   /** A pending question, decoded as the asking tool's question type `Q`. */
   def question[Q: ReadWriter](request: ToolQuestionRequest): Result[Q] =
@@ -1775,7 +1775,7 @@ object ToolLoop:
     b.implement(nodes.callTool, writes = callWrites) { (task, state, context) =>
       withUsage(context) {
         pipeline.resolve(task.call.name, context) match
-          case None       => pipeline.error(task, unknownTool(task.call.name), context)
+          case None       => pipeline.error(task, s"Unknown tool '${task.call.name}'", context)
           case Some(tool) => pipeline.admit(tool, task, state, context)
       }
     }
@@ -1855,7 +1855,7 @@ object ToolLoop:
     ): NodeResult =
       val assistant = completion.message
       val taskId    = context.position.taskId.value
-      val stored    = StoredMessage(s"$taskId/assistant", assistant)
+      val stored    = StoredMessage(ToolLoop.assistantMessageId(taskId), assistant)
       def appended(
         batch: Set[StateKey[?, ?]],
         hooked: Map[String, PriorValue] => Map[String, PriorValue] = identity
@@ -2761,7 +2761,7 @@ object ToolLoop:
       answers: Vector[GivenAnswer]
     ): NodeResult =
       resolve(call.name, context) match
-        case None => error(task, unknownTool(call.name), context)
+        case None => error(task, s"Unknown tool '${call.name}'", context)
         case Some(tool) =>
           checked(tool, task, call, context) match
             case Left(refused) => refused

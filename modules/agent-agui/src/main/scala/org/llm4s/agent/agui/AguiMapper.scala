@@ -4,6 +4,7 @@ import org.llm4s.agent.{ AgentResult, AgentStatus }
 import org.llm4s.agent.events.AgentEvents
 import org.llm4s.agent.graph.{ Checkpoint, DisconnectReason, EventRecord, RunEvent, RunId, StreamEvent, ThreadId }
 import org.llm4s.agent.graph.GraphError
+import org.llm4s.agent.graph.toolloop.ToolLoop
 import org.llm4s.annotation.Experimental
 import org.llm4s.llmconnect.model.{ ToolCallId, UsageSummary }
 import org.llm4s.types.Result
@@ -59,7 +60,9 @@ final class AguiMapper private[agui] (
   /** Whether a call to a tool of this name is one a client tool takes. */
   isClientCall: String => Boolean,
   /** The client tools' calls this run resumes: neither their start nor their result is sent. */
-  clientOwned: Set[ToolCallId]
+  clientOwned: Set[ToolCallId],
+  /** The id of the stored message whose calls this run resumes. */
+  resumed: Option[String] = None
 ):
   import AguiMapper.*
 
@@ -87,6 +90,9 @@ final class AguiMapper private[agui] (
   // the calls that record has named: an id is unique within one message only, so a later result for one of them, with no
   // start since, is another call's
   private var done: Set[String] = Set.empty
+
+  // the id of the stored message that made the calls now run
+  private var calledIn: Option[String] = resumed
 
   private var open: Option[Open]                               = None
   private var parentText: Option[String]                       = None
@@ -122,7 +128,9 @@ final class AguiMapper private[agui] (
       event match
         case StreamEvent.Live(live) =>
           event match
-            case AgentEvents.ModelCallStarted(call) => modelCallStarted(live.taskId, call.attempt)
+            case AgentEvents.ModelCallStarted(call) =>
+              calledIn = Some(ToolLoop.assistantMessageId(live.taskId))
+              modelCallStarted(live.taskId, call.attempt)
             case AgentEvents.TextDelta(delta) =>
               attemptSeen(live.taskId, delta.attempt) ++ text(live.runId, live.taskId, delta.attempt, delta.text)
             case AgentEvents.ThinkingDelta(delta) =>
@@ -439,9 +447,11 @@ final class AguiMapper private[agui] (
   private def named(id: String, tool: String): Vector[AguiEvent] =
     val (now, later) = unnamed.partition(_._2 == id)
     unnamed = later
-    // the runtime names a tool the agent does not have `<unknown>`
+    // the runtime names a tool the agent does not have `<unknown>`; the snapshot has such a call by its client id
+    val sent =
+      if tool == UnknownTool then calledIn.fold(id)(AguiMessages.clientId(threadId, _, ToolCallId(id))) else id
     if tool != UnknownTool && isClientCall(tool) then Vector.empty
-    else now.flatMap((run, _, content, isError) => serverResult(run, id, content, isError))
+    else now.flatMap((run, _, content, isError) => serverResult(run, sent, content, isError))
 
   private def serverResult(run: String, id: String, content: String, isError: Boolean): Vector[AguiEvent] =
     val start =
@@ -471,6 +481,10 @@ final class AguiMapper private[agui] (
       case _ => false
     val closed = if viewing && commit && record.checkpointId.isDefined then close() else Vector.empty
     val results = StreamEvent.Durable(record) match
+      // also when the live start was lost
+      case AgentEvents.ModelCallCompleted(_) =>
+        calledIn = record.taskId.map(ToolLoop.assistantMessageId).orElse(calledIn)
+        Vector.empty
       case AgentEvents.ToolExecuted(t) if offersClientTools =>
         done += t.toolCallId.asString
         named(t.toolCallId.asString, t.tool)

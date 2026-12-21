@@ -25,6 +25,7 @@ import org.llm4s.agent.graph.toolloop.StoredMessage
 import org.llm4s.agent.guardrails.OutputGuardrail
 import org.llm4s.error.ValidationError
 import org.llm4s.llmconnect.model.*
+import org.llm4s.metrics.{ Metric, MetricsCollector, Outcome }
 import org.llm4s.testutil.TestTimeLimit
 import org.llm4s.types.Result
 import org.scalatest.{ EitherValues, LoneElement, OptionValues }
@@ -33,7 +34,7 @@ import org.scalatest.matchers.should.Matchers
 
 import java.util.concurrent.{ CountDownLatch, TimeUnit }
 import java.util.concurrent.atomic.{ AtomicBoolean, AtomicInteger }
-import scala.concurrent.duration.{ DurationInt, DurationLong }
+import scala.concurrent.duration.{ DurationInt, DurationLong, FiniteDuration }
 
 /**
  * Slice C2 of RFC 0017 (#3457): frontend tools over AG-UI. The expected values come from the design
@@ -222,14 +223,33 @@ class AguiClientToolsSpec
     starts(events) should contain theSameElementsAs Vector("x1", "s1")
     results(events).map(_._1) should contain theSameElementsAs Vector("x1", "s1")
 
-    // by the same ids in the snapshot, also a later one's
-    val again   = ScriptedLLMClient.of(calling(made), CompletionFixture.simple("done"), CompletionFixture.simple("bye"))
-    val agent   = supporting(again)
-    val invents = exchange(agent, withTools(input("t-made-up-ids"), pick))
-    starts(invents) shouldBe Vector("x1")
-    shownCalls(invents) shouldBe Vector("x1")
-    shownResults(invents).keySet shouldBe Set("x1")
-    shownCalls(exchange(agent, input("t-made-up-ids", "bye"))) shouldBe Vector("x1")
+    // by one id in the events and in every snapshot, also when the model calls it beside a handoff
+    val billing = Agent.builder("billing", ScriptedLLMClient.of())
+    for (calls, n) <- Seq(Seq(made), Seq(call("h1", "handoff_to_billing", ""), made)).zipWithIndex do
+      withClue(s"${calls.map(_.name)}: ") {
+        val again =
+          ScriptedLLMClient.of(calling(calls*), CompletionFixture.simple("done"), CompletionFixture.simple("bye"))
+        val agent   = supporting(again, _.withHandoffs(Handoff.to("billing", billing, "billing")))
+        val invents = exchange(agent, withTools(input(s"t-made-up-$n"), pick))
+        val sent    = invents.collectFirst { case ToolCallStart(id, "<unknown>", _) => id }.value
+        shownCalls(invents) should contain(sent)
+        results(invents).map(_._1) should contain(sent)
+        (shownResults(invents) should contain).key(sent)
+        shownCalls(exchange(agent, input(s"t-made-up-$n", "bye"))) should contain(sent)
+      }
+  }
+
+  it should "keep its id when its result reads like the error of a tool nobody has" in {
+    val told = """{"error":"Unknown tool 'pick_color'"}"""
+    val client =
+      ScriptedLLMClient.of(callsPick("call_0"), callsPick("call_0"), CompletionFixture.simple("done"))
+    val agent  = supporting(client)
+    val one    = pendingIds(exchange(agent, withTools(input("t-alike"), pick))).loneElement
+    val second = exchange(agent, withTools(answering("t-alike", toolResult(one, told)), pick), Set(one))
+    val two    = pendingIds(second).loneElement
+    val third  = exchange(agent, answering("t-alike", toolResult(two, told)), Set(two))
+    shownCalls(third) shouldBe Vector(one, two)
+    shownResults(third).keySet shouldBe Set(one, two)
   }
 
   it should "not be bound to a middleware's question or a breakpoint that holds it" in {
@@ -517,6 +537,56 @@ class AguiClientToolsSpec
       ujson.Str("four")
     )
     (System.nanoTime() - began).nanos should be < 20.seconds
+  }
+
+  it should "say the message was not taken when the caller is interrupted while a slow client takes the first run" in {
+    val client = new StreamingClient(
+      ScriptedLLMClient.of(callsPick("c1"), CompletionFixture.simple("Painted it blue"), CompletionFixture.simple("x"))
+    )
+    val agent = built(Agent.builder("assistant", client).withClientToolSupport().withStreaming())
+    val sent  = pendingIds(exchange(agent, withTools(input("t-cut"), pick))).loneElement
+    val both  = AguiInput.parse(input("t-cut", "and?", earlier = Seq(toolResult(sent, "blue")))).value
+    val (seen, started, flagged) = (new Seen, new CountDownLatch(1), new AtomicBoolean(false))
+    val caller = Thread.ofVirtual().start { () =>
+      AguiRun.stream(agent, both, AguiScope.Unscoped, Options.withOutboundBytes(1)) { event =>
+        if event.isInstanceOf[TextMessageStart] && started.getCount > 0 then
+          started.countDown()
+          Thread.sleep(1500)
+        seen.emit(event)
+      }
+      flagged.set(Thread.currentThread().isInterrupted)
+    }
+    started.await(20, TimeUnit.SECONDS) shouldBe true
+    Thread.sleep(500) // the run has ended, and waits for the client
+    caller.interrupt()
+    caller.join(java.time.Duration.ofSeconds(30)) shouldBe true
+    AguiOrdering.violations(seen.all, Set(sent)) shouldBe empty
+    seen.all.last.asInstanceOf[RunFinished].outcome shouldBe AguiOutcome.Cancelled
+    notTaken(seen.all) shouldBe Vector(ujson.Obj())
+    flagged.get shouldBe true
+    // and the thread is free for the message
+    finishedResult(exchange(agent, input("t-cut", "and?"))) shouldBe Some(ujson.Str("x"))
+  }
+
+  it should "say the message was not taken when the request ends in an unexpected failure" in {
+    val client = ScriptedLLMClient.of(callsPick("c1"), CompletionFixture.simple("done"), CompletionFixture.simple("x"))
+    val agent  = supporting(client)
+    val sent   = pendingIds(exchange(agent, withTools(input("t-throws"), pick))).loneElement
+    val both   = AguiInput.parse(input("t-throws", "and?", earlier = Seq(toolResult(sent, "blue")))).value
+    val broken = new MetricsCollector {
+      override def observeRequest(provider: String, model: String, outcome: Outcome, duration: FiniteDuration): Unit =
+        ()
+      override def addTokens(provider: String, model: String, inputTokens: Long, outputTokens: Long): Unit = ()
+      override def recordCost(provider: String, model: String, costUsd: Double): Unit                      = ()
+      override def increment(metric: Metric.Counter, labels: Seq[String], amount: Double): Unit =
+        if labels.contains("answered") then throw new IllegalStateException("collector")
+    }
+    val seen = new Seen
+    an[IllegalStateException] should be thrownBy
+      AguiRun.stream(agent, both, AguiScope.Unscoped, Options.withMetrics(broken))(seen.emit)
+    AguiOrdering.violations(seen.all, Set(sent)) shouldBe empty
+    codeOf(seen.all) shouldBe "llm4s:failed"
+    notTaken(seen.all) shouldBe Vector(ujson.Obj())
   }
 
   it should "give the usage of both runs" in {
@@ -1379,10 +1449,11 @@ object AguiClientToolsSpec {
     val models            = wireIds(agent, thread, scope).map(_.swap).toMap
     def model(id: String) = models.getOrElse(id, id)
     events.map {
-      case ToolCallStart(id, name, parent) => ToolCallStart(model(id), name, parent)
-      case ToolCallArgs(id, args)          => ToolCallArgs(model(id), args)
-      case ToolCallEnd(id)                 => ToolCallEnd(model(id))
-      case MessagesSnapshot(ms)            => MessagesSnapshot(ms.map(replaced(_, Set("toolCallId", "id"), models).obj))
+      case ToolCallStart(id, name, parent)             => ToolCallStart(model(id), name, parent)
+      case ToolCallArgs(id, args)                      => ToolCallArgs(model(id), args)
+      case ToolCallEnd(id)                             => ToolCallEnd(model(id))
+      case ToolCallResult(message, id, content, error) => ToolCallResult(message, model(id), content, error)
+      case MessagesSnapshot(ms) => MessagesSnapshot(ms.map(replaced(_, Set("toolCallId", "id"), models).obj))
       case f @ RunFinished(_, _, _, AguiOutcome.ClientTools(ids, is), _) =>
         f.copy(outcome = AguiOutcome.ClientTools(ids.map(model), is))
       case other => other

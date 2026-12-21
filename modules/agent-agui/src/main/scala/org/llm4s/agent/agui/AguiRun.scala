@@ -354,9 +354,10 @@ object AguiRun:
     private def newMapper(
       run: Option[RunId],
       answering: Set[ToolCallId] = Set.empty,
-      clientOwned: Set[ToolCallId] = Set.empty
+      clientOwned: Set[ToolCallId] = Set.empty,
+      resumed: Option[String] = None
     ): AguiMapper =
-      new AguiMapper(threadId, input.runId, run, options, answering, served.loop.isClientCall, clientOwned)
+      new AguiMapper(threadId, input.runId, run, options, answering, served.loop.isClientCall, clientOwned, resumed)
 
     private def begin(): Unit =
       if !ClientRunId.matches(input.runId) then
@@ -520,7 +521,12 @@ object AguiRun:
       message: UserMessage
     ): Unit =
       val clients = AguiResumes.clientOwned(suspension, served.loop.isClientCall)
-      mapper = newMapper(Some(config.runId), AguiResumes.answering(suspension), clients)
+      mapper = newMapper(
+        Some(config.runId),
+        AguiResumes.answering(suspension),
+        clients,
+        AguiResumes.message(suspension)
+      )
       if viewing then initial = openingState(mapper)
       messageLeft = true
       locked(mapLock) { leading = true }
@@ -576,8 +582,8 @@ object AguiRun:
     /**
      * The listener of the first of two runs ([[answeredFirst]]): it maps, and does no I/O. Its state is not marked for
      * the writer, which reads it when the second starts. A subscription that ends early is not opened again: the closing
-     * snapshot repairs what it missed. The run's `await` waits for a slow client a while; once that run is over it maps nothing more: what it sent would open messages the
-     * mapper has closed.
+     * snapshot repairs what it missed. The run's `await` waits a while for a slow client; once that run is over it maps
+     * nothing more: what it sent would open messages the mapper has closed.
      */
     private def lead(event: StreamEvent): Unit =
       probe.onListen(event)
@@ -595,7 +601,8 @@ object AguiRun:
         AguiResumes.answering(suspension),
         AguiResumes.clientOwned(suspension, served.loop.isClientCall),
         suspension.clientCalls.map(_._1).toSet,
-        opening
+        opening,
+        AguiResumes.message(suspension)
       ) { listener =>
         agent.streamResume(threadId, answers, config, nested = false)(listener).tap(_.foreach(_ => onStarted))
       }
@@ -749,7 +756,10 @@ object AguiRun:
               if run.cancelAndAwaitEnd(options.drainTimeout) then run.awaitEnded() else Left(RecoveryTimedOut)
             }
           else if gone then uninterrupted(release(run)).pipe(_ => awaited)
-          else awaited
+          else
+            // the run had ended, and `await` was waiting for a slow client: the caller wants out all the same
+            if Thread.interrupted() then reinterrupt = true
+            awaited
         runRef.set(null)
         result
       }
@@ -779,11 +789,12 @@ object AguiRun:
       answering: Set[ToolCallId],
       clientOwned: Set[ToolCallId],
       waited: Set[InterruptId],
-      opening: Vector[AguiEvent] = Vector.empty
+      opening: Vector[AguiEvent] = Vector.empty,
+      resumed: Option[String] = None
     )(start: (StreamEvent => Unit) => Result[AgentRun]): Unit =
       // a recovery before the turn has written RUN_STARTED already, with this mapper
       if !mapper.isStarted then
-        mapper = newMapper(Some(config.runId), answering, clientOwned)
+        mapper = newMapper(Some(config.runId), answering, clientOwned, resumed)
         // the state before the turn, read here and never on the listener; a new thread has none
         if viewing then initial = openingState(mapper)
       // after a recovery RUN_STARTED is out already: the state it left goes now, as the turn's opening snapshot
