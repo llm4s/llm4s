@@ -76,6 +76,20 @@ class A2aTaskSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
     users shouldBe Vector("first", "second\n{\"k\":1}")
   }
 
+  it should "take an empty contextId as none: a new context for a message, the task's own for an answer" in {
+    ran.clear()
+    val client = ScriptedLLMClient.of(calling(call("c1", "deploy", "prod")), CompletionFixture.simple("shipped"))
+    val s      = server(approving(client))
+    val parked = task(s.send(userMessage(Seq(text("deploy")), contextId = Some(""), taskId = Some(""))))
+    state(parked) shouldBe "TASK_STATE_INPUT_REQUIRED"
+    parked("contextId").str should not be empty
+
+    val answer = answers(interrupts(parked).head("id").str -> ujson.Obj("decision" -> "approve"))
+    val done   = task(s.send(userMessage(Seq(answer), contextId = Some(""), taskId = Some(parked("id").str))))
+    state(done) shouldBe "TASK_STATE_COMPLETED"
+    done("contextId") shouldBe parked("contextId")
+  }
+
   "A suspended turn" should "be input-required, listing its approval, and complete once a message approves it" in {
     ran.clear()
     val client = ScriptedLLMClient.of(calling(call("c1", "deploy", "prod")), CompletionFixture.simple("shipped"))
