@@ -405,4 +405,29 @@ class WebCrawlerLoaderSpec extends AnyFlatSpec with Matchers with BeforeAndAfter
     CrawlerConfig().maxCrawlDelay shouldBe 60.seconds
     CrawlerConfig().withMaxCrawlDelay(5.seconds).maxCrawlDelay shouldBe 5.seconds
   }
+
+  "WebCrawlerLoader on a host name with an underscore" should "crawl the seed and its links, and apply robots.txt (#4200)" in {
+    val seed = html(
+      """<html><body><p>seed page</p><a href="/child">child</a><a href="/private/x">private</a></body></html>"""
+    )
+    withServer(
+      "/"           -> seed,
+      "/child"      -> html("<html><body><p>child page</p></body></html>"),
+      "/private/x"  -> html("<html><body><p>private page</p></body></html>"),
+      "/robots.txt" -> Reply(200, "User-agent: *\nDisallow: /private/\n")
+    ) { site =>
+      // same-domain crawling stays on, so the links are followed only if the seed's own domain is read
+      val config =
+        CrawlerConfig().withDelay(Duration.Zero).withUrlPolicy(loopbackPolicy.withResolver(fakeDns("docs_site")))
+      val results = WebCrawlerLoader(Seq(s"${site.url("docs_site")}/"), config).load().toList
+
+      val pages = results.collect { case LoadResult.Success(doc) => doc.content }.mkString("\n")
+      pages should include("seed page")
+      pages should include("child page")
+      (pages should not).include("private page")
+      site.requests.flatMap(_.host).distinct shouldBe Seq(s"docs_site:${site.port}")
+      (site.paths should contain).allOf("/robots.txt", "/", "/child")
+      site.paths should not contain "/private/x"
+    }
+  }
 }

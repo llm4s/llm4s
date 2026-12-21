@@ -246,4 +246,13 @@ class RobotsTxtFetchSpec extends AnyFlatSpec with Matchers with BeforeAndAfterEa
       server.paths shouldBe Seq("/robots.txt")
     }
   }
+
+  "A host name with an underscore" should "have its robots.txt fetched and applied (#4200)" in {
+    LoopbackHttpServer.withServer("/robots.txt" -> Reply(200, disallowPrivate)) { server =>
+      val policy = local.withResolver(fakeDns("docs_site"))
+      RobotsTxtParser.isAllowed(s"${server.url("docs_site")}/private/x", agent, timeout, policy) shouldBe false
+      RobotsTxtParser.isAllowed(s"${server.url("docs_site")}/public", agent, timeout, policy) shouldBe true
+      server.requests.map(r => r.host -> r.uri) shouldBe Seq(Some(s"docs_site:${server.port}") -> "/robots.txt")
+    }
+  }
 }

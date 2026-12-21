@@ -302,4 +302,53 @@ class PinnedHttpClientSpec extends AnyFlatSpec with Matchers {
         .map(_.body) shouldBe Right("ok")
     }
   }
+
+  // `URI.getHost` is null and `URI.getPort` is -1 for these (#4200)
+
+  "a host name with an underscore" should "be requested at the address the policy returned, under its own name (#4200)" in {
+    withServer("/p" -> Reply(200, "from docs_site")) { server =>
+      val policy = loopbackPolicy.withResolver(fakeDns("docs_site"))
+      get(s"${server.url("docs_site")}/p", policy).map(_.body) shouldBe Right("from docs_site")
+      server.requests.map(_.host) shouldBe Seq(Some(s"docs_site:${server.port}"))
+    }
+  }
+
+  it should "be an origin of its own, so a redirect to another host carries no credentials" in {
+    def origin(url: String) = PinnedHttpClient.Origin.of(java.net.URI.create(url))
+    origin("http://Docs_Site:8000/a") shouldBe PinnedHttpClient.Origin("http", "docs_site", 8000)
+    origin("http://docs_site/a") shouldBe PinnedHttpClient.Origin("http", "docs_site", 80)
+    origin("http://other_site:8000/a") should not be origin("http://docs_site:8000/a")
+
+    withServer("/x" -> Reply(200, "other")) { other =>
+      withServer("/start" -> redirect(s"${other.url("other_site")}/x")) { server =>
+        val policy = loopbackPolicy.withResolver(fakeDns("docs_site", "other_site"))
+        get(s"${server.url("docs_site")}/start", policy, credentialHeaders).map(_.body) shouldBe Right("other")
+
+        server.requests.head.headers.get("authorization") shouldBe Some("Bearer secret-token")
+        other.requests.head.host shouldBe Some(s"other_site:${other.port}")
+        other.requests.head.headers.get("authorization") shouldBe None
+      }
+    }
+  }
+
+  it should "follow a relative redirect on the same host, with the credentials" in {
+    withServer("/start" -> redirect("/end"), "/end" -> Reply(200, "end")) { server =>
+      val policy = loopbackPolicy.withResolver(fakeDns("docs_site"))
+      get(s"${server.url("docs_site")}/start", policy, credentialHeaders).map(_.body) shouldBe Right("end")
+      server.requests.map(_.host).distinct shouldBe Seq(Some(s"docs_site:${server.port}"))
+      server.requests.last.headers.get("authorization") shouldBe Some("Bearer secret-token")
+    }
+  }
+
+  it should "be refused over https before a connection is made, as Java's TLS takes no such server name" in {
+    Using.resource(new ServerSocket(0, 1, InetAddress.getLoopbackAddress)) { listener =>
+      listener.setSoTimeout(300)
+      val policy = loopbackPolicy.withResolver(fakeDns("docs_site"))
+      val error  = get(s"https://docs_site:${listener.getLocalPort}/p", policy).left.toOption.map(_.message)
+      error.getOrElse("") should include("https is not available for host 'docs_site'")
+      error.getOrElse("") should include("server name")
+      // nothing connected, so nothing is waiting to be accepted
+      Try(listener.accept().close()).isFailure shouldBe true
+    }
+  }
 }

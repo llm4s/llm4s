@@ -132,4 +132,51 @@ class UrlPolicySpec extends AnyFlatSpec with Matchers {
     val refuseAll: UrlPolicy = _ => Left(NetworkError("no", None, "ssrf-protection"))
     UrlLoader("https://example.com/").withUrlPolicy(refuseAll).load().next() shouldBe a[LoadResult.Failure]
   }
+
+  // `URI.getHost` is null for these, so the policy reads the host from the authority (#4200)
+
+  "a host name with an underscore" should "be resolved and checked like any other host (#4200)" in {
+    val intranet = UrlPolicy.default.withAllowPrivateNetworks(true).withResolver(dns("10.1.2.3"))
+    resolve(intranet, "http://docs_site:8000/guide") shouldBe Right(Seq(InetAddress.getByName("10.1.2.3")))
+
+    // without private networks allowed, the address it resolves to is refused as for any host
+    message(resolve(UrlPolicy.default.withResolver(dns("10.1.2.3")), "http://docs_site:8000/guide")) should include(
+      "blocked range"
+    )
+  }
+
+  it should "be matched against the blocked and the allowed hosts" in {
+    val policy = UrlPolicy.default.withResolver(_ => Right(Seq(publicIp)))
+    message(resolve(policy.withBlockedHosts(Set("docs_site")), "http://docs_site/x")) should include(
+      "Hostname 'docs_site' is blocked"
+    )
+    message(resolve(policy.withBlockedHosts(Set("internal")), "http://docs_site.internal/x")) should include(
+      "is blocked"
+    )
+    resolve(policy.withAllowedHosts(Set("Docs_Site")), "http://docs_site:8000/x").isRight shouldBe true
+    message(resolve(policy.withAllowedHosts(Set("docs_site")), "http://other_site/x")) should include(
+      "not in the allowed hosts"
+    )
+  }
+
+  it should "reach the resolver in lower case, without its port or user info" in {
+    val asked = scala.collection.mutable.ListBuffer.empty[String]
+    val policy = UrlPolicy.default.withResolver { host =>
+      asked += host
+      Right(Seq(publicIp))
+    }
+    resolve(policy, "http://alice:pw@Docs_Site:8000/x") shouldBe Right(Seq(publicIp))
+    asked.toList shouldBe List("docs_site")
+  }
+
+  it should "still be refused when its authority is malformed for another reason" in {
+    val policy = UrlPolicy.default.withResolver(_ => Right(Seq(publicIp)))
+    Seq(
+      "http://docs_site:8000:9/x", // two ports
+      "http://docs_site:abc/x",    // a port that is not a number
+      "http://a_b%2Fc:80/x",       // a percent escape in the name
+      "http://-foo_bar:80/x",      // a name that starts with a hyphen
+      "http://site_1.5/x"          // a last label that starts with a digit, which `URI` refuses with or without `_`
+    ).foreach(url => withClue(url)(message(resolve(policy, url)) should include("no host")))
+  }
 }
