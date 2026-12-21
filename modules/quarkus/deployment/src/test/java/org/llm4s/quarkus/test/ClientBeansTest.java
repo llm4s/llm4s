@@ -8,7 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.quarkus.arc.Arc;
-import io.quarkus.test.QuarkusUnitTest;
+import io.quarkus.test.QuarkusExtensionTest;
 import jakarta.enterprise.inject.Any;
 import jakarta.enterprise.inject.literal.NamedLiteral;
 import jakarta.enterprise.inject.spi.Bean;
@@ -31,7 +31,7 @@ import org.llm4s.quarkus.runtime.Llm4sHealthConfig;
 class ClientBeansTest {
 
     @RegisterExtension
-    static final QuarkusUnitTest app = new QuarkusUnitTest()
+    static final QuarkusExtensionTest app = new QuarkusExtensionTest()
         .withApplicationRoot(jar -> jar.addClass(OllamaStub.class))
         .setBeforeAllCustomizer(() -> OllamaStub.start(false))
         .setAfterAllCustomizer(OllamaStub::stop)

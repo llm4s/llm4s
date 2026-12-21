@@ -2,7 +2,7 @@ package org.llm4s.quarkus.test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
-import io.quarkus.test.QuarkusUnitTest;
+import io.quarkus.test.QuarkusExtensionTest;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Produces;
 import jakarta.inject.Inject;
@@ -15,7 +15,7 @@ import org.llm4s.javaapi.JLlmClient;
 class ReplacedClientTest {
 
     @RegisterExtension
-    static final QuarkusUnitTest app = new QuarkusUnitTest()
+    static final QuarkusExtensionTest app = new QuarkusExtensionTest()
         .withApplicationRoot(jar -> jar.addClass(FakeClientProducer.class))
         // Nothing listens on this port: building the extension's client would succeed, but a call would fail.
         .overrideConfigKey("llm4s.providers.main.provider", "ollama")
