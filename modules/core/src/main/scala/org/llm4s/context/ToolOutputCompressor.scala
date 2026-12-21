@@ -320,12 +320,15 @@ object ToolOutputCompressor {
       case _ =>
         val topFrames = frames.take(10)
         // A chained exception's "Caused by:" line names the root cause, usually the most useful line of the trace: each
-        // one is kept, with the frame that throws it, in its place after the top frames (#4146)
-        val causes       = body.indices.filter(i => i > topFrames.last && body(i).trim.startsWith("Caused by:"))
+        // one is kept wherever it sits, with the frame that throws it, and every kept line stays in its original order
+        // (#4146)
+        val causes       = body.indices.filter(i => body(i).trim.startsWith("Caused by:"))
         val causeFrames  = causes.map(_ + 1).filter(i => i < body.length && isFrame(body(i)))
-        val keptCauses   = (causes ++ causeFrames).sorted.map(body)
-        val skippedCount = frames.length - topFrames.length - causeFrames.length
-        val kept         = topFrames.map(body) ++ (s"... [+$skippedCount additional stack frames] ..." +: keptCauses)
+        val keptIndices  = (topFrames ++ causes ++ causeFrames).distinct.sorted
+        val skippedCount = frames.length - keptIndices.count(i => isFrame(body(i)))
+        val marker       = s"... [+$skippedCount additional stack frames] ..."
+        val (head, tail) = keptIndices.span(_ <= topFrames.last)
+        val kept         = head.map(body) ++ (if (skippedCount > 0) marker +: tail.map(body) else tail.map(body))
 
         Right((errorHeader +: kept).mkString("\n"))
     }

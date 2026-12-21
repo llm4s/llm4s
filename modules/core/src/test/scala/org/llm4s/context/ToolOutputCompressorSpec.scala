@@ -380,6 +380,42 @@ class ToolOutputCompressorSpec extends AnyFlatSpec with Matchers {
     result should include("[+28 additional stack frames]")
   }
 
+  it should "keep a Caused by line that sits among the top ten frames, in its place" in {
+    def frames(cls: String, n: Int) = (1 to n).map(i => s"\tat com.example.$cls.step$i($cls.java:$i)")
+    val header = Seq(
+      "java.lang.RuntimeException: wrapper",
+      "\tat com.example.Wrapper.call(Wrapper.java:1)",
+      "\tat com.example.Wrapper.run(Wrapper.java:2)"
+    )
+    val cause = "Caused by: java.net.ConnectException: Connection refused: db:5432"
+    val trace = (header ++ frames("Top", 3) ++ Seq(cause) ++ frames("Root", 60)).mkString("\n")
+    trace.getBytes("UTF-8").length should ((be > 2048).and(be <= 8192))
+
+    val result = ToolOutputCompressor.compress(Seq(ToolMessage(trace, ToolCallId("c"))), None).toOption.get.head.content
+
+    result shouldBe (header ++ frames("Top", 3) ++ Seq(cause) ++ frames("Root", 7) ++
+      Seq("... [+53 additional stack frames] ...")).mkString("\n")
+  }
+
+  it should "keep a later cause after the marker when an earlier cause's frames fill the top ten" in {
+    def frames(cls: String, n: Int) = (1 to n).map(i => s"\tat com.example.$cls.step$i($cls.java:$i)")
+    val header = Seq(
+      "java.lang.IllegalStateException: request failed",
+      "\tat com.example.Handler.handle(Handler.java:1)",
+      "\tat com.example.Handler.serve(Handler.java:2)"
+    )
+    val midCause  = "Caused by: java.sql.SQLException: connection refused"
+    val rootCause = "Caused by: java.net.ConnectException: Connection refused: db:5432"
+    val trace = (header ++ frames("Outer", 2) ++ Seq(midCause) ++ frames("Pool", 30) ++ Seq(rootCause) ++
+      frames("Socket", 30)).mkString("\n")
+    trace.getBytes("UTF-8").length should ((be > 2048).and(be <= 8192))
+
+    val result = ToolOutputCompressor.compress(Seq(ToolMessage(trace, ToolCallId("c"))), None).toOption.get.head.content
+
+    result shouldBe (header ++ frames("Outer", 2) ++ Seq(midCause) ++ frames("Pool", 8) ++
+      Seq("... [+51 additional stack frames] ...", rootCause) ++ frames("Socket", 1)).mkString("\n")
+  }
+
   "ToolOutputCompressor externalization" should "externalize content over threshold" in {
     // Create content larger than default threshold (8KB)
     val largeContent = "x" * 10000
