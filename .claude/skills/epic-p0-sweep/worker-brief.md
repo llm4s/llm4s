@@ -33,7 +33,7 @@ You fix the P0 issues of one epic, in your own git worktree, as **one PR for the
 - **Allowed** as `semver:minor`, with a `breaking:` line and a migration note:
   - any change to an `@Experimental` type;
   - any change in a Beta or Experimental module;
-  - a behaviour change behind an unchanged `@Stable` signature.
+  - a behaviour change behind an unchanged `@Stable` signature, unless it is a behaviour break (`docs/reference/release.md`, "What review checks"): that needs a major release.
 - **Needs a major release:** breaking a `@Stable` API of a frozen module when no add-beside-and-deprecate route exists (docs/reference/compatibility-policy.md). Breaking means a renamed or removed member, a changed signature or default, a new abstract member, a renamed config key, or changed stored JSON. If an issue, or part of one, needs a major release:
   - Skip that part.
   - Comment on the issue: `Needs a major release: <reason, minimal break>`.
