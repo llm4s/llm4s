@@ -232,6 +232,23 @@ class AguiInputSpec extends AnyFlatSpec with Matchers with EitherValues with Opt
     AguiInput.parse(body(q)("protocolVersion" -> 1)).left.value shouldBe a[ValidationError]
   }
 
+  it should "name the full path of a bad field inside a tool call's function or a media part's source" in {
+    def field(messages: ujson.Value*): String =
+      AguiInput.parse(body(messages*)()).left.value.asInstanceOf[ValidationError].field
+    val q                           = user("q")
+    def assistant(call: ujson.Obj)  = ujson.Obj("id" -> "a", "role" -> "assistant", "toolCalls" -> ujson.Arr(call))
+    def call(function: ujson.Value) = ujson.Obj("id" -> "c", "type" -> "function", "function" -> function)
+    def image(source: ujson.Value)  = ujson.Obj("type" -> "image", "source" -> source)
+    def userParts(part: ujson.Obj)  = ujson.Obj("id" -> "u", "role" -> "user", "content" -> ujson.Arr(part))
+
+    field(assistant(call(ujson.Obj("arguments" -> "{}"))), q) shouldBe "messages[0].toolCalls[0].function.name"
+    field(assistant(call(ujson.Obj("name" -> "n"))), q) shouldBe "messages[0].toolCalls[0].function.arguments"
+    field(assistant(call(ujson.Str("f"))), q) shouldBe "messages[0].toolCalls[0].function"
+    field(userParts(image(ujson.Obj("type" -> "url")))) shouldBe "messages[0].content[0].source.value"
+    field(userParts(image(ujson.Obj("value" -> "https://x.test/i.png")))) shouldBe "messages[0].content[0].source.type"
+    field(userParts(image(ujson.Str("s")))) shouldBe "messages[0].content[0].source"
+  }
+
   it should "list an earlier message whose content llm4s does not hold as unseedable by its role, not refuse the input" in {
     // decision 7: earlier messages matter only when they seed a new thread, so one llm4s cannot hold is no error here
     val video =
