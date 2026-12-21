@@ -578,7 +578,8 @@ class AguiClientToolsSpec
   }
 
   it should "not take that result either when the thread cannot be read to tell, whichever read fails" in {
-    (1 to 4).foreach { nth =>
+    // the first read tells whose result it is, the second is for sending the call again
+    (1 to 2).foreach { nth =>
       withClue(s"latest read $nth fails: ") {
         val thread = s"t-behind-unread-$nth"
         val client = ScriptedLLMClient.of(
@@ -595,7 +596,9 @@ class AguiClientToolsSpec
           ujson.Arr.from(snapshot(request(agent, answering(thread, toolResult("call_0", "blue")), Set("call_0"))))
         request(agent, withTools(input(thread, "again"), pick))
         unread.armed.set(true)
-        request(agent, behind)
+        val events = request(agent, behind)
+        codeOf(events) shouldBe "llm4s:failed"
+        starts(events) shouldBe empty
         client.callCount shouldBe 3
         agent.pending(ThreadId(thread)).value.value.clientCalls should have size 1
       }

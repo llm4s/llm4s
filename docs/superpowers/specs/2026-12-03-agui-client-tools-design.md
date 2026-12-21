@@ -303,7 +303,8 @@ part. *Importing the tool message as history*: trusts client content for any cal
 - A `tool` message is history when an answer and then a user message or another call follow it in the input, or a
   message that uses its call id again: llm4s holds call ids unique within one message only. A result
   with only an answer behind it is taken when the list has more results for that id than the thread holds: a client
-  whose list is behind the thread has no more. For the same reason a client call is also sent when its id was an
+  whose list is behind the thread has no more. When the thread cannot be read to compare, the input is refused with
+  `llm4s:failed` and nothing is resumed. For the same reason a client call is also sent when its id was an
   earlier call's in the same run. Two cases stay open, both under an id
   used again: a client that resends only its newest result has it taken for the new call, and one that trims its list
   and adds a text behind a new result has it left out, and the call sent again.
