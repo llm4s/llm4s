@@ -415,10 +415,15 @@ object AguiRun:
 
     /**
      * Counts input that has a `tool` message for a call that neither waits on the client nor has its result already: a
-     * server tool's, or one the thread never made. It is never taken. Resent history is not counted.
+     * server tool's, or one the thread never made. It is never taken. Resent history is not counted, nor, beside a
+     * `resume`, is a message for a call it answers: CopilotKit adds one with the user's decision as its content.
      */
     private def strays(pending: Option[Suspension]): Unit =
-      val unasked = input.clientResults.keySet -- pending.toVector.flatMap(_.clientCalls.map((_, r) => waitingId(r)))
+      val waiting = pending.toVector.flatMap(s =>
+        s.clientCalls.map((_, r) => waitingId(r)) ++
+          (if input.resume.isEmpty then Set.empty else AguiResumes.answering(s))
+      )
+      val unasked = input.clientResults.keySet -- waiting
       // only counted, so not worth a read of the thread when nobody counts
       if options.metrics.nonEmpty && options.clientTools.offers && unasked.nonEmpty then
         val stray = latest() match

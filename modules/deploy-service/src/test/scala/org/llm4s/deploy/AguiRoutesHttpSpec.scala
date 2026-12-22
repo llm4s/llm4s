@@ -209,6 +209,114 @@ class AguiRoutesHttpSpec extends AnyFlatSpec with TestTimeLimit with Matchers wi
     second.last("result").str shouldBe "Echo: deploy"
   }
 
+  // ---- the front end's own tools (RFC 0017, slice C3)
+
+  /** `body` with a tool the front end runs itself, and the `text` or tool result it brings. */
+  private def withPicker(body: ujson.Obj): ujson.Obj = {
+    body("tools") = ujson.Arr(
+      ujson.Obj(
+        "name"        -> "pick_color",
+        "description" -> "Lets the user pick a colour",
+        "parameters" -> ujson.Obj(
+          "type"       -> "object",
+          "properties" -> ujson.Obj("current" -> ujson.Obj("type" -> "string")),
+          "required"   -> ujson.Arr("current")
+        )
+      )
+    )
+    body
+  }
+
+  /** The front end's next input: the messages the last run left it with, and what its tool returned for `call`. */
+  private def answering(thread: String, run: Vector[ujson.Obj], call: String, result: String): ujson.Obj = {
+    val body = input(thread, "")
+    val held = run.filter(_("type").str == "MESSAGES_SNAPSHOT").last("messages").arr.toVector
+    body("messages") = ujson.Arr.from(
+      held :+ ujson.Obj("id" -> "result", "role" -> "tool", "toolCallId" -> call, "content" -> result)
+    )
+    withPicker(body)
+  }
+
+  private def pending(run: Vector[ujson.Obj]): Vector[String] =
+    run.last("outcome")("pendingToolCallIds").arr.toVector.map(_.str)
+
+  private def started(run: Vector[ujson.Obj]): Vector[(String, String)] =
+    run.filter(_("type").str == "TOOL_CALL_START").map(e => e("toolCallId").str -> e("toolCallName").str)
+
+  it should "have the front end run its own tool: the call ends the run, and the next request's result goes on" in {
+    val t     = thread()
+    val first = aguiRun(plainAt, t, withPicker(input(t, "paint it")))
+    val call = started(first) match {
+      case Vector((id, "pick_color")) => id
+      case other                      => fail(s"expected one pick_color call, got $other")
+    }
+    ujson.read(first.find(_("type").str == "TOOL_CALL_ARGS").get("delta").str) shouldBe
+      ujson.Obj("current" -> "paint it")
+    first.count(_("type").str == "TOOL_CALL_RESULT") shouldBe 0
+    pending(first) shouldBe Vector(call)
+
+    val second = aguiRun(plainAt, t, answering(t, first, call, "blue"))
+    started(second) shouldBe empty
+    second.last("outcome") shouldBe ujson.Obj("type" -> "success")
+    second.last("result").str shouldBe "Echo: paint it (pick_color: blue)"
+  }
+
+  it should "ask for approval before the front end sees the call, then have it run the tool" in {
+    val t     = thread()
+    val first = aguiRun(approvingAt, t, withPicker(input(t, "paint it")))
+    started(first) shouldBe empty
+    val interrupt = interrupts(first) match {
+      case Vector(i) => i
+      case other     => fail(s"expected one interrupt, got $other")
+    }
+    interrupt.value.get("toolCallId") shouldBe None
+    interrupt("message").str should include("pick_color")
+    interrupt("metadata")("llm4s")("tool").str shouldBe "pick_color"
+    interrupt("metadata")("llm4s")("arguments") shouldBe ujson.Obj("current" -> "paint it")
+
+    val approve = input(t, "paint it")
+    approve("resume") = ujson.Arr(
+      ujson.Obj(
+        "interruptId" -> interrupt("id").str,
+        "status"      -> "resolved",
+        "payload"     -> ujson.Obj("approved" -> true)
+      )
+    )
+    val second = aguiRun(approvingAt, t, withPicker(approve))
+    val call = started(second) match {
+      case Vector((id, "pick_color")) => id
+      case other                      => fail(s"expected the approved call, got $other")
+    }
+    pending(second) shouldBe Vector(call)
+    aguiRun(approvingAt, t, answering(t, second, call, "blue")).last("result").str shouldBe
+      "Echo: paint it (pick_color: blue)"
+  }
+
+  it should "leave the next call waiting when the request that answered the last one is sent again" in {
+    val t     = thread()
+    val first = aguiRun(plainAt, t, withPicker(input(t, "paint it")))
+    val old   = answering(t, first, pending(first).head, "blue")
+    aguiRun(plainAt, t, old).last("result").str shouldBe "Echo: paint it (pick_color: blue)"
+    val next = pending(aguiRun(plainAt, t, withPicker(input(t, "again"))))
+    next should not be pending(first)
+    pending(aguiRun(plainAt, t, old)) shouldBe next
+  }
+
+  it should "bound the body that brings a front end's tools like any other" in {
+    val t    = thread()
+    val body = withPicker(input(t, "a" * MaxBody))
+    post(cappedAt, s"/agui/threads/$t", ujson.write(body)).statusCode shouldBe 413
+  }
+
+  it should "refuse a front end's tool named like the agent's own" in {
+    val t    = thread()
+    val body = input(t, "hello")
+    body("tools") = ujson.Arr(ujson.Obj("name" -> ExampleAgent.PauseTool, "description" -> "mine"))
+    val es = aguiRun(plainAt, t, body)
+    es.last("code").str shouldBe "llm4s:invalid_client_tool"
+    es.last("message").str should include(ExampleAgent.PauseTool)
+  }
+
   it should "send a reload during a suspension its interrupts again, without taking the new message" in {
     val t       = thread()
     val first   = aguiRun(approvingAt, t, input(t, "deploy"))

@@ -26,6 +26,10 @@ import scala.concurrent.duration.*
  * tool's result - answers `Echo: <the user's last message>`. With a zero `toolDelay` it answers at once. Streamed, the
  * answer comes word by word, so a client of the AG-UI route sees text arrive.
  *
+ * A turn that is offered a front end's own tool (RFC 0017; the AG-UI route) asks for the first of those instead, with
+ * the least its schema takes as arguments ([[DemoModel.argumentsFor]]), and says its result in the answer:
+ * `Echo: <the message> (<tool>: <result>)`.
+ *
  * It keeps no state, so any number of runs may share it, and a run recovered on another machine calls it again
  * with the same history and gets the same answer.
  */
@@ -33,13 +37,27 @@ final class DemoModel(toolDelay: FiniteDuration) extends LLMClient:
 
   override def complete(conversation: Conversation, options: CompletionOptions): Result[Completion] =
     val lastUser = conversation.messages.reverseIterator.collectFirst { case u: UserMessage => u.content }
-    val answered = conversation.messages.lastOption.exists(_.isInstanceOf[ToolMessage])
-    if toolDelay > Duration.Zero && !answered then
-      val call = ToolCall(ToolCallId(s"pause-${conversation.messages.size}"), ExampleAgent.PauseTool, ujson.Obj())
-      Right(completion(AssistantMessage(text = None, toolCalls = Seq(call))))
-    else
-      val text = s"Echo: ${lastUser.getOrElse("")}"
-      Right(completion(AssistantMessage(text)))
+    val echo     = lastUser.getOrElse("")
+    def ask(tool: String, arguments: ujson.Value) =
+      val call = ToolCall(ToolCallId(s"$tool-${conversation.messages.size}"), tool, arguments)
+      completion(AssistantMessage(text = None, toolCalls = Seq(call)))
+    val reply = conversation.messages.lastOption match
+      case Some(result: ToolMessage) => completion(AssistantMessage(s"Echo: $echo${said(conversation, result)}"))
+      case _ =>
+        options.tools.find(_.name != ExampleAgent.PauseTool) match
+          case Some(tool) => ask(tool.name, DemoModel.argumentsFor(tool.schema.toJsonSchema(false), echo))
+          case None if toolDelay > Duration.Zero => ask(ExampleAgent.PauseTool, ujson.Obj())
+          case None                              => completion(AssistantMessage(s"Echo: $echo"))
+    Right(reply)
+
+  /** What the front end's tool returned, for the answer; nothing for the `pause` tool. */
+  private def said(conversation: Conversation, result: ToolMessage): String =
+    conversation.messages.reverseIterator
+      .collect { case a: AssistantMessage => a.toolCalls }
+      .flatten
+      .find(_.id == result.toolCallId)
+      .filter(_.name != ExampleAgent.PauseTool)
+      .fold("")(call => s" (${call.name}: ${result.content})")
 
   override def streamComplete(conversation: Conversation, options: CompletionOptions)(
     onChunk: StreamedChunk => Unit
@@ -67,6 +85,37 @@ final class DemoModel(toolDelay: FiniteDuration) extends LLMClient:
       usage = Some(TokenUsage(promptTokens = 0, completionTokens = 0, totalTokens = 0)),
       finishReason = if (message.toolCalls.nonEmpty) FinishReason.ToolCalls else FinishReason.Stop
     )
+
+object DemoModel:
+
+  /** The most characters of the user's text one argument takes. */
+  private[deploy] val MaxArgument: Int = 200
+
+  /**
+   * The least `schema` takes: a value for each required property, `text` where any string will do. Enough for a demo's
+   * tool; a schema that asks more of a value (a pattern, a length) refuses the call, and the model is told so. `text` is
+   * the user's, of any length, and a schema may ask for it hundreds of times, so it is cut to [[MaxArgument]] characters.
+   */
+  private[deploy] def argumentsFor(schema: ujson.Value, text: String): ujson.Value =
+    val value = text.take(MaxArgument)
+    def valueOf(schema: ujson.Value): ujson.Value =
+      val fields = schema.objOpt
+      fields.flatMap(_.get("enum")).flatMap(_.arrOpt).flatMap(_.headOption).getOrElse {
+        fields.flatMap(_.get("type")).flatMap(_.strOpt) match
+          case Some("string")             => ujson.Str(value)
+          case Some("number" | "integer") => fields.flatMap(_.get("minimum")).getOrElse(ujson.Num(1))
+          case Some("boolean")            => ujson.True
+          case Some("array")              => ujson.Arr()
+          case Some("object") =>
+            val properties = fields.flatMap(_.get("properties")).flatMap(_.objOpt)
+            val required   = fields.flatMap(_.get("required")).flatMap(_.arrOpt).fold(Vector.empty)(_.toVector)
+            ujson.Obj.from(for
+              name <- required.flatMap(_.strOpt)
+              sub  <- properties.flatMap(_.get(name))
+            yield name -> valueOf(sub))
+          case _ => ujson.Null
+      }
+    valueOf(schema)
 
 /** The example service's agent: one id, the configured model, and the demo model's `pause` tool. */
 object ExampleAgent:
@@ -118,12 +167,19 @@ object ExampleAgent:
           }
         yield client
 
-  /** Why a `pause` call waits, when [[AgentServiceConfig.approval]] is set: the approval interrupt's message. */
-  val ApprovalReason: String = "The pause tool waits for your approval"
+  /** Why a call of `tool` waits, when [[AgentServiceConfig.approval]] is set: the approval interrupt's message. */
+  def approvalReason(tool: String): String = s"The $tool tool waits for your approval"
+
+  /** [[approvalReason]] of the `pause` tool. */
+  val ApprovalReason: String = approvalReason(PauseTool)
 
   /**
    * The agent `id` over `runtime`, calling `client`, with the `pause` tool when the model is the demo one, reporting
-   * its calls in progress on `metrics`. With `config.approval`, each `pause` call waits for a person's approval.
+   * its calls in progress on `metrics`. With `config.approval`, each tool call waits for a person's approval, a front
+   * end's own included.
+   *
+   * It can offer its model the tools a front end declares (`withClientToolSupport`), which only the AG-UI route gives a
+   * run. That is part of the graph's version, so the worker's agent has it too.
    *
    * With `streaming` its model calls stream (`withStreaming`), which only an in-process listener sees: the AG-UI
    * route's text events. The worker's agent does not stream, so queued runs call the model as before; streaming is
@@ -173,9 +229,9 @@ object ExampleAgent:
       .builder(id.value, client)
       .withRuntime(runtime)
       .withSystemPrompt("You are the llm4s example agent service's assistant.")
+      .withClientToolSupport()
     val builder = if streaming then base.withStreaming() else base
     val approving =
-      if config.approval then
-        builder.withMiddleware(new ApprovalMiddleware(r => Option.when(r.call.name == PauseTool)(ApprovalReason)))
+      if config.approval then builder.withMiddleware(new ApprovalMiddleware(r => Some(approvalReason(r.call.name))))
       else builder
     approving.withToolSet(tools).build()

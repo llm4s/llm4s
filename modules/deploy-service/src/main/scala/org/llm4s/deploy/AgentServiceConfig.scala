@@ -64,7 +64,8 @@ final case class ExampleSchedule(
  * @param metricsEnabled whether `GET /metrics` serves the runtime's metrics
  * @param webhook        the one webhook endpoint runs may name, under its name; `None` when no `url` is set
  * @param schedule       the schedule the service creates at start; `None` when no `cron` is set
- * @param approval       whether the demo model's `pause` call waits for a person's approval, so a run suspends on it
+ * @param approval       whether each tool call waits for a person's approval, so a run suspends on it: the demo model's
+ *                       `pause`, and a front end's own tools
  * @param aguiKeepAlive  how often an AG-UI response sends a keep-alive comment, which also finds a client that left
  * @param maxBodyBytes   the longest body a POST route reads; a longer one is answered `413` and is not parsed
  */

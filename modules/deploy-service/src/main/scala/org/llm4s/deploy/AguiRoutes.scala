@@ -10,7 +10,8 @@ import org.llm4s.agent.agui.{
   AguiOptions,
   AguiRun,
   AguiScope,
-  AguiSse
+  AguiSse,
+  ClientToolPolicy
 }
 import org.llm4s.agent.graph.{ Principal, TenantId }
 import org.llm4s.agent.service.QueueEntry
@@ -32,7 +33,10 @@ import scala.util.{ Try, Using }
  *    `RUN_FINISHED` or `RUN_ERROR`. A thread whose last run was cut off (its client left) is abandoned and the new
  *    turn runs (`AguiIncomplete.Abandon`); a suspended thread's interrupts are answered with `resume`, and input
  *    without one gets them again. `400` for a body that is not a `RunAgentInput`, `413` for one longer than
- *    `config.maxBodyBytes`, which is not parsed; what the run refuses is a `RUN_ERROR`.
+ *    `config.maxBodyBytes`, which is not parsed; what the run refuses is a `RUN_ERROR`. Tools the input declares
+ *    (`tools`, a CopilotKit action) are offered to the model, under `ClientToolPolicy.strict`: a call ends the run for
+ *    the front end to run the tool, and its next input brings the result (RFC 0017). This example takes any name; a real
+ *    server lists the ones its own pages ship (`ClientToolPolicy.withAllow`).
  *  - `GET /agui/runs/{entryId}`: a run queued through `POST /threads/{threadId}/runs`, followed wherever a worker runs
  *    it (`AguiRun.follow`): no text events, which are never stored, then the closing `MESSAGES_SNAPSHOT` and terminal
  *    event. As for `GET /runs/{entryId}`: `404` for an id never issued, `410` for an entry reclaimed or
@@ -53,7 +57,10 @@ class AguiRoutes(agent: Agent, service: AgentService, config: AgentServiceConfig
   import AguiRoutes.*
 
   private val options =
-    AguiOptions.default.withOnIncomplete(AguiIncomplete.Abandon).withMetrics(metrics)
+    AguiOptions.default
+      .withOnIncomplete(AguiIncomplete.Abandon)
+      .withClientTools(ClientToolPolicy.strict)
+      .withMetrics(metrics)
 
   @cask.post("/agui/threads/:threadId")
   def run(threadId: String, request: cask.Request): cask.Response[geny.Writable] = {

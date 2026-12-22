@@ -89,7 +89,8 @@ curl -s localhost:8080/threads/t1                                        # ... "
 
 **The agent** is a demo by default: a built-in scripted model that needs no provider, network or key. Each turn calls
 a `pause` tool that takes `LLM4S_SERVICE_TOOL_DELAY` (default `2 seconds`, long enough to cancel, interrupt or kill a
-run part-way), then answers `Echo: <query>`. `LLM4S_SERVICE_MODEL=provider` uses the application's default provider
+run part-way), then answers `Echo: <query>`. When an AG-UI request declares a front end's own tools, it calls the first of
+those instead ([guide](../docs/guide/agents/ag-ui.md#tools-that-run-in-the-browser)). `LLM4S_SERVICE_MODEL=provider` uses the application's default provider
 section instead (see [Configure a provider](#configure-a-provider)).
 
 **Everything is configured from `application.conf` or the environment**, so the service runs as a plain JVM
@@ -103,6 +104,7 @@ process as well as in the image:
 | `LLM4S_RUNTIME_LABEL`, `LLM4S_WORKER_LABEL` | Name this instance in claims, leases and logs (the manifests set the pod name) | random |
 | `LLM4S_SERVICE_MODEL` | `demo` or `provider` | `demo` |
 | `LLM4S_SERVICE_TOOL_DELAY` | How long the demo model's tool call takes | `2 seconds` |
+| `LLM4S_SERVICE_APPROVAL` | Every tool call waits for an approval | `false` |
 | `LLM4S_SERVICE_METRICS` | Serve `GET /metrics` | `true` |
 | `LLM4S_SERVICE_MAX_BODY_BYTES` | The longest body `POST /threads/{threadId}/runs` and `POST /agui/threads/{threadId}` read; a longer one is answered `413` and is not parsed | `10 MiB` |
 | `LLM4S_SERVICE_WEBHOOK_URL` / `_SECRET` | The one webhook endpoint, named `default`, that a run may name; every instance's dispatcher POSTs a signed delivery there when such a run's entry closes ([guide](../docs/guide/agents/multiple-machines.md#webhooks-on-run-completion)) | none |

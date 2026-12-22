@@ -9,7 +9,7 @@ grand_parent: User Guide
 type: guide
 module: llm4s-agent-agui
 since: 1.1.0
-cites_open_issues: [3457, 3458]
+cites_open_issues: [3458]
 cites_issues: [2451]
 ---
 
@@ -308,10 +308,55 @@ curl -N -X POST localhost:8080/agui/threads/t1 -H 'Content-Type: application/jso
 
 An `@ag-ui/client` `HttpAgent` pointed at `http://localhost:8080/agui/threads/<threadId>` works the same way.
 
+The route offers the tools a request declares, under `ClientToolPolicy.strict`. The demo model calls the first one with
+the least its schema takes. Declare one, and the run ends with its call in `pendingToolCallIds`:
+
+```bash
+curl -N -X POST localhost:8080/agui/threads/t2 -H 'Content-Type: application/json' -d '{
+  "threadId": "t2", "runId": "r1",
+  "messages": [{"id": "m1", "role": "user", "content": "paint it"}],
+  "tools": [{"name": "pick_color", "description": "Lets the user pick a colour", "parameters": {
+    "type": "object", "properties": {"current": {"type": "string"}}, "required": ["current"]}}]}'
+```
+
+Then be the browser: send what the tool returned, for the id you got.
+
+```bash
+CALL=call_...    # the id in pendingToolCallIds
+curl -N -X POST localhost:8080/agui/threads/t2 -H 'Content-Type: application/json' -d '{
+  "threadId": "t2", "runId": "r2",
+  "messages": [{"id": "m2", "role": "tool", "toolCallId": "'$CALL'", "content": "blue"}]}'
+```
+
+The answer is `Echo: paint it (pick_color: blue)`. With `LLM4S_SERVICE_APPROVAL=true` the first request ends on an
+approval instead, and the call comes once you approve it.
+
+With CopilotKit, declare the tool as you always do. This is the whole client, checked with `@copilotkit/core` 1.93.1. It
+runs in Node. A web page needs a proxy on its own origin, such as a CopilotRuntime, as the service sends no CORS headers:
+
+```ts
+import { HttpAgent } from "@ag-ui/client";
+import { CopilotKitCore } from "@copilotkit/core";
+import { z } from "zod";
+
+const agent = new HttpAgent({ url: "http://localhost:8080/agui/threads/t3", threadId: "t3", agentId: "default" });
+const core = new CopilotKitCore({
+  agents__unsafe_dev_only: { default: agent }, // production goes through a CopilotRuntime
+  tools: [{
+    name: "pick_color",
+    description: "Lets the user pick a colour",
+    parameters: z.object({ current: z.string() }),
+    handler: async ({ current }) => "blue",
+  }],
+});
+agent.addMessage({ id: crypto.randomUUID(), role: "user", content: "paint it" });
+await core.runAgent({ agent }); // runs the handler, sends its result, and ends with the answer
+```
+
 ## Limits
 
 - **`context` and `forwardedProps`** are ignored and counted (`llm4s.agui.ignored`), and so is `tools` until you allow it
-  (above). The example service allows none yet ([#3457](https://github.com/llm4s/llm4s/issues/3457)).
+  (above).
 - **A user message has no such id.** An input whose last message is the user's is a new turn, also when it is a retry of
   one that got through, and browser calls that wait then are answered with an error, as above. Do not retry one blindly.
 - **A server tool's call id starts once per request.** With a provider that repeats ids, a server call in the message's
