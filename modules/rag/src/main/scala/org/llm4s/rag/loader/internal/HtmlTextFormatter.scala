@@ -25,6 +25,9 @@ final private[internal] class HtmlTextFormatter {
   /** The text of each `<pre>`, by the index in its token. */
   private val pres = ArrayBuffer.empty[String]
 
+  /** How many `<blockquote>`s the node being written is in. */
+  private var quoteDepth = 0
+
   def format(root: Element): String = {
     // The page's own markers, removed from the decoded text (Jsoup has already turned `&#xE000;` into one), so the only
     // ones left are those written below
@@ -101,9 +104,12 @@ final private[internal] class HtmlTextFormatter {
           pres += codeOf(child)
           sb.append("\n").append(preToken(pres.size - 1)).append("\n")
 
-        case "blockquote" =>
+        case "blockquote" if quoteDepth < MaxQuoteDepth =>
           sb.append("\n\n")
-          contentOf(child).trim.split("\n").foreach { line =>
+          quoteDepth += 1
+          val quoted = contentOf(child)
+          quoteDepth -= 1
+          quoted.trim.split("\n").foreach { line =>
             sb.append(OwnLine).append(s"> ${withoutOwnLine(tidy(line))}".trim).append("\n")
           }
           sb.append("\n")
@@ -113,7 +119,8 @@ final private[internal] class HtmlTextFormatter {
           writeTable(child, sb)
           sb.append("\n")
 
-        case tag if BlockTags.contains(tag) =>
+        // a quote nested deeper than `MaxQuoteDepth` is a block of the quote it is in
+        case tag if tag == "blockquote" || BlockTags.contains(tag) =>
           sb.append("\n\n")
           child.childNodes().asScala.foreach(write(_, sb))
           sb.append("\n\n")
@@ -291,6 +298,12 @@ private[internal] object HtmlTextFormatter {
 
   /** The deepest indentation written: a list nested further is indented no more, so a line's length stays bounded. */
   private[internal] val MaxIndent = 16
+
+  /**
+   * The most `> ` a line is given. Every level of quoting rewrites each of its lines, so without a bound a page of
+   * nested quotes is written out many times over (#4239).
+   */
+  private[internal] val MaxQuoteDepth = 16
 
   /** `line` one level deeper, on a line of its own. */
   private def indented(line: String): String = {
