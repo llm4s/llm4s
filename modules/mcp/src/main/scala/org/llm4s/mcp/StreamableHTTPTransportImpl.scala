@@ -367,9 +367,10 @@ class StreamableHTTPTransportImpl(
   /**
    * Ends the session on the server, if there is one, with a DELETE. Each session is ended once. The DELETE is sent on a
    * thread of its own, so it goes out on a thread that was interrupted too, and is waited for a second at most. Its
-   * headers are read on this one, as every request's are: an API key provider may depend on the thread that asks, and one
-   * that has to fetch its key would fail on an interrupted thread. All of it is a handshake, so that another close
-   * meanwhile, which finds no session, leaves the client open for the DELETE.
+   * headers are read on this one, as every request's are: an API key provider may depend on the thread that asks. The
+   * thread's interrupt is set aside for it, or a provider that has to fetch its key would fail; another interrupt ends
+   * that wait. All of it is a handshake, so that another close meanwhile, which finds no session, leaves the client
+   * open for the DELETE.
    */
   private def endSession(): Unit = owned.handshake {
     // Send DELETE request to explicitly terminate session if we have one

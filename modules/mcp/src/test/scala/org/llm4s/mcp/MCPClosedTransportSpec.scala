@@ -703,7 +703,7 @@ class MCPClosedTransportSpec extends AnyFlatSpec with TestTimeLimit with Matcher
         }
         .join(8000)
       kept.get shouldBe true
-      server.sessions.asScala shouldBe empty
+      eventually(server.sessions.asScala shouldBe empty)
   }
 
   it should "end its session when it is closed again before the first close has sent the end" in withSessionServer {
@@ -715,6 +715,20 @@ class MCPClosedTransportSpec extends AnyFlatSpec with TestTimeLimit with Matcher
       )
       transport.close()
       again.get shouldBe true
-      server.sessions.asScala shouldBe empty
+      eventually(server.sessions.asScala shouldBe empty)
+  }
+
+  it should "close, and keep the interrupt, when an interrupt ends the wait for its key" in withSessionServer {
+    (_, url) =>
+      val transport = withSession(url, () => throw new InterruptedException("no key"))
+      val kept      = new AtomicBoolean(false)
+      Thread
+        .ofVirtual()
+        .start { () =>
+          transport.close() // a throw would skip the next line, as it would have skipped closing the HTTP client
+          kept.set(Thread.currentThread().isInterrupted)
+        }
+        .join(8000)
+      kept.get shouldBe true
   }
 }
