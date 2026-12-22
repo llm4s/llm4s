@@ -55,13 +55,16 @@ class SSETransportImpl(
 
   private val logger                      = LoggerFactory.getLogger(getClass)
   private val requestId                   = new AtomicLong(0)
-  private val httpClient: Llm4sHttpClient = http.httpClient.getOrElse(Llm4sHttpClient.create())
-  private val ownsClient                  = http.httpClient.isEmpty
+  private val owned                       = TransportHttpClient.of(http)
+  private val httpClient: Llm4sHttpClient = owned.client
 
-  private val connectLock                               = new Object
-  @volatile private var stream: Option[EventStream]     = None
-  @volatile private var hadStream                       = false
-  @volatile private var handshakeNeeded                 = false
+  private val connectLock                           = new Object
+  @volatile private var stream: Option[EventStream] = None
+  @volatile private var hadStream                   = false
+  @volatile private var handshakeNeeded             = false
+  @volatile private var closed                      = false
+  // The stream whose endpoint event is awaited: a close ends it, without waiting for `connectLock`, which is held then
+  @volatile private var opening: Option[EventStream]    = None
   @volatile private var protocolVersion: Option[String] = None
 
   logger.info(s"SSETransport($name) initialized for URL: ${HttpFailures.safeEndpoint(url)} with timeout: $timeout")
@@ -184,21 +187,28 @@ class SSETransportImpl(
    * stream after an earlier one is a new session: anything but `initialize` is refused there until the handshake has
    * run again ([[MCPSessionLost]]).
    */
+  private def refused: LLMError = SimpleError("SSE transport error: the transport is closed")
+
   private def streamFor(request: Option[JsonRpcRequest], deadline: Deadline): Result[EventStream] =
     connectLock.synchronized {
       val open = stream match {
+        case _ if closed         => Left(refused)
         case Some(s) if !s.ended => Right(s)
         case previous =>
           previous.foreach(_.close())
           stream = None
-          openStream(deadline).map { s =>
+          owned.handshake(openStream(deadline)).flatMap { s =>
             stream = Some(s)
             if (hadStream) {
               logger.warn(s"SSETransport($name) reopened the event stream: a new session, which needs the handshake")
               handshakeNeeded = true
             }
             hadStream = true
-            s
+            // `close` may have looked for a stream before this one was there
+            if (closed) {
+              s.close()
+              Left(refused)
+            } else Right(s)
           }
       }
       open.flatMap { s =>
@@ -248,7 +258,11 @@ class SSETransportImpl(
         )
       case Right(response) =>
         val s = new EventStream(response)
-        await(s.endpoint, deadline) match {
+        opening = Some(s)
+        if (closed) s.close()
+        val named = await(s.endpoint, deadline)
+        opening = None
+        named match {
           case Right(_) =>
             logger.info(s"SSETransport($name) established an MCP session")
             Right(s)
@@ -414,17 +428,12 @@ class SSETransportImpl(
     }
 
   /** Closes the event stream, which ends the session, fails any call still waiting, and closes an owned client. */
+  /** Closes the event stream, which ends the session. A message sent on the transport from now on is refused. */
   override def close(): Unit = {
     logger.info(s"SSETransport($name) closing connection to ${HttpFailures.safeEndpoint(url)}")
-    val open = connectLock.synchronized {
-      val s = stream
-      stream = None
-      hadStream = false
-      handshakeNeeded = false
-      s
-    }
-    open.foreach(_.close())
-    if (ownsClient) httpClient.close()
+    closed = true
+    (opening.toSeq ++ stream).distinct.foreach(_.close())
+    owned.close()
   }
 
   // Generates unique request IDs
