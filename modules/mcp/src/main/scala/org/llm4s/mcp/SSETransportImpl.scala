@@ -62,6 +62,7 @@ class SSETransportImpl(
   @volatile private var stream: Option[EventStream]     = None
   @volatile private var hadStream                       = false
   @volatile private var handshakeNeeded                 = false
+  private var closed                                    = false // guarded by connectLock
   @volatile private var protocolVersion: Option[String] = None
 
   logger.info(s"SSETransport($name) initialized for URL: ${HttpFailures.safeEndpoint(url)} with timeout: $timeout")
@@ -187,6 +188,8 @@ class SSETransportImpl(
   private def streamFor(request: Option[JsonRpcRequest], deadline: Deadline): Result[EventStream] =
     connectLock.synchronized {
       val open = stream match {
+        // after close: a stream opened now would be one nobody closes (#3082)
+        case _ if closed         => Left(SimpleError("SSE transport error: the transport is closed"))
         case Some(s) if !s.ended => Right(s)
         case previous =>
           previous.foreach(_.close())
@@ -419,8 +422,7 @@ class SSETransportImpl(
     val open = connectLock.synchronized {
       val s = stream
       stream = None
-      hadStream = false
-      handshakeNeeded = false
+      closed = true
       s
     }
     open.foreach(_.close())
