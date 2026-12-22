@@ -309,7 +309,9 @@ curl -N -X POST localhost:8080/agui/threads/t1 -H 'Content-Type: application/jso
 An `@ag-ui/client` `HttpAgent` pointed at `http://localhost:8080/agui/threads/<threadId>` works the same way.
 
 The route offers the tools a request declares, under `ClientToolPolicy.strict`. The demo model calls the first one with
-the least its schema takes. Declare one, and the run ends with its call in `pendingToolCallIds`:
+the least its schema takes. It fills in types, `enum` and `minimum` only: a schema that asks more of a required value (a
+union, a length, another bound) has its call refused, and the answer says why. Declare one, and the run ends with its call
+in `pendingToolCallIds`:
 
 ```bash
 curl -N -X POST localhost:8080/agui/threads/t2 -H 'Content-Type: application/json' -d '{

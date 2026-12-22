@@ -93,9 +93,9 @@ object DemoModel:
 
   /**
    * The least `schema` takes: a value for each required property the schema describes, `text` where any string will do.
-   * Enough for a demo's tool; a schema that asks more of a value (a pattern, a length) refuses the call, and the model is
-   * told so. `text` is the user's, of any length, and a schema may ask for it hundreds of times, so it is cut to
-   * [[MaxArgument]] characters, and the cut never splits a surrogate pair.
+   * Enough for a demo's tool; a schema that asks more of a value (a pattern, a length, a union, a bound but `minimum`)
+   * refuses the call, and the model is told so. `text` is the user's, of any length, and a schema may ask for it
+   * hundreds of times, so it is cut to [[MaxArgument]] characters, and the cut never splits a surrogate pair.
    */
   private[deploy] def argumentsFor(schema: ujson.Value, text: String): ujson.Value =
     // never half a surrogate pair
