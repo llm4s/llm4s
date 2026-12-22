@@ -291,11 +291,14 @@ class StreamableHTTPTransportImpl(
   }
 
   override def sendNotification(notification: JsonRpcNotification): Result[Unit] =
+    if (notification.method == MCPTransportImpl.Initialized) owned.handshake(postNotification(notification))
+    else postNotification(notification)
+
+  private def postNotification(notification: JsonRpcNotification): Result[Unit] =
     if (closed) refused
     else {
       logger.debug(s"StreamableHTTPTransport($name) sending notification to $url: method=${notification.method}")
-      def sent = postMessage(write(notification), "notification")
-      if (notification.method == MCPTransportImpl.Initialized) owned.handshake(sent) else sent
+      postMessage(write(notification), "notification")
     }
 
   /** POSTs a message that gets no JSON-RPC reply: a notification, or an answer to a server's request. */
@@ -363,22 +366,25 @@ class StreamableHTTPTransportImpl(
 
   /**
    * Ends the session on the server, if there is one, with a DELETE. Each session is ended once. The DELETE is sent on a
-   * thread of its own, so it goes out on a thread that was interrupted too, and is waited for a second at most.
+   * thread of its own, so it goes out on a thread that was interrupted too, and is waited for a second at most. Its
+   * headers are read on this one, as every request's are: an API key provider may depend on the thread that asks.
    */
   private def endSession(): Unit =
     // Send DELETE request to explicitly terminate session if we have one
     // The headers come from the API key provider, which may throw (#4099): the DELETE is best effort, so a
     // throw must not skip clearing the session or closing the client below
     mcpSessionId.getAndSet(None).foreach { sessionId =>
-      MCPTransportImpl.joinKeepingInterrupt(owned.detached(delete(sessionId)), 1000)
+      Try(http.requestHeaders(Map("mcp-session-id" -> sessionId))) match { // lowercase per spec
+        case Success(Right(headers)) => owned.detached(delete(headers))
+        case Success(Left(e)) =>
+          logger.debug(s"StreamableHTTPTransport($name) session not terminated: ${e.message}")
+        case Failure(t) =>
+          logger.debug(s"StreamableHTTPTransport($name) session termination threw: ${t.getMessage}")
+      }
     }
 
-  private def delete(sessionId: String): Unit =
-    Try(
-      http
-        .requestHeaders(Map("mcp-session-id" -> sessionId)) // lowercase per spec
-        .flatMap(headers => httpClient.delete(url = url, headers = headers, timeout = timeout))
-    ) match {
+  private def delete(headers: Map[String, String]): Unit =
+    Try(httpClient.delete(url = url, headers = headers, timeout = timeout)) match {
       case Success(Right(_)) =>
         logger.debug(s"StreamableHTTPTransport($name) sent session termination request")
       case Success(Left(e)) =>

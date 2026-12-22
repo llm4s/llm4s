@@ -6,9 +6,11 @@ import ch.qos.logback.core.AppenderBase
 import com.sun.net.httpserver.HttpExchange
 import org.llm4s.error.SimpleError
 import org.llm4s.http.Llm4sHttpClient
+import org.llm4s.llmconnect.auth.ApiKeyProvider
 import org.llm4s.testkit.LocalProviderTestServer
 import org.llm4s.testutil.TestTimeLimit
 import org.llm4s.toolapi.ToolFunction
+import org.llm4s.types.ProviderModelTypes.ApiKey
 import org.llm4s.types.Result
 import org.scalatest.EitherValues
 import org.scalatest.concurrent.Eventually
@@ -97,6 +99,8 @@ class MCPClosedTransportSpec extends AnyFlatSpec with TestTimeLimit with Matcher
     val opened   = new AtomicInteger()
     // run while the client waits for the reply to `initialize`, its session already open
     @volatile var beforeReply: () => Unit = () => ()
+    // run before a `tools/call` is answered
+    @volatile var beforeResult: () => Unit = () => ()
     // run before a notification is acknowledged, and before the end of a session is, once it has ended
     @volatile var beforeAck: () => Unit = () => ()
     @volatile var beforeEnd: () => Unit = () => ()
@@ -124,7 +128,9 @@ class MCPClosedTransportSpec extends AnyFlatSpec with TestTimeLimit with Matcher
                 beforeReply()
                 Handshake
               case "tools/list" => Tools
-              case _            => Called
+              case _ =>
+                beforeResult()
+                Called
             }
             LocalProviderTestServer.sendJsonResponse(exchange, 200, reply(id, result))
         }
@@ -370,6 +376,41 @@ class MCPClosedTransportSpec extends AnyFlatSpec with TestTimeLimit with Matcher
       }
     }
 
+  /** How long closing a client of `config` takes while a call it made waits for `answer`; `asked` once it does. */
+  private def closeDuringCall(config: MCPServerConfig, asked: CountDownLatch): FiniteDuration =
+    withClient(config) { client =>
+      val tool = echo(client)
+      val call = Thread.ofVirtual().start(() => tool.execute(ujson.Obj()): Unit)
+      asked.await(10, TimeUnit.SECONDS) shouldBe true
+      val began = System.nanoTime()
+      client.close()
+      val took = (System.nanoTime() - began).nanos
+      call.interrupt()
+      took
+    }
+
+  "Closing a client while a call on it is not answered" should "not wait long for it, over Streamable HTTP" in
+    withSessionServer { (server, url) =>
+      val (asked, answer) = (new CountDownLatch(1), new CountDownLatch(1))
+      server.beforeResult = () => { asked.countDown(); answer.await(20, TimeUnit.SECONDS): Unit }
+      Using.resource(new AutoCloseable { def close(): Unit = answer.countDown() }) { _ =>
+        closeDuringCall(MCPServerConfig.streamableHTTP("http", url, 30.seconds), asked) should be < 5.seconds
+        server.sessions.asScala shouldBe empty
+      }
+    }
+
+  it should "not wait long for it, over HTTP+SSE" in {
+    val (asked, answer) = (new CountDownLatch(1), new CountDownLatch(1))
+    Using.resource(sseServerWith { method =>
+      if (method == "tools/call") { asked.countDown(); answer.await(20, TimeUnit.SECONDS): Unit }
+    }) { server =>
+      Using.resource(new AutoCloseable { def close(): Unit = answer.countDown() }) { _ =>
+        closeDuringCall(MCPServerConfig.sse("sse", server.url, 30.seconds), asked) should be < 5.seconds
+        eventually(server.openStreams shouldBe 0)
+      }
+    }
+  }
+
   "Closing a client on an interrupted thread" should "still end its session, and keep the interrupt" in
     withSessionServer { (server, url) =>
       withClient(MCPServerConfig.streamableHTTP("http", url, 10.seconds)) { client =>
@@ -601,5 +642,36 @@ class MCPClosedTransportSpec extends AnyFlatSpec with TestTimeLimit with Matcher
       (System.nanoTime() - began).nanos should be < 5.seconds
       eventually(server.sessions.asScala shouldBe empty)
     }
+  }
+
+  it should "end its session on an interrupted thread that goes on to close the HTTP client it was given" in
+    withSessionServer { (server, url) =>
+      val http      = Llm4sHttpClient.create()
+      val transport = new StreamableHTTPTransportImpl(url, "http", 10.seconds, http)
+      transport.sendRequest(list.copy(method = "initialize")).isRight shouldBe true
+      val kept = new AtomicBoolean(false)
+      Thread
+        .ofVirtual()
+        .start { () =>
+          Thread.currentThread().interrupt()
+          transport.close()
+          kept.set(Thread.currentThread().isInterrupted)
+          http.close()
+        }
+        .join(8000)
+      kept.get shouldBe true
+      server.sessions.asScala shouldBe empty
+    }
+
+  it should "end its session with the key the closing thread is given" in withSessionServer { (server, url) =>
+    val tenant = new ThreadLocal[String]()
+    val keys = new ApiKeyProvider {
+      def current(): Result[ApiKey] = Option(tenant.get).toRight(SimpleError("no tenant on this thread")).map(ApiKey(_))
+    }
+    val transport = new StreamableHTTPTransportImpl(url, "http", 10.seconds, MCPHttpOptions().withApiKey(keys))
+    tenant.set("t1")
+    transport.sendRequest(list.copy(method = "initialize")).isRight shouldBe true
+    transport.close()
+    server.sessions.asScala shouldBe empty
   }
 }
