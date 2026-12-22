@@ -662,12 +662,13 @@ class AguiClientToolsSpec
     finishedResult(events) shouldBe Some(ujson.Str("four"))
     results(events).map(_._1) shouldBe Vector("s1")
     toolMessages(client).keySet shouldBe Set("s1", "c1")
-    // it opens on the thread as it waited, and the client ends on the thread as the message's turn left it: more
-    // messages than the results' turn left, the user's question and its answer among them
+    // it opens on the thread as it waited, and the client ends on the thread as the message's turn left it
     events.collectFirst { case StateSnapshot(state) => state("messages").num.toInt } shouldBe Some(before)
     val after = messages()
     AguiRunSpec.stateOf(events)("messages").num.toInt shouldBe after
-    after should be > before + 2
+    // the results' turn adds s1's and c1's results and "ok", the message's turn the question and "four": so the state
+    // between the two runs, five fewer, cannot pass for the last
+    after shouldBe before + 5
   }
 
   it should "free the thread when the client leaves during the first of the two runs" in {
