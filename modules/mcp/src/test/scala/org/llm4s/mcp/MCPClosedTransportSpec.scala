@@ -488,6 +488,33 @@ class MCPClosedTransportSpec extends AnyFlatSpec with TestTimeLimit with Matcher
       }
     }
 
+  // it arrives while the close runs, and gets its turn once the close is over
+  it should "be refused when it was made during the close" in withSessionServer { (server, url) =>
+    withClient(MCPServerConfig.streamableHTTP("http", url, 10.seconds)) { client =>
+      val second = new AtomicReference[Option[Result[Unit]]](None)
+      val once   = new AtomicBoolean(false)
+      val waiter = Thread.ofPlatform().unstarted(() => second.set(Some(client.initialize())))
+      server.beforeReply = () =>
+        if (once.compareAndSet(false, true)) {
+          val real = client.transport.getOrElse(fail("no transport"))
+          client.transport = Some(new LosesSession(real, () => ()) {
+            override def close(): Unit = {
+              waiter.start()
+              eventually(waiter.getState shouldBe Thread.State.WAITING): Unit
+              super.close()
+            }
+          })
+          client.close()
+        }
+      client.initialize().isLeft shouldBe true
+      waiter.join(8000)
+
+      second.get.map(_.isLeft) shouldBe Some(true)
+      server.opened.get shouldBe 1
+      eventually(server.sessions.asScala shouldBe empty)
+    }
+  }
+
   // the client closes its transport over the version, which is no reason to tell the second call it was closed
   "A call waiting for a handshake that fails over the protocol version" should "be told of the version too" in
     withSessionServer { (server, url) =>

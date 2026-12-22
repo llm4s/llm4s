@@ -95,7 +95,7 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
     if (closesBegun.get == closesSeen) Right(())
     else {
       giveUp(t)
-      Left(beingClosed)
+      Left(wasClosed)
     }
   }
 
@@ -105,7 +105,7 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
     t.close()
   }
 
-  private def beingClosed: LLMError = SimpleError(s"MCP client for ${config.name} is being closed")
+  private def wasClosed: LLMError = SimpleError(s"MCP client for ${config.name} was closed")
 
   /** The server's reply to `initialize`, sent on `t`. */
   private def greet(t: MCPTransportImpl): Result[JsonRpcResponse] =
@@ -188,7 +188,7 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
     val closesSeen = closesBegun.get
     withSessionLock[Unit] {
       if (initialized) Right(())
-      else if (closesDone < closesSeen || closesBegun.get != closesSeen) Left(beingClosed)
+      else if (closesDone < closesSeen || closesBegun.get != closesSeen) Left(wasClosed)
       else connect(closesSeen).flatMap { case (transportImpl, response) => completeHandshake(transportImpl, response) }
     }
   }
@@ -208,7 +208,7 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
         ready = Some(transportImpl)
       }
       // The client may have been closed since: a caller told all is well would go on, and connect it again
-      _ <- Either.cond(initialized, (), beingClosed)
+      _ <- Either.cond(initialized, (), wasClosed)
     } yield logger.info(s"Initialized MCP client for ${config.name} with protocol $version")
 
   /**
