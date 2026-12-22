@@ -4,7 +4,6 @@ title: People
 nav_order: 17
 description: "The people who build, maintain and grow LLM4S: its maintainers, its contributors and the wider community around it."
 permalink: /people/
-cites_issues: [1117]
 type: community
 ---
 

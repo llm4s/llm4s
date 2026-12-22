@@ -5,7 +5,6 @@ description: "Agent.withClientTools, AgentBuilder.withClientToolSupport and Susp
 parent: RFCs
 grand_parent: Reference
 nav_exclude: true
-cites_issues: all
 type: project
 module: llm4s-agent
 ---

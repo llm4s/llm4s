@@ -5,7 +5,6 @@ description: "Agent.pending, Suspension.taskCalls and a stream overload in the f
 parent: RFCs
 grand_parent: Reference
 nav_exclude: true
-cites_issues: all
 type: project
 module: llm4s-agent-agui
 since: 1.1.0

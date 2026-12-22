@@ -6,7 +6,6 @@ search_title: "Evaluate LLM prompts in Scala with llm4s-eval"
 parent: Testing and Evaluation
 nav_order: 3
 grand_parent: User Guide
-cites_issues: [428, 3431]
 type: guide
 module: llm4s-eval
 since: 1.1.0

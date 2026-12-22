@@ -6,7 +6,6 @@ search_title: "OpenAI provider reference for Scala (LLM4S)"
 parent: Providers
 grand_parent: Reference
 nav_order: 1
-cites_closed_issues: [2900]
 type: reference
 module: llm4s-openai
 ---

@@ -6,7 +6,6 @@ search_title: "Use LLM4S with circe, play-json, zio-json and jsoniter-scala"
 parent: Calling Models
 nav_order: 114
 grand_parent: User Guide
-cites_closed_issues: [1458, 1472, 1597, 2295]
 type: guide
 ---
 
