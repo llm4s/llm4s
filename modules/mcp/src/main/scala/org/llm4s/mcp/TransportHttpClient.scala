@@ -21,11 +21,17 @@ final private[mcp] class TransportHttpClient(val client: Llm4sHttpClient, owned:
   /** Runs `body`, which the client stays open for; the last to finish after [[close]] has it closed, on another thread. */
   def handshake[A](body: => A): A = {
     handshakes.incrementAndGet(): Unit
-    Using.resource(new AutoCloseable {
-      def close(): Unit =
-        if (handshakes.decrementAndGet() == 0 && closing.get) Thread.ofVirtual().start(() => release()): Unit
-    })(_ => body)
+    Using.resource(finished)(_ => body)
   }
+
+  /** Runs `body` as a [[handshake]] on a thread of its own, which an interrupt of the caller does not reach. */
+  def detached(body: => Unit): Thread = {
+    handshakes.incrementAndGet(): Unit
+    Thread.ofVirtual().start(() => Using.resource(finished)(_ => body))
+  }
+
+  private def finished: AutoCloseable = () =>
+    if (handshakes.decrementAndGet() == 0 && closing.get && owned) Thread.ofVirtual().start(() => release()): Unit
 
   def close(): Unit = {
     closing.set(true)

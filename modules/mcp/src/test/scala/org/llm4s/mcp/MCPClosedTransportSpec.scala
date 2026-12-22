@@ -1,5 +1,8 @@
 package org.llm4s.mcp
 
+import ch.qos.logback.classic.{ Level, Logger }
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.AppenderBase
 import com.sun.net.httpserver.HttpExchange
 import org.llm4s.error.SimpleError
 import org.llm4s.http.Llm4sHttpClient
@@ -12,6 +15,7 @@ import org.scalatest.concurrent.Eventually
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.time.{ Seconds, Span }
+import org.slf4j.LoggerFactory
 
 import java.nio.charset.StandardCharsets
 import java.nio.file.{ Files, Path }
@@ -93,18 +97,24 @@ class MCPClosedTransportSpec extends AnyFlatSpec with TestTimeLimit with Matcher
     val opened   = new AtomicInteger()
     // run while the client waits for the reply to `initialize`, its session already open
     @volatile var beforeReply: () => Unit = () => ()
+    // run before a notification is acknowledged, and before the end of a session is, once it has ended
+    @volatile var beforeAck: () => Unit = () => ()
+    @volatile var beforeEnd: () => Unit = () => ()
     // answers every request with a 500, as a server that is not up yet
     @volatile var down = false
     def handle(exchange: HttpExchange): Unit = {
       val body = new String(exchange.getRequestBody.readAllBytes(), StandardCharsets.UTF_8)
       if (exchange.getRequestMethod == "DELETE") {
         sessions.remove(exchange.getRequestHeaders.getFirst("mcp-session-id")): Unit
+        beforeEnd()
         empty(exchange, 200)
       } else {
         val message = ujson.read(body)
         message.obj.get("id").map(_.str) match {
           case Some(_) if down => empty(exchange, 500)
-          case None            => empty(exchange, 202)
+          case None =>
+            beforeAck()
+            empty(exchange, 202)
           case Some(id) =>
             val result = message("method").str match {
               case "initialize" =>
@@ -324,6 +334,60 @@ class MCPClosedTransportSpec extends AnyFlatSpec with TestTimeLimit with Matcher
     }
   }
 
+  it should "not wait for it, for a server that does not acknowledge that the handshake is over" in {
+    withSessionServer { (server, url) =>
+      withClient(MCPServerConfig.streamableHTTP("http", url, 30.seconds)) { client =>
+        val (waiting, answer) = (new CountDownLatch(1), new CountDownLatch(1))
+        server.beforeAck = () => { waiting.countDown(); answer.await(20, TimeUnit.SECONDS): Unit }
+        Using.resource(new AutoCloseable { def close(): Unit = answer.countDown() }) { _ =>
+          closeWhileUnanswered(client, waiting)(()) should be < 5.seconds
+        }
+      }
+    }
+    val release = new CountDownLatch(1)
+    Using.resource(new LegacySseServer(holdAck = b => Option.when(b("method").str == initialized.method)(release))) {
+      server =>
+        Using.resource(new AutoCloseable { def close(): Unit = release.countDown() }) { _ =>
+          withClient(MCPServerConfig.sse("sse", server.url, 30.seconds)) { client =>
+            closeWhileUnanswered(client, server.ackHeld)(()) should be < 5.seconds
+          }
+        }
+    }
+  }
+
+  "Closing a client whose server does not answer the end of its session" should "not wait long for it" in
+    withSessionServer { (server, url) =>
+      val answer = new CountDownLatch(1)
+      server.beforeEnd = () => answer.await(20, TimeUnit.SECONDS): Unit
+      Using.resource(new AutoCloseable { def close(): Unit = answer.countDown() }) { _ =>
+        withClient(MCPServerConfig.streamableHTTP("http", url, 30.seconds)) { client =>
+          echo(client): Unit
+          val began = System.nanoTime()
+          client.close()
+          (System.nanoTime() - began).nanos should be < 5.seconds
+          server.sessions.asScala shouldBe empty
+        }
+      }
+    }
+
+  "Closing a client on an interrupted thread" should "still end its session, and keep the interrupt" in
+    withSessionServer { (server, url) =>
+      withClient(MCPServerConfig.streamableHTTP("http", url, 10.seconds)) { client =>
+        echo(client): Unit
+        val kept = new AtomicBoolean(false)
+        Thread
+          .ofVirtual()
+          .start { () =>
+            Thread.currentThread().interrupt()
+            client.close()
+            kept.set(Thread.currentThread().isInterrupted)
+          }
+          .join(5000)
+        kept.get shouldBe true
+        eventually(server.sessions.asScala shouldBe empty)
+      }
+    }
+
   "A client closed during its first handshake, over HTTP+SSE," should "leave no event stream open" in {
     @volatile var beforeReply: () => Unit = () => ()
     Using.resource(sseServerWith(method => if (method == "initialize") beforeReply())) { server =>
@@ -387,8 +451,11 @@ class MCPClosedTransportSpec extends AnyFlatSpec with TestTimeLimit with Matcher
       eventually(lastServer(pidFile) shouldBe None)
   }
 
-  /** Closes a registry while it lists a server's tools, on a client that connects again and then answers `listed`. */
-  private def closeWhileListing(listed: Result[Seq[ToolFunction[?]]]): Boolean = {
+  /**
+   * Closes a registry while `ask` has it ask a server for its tools or for a sign of life, on a client that connects
+   * again and then answers `listed`. Whether that connection is still open afterwards.
+   */
+  private def openAfterCloseDuring(ask: MCPToolRegistry => Any, listed: Result[Seq[ToolFunction[?]]]): Boolean = {
     val open   = new AtomicBoolean(false)
     val closed = new CountDownLatch(1)
     lazy val registry: MCPToolRegistry =
@@ -412,16 +479,20 @@ class MCPClosedTransportSpec extends AnyFlatSpec with TestTimeLimit with Matcher
         initialize().flatMap(_ => listed)
       }
     }
-    registry.refreshCache()
+    ask(registry): Unit
     open.get
   }
 
   "A registry closed by an interrupted thread while it lists a server's tools" should "keep no client connected" in {
-    closeWhileListing(Right(Seq.empty)) shouldBe false
+    openAfterCloseDuring(_.refreshCache(), Right(Seq.empty)) shouldBe false
   }
 
   it should "keep none connected when the listing fails either" in {
-    closeWhileListing(Left(SimpleError("tools/list failed"))) shouldBe false
+    openAfterCloseDuring(_.refreshCache(), Left(SimpleError("tools/list failed"))) shouldBe false
+  }
+
+  it should "keep none connected when it was checking the server's health" in {
+    openAfterCloseDuring(_.healthCheck(), Right(Seq.empty)) shouldBe false
   }
 
   // ---- each transport by itself
@@ -450,6 +521,36 @@ class MCPClosedTransportSpec extends AnyFlatSpec with TestTimeLimit with Matcher
         )
         server.streamsOpened shouldBe 1
       }
+    }
+
+  /** Runs `act` once, when an SSE transport has logged that the server named its endpoint: no earlier hook is there. */
+  private def onceEndpointIsNamed[A](act: => Unit)(body: => A): A = {
+    val once = new AtomicBoolean(false)
+    val appender = new AppenderBase[ILoggingEvent] {
+      override def append(event: ILoggingEvent): Unit =
+        if (event.getFormattedMessage.contains("established an MCP session") && once.compareAndSet(false, true)) act
+    }
+    val logger = LoggerFactory.getLogger(classOf[SSETransportImpl]).asInstanceOf[Logger]
+    val level  = logger.getLevel
+    logger.setLevel(Level.INFO)
+    appender.start()
+    logger.addAppender(appender)
+    Using.resource(new AutoCloseable {
+      def close(): Unit = {
+        logger.detachAppender(appender): Unit
+        logger.setLevel(level)
+      }
+    })(_ => body)
+  }
+
+  // the stream is then neither one being opened nor the transport's own yet, so the close does not see it
+  "An HTTP+SSE transport closed just as the server has named its endpoint" should "leave no stream open, and not hang" in
+    Using.resource(sseServer) { server =>
+      val transport = new SSETransportImpl(server.url, "sse", 5.seconds)
+      onceEndpointIsNamed(transport.close()) {
+        transport.sendRequest(list.copy(method = "initialize")).left.value.message should include("closed")
+      }
+      eventually(server.openStreams shouldBe 0)
     }
 
   "A closed Streamable HTTP transport" should "refuse a message on an HTTP client it was given" in
@@ -485,4 +586,20 @@ class MCPClosedTransportSpec extends AnyFlatSpec with TestTimeLimit with Matcher
       server.opened.get shouldBe 1
       eventually(server.sessions.asScala shouldBe empty)
     }
+
+  it should "not wait long for the server to answer the end of such a session" in withSessionServer { (server, url) =>
+    val transport = new StreamableHTTPTransportImpl(url, "http", 30.seconds)
+    val answer    = new CountDownLatch(1)
+    server.beforeReply = () => {
+      Thread.ofVirtual().start(() => transport.close()): Unit
+      eventually(transport.sendNotification(initialized).isLeft shouldBe true): Unit
+    }
+    server.beforeEnd = () => answer.await(20, TimeUnit.SECONDS): Unit
+    Using.resource(new AutoCloseable { def close(): Unit = answer.countDown() }) { _ =>
+      val began = System.nanoTime()
+      transport.sendRequest(list.copy(method = "initialize")): Unit
+      (System.nanoTime() - began).nanos should be < 5.seconds
+      eventually(server.sessions.asScala shouldBe empty)
+    }
+  }
 }

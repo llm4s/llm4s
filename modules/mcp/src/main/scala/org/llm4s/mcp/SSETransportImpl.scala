@@ -419,6 +419,10 @@ class SSETransportImpl(
 
   /** POSTs `notification` to the session's endpoint, opening the stream first if need be. */
   override def sendNotification(notification: JsonRpcNotification): Result[Unit] =
+    if (notification.method == MCPTransportImpl.Initialized) owned.handshake(postNotification(notification))
+    else postNotification(notification)
+
+  private def postNotification(notification: JsonRpcNotification): Result[Unit] =
     CancelledError.attempt("mcp.sse.notification") {
       logger.debug(s"SSETransport($name) sending notification: method=${notification.method}")
       val deadline = Deadlines.after(timeout)

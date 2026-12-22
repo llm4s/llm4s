@@ -233,7 +233,7 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
 
   private def notifyInitialized(transportImpl: MCPTransportImpl): Result[Unit] =
     transportImpl.sendNotification(
-      JsonRpcNotification(jsonrpc = "2.0", method = "notifications/initialized", params = Some(ujson.Obj()))
+      JsonRpcNotification(jsonrpc = "2.0", method = MCPTransportImpl.Initialized, params = Some(ujson.Obj()))
     ) match {
       case Left(cancelled: CancelledError) => Left(cancelled)
       case Left(notificationError)         =>

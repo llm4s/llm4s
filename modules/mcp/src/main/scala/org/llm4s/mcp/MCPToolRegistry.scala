@@ -297,10 +297,7 @@ class MCPToolRegistry(
         logger.trace("{}", ex.getStackTrace)
         SimpleError(ex.getMessage): LLMError
       }
-      listed = client.getTools()
-      // An interrupted close does not wait for this refresh: a client it let go of meanwhile is nobody's to close
-      _ = if (mcpClients.get(server.name) ne client) Try(client.close()): Unit
-      raw <- listed
+      raw <- asking(server, client)(client.getTools())
     } yield {
       logger.debug(s"Successfully refreshed ${raw.size} tools from server ${server.name}")
       val tools = raw.map(tool => followingReconnects(server, tool))
@@ -402,6 +399,16 @@ class MCPToolRegistry(
     logger.info("All MCP clients closed")
   }
 
+  /**
+   * The answer of `client`, closed again if the registry has let go of it meanwhile: an interrupted close does not wait
+   * for a refresh or a health check, whose call connects a client that was closed anew.
+   */
+  private def asking[A](server: MCPServerConfig, client: MCPClient)(answer: => A): A = {
+    val answered = answer
+    if (mcpClients.get(server.name) ne client) Try(client.close()): Unit
+    answered
+  }
+
   private def closeClientOf(server: MCPServerConfig): Unit = {
     def close(): Unit = {
       Option(mcpClients.remove(server.name)).foreach { client =>
@@ -420,7 +427,7 @@ class MCPToolRegistry(
     // so a server that had died since reported healthy.
     val status: Either[String, MCPServerConfig] = for {
       mcpClient <- Try(getOrCreateClient(server)).toEither.leftMap(_.getMessage)
-      _         <- mcpClient.ping().left.map(_.message)
+      _         <- asking(server, mcpClient)(mcpClient.ping()).left.map(_.message)
     } yield server
     status.tap { x =>
       x.fold(
