@@ -23,6 +23,7 @@ import scala.util.Try
  *    older claim, from a run that lost the thread, is refused. Only a durable event raises it, so no frame can. A frame
  *    of a claim whose terminal event was delivered is dropped: nothing of a run comes after its end.
  *  - [[awaits]] says whether a terminal event is to wait for its run's last frame.
+ *  - [[lostBefore]] gives the gap to deliver before a terminal event, for events of its run there was no room for.
  *
  * @param tenant the tenant whose frames it takes; `None` takes any, for the hub's own tests
  * @param nested whether the subscriber takes delegated children's events: it is told that it misses a relayed child's
@@ -46,6 +47,12 @@ final private[graph] class RelayReceiver(
   /** Frames in `waiting`, for the bound both share; guarded by `lock`. */
   private var held = 0
 
+  /**
+   * How far each claim's live events went in the frames there was no room for, by token: a later frame tells of them in
+   * its gap, but none may come after the last. Guarded by `lock`.
+   */
+  private var turnedAway = TreeMap.empty[Long, Long]
+
   /** Queues `frame`, on the relay's thread; dropped when the subscriber is too slow for what comes. */
   def offer(frame: RelayFrame): Unit =
     // this runtime's own, which its hub has delivered already: not worth a place in the queue
@@ -56,7 +63,26 @@ final private[graph] class RelayReceiver(
         room
       }
       if queued then wake()
-      else metrics.dropped("inbox_full", RelayFrame.events(frame))
+      else
+        metrics.dropped("inbox_full", RelayFrame.events(frame))
+        turnAway(frame)
+
+  /** Notes how far the events of `frame` went, if it is one this subscription would have taken. */
+  private def turnAway(frame: RelayFrame): Unit =
+    val now = clock.instant()
+    // read without its events, which nobody will see
+    val head = frame.withEnvelope(frame.envelope.objOpt.fold(frame.envelope) { fields =>
+      ujson.Obj.from(fields.toSeq.map((name, value) => name -> (if name == "events" then ujson.Arr() else value)))
+    })
+    read(head).filter(body => ofTenant(body) && within(body.sentAt, now, 1)).foreach { body =>
+      val token = body.token.value
+      val upTo  = body.firstIndex + RelayFrame.events(frame)
+      withLock(lock) {
+        turnedAway = turnedAway.updated(token, math.max(turnedAway.getOrElse(token, 0L), upTo))
+        // as for `claims`: only a forged frame has a claim far above the thread's
+        if turnedAway.size > MaxClaims then turnedAway = turnedAway.removed(turnedAway.lastKey)
+      }
+    }
 
   /** Whether frames have arrived that [[next]] has not looked at; on any thread. */
   def arrived: Boolean = withLock(lock)(inbox.nonEmpty)
@@ -97,11 +123,13 @@ final private[graph] class RelayReceiver(
     if token > bar then
       bar = token
       claims = claims.rangeFrom(token)
+      withLock(lock) { turnedAway = turnedAway.rangeFrom(token) }
     if terminal(record.event) then
       val now = clock.instant()
       // let go only as a later run ends: its claim is then the bar, below which their frames are superseded
       ended = ended.filter((_, at) => within(at, now, 2)).updated(token, now)
       claims = claims.removed(token)
+      withLock(lock) { turnedAway = turnedAway.removed(token) }
 
   /** Whether a durable event has been delivered, or [[delivered]] told of the thread's last. */
   def placed: Boolean = bar != Long.MinValue
@@ -109,6 +137,17 @@ final private[graph] class RelayReceiver(
   /** Whether the terminal event `record` is to wait: frames of its run have come, and not yet the last. */
   def awaits(record: EventRecord): Boolean =
     terminal(record.event) && claims.get(record.token.value).exists(!_.finished)
+
+  /**
+   * What to deliver before the terminal event `record`: the gap for the live events of its run that came when there was
+   * no room, if no frame after them has told of it. Nothing of the run comes later that could.
+   */
+  def lostBefore(record: EventRecord): Option[StreamEvent] =
+    val token = record.token.value
+    Option
+      .when(terminal(record.event))(withLock(lock)(turnedAway.get(token)))
+      .flatten
+      .flatMap(upTo => gapOf(upTo - claims.get(token).fold(0L)(_.accounted)))
 
   /** The events to deliver now that `seq` is the last durable event delivered, in order. */
   def next(seq: Long): Vector[StreamEvent] =
@@ -170,13 +209,16 @@ final private[graph] class RelayReceiver(
     else
       val claim  = claims.getOrElse(body.token.value, new Claim)
       val missed = body.firstIndex - claim.accounted
-      val gap    = Option.when(missed > 0)(StreamEvent.LiveGap(math.min(missed, Int.MaxValue.toLong).toInt))
+      val gap    = gapOf(missed)
       // an event is shown once, also if a frame begins before the last one ended
       val events = if missed >= 0 then body.events else body.events.drop(math.min(-missed, Int.MaxValue.toLong).toInt)
       claim.accounted = math.max(claim.accounted, body.firstIndex + body.events.size)
       claim.finished = claim.finished || body.last
       metrics.received(events.size)
       gap.toVector ++ events.flatMap(e => StreamEvent.Live(e) +: childGap(e).toVector)
+
+  private def gapOf(missed: Long): Option[StreamEvent] =
+    Option.when(missed > 0)(StreamEvent.LiveGap(math.min(missed, Int.MaxValue.toLong).toInt))
 
   /** For a nested subscriber, that the live events of the child `event` starts are not sent here. */
   private def childGap(event: LiveEvent): Option[StreamEvent] =

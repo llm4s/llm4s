@@ -299,6 +299,55 @@ class RelayReceiverSpec extends AnyFlatSpec with Matchers:
     f.texts(f.receiver.next(1)) shouldBe Vector("gap 2", "e")
   }
 
+  it should "tell of the events it had no room for before the end of their run, when no later frame did" in {
+    val f = Fixture(settings = RelaySettings.default.withOutboundFrames(2))
+    f.delivered(1, 5)
+    f.offer(f.body(5, 1, 1, 0, Seq("a")))
+    f.offer(f.body(5, 2, 1, 1, Seq("b")))
+    f.offer(f.body(5, 3, 1, 2, Seq("c", "d")))
+    f.offer(f.body(5, 4, 1, 4, Seq("e"), last = true))
+    f.texts(f.receiver.next(1)) shouldBe Vector("a", "b")
+    f.receiver.lostBefore(f.record(2, 5)) shouldBe None // not the end
+    f.receiver.lostBefore(f.record(3, 5, RunEvent.RunCompleted)) shouldBe Some(StreamEvent.LiveGap(3))
+    f.delivered(3, 5, RunEvent.RunCompleted)
+    f.receiver.lostBefore(f.record(3, 5, RunEvent.RunCompleted)) shouldBe None
+  }
+
+  it should "not tell of them again at the end when a later frame has" in {
+    val f = Fixture(settings = RelaySettings.default.withOutboundFrames(1))
+    f.delivered(1, 5)
+    f.offer(f.body(5, 1, 1, 0, Seq("a")))
+    f.offer(f.body(5, 2, 1, 1, Seq("b", "c")))
+    f.texts(f.receiver.next(1)) shouldBe Vector("a")
+    f.offer(f.body(5, 3, 1, 3, Seq("d"), last = true))
+    f.texts(f.receiver.next(1)) shouldBe Vector("gap 2", "d")
+    f.receiver.lostBefore(f.record(2, 5, RunEvent.RunCompleted)) shouldBe None
+  }
+
+  it should "not tell of a frame it would have refused, nor lose count for forged claims" in {
+    val f = Fixture(tenant = Some(Some("acme")), settings = RelaySettings.default.withOutboundFrames(1))
+    def acme(token: Long, relaySeq: Long, firstIndex: Long) =
+      f.body(token, relaySeq, 1, firstIndex, Seq("x"), tenantId = Some(TenantId("acme")))
+    val end = f.record(2, 5, RunEvent.RunCompleted)
+    f.delivered(1, 5)
+    f.offer(acme(5, 1, 0))
+    f.offer(acme(5, 2, 1000).withTenantId(TenantId("other")))
+    f.offer(acme(5, 2, 1000).withTenantId(None))
+    f.offer(acme(5, 2, 1000).withSentAt(f.clock.instant().minusSeconds(31)))
+    f.offer(acme(5, 2, 1000).withThreadId(ThreadId("another")))
+    f.offer(acme(4, 2, 1000))
+    f.offer(acme(6, 2, 1000))
+    f.receiver.offer(RelayFrame(RelayRoute.of(Thread), ujson.Str("sealed")))
+    f.texts(f.receiver.next(1)) shouldBe Vector("x")
+    f.receiver.lostBefore(end) shouldBe None
+
+    f.offer(acme(5, 2, 1)) // takes the one place
+    f.offer(acme(5, 3, 2))
+    (100L to 300L).foreach(token => f.offer(acme(token, 1, 1000)))
+    f.texts(f.receiver.next(1)) shouldBe Vector("x")
+    f.receiver.lostBefore(end) shouldBe Some(StreamEvent.LiveGap(1))
+  }
+
   it should "tell a nested subscriber that a relayed child's live events are not sent to it" in {
     val child = ChildRef(ThreadId("relayed/~task/c/1"), RunId("c"), AgentId.unsafe("c"), None, 1)
     def started(f: Fixture) =

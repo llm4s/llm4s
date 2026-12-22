@@ -555,6 +555,25 @@ class LiveRelaySpec extends AnyFlatSpec with TestTimeLimit with Matchers with Ei
     sub.cancel()
   }
 
+  it should "tell a slow listener how many events it had no room for, before the end of their run" in {
+    val relay  = Gated(new InMemoryLiveRelay(fast.withOutboundFrames(4)))
+    val (a, b) = runtimes(relay)
+    val thread = newThread()
+    val seen   = Seen()
+    val over   = new CountDownLatch(1)
+    // takes nothing until the run is over: four frames find room, the rest and the last of them do not
+    val sub = following(b, thread) { event =>
+      over.await(10, TimeUnit.SECONDS): Unit
+      seen(event)
+    }
+    run(a, thread, chain(steps = 10, live = 1))
+    over.countDown()
+    eventually(seen.ended shouldBe true)
+    seen.texts shouldBe Vector("0.1", "1.1", "2.1", "3.1", "gap 6")
+    seen.all.indexOf(StreamEvent.LiveGap(6)) should be < seen.endAt
+    sub.cancel()
+  }
+
   it should "leave nothing registered with the relay once its subscriptions have ended" in {
     val registered = new AtomicInteger()
     val inner      = new InMemoryLiveRelay(fast)
