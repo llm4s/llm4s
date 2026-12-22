@@ -67,7 +67,20 @@ class AguiRoutesHttpSpec extends AnyFlatSpec with TestTimeLimit with Matchers wi
     new Instance(plain, agent, new AgentService(plain.submitter, plain.store, plain.config.agentId, None))
   }
 
-  private val instances = Seq(plainAt, approvingAt, droppingAt, busyAt, cappedAt, otherAt)
+  /** `plain`'s store, behind a model that gives every call the same id, as a server that sends none gets `call_0`. */
+  private val repeatingAt = {
+    val agent = ExampleAgent
+      .build(
+        plain.config.agentId,
+        new RepeatsIds(new DemoModel(50.millis)),
+        new GraphRuntime(plain.store),
+        plain.config
+      )
+      .fold(e => throw new IllegalStateException(e.message), identity)
+    new Instance(plain, agent, new AgentService(plain.submitter, plain.store, plain.config.agentId, None))
+  }
+
+  private val instances = Seq(plainAt, approvingAt, droppingAt, busyAt, cappedAt, otherAt, repeatingAt)
 
   private val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()
 
@@ -293,18 +306,23 @@ class AguiRoutesHttpSpec extends AnyFlatSpec with TestTimeLimit with Matchers wi
   }
 
   it should "leave the next call waiting when the request that answered the last one is sent again" in {
+    // the model calls every tool `call_0`, so only the ids the route gives the calls tell them apart
     val t     = thread()
-    val first = aguiRun(plainAt, t, withPicker(input(t, "paint it")))
+    val first = aguiRun(repeatingAt, t, withPicker(input(t, "paint it")))
     val old   = answering(t, first, pending(first).head, "blue")
-    aguiRun(plainAt, t, old).last("result").str shouldBe "Echo: paint it (pick_color: blue)"
-    val next = pending(aguiRun(plainAt, t, withPicker(input(t, "again"))))
+    aguiRun(repeatingAt, t, old).last("result").str shouldBe "Echo: paint it (pick_color: blue)"
+    val next = pending(aguiRun(repeatingAt, t, withPicker(input(t, "again"))))
     next should not be pending(first)
-    pending(aguiRun(plainAt, t, old)) shouldBe next
+    pending(aguiRun(repeatingAt, t, old)) shouldBe next
   }
 
   it should "bound the body that brings a front end's tools like any other" in {
+    // a short message, under the limit by itself: the tools take it over
     val t    = thread()
-    val body = withPicker(input(t, "a" * MaxBody))
+    val bare = input(t, "hi")
+    ujson.write(bare).length should be < MaxBody
+    val body = withPicker(bare)
+    body("tools")(0)("description") = "d" * MaxBody
     post(cappedAt, s"/agui/threads/$t", ujson.write(body)).statusCode shouldBe 413
   }
 
@@ -588,4 +606,19 @@ class AguiRoutesHttpSpec extends AnyFlatSpec with TestTimeLimit with Matchers wi
     // the server still answers after the bodies it refused
     types(aguiRun(cappedAt, t, input(t, "again"))).last shouldBe "RUN_FINISHED"
   }
+}
+
+/** A model whose every tool call has the id `call_0`, as `OpenAICompatibleClient` gives calls a server sent with none. */
+final private class RepeatsIds(inner: org.llm4s.llmconnect.LLMClient) extends org.llm4s.llmconnect.LLMClient {
+  import org.llm4s.llmconnect.model.*
+  private def same(c: Completion): Completion =
+    c.withMessage(
+      c.message.withToolCalls(c.message.toolCalls.map(t => ToolCall(ToolCallId("call_0"), t.name, t.arguments)))
+    )
+  override def complete(conversation: Conversation, options: CompletionOptions) =
+    inner.complete(conversation, options).map(same)
+  override def streamComplete(conversation: Conversation, options: CompletionOptions)(onChunk: StreamedChunk => Unit) =
+    complete(conversation, options)
+  override def contextWindow: Int     = inner.contextWindow
+  override def reserveCompletion: Int = inner.reserveCompletion
 }

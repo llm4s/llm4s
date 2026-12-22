@@ -235,6 +235,10 @@ request.
 The script refuses the `latest` tag and an image with no tag, because a rollback has to name a tag that still
 exists.
 
+A rollback past the release that gave the AG-UI route browser tools ([#3457](https://github.com/llm4s/llm4s/issues/3457))
+refuses every thread the newer release wrote, finished ones too: the agent's graph changed. Roll forward again to go on
+with them.
+
 ## Checking the template itself
 
 ```bash

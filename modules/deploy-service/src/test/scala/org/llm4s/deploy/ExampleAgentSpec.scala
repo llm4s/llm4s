@@ -88,6 +88,9 @@ class ExampleAgentSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     val arguments = DemoModel.argumentsFor(schema, "x" * 100000).obj
     arguments should have size 600
     arguments.values.map(_.str.length).toSet shouldBe Set(200)
+    // and never half of a character the cut falls in
+    val emoji = DemoModel.argumentsFor(schema, "a" * 199 + "\uD83D\uDE00").obj.values.head.str
+    emoji shouldBe "a" * 199
   }
 
   "the pause tool" should "wait its delay, and end early with an error when interrupted" in {

@@ -97,7 +97,9 @@ object DemoModel:
    * the user's, of any length, and a schema may ask for it hundreds of times, so it is cut to [[MaxArgument]] characters.
    */
   private[deploy] def argumentsFor(schema: ujson.Value, text: String): ujson.Value =
-    val value = text.take(MaxArgument)
+    // never half a surrogate pair
+    val cut   = text.take(MaxArgument)
+    val value = if cut.lastOption.exists(_.isHighSurrogate) then cut.init else cut
     def valueOf(schema: ujson.Value): ujson.Value =
       val fields = schema.objOpt
       fields.flatMap(_.get("enum")).flatMap(_.arrOpt).flatMap(_.headOption).getOrElse {
