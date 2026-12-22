@@ -240,8 +240,12 @@ the AG-UI route browser tools ([#3457](https://github.com/llm4s/llm4s/issues/345
 wrote, finished ones too: the agent's graph changed. Roll forward again to go on with them. So does the automatic undo
 above on such a store, and so does the upgrade itself for as long as it rolls: a pod still on the release before refuses
 a thread a new pod wrote, when a request for it reaches the old pod. A queued run of it is passed over by the old pods'
-workers and left for a new pod's, and closed as unrunnable only if none takes it within `unrunnableAfter`. With the
-memory store the `dev`, `staging` and `prod` overlays use, each pod's threads go with it, so there is nothing to refuse.
+workers and left for a new pod's, and closed `failed` (`Unrunnable`) only if none takes it within
+`llm4s.agent.worker.unrunnableAfter` (1 hour by default, from its submission or latest attempt; a system property in
+`JAVA_OPTS`). After a rollback no new pod is left to take it, so roll forward within that time, or raise it, to keep
+queued runs. The other way round, the new release refuses to resume or recover a run the release before left suspended
+or running, so let those end before upgrading. With the memory store the `dev`, `staging` and `prod` overlays use,
+each pod's threads go with it, so there is nothing to refuse.
 
 ## Checking the template itself
 
