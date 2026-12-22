@@ -19,7 +19,7 @@ import org.llm4s.agent.agui.AguiRunSpec.{
 }
 import org.llm4s.agent.graph.*
 import org.llm4s.agent.graph.middleware.{ AgentMiddleware, ApprovalMiddleware, MiddlewareId, ToolCallRequest }
-import org.llm4s.agent.graph.tool.{ ToolContent, ToolContext, ToolOutcome }
+import org.llm4s.agent.graph.tool.{ ClientToolResult, ToolContent, ToolContext, ToolOutcome }
 import org.llm4s.error.ValidationError
 import org.llm4s.llmconnect.model.*
 import org.llm4s.testutil.TestTimeLimit
@@ -880,6 +880,45 @@ class AguiClientToolsSpec
     request(agent, withTools(input("t-fits"), pick), options = options)
     request(agent, answering("t-fits", toolResult("c1", "é" * 50)), Set("c1"), options)
     toolMessages(client) shouldBe Map("c1" -> "é" * 50)
+  }
+
+  it should "hold each limit it is given, as it holds the defaults" in {
+    val strict = ClientToolPolicy.strict
+    val two    = Vector(tool("a", description = ""), tool("b", description = ""))
+    val each   = ujson.write(two.head("parameters")).length + 1
+    // the tools at each limit are taken, and one over it is refused, naming the limit
+    def holds(at: ClientToolPolicy, over: ClientToolPolicy, limit: Int)(tools: ujson.Value*) = {
+      at.decode(ujson.Arr(tools*)).value should have size tools.size
+      over.decode(ujson.Arr(tools*)).left.value should include(limit.toString)
+    }
+    holds(strict.withMaxDescriptionBytes(4), strict.withMaxDescriptionBytes(3), 3)(tool("a", description = "four"))
+    holds(strict.withMaxSchemaBytes(each - 1), strict.withMaxSchemaBytes(each - 2), each - 2)(two.head)
+    holds(strict.withMaxSchemaDepth(3), strict.withMaxSchemaDepth(2), 2)(tool("a", parameters = nested(3)))
+    holds(strict.withMaxTotalBytes(2 * each), strict.withMaxTotalBytes(2 * each - 1), 2 * each - 1)(two*)
+    // a limit below its least value is that value
+    strict.withMaxDescriptionBytes(-1) shouldBe strict.withMaxDescriptionBytes(0)
+    strict.withMaxSchemaBytes(-1) shouldBe strict.withMaxSchemaBytes(0)
+    strict.withMaxSchemaDepth(0) shouldBe strict.withMaxSchemaDepth(1)
+    strict.withMaxTotalBytes(-1) shouldBe strict.withMaxTotalBytes(0)
+    strict.withAllow(Set("a")).withAllow(None) shouldBe strict
+  }
+
+  it should "take a tool with no description or parameters, and refuse either, or the list, of the wrong shape" in {
+    val strict = ClientToolPolicy.strict
+    val bare   = strict.decode(ujson.Arr(ujson.Obj("name" -> "bare"))).value.loneElement
+    bare shouldBe strict.decode(ujson.Arr(tool("bare", description = "", parameters = ujson.Obj()))).value.loneElement
+    refusal(strict, ujson.Obj("name" -> "odd", "description" -> 1)) should include("description")
+    strict.decode(ujson.Str("pick")).left.value should include("not an array")
+  }
+
+  it should "measure a result of several parts as the JSON they are written as" in {
+    val content = ToolContent.Parts(Vector(ContentPart.Text("a"), ContentPart.Text("é")))
+    val bytes   = upickle.default.write[ToolContent](content).getBytes("UTF-8").length
+    val result  = ClientToolResult(content)
+    ClientToolPolicy.strict.withMaxResultBytes(bytes).admits(result) shouldBe true
+    ClientToolPolicy.strict.withMaxResultBytes(bytes - 1).admits(result) shouldBe false
+    // its error counts too
+    ClientToolPolicy.strict.withMaxResultBytes(bytes).admits(result.withError("x")) shouldBe false
   }
 
   it should "refuse tools for an agent not built to offer them" in {

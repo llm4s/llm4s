@@ -218,8 +218,9 @@ class AguiStateSpec extends AnyFlatSpec with Matchers with EitherValues:
     val inline = ContentPart.image(MediaSource.Inline(bytes), png).toOption.get
     val url    = ContentPart.image(MediaSource.Url(URI.create("https://example.com/a.png")), png).toOption.get
     val file   = ContentPart.document(MediaSource.ProviderFile("openai", "file-1"), pdf).toOption.get
+    val audio  = ContentPart.audio(MediaSource.Url(URI.create("https://example.com/a.wav")), MediaType.Wav).toOption.get
     val msgs = Seq(
-      UserMessage(Vector(ContentPart.Text("look"), inline, url)),
+      UserMessage(Vector(ContentPart.Text("look"), inline, url, audio)),
       AssistantMessage(None, Seq(ToolCall(ToolCallId("c1"), "fetch", ujson.Obj()))),
       ToolMessage(Vector(ContentPart.Text("got it"), file), ToolCallId("c1")),
       UserMessage(Vector(ContentPart.Text("a"), ContentPart.Text("b")))
@@ -235,6 +236,10 @@ class AguiStateSpec extends AnyFlatSpec with Matchers with EitherValues:
       ujson.Obj(
         "type"   -> "image",
         "source" -> ujson.Obj("type" -> "url", "value" -> "https://example.com/a.png", "mimeType" -> "image/png")
+      ),
+      ujson.Obj(
+        "type"   -> "audio",
+        "source" -> ujson.Obj("type" -> "url", "value" -> "https://example.com/a.wav", "mimeType" -> "audio/wav")
       )
     )
     ms(2)("content") shouldBe ujson.Arr(

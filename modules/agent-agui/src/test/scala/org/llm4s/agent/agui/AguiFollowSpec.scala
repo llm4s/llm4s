@@ -592,13 +592,19 @@ class AguiFollowSpec
     val failing  = new FailingRead(instances.store, closing)
     val follower = built(Agent.builder("assistant", new ByToolResults()).withRuntime(new GraphRuntime(failing)))
     val seen     = new Seen
+    val metrics  = new org.llm4s.agent.metrics.RecordingMetrics
+    val options  = AguiOptions.default.withMetrics(metrics)
     AguiRun
-      .follow(follower, instances.submitter, entry, AguiScope.Unscoped, pageSize = 2, pageWait = 200.millis)(seen.emit)
+      .follow(follower, instances.submitter, entry, AguiScope.Unscoped, options, pageSize = 2, pageWait = 200.millis)(
+        seen.emit
+      )
       .value
     failing.reads should be >= 1
     val events = checked(seen.all)
     events.exists(_.isInstanceOf[RunFinished]) shouldBe false
     events.last shouldBe RunError(AguiMapper.FailedMessage, Some(AguiMapper.Codes.Failed))
+    metrics.series(AguiMetrics.Runs) shouldBe Map(Vector("assistant", "error") -> 1.0)
+    metrics.series(AguiMetrics.Errors) shouldBe Map(Vector("assistant", AguiMapper.Codes.Failed) -> 1.0)
   }
 
   it should "end with RUN_ERROR, not loop, when the store reports a floor at or below where following stands" in {
