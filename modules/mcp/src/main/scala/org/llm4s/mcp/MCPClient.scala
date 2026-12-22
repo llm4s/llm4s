@@ -1,7 +1,10 @@
 package org.llm4s.mcp
 
+import org.llm4s.error.SimpleError
 import org.llm4s.toolapi._
 import org.llm4s.types.Result
+
+import scala.annotation.unused
 
 /**
  * A connection to one Model Context Protocol (MCP) server, which turns the tools the server advertises
@@ -73,8 +76,42 @@ trait MCPClient {
   def ping(): Result[Unit] = initialize().flatMap(_ => getTools().map(_ => ()))
 
   /**
+   * The resources the server lists (`resources/list`, #3082), every page of them. A server whose reply to `initialize`
+   * declared no `resources` capability is a `Left`, and is not asked. The default, for a client that does not read
+   * resources, is a `Left`; [[MCPClientImpl]] reads them.
+   */
+  def listResources(): Result[Seq[MCPResource]] = Left(MCPClient.unsupported("resources/list"))
+
+  /** The resource templates the server lists (`resources/templates/list`), as [[listResources]] lists resources. */
+  def listResourceTemplates(): Result[Seq[MCPResourceTemplate]] =
+    Left(MCPClient.unsupported("resources/templates/list"))
+
+  /**
+   * The contents of the resource at `uri` (`resources/read`): text, or bytes decoded from base64. A server that does
+   * not have it answers with an error, returned as a `Left` that carries the server's code and message.
+   */
+  def readResource(@unused uri: String): Result[Seq[MCPResourceContents]] = Left(
+    MCPClient.unsupported("resources/read")
+  )
+
+  /** The prompts the server lists (`prompts/list`), every page of them; a `Left` for a server without `prompts`. */
+  def listPrompts(): Result[Seq[MCPPrompt]] = Left(MCPClient.unsupported("prompts/list"))
+
+  /**
+   * The prompt `name`, filled in by the server with `arguments` (`prompts/get`), as llm4s messages (see
+   * [[MCPPromptResult]]). The text is the server's: treat it as untrusted, as a tool's result.
+   */
+  def getPrompt(@unused name: String, @unused arguments: Map[String, String]): Result[MCPPromptResult] =
+    Left(MCPClient.unsupported("prompts/get"))
+
+  /**
    * Closes the MCP client connection and releases resources.
    * Should be called when done with the client.
    */
   def close(): Unit
+}
+
+object MCPClient {
+  private[mcp] def unsupported(method: String): SimpleError =
+    SimpleError(s"This MCPClient does not implement $method")
 }

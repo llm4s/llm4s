@@ -323,12 +323,16 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
     result
   }
 
+  /** Every page of the server's `tools/list` (#3075), as [[listAll]] reads any list. */
+  private def listAllTools(transportImpl: MCPTransportImpl): Result[Seq[Value]] =
+    listAll(transportImpl, "tools/list", "tools")
+
   /**
-   * Every page of the server's `tools/list` (#3075): the request is sent again with each `nextCursor` until a page
-   * has none. A cursor seen before, or more than [[MCPClientImpl.MaxToolPages]] pages, ends the listing with the
-   * tools read so far and a warning: a server that pages for ever cannot hang discovery.
+   * Every page of the list `method` answers under `key` (#3075, #3082): the request is sent again with each
+   * `nextCursor` until a page has none. A cursor seen before, or more than [[MCPClientImpl.MaxToolPages]] pages, ends
+   * the listing with the entries read so far and a warning: a server that pages for ever cannot hang discovery.
    */
-  private def listAllTools(transportImpl: MCPTransportImpl): Result[Seq[Value]] = {
+  private def listAll(transportImpl: MCPTransportImpl, method: String, key: String): Result[Seq[Value]] = {
     def page(cursor: Option[String]): Result[(Seq[Value], Option[String])] =
       for {
         response <- sendRecovering(
@@ -336,16 +340,17 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
           () =>
             MCPClientImpl.listRequest.copy(
               id = generateId(),
+              method = method,
               params = cursor.map(c => ujson.Obj("cursor" -> ujson.Str(c)))
             )
         )
-        value <- response.result.toRight(SimpleError(s"No tools result from ${config.name}"): LLMError)
-        tools <- value.objOpt
-          .flatMap(_.get("tools"))
+        value <- response.result.toRight(SimpleError(s"No $key result from ${config.name}"): LLMError)
+        entries <- value.objOpt
+          .flatMap(_.get(key))
           .flatMap(_.arrOpt)
           .map(_.toSeq)
-          .toRight(SimpleError(s"Failed to parse tools from ${config.name}: no tools array"): LLMError)
-      } yield tools -> value.objOpt.flatMap(_.get("nextCursor")).flatMap(_.strOpt).filter(_.nonEmpty)
+          .toRight(SimpleError(s"Failed to parse $key from ${config.name}: no $key array"): LLMError)
+      } yield entries -> value.objOpt.flatMap(_.get("nextCursor")).flatMap(_.strOpt).filter(_.nonEmpty)
 
     @scala.annotation.tailrec
     def loop(cursor: Option[String], seen: Set[String], pages: Int, acc: Seq[Value]): Result[Seq[Value]] =
@@ -357,14 +362,14 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
             case None => Right(all)
             case Some(c) if seen.contains(c) =>
               logger.warn(
-                "MCP server {} repeated a tools/list cursor; keeping the {} tools listed",
+                s"MCP server {} repeated a $method cursor; keeping the {} $key listed",
                 config.name,
                 all.size
               )
               Right(all)
             case Some(_) if pages + 1 >= MCPClientImpl.MaxToolPages =>
               logger.warn(
-                "MCP server {} listed more than {} pages of tools; keeping the {} tools listed",
+                s"MCP server {} listed more than {} pages of $key; keeping the {} $key listed",
                 config.name,
                 MCPClientImpl.MaxToolPages,
                 all.size
@@ -467,6 +472,59 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
         case other => other.map(_ => ())
       }
     } yield ()
+
+  /**
+   * The transport, once the handshake has run and the server's reply to `initialize` declared `capability`; a server
+   * that did not is a `Left`, and is sent nothing more.
+   */
+  private def offered(capability: String): Result[MCPTransportImpl] =
+    for {
+      _             <- initialize()
+      transportImpl <- transport.toRight(SimpleError(s"No transport available for ${config.name}"): LLMError)
+      _ <- Either.cond(
+        serverCaps.flatMap(_.objOpt).exists(_.contains(capability)),
+        (),
+        SimpleError(
+          s"MCP server ${config.name} does not offer $capability: its reply to initialize declared no " +
+            s"'$capability' capability"
+        ): LLMError
+      )
+    } yield transportImpl
+
+  /** Every entry of the list, read by `read`; an entry it cannot read is skipped and logged, as a tool's is. */
+  private def listed[A](capability: String, method: String, key: String)(read: Value => Option[A]): Result[Seq[A]] =
+    offered(capability).flatMap(listAll(_, method, key)).map { entries =>
+      entries.flatMap { entry =>
+        val got = read(entry)
+        if (got.isEmpty) logger.warn(s"MCP server ${config.name}: skipped a $method entry it could not read")
+        got
+      }
+    }
+
+  /** Sends `method` with `params` to a server that offers `capability`, and returns its `result`. */
+  private def requested(capability: String, method: String, params: Value, what: String): Result[Value] =
+    for {
+      transportImpl <- offered(capability)
+      response      <- sendRecovering(transportImpl, () => JsonRpcRequest("2.0", generateId(), method, Some(params)))
+      result <- response.result.toRight(SimpleError(s"No $method result from ${config.name} for $what"): LLMError)
+    } yield result
+
+  override def listResources(): Result[Seq[MCPResource]] =
+    listed("resources", "resources/list", "resources")(MCPResources.resource)
+
+  override def listResourceTemplates(): Result[Seq[MCPResourceTemplate]] =
+    listed("resources", "resources/templates/list", "resourceTemplates")(MCPResources.template)
+
+  override def readResource(uri: String): Result[Seq[MCPResourceContents]] =
+    requested("resources", "resources/read", ujson.Obj("uri" -> uri), uri).flatMap(MCPResources.contents(_, uri))
+
+  override def listPrompts(): Result[Seq[MCPPrompt]] =
+    listed("prompts", "prompts/list", "prompts")(MCPResources.prompt)
+
+  override def getPrompt(name: String, arguments: Map[String, String]): Result[MCPPromptResult] = {
+    val params = ujson.Obj("name" -> name, "arguments" -> ujson.Obj.from(arguments.map((k, v) => k -> ujson.Str(v))))
+    requested("prompts", "prompts/get", params, s"prompt $name").flatMap(MCPResources.promptResult(_, name))
+  }
 
   // Closes the transport connection and resets initialization state
   override def close(): Unit = {
