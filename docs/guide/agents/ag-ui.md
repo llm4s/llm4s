@@ -183,7 +183,8 @@ llm4s's own, one per call, because some providers repeat theirs; the model still
   `AguiOptions.withOnUnanswered(AguiUnanswered.Refuse)` refuses a message with a result missing instead, with `RUN_ERROR`
   `llm4s:client_result_missing`.
 - **When the message was not taken**, a `CUSTOM` `llm4s.message_not_taken` event says so: the thread still waits after the
-  results, on an approval or on another call, or the run that took them failed, was blocked or was cancelled. Send it again,
+  results, on an approval or on another call, or the run that took them failed, was blocked or was cancelled, or the
+  thread could not be read, or another run took it, before the message's turn. Send it again,
   with the next answers if the thread waits. Beside a `resume` with no tool result, a trailing user message is read as the
   list as it was.
 - **A result that is too large**, or holds content llm4s does not, reaches the model as an error. `maxResultBytes` is
@@ -313,6 +314,9 @@ An `@ag-ui/client` `HttpAgent` pointed at `http://localhost:8080/agui/threads/<t
   (above). The example service allows none yet ([#3457](https://github.com/llm4s/llm4s/issues/3457)).
 - **A user message has no such id.** An input whose last message is the user's is a new turn, also when it is a retry of
   one that got through, and browser calls that wait then are answered with an error, as above. Do not retry one blindly.
+- **A server tool's call id starts once per request.** With a provider that repeats ids, a server call in the message's
+  turn that has the id of one in the results' turn gets its `TOOL_CALL_RESULT` but no second `TOOL_CALL_START`, as two
+  such calls in one run do. The closing `MESSAGES_SNAPSHOT` lists both.
 - **A middleware question has no answer schema** in its interrupt; a tool question has the one its tool declares (above).
 - **No reconnect to a running turn**: AG-UI defines none. A reload during a suspension is covered (above); a reload
   while a turn runs gets `llm4s:thread_busy` until it ends, or `llm4s:incomplete_run` on another instance under

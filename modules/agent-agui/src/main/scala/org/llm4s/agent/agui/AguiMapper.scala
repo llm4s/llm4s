@@ -579,8 +579,9 @@ object AguiMapper:
   /**
    * `CUSTOM` `llm4s.message_not_taken`: the input's user message was not taken, and is not in the thread. It came with the
    * results of client tools, or while the thread waited on them, and the thread still waits (on an approval or a question
-   * beside them, or on what the run that took the results came to), or that run failed, was blocked or was cancelled.
-   * Send it again: in the first case with the answers the thread waits for.
+   * beside them, or on what the run that took the results came to), or that run failed, was blocked or was cancelled, or
+   * the thread could not be read, or another run took it, before the message's turn. Send it again: in the first case
+   * with the answers the thread waits for.
    */
   val MessageNotTaken: String = "llm4s.message_not_taken"
 

@@ -651,14 +651,23 @@ class AguiClientToolsSpec
 
   it should "take an approval, a result and a new message in one input, the state shown at each step" in {
     val yes                      = resolved(ujson.Obj("approved" -> true))
-    val view                     = AguiStateView(c => Right(Some(ujson.Obj("at" -> c.status.toString))))
+    val view                     = AguiRunSpec.Counting
     val (client, agent, held, _) = mixed("t-three", CompletionFixture.simple("four"))
-    val all                      = input("t-three", "what is 2+2?", earlier = Seq(toolResult("c1", "blue")))
+    def messages(): Int =
+      agent.runtime.history(ThreadId("t-three"), limit = 1).value.head.snapshot.state("messages").value.arr.size
+    val before = messages()
+    val all    = input("t-three", "what is 2+2?", earlier = Seq(toolResult("c1", "blue")))
     all("resume") = ujson.Arr(answer(held.id, yes))
     val events = request(agent, all, Set("s1", "c1"), Options.withStateView(view))
     finishedResult(events) shouldBe Some(ujson.Str("four"))
     results(events).map(_._1) shouldBe Vector("s1")
     toolMessages(client).keySet shouldBe Set("s1", "c1")
+    // it opens on the thread as it waited, and the client ends on the thread as the message's turn left it: more
+    // messages than the results' turn left, the user's question and its answer among them
+    events.collectFirst { case StateSnapshot(state) => state("messages").num.toInt } shouldBe Some(before)
+    val after = messages()
+    AguiRunSpec.stateOf(events)("messages").num.toInt shouldBe after
+    after should be > before + 2
   }
 
   it should "free the thread when the client leaves during the first of the two runs" in {
