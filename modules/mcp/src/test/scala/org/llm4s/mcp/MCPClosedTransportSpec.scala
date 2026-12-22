@@ -99,6 +99,8 @@ class MCPClosedTransportSpec extends AnyFlatSpec with TestTimeLimit with Matcher
     val opened   = new AtomicInteger()
     // run while the client waits for the reply to `initialize`, its session already open
     @volatile var beforeReply: () => Unit = () => ()
+    // what `initialize` is answered with
+    @volatile var handshake = Handshake
     // run before a `tools/call` is answered
     @volatile var beforeResult: () => Unit = () => ()
     // run before a notification is acknowledged, and before the end of a session is, once it has ended
@@ -126,7 +128,7 @@ class MCPClosedTransportSpec extends AnyFlatSpec with TestTimeLimit with Matcher
                 sessions.add(session): Unit
                 exchange.getResponseHeaders.set("mcp-session-id", session)
                 beforeReply()
-                Handshake
+                handshake
               case "tools/list" => Tools
               case _ =>
                 beforeResult()
@@ -458,6 +460,51 @@ class MCPClosedTransportSpec extends AnyFlatSpec with TestTimeLimit with Matcher
         server.opened.get shouldBe 1
         server.sessions.asScala shouldBe empty
         echo(client).execute(ujson.Obj()) shouldBe Right(ujson.Str("pong")) // closed for good it is not
+      }
+    }
+
+  // the first call holds the handshake, so the second is still waiting for its turn when the client is closed
+  "A call waiting for another's handshake while the client is closed" should "be refused, not connect it again" in
+    withSessionServer { (server, url) =>
+      withClient(MCPServerConfig.streamableHTTP("http", url, 10.seconds)) { client =>
+        val second = new AtomicReference[Option[Result[Unit]]](None)
+        val once   = new AtomicBoolean(false)
+        val waiter = Thread.ofPlatform().unstarted(() => second.set(Some(client.initialize())))
+        server.beforeReply = () =>
+          if (once.compareAndSet(false, true)) {
+            waiter.start()
+            eventually(waiter.getState shouldBe Thread.State.WAITING): Unit
+            client.close()
+          }
+        client.initialize().isLeft shouldBe true
+        waiter.join(8000)
+
+        second.get.map(_.isLeft) shouldBe Some(true)
+        server.opened.get shouldBe 1
+        eventually(server.sessions.asScala shouldBe empty)
+        echo(client).execute(ujson.Obj()) shouldBe Right(
+          ujson.Str("pong")
+        ) // a call made after the close still connects
+      }
+    }
+
+  // the client closes its transport over the version, which is no reason to tell the second call it was closed
+  "A call waiting for a handshake that fails over the protocol version" should "be told of the version too" in
+    withSessionServer { (server, url) =>
+      withClient(MCPServerConfig.streamableHTTP("http", url, 10.seconds)) { client =>
+        val second = new AtomicReference[Option[Result[Unit]]](None)
+        val once   = new AtomicBoolean(false)
+        val waiter = Thread.ofPlatform().unstarted(() => second.set(Some(client.initialize())))
+        server.handshake = Handshake.replace("2024-11-05", "1999-01-01")
+        server.beforeReply = () =>
+          if (once.compareAndSet(false, true)) {
+            waiter.start()
+            eventually(waiter.getState shouldBe Thread.State.WAITING): Unit
+          }
+        client.initialize().left.value.message should include("Unsupported protocol version")
+        waiter.join(8000)
+        second.get.getOrElse(fail("still waiting")).left.value.message should include("Unsupported protocol version")
+        eventually(server.sessions.asScala shouldBe empty)
       }
     }
 

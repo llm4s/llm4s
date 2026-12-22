@@ -182,13 +182,16 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
    * `notifications/initialized` notification. A version the client does not support ends the handshake and closes the
    * transport, as the specification asks.
    */
-  override def initialize(): Result[Unit] =
+  override def initialize(): Result[Unit] = {
+    // Read before the wait for the lock: a call that was waiting as the client was closed does not connect it again
+    val closesDone = closesEnded.get
+    val closesSeen = closesBegun.get
     withSessionLock[Unit] {
-      val closesSeen = closesBegun.get
       if (initialized) Right(())
-      else if (closesEnded.get < closesSeen) Left(beingClosed)
+      else if (closesDone < closesSeen || closesBegun.get != closesSeen) Left(beingClosed)
       else connect(closesSeen).flatMap { case (transportImpl, response) => completeHandshake(transportImpl, response) }
     }
+  }
 
   private def initialized: Boolean = transport.exists(t => ready.exists(_ eq t))
 
@@ -196,7 +199,7 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
   private def completeHandshake(transportImpl: MCPTransportImpl, response: JsonRpcResponse): Result[Unit] =
     for {
       result  <- response.result.toRight(SimpleError("Initialize request failed: no result in response"))
-      version <- negotiate(result)
+      version <- negotiate(result, transportImpl)
       _ = transportImpl.useProtocolVersion(version)
       _ <- notifyInitialized(transportImpl)
       _ = {
@@ -221,13 +224,15 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
         Using.resource(new AutoCloseable { def close(): Unit = sessionLock.unlock() })(_ => body)
     }
 
-  private def negotiate(result: Value): Result[String] =
+  private def negotiate(result: Value, transportImpl: MCPTransportImpl): Result[String] =
     result.objOpt.flatMap(_.get("protocolVersion")).flatMap(_.strOpt) match {
       case None => Left(SimpleError("Invalid initialization response format"))
       case Some(version) if MCPClientImpl.SupportedProtocolVersions.contains(version) => Right(version)
       case Some(version) =>
         logger.error(s"MCP server ${config.name} answered with protocol $version, which this client does not support")
-        close()
+        // not `close`, which would refuse the calls waiting for this handshake: they are to hear of the version too
+        giveUp(transportImpl)
+        forgetTools()
         Left(SimpleError(s"Unsupported protocol version: $version"))
     }
 
@@ -515,9 +520,13 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
     closesBegun.incrementAndGet(): Unit
     Using.resource(new AutoCloseable { def close(): Unit = closesEnded.incrementAndGet(): Unit }) { _ =>
       transportRef.getAndSet(None).foreach(_.close())
-      toolHints = Map.empty
-      outputSchemas = Map.empty
+      forgetTools()
     }
+  }
+
+  private def forgetTools(): Unit = {
+    toolHints = Map.empty
+    outputSchemas = Map.empty
   }
 
   // Generates unique request IDs for JSON-RPC protocol
