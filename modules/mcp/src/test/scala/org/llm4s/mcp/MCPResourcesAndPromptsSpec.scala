@@ -120,6 +120,14 @@ class MCPResourcesAndPromptsSpec extends AnyFlatSpec with Matchers with EitherVa
     clientOver(transport).listResources().value.map(_.uri) shouldBe Seq("db://ok")
   }
 
+  it should "be an error, not an empty list, when no entry can be read, as a listing of tools is" in {
+    val unreadable = new Scripted(both, answer(_, ujson.Obj("resources" -> ujson.Arr(ujson.Obj("name" -> "no uri")))))
+    clientOver(unreadable).listResources().left.value.message should include("resources/list")
+
+    val nothing = new Scripted(both, answer(_, ujson.Obj("resources" -> ujson.Arr())))
+    clientOver(nothing).listResources().value shouldBe Seq.empty
+  }
+
   it should "stop at a cursor the server repeats, keeping what it listed" in {
     val transport = new Scripted(
       both,
@@ -358,6 +366,12 @@ class MCPResourcesAndPromptsSpec extends AnyFlatSpec with Matchers with EitherVa
     clientOver(transport).getPrompt("with_resource", Map.empty).value.messages.map(_.content) shouldBe Seq(
       "[resource file:///a.md text/markdown]\n# A"
     )
+  }
+
+  it should "refuse a message without a content block" in {
+    val transport = new Scripted(both, answer(_, ujson.Obj("messages" -> ujson.Arr(ujson.Obj("role" -> "user")))))
+
+    clientOver(transport).getPrompt("bare", Map.empty).left.value.message should include("no content")
   }
 
   it should "refuse a message whose role is neither user nor assistant" in {

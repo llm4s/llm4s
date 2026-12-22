@@ -4,6 +4,7 @@ import cats.data.ValidatedNel
 import cats.implicits._
 import org.llm4s.error.{ CancelledError, LLMError, SimpleError }
 import org.llm4s.toolapi._
+import org.llm4s.types.Result
 import org.slf4j.LoggerFactory
 
 import java.util.concurrent.ConcurrentHashMap
@@ -359,6 +360,53 @@ class MCPToolRegistry(
     Option(mcpClients.get(server.name)).getOrElse(
       mcpClients.computeIfAbsent(server.name, _ => createMCPClient(server))
     )
+
+  /**
+   * The resources the server named `serverName` lists (#3082), as [[MCPClient.listResources]]. It and the four methods
+   * below ask the server each time, over the connection its tools use, and may run beside each other and beside a
+   * refresh of its tools. A name this registry has no server for is a `Left`.
+   */
+  def listResources(serverName: String): Result[Seq[MCPResource]] = onServer(serverName)(_.listResources())
+
+  /** The resource templates the server named `serverName` lists, as [[MCPClient.listResourceTemplates]]. */
+  def listResourceTemplates(serverName: String): Result[Seq[MCPResourceTemplate]] =
+    onServer(serverName)(_.listResourceTemplates())
+
+  /** The contents of the resource at `uri` on the server named `serverName`, as [[MCPClient.readResource]]. */
+  def readResource(serverName: String, uri: String): Result[Seq[MCPResourceContents]] =
+    onServer(serverName)(_.readResource(uri))
+
+  /** The prompts the server named `serverName` lists, as [[MCPClient.listPrompts]]. */
+  def listPrompts(serverName: String): Result[Seq[MCPPrompt]] = onServer(serverName)(_.listPrompts())
+
+  /** The prompt `name` of the server named `serverName`, filled in with `arguments`, as [[MCPClient.getPrompt]]. */
+  def getPrompt(serverName: String, name: String, arguments: Map[String, String]): Result[MCPPromptResult] =
+    onServer(serverName)(_.getPrompt(name, arguments))
+
+  /**
+   * Asks the client the registry holds for the server named `serverName`, without its refresh lock: a long read must
+   * not hold up a lookup of its tools. The registry may then let go of that client meanwhile - a refresh failed, or
+   * [[closeMCPClients]] ran - and a closed client that is asked again connects again, to a connection nobody would
+   * close; so one the registry no longer holds is closed once more afterwards.
+   */
+  private def onServer[A](serverName: String)(ask: MCPClient => Result[A]): Result[A] =
+    for {
+      server <- mcpServers
+        .find(_.name == serverName)
+        .toRight(
+          SimpleError(
+            s"No MCP server named '$serverName' in this registry; it has ${mcpServers.map(_.name).mkString(", ")}"
+          ): LLMError
+        )
+      client <- Try(getOrCreateClient(server)).toEither.leftMap(ex => SimpleError(ex.getMessage): LLMError)
+      answer <- Using.resource(new AutoCloseable {
+        def close(): Unit = if (mcpClients.get(server.name) ne client) {
+          Try(client.close()).failed.foreach(e =>
+            logger.debug(s"Error closing the replaced client for ${server.name}: ${e.getMessage}")
+          )
+        }
+      })(_ => ask(client))
+    } yield answer
 
   /**
    * Discards all cached tool lists, forcing a fresh fetch from each MCP server

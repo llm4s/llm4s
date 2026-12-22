@@ -491,14 +491,22 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
       )
     } yield transportImpl
 
-  /** Every entry of the list, read by `read`; an entry it cannot read is skipped and logged, as a tool's is. */
+  /**
+   * Every entry of the list, read by `read`. As for tools, an entry it cannot read is skipped and logged, and a list
+   * none of whose entries it can read is a `Left`: a broken server must not look like one with nothing to offer.
+   */
   private def listed[A](capability: String, method: String, key: String)(read: Value => Option[A]): Result[Seq[A]] =
-    offered(capability).flatMap(listAll(_, method, key)).map { entries =>
-      entries.flatMap { entry =>
-        val got = read(entry)
-        if (got.isEmpty) logger.warn(s"MCP server ${config.name}: skipped a $method entry it could not read")
-        got
+    offered(capability).flatMap(listAll(_, method, key)).flatMap { entries =>
+      val got = entries.flatMap { entry =>
+        val one = read(entry)
+        if (one.isEmpty) logger.warn(s"MCP server ${config.name}: skipped a $method entry that cannot be read")
+        one
       }
+      Either.cond(
+        entries.isEmpty || got.nonEmpty,
+        got,
+        SimpleError(s"None of the ${entries.size} $method entries from ${config.name} can be read"): LLMError
+      )
     }
 
   /** Sends `method` with `params` to a server that offers `capability`, and returns its `result`. */

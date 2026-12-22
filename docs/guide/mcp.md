@@ -302,6 +302,36 @@ mcp.close()
 [`MCPToolExample`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/mcp/MCPToolExample.scala)
 calls a local tool and a server's tool through one `MCPToolRegistry`, without an agent.
 
+## Reading resources and prompts
+
+A server can offer more than tools: *resources*, data it names by URI, and *prompts*, messages it fills in for you.
+`MCPClient` lists and reads both, and `MCPToolRegistry` has the same methods by server name, over the connection its
+tools already use:
+
+```scala
+import org.llm4s.llmconnect.model.Conversation
+import org.llm4s.mcp.*
+import org.llm4s.types.Result
+
+def uris(registry: MCPToolRegistry): Result[Seq[String]] = registry.listResources("docs").map(_.map(_.uri))
+
+def review(registry: MCPToolRegistry, uri: String): Result[Conversation] =
+  for {
+    contents <- registry.readResource("docs", uri)
+    code = contents.collect { case MCPResourceContents.Text(_, _, text) => text }.mkString("\n")
+    prompt <- registry.getPrompt("docs", "code_review", Map("code" -> code))
+  } yield Conversation(prompt.messages)
+```
+
+- A resource's contents are `Text`, or `Blob` with its bytes. `listResourceTemplates` lists the URI templates
+  (`file:///{path}`) a server reads by; fill one in and pass the URI to `readResource`.
+- `getPrompt` returns the server's messages as `UserMessage`s and `AssistantMessage`s. An image or audio block a user
+  message can carry stays one; any other block is described as text, as in a tool's result.
+- A server says in the handshake whether it has resources or prompts. One that does not is a `Left`, and is not asked.
+- The text is the server's. Treat it as you would a tool's result, not as your own prompt: a server you do not trust
+  can write instructions in it.
+- The client does not subscribe to changes: list or read again to see them.
+
 ## Exposing your own tools
 
 `MCPServer` serves a list of `ToolFunction`s over both transports at once: Streamable HTTP at `{path}` and HTTP+SSE at

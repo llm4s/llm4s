@@ -176,6 +176,62 @@ class MCPReferenceServerSpec extends AnyFlatSpec with Matchers {
     }
   }
 
+  // ---- resources and prompts (#3082); the expected values are the server's own source, version 2026.8.31
+
+  it should "list the server's resources and read each as the text it is" in withClient { client =>
+    val resources = client.listResources().fold(e => fail(e.formatted), identity)
+    resources.map(_.uri).filter(_.startsWith("demo://resource/static/document/")) should not be empty
+    val first = resources.find(_.uri.startsWith("demo://resource/static/document/")).get
+    client.readResource(first.uri).fold(e => fail(e.formatted), identity) match {
+      case Seq(MCPResourceContents.Text(uri, _, text)) =>
+        uri shouldBe first.uri
+        text should not be empty
+      case other => fail(s"expected one text, got $other")
+    }
+  }
+
+  it should "list its templates, and read a text and a binary resource of them" in withClient { client =>
+    client.listResourceTemplates().map(_.map(_.uriTemplate).toSet) shouldBe
+      Right(Set("demo://resource/dynamic/text/{resourceId}", "demo://resource/dynamic/blob/{resourceId}"))
+
+    client.readResource("demo://resource/dynamic/text/7") match {
+      case Right(Seq(MCPResourceContents.Text(uri, mimeType, text))) =>
+        (uri, mimeType) shouldBe ("demo://resource/dynamic/text/7" -> Some("text/plain"))
+        text should startWith("Resource 7: This is a plaintext resource")
+      case other => fail(s"expected one text, got $other")
+    }
+    client.readResource("demo://resource/dynamic/blob/7") match {
+      case Right(Seq(MCPResourceContents.Blob(uri, _, bytes))) =>
+        uri shouldBe "demo://resource/dynamic/blob/7"
+        new String(bytes.toArray, "UTF-8") should startWith("Resource 7: This is a base64 blob")
+      case other => fail(s"expected one blob, got $other")
+    }
+  }
+
+  it should "return the server's error for a resource it does not have" in withClient { client =>
+    client.readResource("demo://nowhere").fold(_.message, r => fail(s"expected an error, got $r")) should
+      include("JSON-RPC Error -32602")
+  }
+
+  it should "list the server's prompts with their arguments, and fill one in" in withClient { client =>
+    val prompts = client.listPrompts().fold(e => fail(e.formatted), identity)
+    prompts.find(_.name == "args-prompt").map(_.arguments.map(a => a.name -> a.required)) shouldBe
+      Some(Seq("city" -> true, "state" -> false))
+
+    client.getPrompt("args-prompt", Map("city" -> "Delhi")).map(_.messages.map(m => m.role -> m.content)) shouldBe
+      Right(Seq(MessageRole.User -> "What's weather in Delhi?"))
+  }
+
+  it should "give a prompt's embedded resource as its text, and refuse a missing argument" in withClient { client =>
+    val filled = client.getPrompt("resource-prompt", Map("resourceType" -> "Text", "resourceId" -> "3"))
+    val texts  = filled.fold(e => fail(e.formatted), _.messages.map(_.content))
+    texts should have size 2
+    texts(1) should startWith("[resource demo://resource/dynamic/text/3 text/plain]\nResource 3: ")
+
+    client.getPrompt("args-prompt", Map.empty).fold(_.message, r => fail(s"expected an error, got $r")) should
+      include("JSON-RPC Error -32602")
+  }
+
   "MCPToolRegistry against the MCP reference server" should "execute a discovered tool and refuse an unknown one" in {
     val url = requireServer()
     Using.resource(

@@ -155,7 +155,7 @@ private[mcp] object MCPResources {
    * A `prompts/get` reply as llm4s messages. A user message keeps an image or audio block whose MIME type core knows,
    * within core's inline bound, as a content part; every other block, and every block of an assistant message, is
    * text, described as a tool result's block is ([[MCPClientImpl.contentText]]). A role other than `user` or
-   * `assistant` makes the reply a `Left`.
+   * `assistant`, or a message without a content block, makes the reply a `Left`.
    */
   def promptResult(result: Value, name: String): Result[MCPPromptResult] = {
     def bad(why: String): LLMError = SimpleError(s"Unreadable prompts/get reply for prompt $name: $why")
@@ -165,12 +165,13 @@ private[mcp] object MCPResources {
         entries.toSeq.zipWithIndex
           .foldLeft[Result[Vector[Message]]](Right(Vector.empty)) { case (acc, (entry, index)) =>
             acc.flatMap { messages =>
-              val f       = entry.objOpt.getOrElse(collection.mutable.LinkedHashMap.empty[String, Value])
-              val content = f.getOrElse("content", ujson.Obj())
-              str(f, "role") match {
-                case Some("user")      => Right(messages :+ UserMessage(Vector(part(content))))
-                case Some("assistant") => Right(messages :+ AssistantMessage(MCPClientImpl.contentText(Seq(content))))
-                case other =>
+              val f = entry.objOpt.getOrElse(collection.mutable.LinkedHashMap.empty[String, Value])
+              (str(f, "role"), f.get("content").filter(_.objOpt.isDefined)) match {
+                case (Some("user"), Some(content)) => Right(messages :+ UserMessage(Vector(part(content))))
+                case (Some("assistant"), Some(content)) =>
+                  Right(messages :+ AssistantMessage(MCPClientImpl.contentText(Seq(content))))
+                case (Some("user" | "assistant"), None) => Left(bad(s"message ${index + 1} has no content block"))
+                case (other, _) =>
                   Left(bad(s"message ${index + 1} has role ${other.getOrElse("(none)")}, not user or assistant"))
               }
             }
