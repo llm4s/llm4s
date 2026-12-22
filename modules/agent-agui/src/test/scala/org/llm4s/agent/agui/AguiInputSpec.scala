@@ -1,6 +1,7 @@
 package org.llm4s.agent.agui
 
 import org.llm4s.agent.graph.ThreadId
+import org.llm4s.agent.graph.tool.{ ClientToolResult, ToolContent }
 import org.llm4s.error.ValidationError
 import org.llm4s.llmconnect.model.*
 import org.llm4s.media.{ MediaSource, MediaType }
@@ -388,6 +389,20 @@ class AguiInputSpec extends AnyFlatSpec with Matchers with EitherValues with Opt
     LinearTime.timed("many results, a text behind them")(parsed(many).answeredResults should have size 80000)
     val mixed = many.take(50000) ++ Vector.fill(50000)(Vector(said, tool(0))).flatten
     LinearTime.timed("a text between results")(parsed(mixed).clientResults should have size 50000)
+  }
+
+  they should "be a result of several parts when their content is" in {
+    val text = ujson.Obj("type" -> "text", "text" -> "a")
+    val url  = ujson.Obj("type" -> "image", "source" -> ujson.Obj("type" -> "url", "value" -> "https://x.test/a.png"))
+    val sent = ujson.Obj("id" -> "m", "role" -> "tool", "toolCallId" -> "c1", "content" -> ujson.Arr(text, url))
+    parsed(body(sent)()).clientResults(ToolCallId("c1")) shouldBe ClientToolResult(
+      ToolContent.Parts(
+        Vector(
+          ContentPart.Text("a"),
+          ContentPart.image(MediaSource.Url(URI.create("https://x.test/a.png")), MediaType.Png).value
+        )
+      )
+    )
   }
 
   they should "be results only of the turn that goes on: an answer and more behind them, or their id used again, ends one" in {

@@ -339,7 +339,7 @@ class AguiMapperSpec extends AnyFlatSpec with Matchers:
     val usage = UsageSummary().withByModel(
       Map(
         ModelName("m-b") -> ModelUsage(inputTokens = 10, outputTokens = 5, thinkingTokens = 2, cachedTokens = 4),
-        ModelName("m-a") -> ModelUsage(inputTokens = 1, outputTokens = 1)
+        ModelName("m-a") -> ModelUsage(inputTokens = 1, outputTokens = 1, cacheCreationTokens = 3)
       )
     )
     mapper().end(Right(result(AgentStatus.Completed("x"), runUsage = usage))).last shouldBe RunFinished(
@@ -348,7 +348,13 @@ class AguiMapperSpec extends AnyFlatSpec with Matchers:
       Some(ujson.Str("x")),
       AguiOutcome.Success,
       Vector(
-        ujson.Obj("model" -> "m-a", "inputTokens" -> 1, "outputTokens" -> 1, "totalTokens" -> 2),
+        ujson.Obj(
+          "model"                 -> "m-a",
+          "inputTokens"           -> 1,
+          "outputTokens"          -> 1,
+          "totalTokens"           -> 2,
+          "cacheWriteInputTokens" -> 3
+        ),
         ujson.Obj(
           "model"             -> "m-b",
           "inputTokens"       -> 10,
@@ -444,6 +450,16 @@ class AguiMapperSpec extends AnyFlatSpec with Matchers:
     m.finished(Right(result(AgentStatus.Completed("x"))), None) should not be empty
     m.finished(Right(result(AgentStatus.Completed("x"))), None) shouldBe empty
     m.onEvent(textDelta("late")) shouldBe empty
+  }
+
+  "failed and completedUnread" should "answer nothing before started or after the terminal event" in {
+    val endings = Seq[AguiMapper => Vector[AguiEvent]](_.failed("no", AguiMapper.Codes.Failed), _.completedUnread())
+    endings.foreach { end =>
+      end(fresh()) shouldBe empty
+      val m = mapper()
+      valid(end(m)) should have size 1
+      endings.foreach(again => again(m) shouldBe empty)
+    }
   }
 
   // ---- interrupts (decision 4) ----
@@ -628,6 +644,36 @@ class AguiMapperSpec extends AnyFlatSpec with Matchers:
         metadata = ujson.Obj(
           "llm4s" -> ujson.Obj.from(Seq("middleware" -> ujson.Str("mw"), "question" -> ujson.Str("?")) ++ where)
         )
+      )
+    )
+  }
+
+  they should "name the child's call in metadata when raised around one, and resume by their kind" in {
+    val held = BreakpointRequest(NodeId("helper/call-tool"), BreakpointPhase.Before, Some(call))
+    val around = MiddlewareQuestionRequest(
+      AgentId.unsafe("helper"),
+      MiddlewareId("mw"),
+      MiddlewareHook.WrapToolCall,
+      ujson.Str("?"),
+      call = Some(ToolTask("am", call, idemKey))
+    )
+    val q = ToolQuestionRequest("am", call, ujson.Str("which?"), idemKey)
+    val s = Suspension(
+      delegated = Vector(
+        InterruptId("p~q") -> DelegatedRequest(child, ChildInterrupt.Question(InterruptId("q"), q)),
+        InterruptId("p~b") -> DelegatedRequest(child, ChildInterrupt.Breakpoint(InterruptId("b"), held)),
+        InterruptId("p~m") -> DelegatedRequest(child, ChildInterrupt.MiddlewareQuestion(InterruptId("m"), around))
+      )
+    )
+    val interrupts = interruptsOf(s)
+    interrupts.map(_.toolCallId) shouldBe Vector(None, None, None)
+    interrupts.map(_.metadata("llm4s")("toolCallId")) shouldBe Vector.fill(3)(ujson.Str("c1"))
+    // a question takes the payload as its answer; a breakpoint only goes on, whatever the payload
+    AguiResumes.answers(s, interrupts.map(i => AguiResume.Resolved(i.id, Some(ujson.Str("yes"))))) shouldBe Right(
+      Map(
+        InterruptId("p~q") -> ujson.Str("yes"),
+        InterruptId("p~b") -> Breakpoint.proceed,
+        InterruptId("p~m") -> ujson.Str("yes")
       )
     )
   }
