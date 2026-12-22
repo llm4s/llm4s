@@ -2,8 +2,9 @@
 
 Issue #3458. Follows from the AG-UI design (`2026-12-01-agui-protocol-design.md`, settled point 1) and RFC 0012
 (`docs/rfcs/0012-agui-protocol.md`), which settled in-process runs only; the maintainer asked on #3449 for "a
-cross-instance relay of live events" to be its own issue. Nothing here is built yet: this document settles the issue's
-open points (ordering, the cost of a notify per delta, encryption on the wire) and slices the work.
+cross-instance relay of live events" to be its own issue. This document settles the issue's open points (ordering, the
+cost of a notify per delta, encryption on the wire) and slices the work. Slice R1 is built, and "As built (slice R1)"
+below says where it departs from this; R2 to R4 are not built yet.
 
 ## Open questions for the maintainer
 
@@ -423,11 +424,14 @@ Where the code departs from the above or RFC 0015, or settles what they left ope
   `origin` the plain envelope names. A sealed relay opens the envelope before the runtime sees it, so this holds for R2.
 - **A subscription holds at most `outboundFrames` frames**, queued and waiting for their place together; more are
   dropped as `inbox_full`. A frame whose place has not come after `maxAge` is refused as `stale`: one whose durable
-  event never comes, a forged one, must not hold its place for good. The bound is in frames, not bytes: a frame of one
-  event can be `maxEventBytes`, so a subscription can hold `outboundFrames` times that at worst.
+  event never comes, a forged one, must not hold its place for good. The time the listener takes does not age it: its
+  durable event may be waiting behind a slow listener, and refusing it for that lost real text without a gap. A call
+  only pauses the age, never restarts it, or forged frames could fill the queue and stay for good. The bound is in
+  frames, not bytes: a frame of one event can be `maxEventBytes`, so a subscription can hold `outboundFrames` times that
+  at worst.
 - **What a subscription remembers is bounded.** The claims whose terminal event it delivered are kept for twice
-  `maxAge`, past which their frames are refused as stale anyway, and at most 64 claims' frame counts, the highest
-  tokens let go first, as only a forged frame has a claim far above the thread's.
+  `maxAge`, and let go only as a later run ends, whose claim then refuses their frames as `superseded`. Of claims' frame
+  counts it keeps at most 64, the highest tokens let go first, as only a forged frame has a claim far above the thread's.
 - **An empty `last` frame is sent only for a run that sent live events.** A subscription holds a terminal event only for
   a claim it has frames of, so a run that sent none has nobody waiting. It goes where the claim's newest frame went, so
   it never passes frames still waiting for their place.

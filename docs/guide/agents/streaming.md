@@ -354,7 +354,9 @@ A relay needs the store watch, which brings the other runtimes' durable events: 
 `WatchPolicy` that is not enabled throws `IllegalArgumentException`, and `RuntimeConfigLoader.runtime(checkpointer, relay)`
 returns a `ConfigurationError` naming `llm4s.agent.runtime.watch.enabled`. Between processes the relay is a transport:
 `PostgresLiveRelay` is the next slice ([#3458](https://github.com/llm4s/llm4s/issues/3458)), and any other is a
-`LiveRelay` of your own, checked with `LiveRelayContract` from `llm4s-agent-testkit`.
+`LiveRelay` of your own, checked with `LiveRelayContract` from `llm4s-agent-testkit`. If you write one, know that a
+frame's envelope is plain JSON until sealing is built (slice R2): it carries the message content and the thread and
+tenant ids, so anyone who can read the channel can read them.
 
 What a subscription gets:
 
@@ -368,7 +370,7 @@ What a subscription gets:
   A late local subscription misses earlier events without a word; a relayed run counts its events, so you are told.
 - **Only the thread's current run.** A frame from a run that lost the thread, of another tenant, sent twice, or sent
   more than `RelaySettings.maxAge` (30 seconds) away from the receiver's clock is refused. Hosts' clocks must agree
-  within that.
+  within that. So is one whose durable event has not come within `maxAge`, not counting the time your listener takes.
 - **Nothing from its own runtime twice.** A runtime knows its own frames and drops them; its subscriptions have those
   events already.
 
@@ -591,10 +593,13 @@ stable carried in the payload, such as the tool call's `IdempotencyKey`, never b
   its live ones only through a `LiveRelay` ([above](#live-events-across-runtimes)). With a polled store, such as SQLite,
   another runtime's commits arrive up to `WatchPolicy.pollInterval` after they land, and a relayed run's live events
   wait for them. `InMemoryLiveRelay` connects runtimes of one process; between processes you need a transport.
-- **A relayed run's last events can be lost** without a gap: when the frame that carries them never arrives, nothing
-  comes after it to count them. A subscription holds a run's terminal event for them only once it has some of the run's
-  live events, so a run whose live events all come in its last step, or a subscription that joins in that step, can get
-  the terminal event first and lose them (counted as `hold_expired`). The answer is in the run's result and the thread.
+- **A relayed run's last events can be lost** without a gap: when the frame that carries them never arrives, or finds the
+  queue of a slow subscription full (`inbox_full`), nothing comes after it to count them. A subscription holds a run's
+  terminal event for them only once it has some of the run's live events, so it can get the terminal event first and
+  lose them (counted as `hold_expired`): when a run's live events all come in its last step, when a subscription joins
+  in that step, and when its replay reaches the run's end before it has taken any of them. In that last case it loses
+  all of the run's live events, even if it was made before the run began. The answer is in the run's result and the
+  thread.
 
 See also the [observability guide](../observability/), the
 [migration note](../../reference/migration.html), and

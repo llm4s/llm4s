@@ -338,6 +338,7 @@ watches the store with `Checkpointer.awaitEventsAfter`. A store that is told of 
 val runtime = GraphRuntime(store, watch = WatchPolicy(pollInterval = 100.millis))
 ```
 
-Only durable events cross runtimes; live progress is never stored. A thread deleted through any runtime ends its
+The watch brings durable events only. Live progress is never stored, and crosses runtimes only when they share a
+[`LiveRelay`](streaming#live-events-across-runtimes). A thread deleted through any runtime ends its
 subscriptions with `ThreadDeleted`, with the exceptions [Deleting a thread](checkpoint-history#deleting-a-thread) lists. See
 [Subscriptions across runtimes](streaming#subscriptions-across-runtimes) for the delivery and back-pressure rules.

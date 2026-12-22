@@ -12,7 +12,7 @@ module: llm4s-agent
 
 # RFC 0015: A relay for live events across instances
 
-- **Status:** Proposed
+- **Status:** Proposed; slice R1 implemented for 1.2.0
 - **Author(s):** @Somay-kousis
 - **Tracking issue:** [#3458](https://github.com/llm4s/llm4s/issues/3458)
 - **Pull request:** [#4006](https://github.com/llm4s/llm4s/pull/4006); the design is [#3534](https://github.com/llm4s/llm4s/pull/3534),
