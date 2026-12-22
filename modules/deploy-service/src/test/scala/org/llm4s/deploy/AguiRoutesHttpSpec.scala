@@ -67,12 +67,14 @@ class AguiRoutesHttpSpec extends AnyFlatSpec with TestTimeLimit with Matchers wi
     new Instance(plain, agent, new AgentService(plain.submitter, plain.store, plain.config.agentId, None))
   }
 
-  /** `plain`'s store, behind a model that gives every call the same id, as a server that sends none gets `call_0`. */
+  private val repeating = new RepeatsIds(new DemoModel(50.millis))
+
+  /** `plain`'s store, behind a model that gives every call the same id, so ids repeat from one turn to the next. */
   private val repeatingAt = {
     val agent = ExampleAgent
       .build(
         plain.config.agentId,
-        new RepeatsIds(new DemoModel(50.millis)),
+        repeating,
         new GraphRuntime(plain.store),
         plain.config
       )
@@ -314,14 +316,19 @@ class AguiRoutesHttpSpec extends AnyFlatSpec with TestTimeLimit with Matchers wi
     val next = pending(aguiRun(repeatingAt, t, withPicker(input(t, "again"))))
     next should not be pending(first)
     pending(aguiRun(repeatingAt, t, old)) shouldBe next
+    // the model's own ids did repeat: one call in each of the two turns, both `call_0`, and none for the request sent
+    // again
+    repeating.renamed shouldBe 2
   }
 
   it should "bound the body that brings a front end's tools like any other" in {
-    // a short message, under the limit by itself: the tools take it over
+    // a short message, under the limit by itself and with its tools: a tool's long description takes it over
     val t    = thread()
     val bare = input(t, "hi")
     ujson.write(bare).length should be < MaxBody
     val body = withPicker(bare)
+    // the same body with its usual description is taken
+    post(cappedAt, s"/agui/threads/$t", ujson.write(body)).statusCode shouldBe 200
     body("tools")(0)("description") = "d" * MaxBody
     post(cappedAt, s"/agui/threads/$t", ujson.write(body)).statusCode shouldBe 413
   }
@@ -608,10 +615,18 @@ class AguiRoutesHttpSpec extends AnyFlatSpec with TestTimeLimit with Matchers wi
   }
 }
 
-/** A model whose every tool call has the id `call_0`, as `OpenAICompatibleClient` gives calls a server sent with none. */
+/**
+ * A model whose every tool call has the id `call_0`, so ids repeat across turns, as a provider's may. The agent it is
+ * given to is built without streaming, so only `complete` is called.
+ */
 final private class RepeatsIds(inner: org.llm4s.llmconnect.LLMClient) extends org.llm4s.llmconnect.LLMClient {
   import org.llm4s.llmconnect.model.*
+  private val count = new java.util.concurrent.atomic.AtomicInteger()
+
+  /** The tool calls given `call_0` so far. */
+  def renamed: Int = count.get
   private def same(c: Completion): Completion =
+    count.addAndGet(c.message.toolCalls.size): Unit
     c.withMessage(
       c.message.withToolCalls(c.message.toolCalls.map(t => ToolCall(ToolCallId("call_0"), t.name, t.arguments)))
     )
