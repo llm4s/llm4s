@@ -506,8 +506,9 @@ class LiveRelaySpec extends AnyFlatSpec with TestTimeLimit with Matchers with Ei
         entered.countDown()
         stuck.await(30, TimeUnit.SECONDS): Unit
         super.set(metric, labelValues, value)
-    // frames are closed by the commits alone, so no flush asks to send once the runs are over
-    val (a, _) = runtimes(new InMemoryLiveRelay(fast.withFlushEvery(1.minute), blocking))
+    // frames are closed by the commits alone: a minute outlasts this test's waits (three of at most 10 s), so no flush
+    // asks to send once the runs are over, and only the stuck recorder, going round again, can record them
+    val (a, _) = runtimes(new InMemoryLiveRelay(RelaySettings.default.withFlushEvery(1.minute), blocking))
     Using.resource(released(stuck)) { _ =>
       val began = System.nanoTime()
       run(a, newThread(), chain(steps = 2, live = 2))

@@ -440,12 +440,13 @@ Where the code departs from the above or RFC 0015, or settles what they left ope
 - **`RelayFrame.of(body)`** builds the unsealed frame of a body, its route from the body's thread: what a transport's own
   tests and `LiveRelayContract` need, beside the RFC's `apply`.
 - **The publisher's metrics are recorded by a thread of its own**, started whenever something is noted and none is
-  running: each send, and the sender after each frame. A run, a commit, the hub and the sender only note what happened: a collector is the application's
-  code, and the runtime asks the publisher to send holding a thread's commit lock, or its lock on the runs it holds,
-  so a slow collector called there would stall commits or every admission. One recorder runs at a time and reads the
-  outbox's depth as it records it, so the gauge never goes back to an older depth, and the depth is still seen while a
-  sender is stuck in `publish`. The receiving side records on the relay's thread and the subscription's dispatcher, as
-  before. With `MetricsCollector.noop`, the default, nothing is noted and no recorder starts.
+  running: on each send, and by the sender as it takes and sends each frame. A run, a commit, the hub and the sender
+  only note what happened: a collector is the application's code, and the runtime asks the publisher to send holding a
+  thread's commit lock, or its lock on the runs it holds, so a slow collector called there would stall commits or
+  every admission. One recorder runs at a time and reads the outbox's depth as it records it, so the gauge never goes
+  back to an older depth, and the depth is still seen while a sender is stuck in `publish`. The receiving side records
+  on the relay's thread and on the subscription's dispatcher, outside their locks. With `MetricsCollector.noop`, the
+  default, nothing is noted and no recorder starts.
 - **`RelaySettings.of`** (RFC open question 6) is built, beside the throwing `apply` and setters.
 - **`InMemoryLiveRelay`** delivers on one virtual thread that lives only while frames wait, so an unclosed relay holds
   no thread.
