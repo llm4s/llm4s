@@ -15,7 +15,7 @@ import org.llm4s.syntax.toResult
 import org.llm4s.types.Result
 import org.llm4s.util.Redaction
 
-import java.io.IOException
+import java.io.{ IOException, InputStream }
 import java.lang.ref.WeakReference
 import java.net.URI
 import java.net.URLEncoder
@@ -32,8 +32,15 @@ import java.nio.file.Path
 import java.time.{ Clock, Duration, ZonedDateTime }
 import java.time.format.DateTimeFormatter
 import java.util.{ Locale, UUID }
-import java.util.concurrent.{ ScheduledFuture, ScheduledThreadPoolExecutor }
-import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.{
+  ExecutionException,
+  Executors,
+  ScheduledFuture,
+  ScheduledThreadPoolExecutor,
+  TimeUnit,
+  TimeoutException
+}
+import java.util.concurrent.atomic.{ AtomicBoolean, AtomicReference }
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 import scala.util.{ Try, Using }
@@ -1262,9 +1269,9 @@ private[llm4s] object HttpFailures {
  * Never fails on non-2xx responses — the caller is responsible for
  * checking `statusCode`.
  *
- * `responseTimeout` is the JDK request's `timeout`, which on the JDKs this was checked on (21) ends once the
- * response head has arrived: a body that then stalls would block its reader for good, so the body is wrapped
- * to enforce `idleTimeout` ([[IdleTimeoutInputStream]]).
+ * Both timeouts are this client's own, not the JDK request's `timeout`: that one ended once the response head had
+ * arrived until JDK 26 made it cover the body too (JDK-8208693), which cut off a streamed reply that outlasted it. The
+ * wait for the head is bounded by [[awaitHead]], and each wait for more of the body by [[IdleTimeoutInputStream]].
  */
 private[llm4s] class JdkHttpClient(
   connectTimeout: Option[FiniteDuration],
@@ -1301,10 +1308,7 @@ private[llm4s] class JdkHttpClient(
       url = encoded.fullUrl
       // The request is built inside the guarded block, so an invalid URL, header or timeout is a `Left` too.
       response <- HttpFailures.attempt(encoded.method.name, url, encoded.responseTimeout) {
-        val builder = JHttpRequest
-          .newBuilder()
-          .uri(URI.create(url))
-          .timeout(Duration.ofNanos(encoded.responseTimeout.toNanos))
+        val builder = JHttpRequest.newBuilder().uri(URI.create(url))
         encoded.headers.foreach { case (key, value) => builder.header(key, value) }
         val publisher = encoded.body match {
           case HttpBody.Text(text)   => JHttpRequest.BodyPublishers.ofString(text)
@@ -1312,12 +1316,60 @@ private[llm4s] class JdkHttpClient(
           // withMultipartEncoded left no multipart body.
           case HttpBody.Empty | _: HttpBody.Multipart => JHttpRequest.BodyPublishers.noBody()
         }
-        val response = client.send(
-          builder.method(encoded.method.name, publisher).build(),
-          JHttpResponse.BodyHandlers.ofInputStream()
-        )
+        val response =
+          awaitHead(client, builder.method(encoded.method.name, publisher).build(), encoded.responseTimeout)
         StreamingHttpResponse(response.statusCode(), response.body(), HttpFailures.headerMap(response.headers()))
           .withIdleTimeout(encoded.idleTimeout)
       }
     } yield response
+
+  // An executor rather than bare threads: tracing agents carry their context across one. It holds no thread of its own.
+  private val senders = Executors.newVirtualThreadPerTaskExecutor()
+
+  /**
+   * Sends `request` and waits at most `limit` for the response's head. `HttpClient.send` runs on a virtual thread, so
+   * its failures are the ones it has always had, and only the wait for it is timed here. (`sendAsync` with a timed `get`
+   * would not do: what it returns completes on the common pool, so an application that keeps that pool busy would see
+   * a prompt answer as a timeout.)
+   *
+   * A call given up on, at the limit or by an interrupt, is interrupted, which makes `send` cancel its exchange. A
+   * response that arrives at that very moment is dropped by `send`, so its body is closed here.
+   */
+  private def awaitHead(
+    client: JHttpClient,
+    request: JHttpRequest,
+    limit: FiniteDuration
+  ): JHttpResponse[InputStream] = {
+    if (limit.toNanos <= 0) throw new IllegalArgumentException(s"Invalid timeout: $limit")
+    if (Thread.interrupted()) throw new InterruptedException()
+
+    // Whichever of the two comes second sees the other, and closes the body
+    val opened  = new AtomicReference[InputStream]()
+    val givenUp = new AtomicBoolean(false)
+    val recorded: JHttpResponse.BodyHandler[InputStream] = _ =>
+      JHttpResponse.BodySubscribers.mapping(
+        JHttpResponse.BodySubscribers.ofInputStream(),
+        body => {
+          opened.set(body)
+          if (givenUp.get) body.close()
+          body
+        }
+      )
+
+    val sending = senders.submit(() => client.send(request, recorded))
+    def giveUp(): Unit = {
+      givenUp.set(true)
+      sending.cancel(true): Unit
+      Option(opened.get).foreach(body => Try(body.close()))
+    }
+    try sending.get(limit.toNanos, TimeUnit.NANOSECONDS)
+    catch
+      case e: InterruptedException =>
+        giveUp()
+        throw e
+      case _: TimeoutException =>
+        giveUp()
+        throw new HttpTimeoutException("request timed out")
+      case e: ExecutionException => throw e.getCause
+  }
 }
