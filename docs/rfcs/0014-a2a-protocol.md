@@ -8,7 +8,6 @@ nav_exclude: true
 type: project
 module: llm4s-agent-a2a
 since: 1.2.0
-cites_issues: all
 ---
 
 # RFC 0014: A2A protocol support

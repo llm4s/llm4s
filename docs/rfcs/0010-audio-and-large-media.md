@@ -5,7 +5,6 @@ description: "How audio reaches models as a ContentPart.Audio case added in a 1.
 parent: RFCs
 grand_parent: Reference
 nav_exclude: true
-cites_issues: all
 type: project
 ---
 

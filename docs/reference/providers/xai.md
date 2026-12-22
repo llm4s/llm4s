@@ -6,7 +6,6 @@ search_title: "xAI Grok provider reference (LLM4S)"
 parent: Providers
 grand_parent: Reference
 nav_order: 13
-cites_closed_issues: [1023]
 type: reference
 module: llm4s-openai-compatible
 ---

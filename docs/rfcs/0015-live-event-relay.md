@@ -5,7 +5,6 @@ description: "LiveRelay, an @Experimental SPI in llm4s-agent, a GraphRuntime par
 parent: RFCs
 grand_parent: Reference
 nav_exclude: true
-cites_issues: all
 type: project
 module: llm4s-agent
 ---

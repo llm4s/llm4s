@@ -10,7 +10,6 @@ type: guide
 module: llm4s-agent-agui
 since: 1.1.0
 cites_open_issues: [3457, 3458]
-cites_issues: [2451]
 ---
 
 # AG-UI front ends

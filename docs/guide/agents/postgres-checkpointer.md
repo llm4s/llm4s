@@ -6,7 +6,6 @@ search_title: "PostgreSQL checkpointer for Scala LLM agents"
 nav_order: 3
 parent: Durable Checkpointers
 grand_parent: Agents
-cites_issues: [3269]
 type: guide
 module: llm4s-agent-checkpoint-postgres
 ---
