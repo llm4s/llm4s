@@ -6,8 +6,6 @@ search_title: "LLM4S vs LangGraph Platform and Deep Agents"
 parent: Reference
 nav_order: 23
 cites_open_issues: [2446, 2447, 2448, 2450, 2452, 3458, 3712]
-cites_issues: [2451, 2454]
-cites_closed_issues: [876, 2129, 2449, 2453, 2771, 3431]
 type: evaluate
 ---
 

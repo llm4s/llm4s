@@ -778,6 +778,17 @@ class AguiClientToolsSpec
     metrics.counts(Ignored -> Seq("assistant", "tool_message")) shouldBe 1.0
   }
 
+  it should "count a tool message for a call held for the user when no resume comes with it" in {
+    val metrics          = new RecordingMetrics
+    val (_, agent, _, _) = mixed("t-unresumed")
+    val alone            = answering("t-unresumed", toolResult("s1", """{"approved":true}"""), toolResult("c1", "blue"))
+    val events           = request(agent, alone, Set("s1", "c1"), Options.withMetrics(metrics))
+    results(events)
+      .map(_._2)
+      .filter(_.contains("echo prod")) shouldBe empty // it approves nothing: the tool did not run
+    metrics.counts(Ignored -> Seq("assistant", "tool_message")) shouldBe 1.0
+  }
+
   it should "not count a result sent again while the run that took it goes on" in {
     // held while the answered call runs through the middleware: its result is in no message and not recorded yet
     val (asked, go, armed) = (new CountDownLatch(1), new CountDownLatch(1), new AtomicBoolean(false))

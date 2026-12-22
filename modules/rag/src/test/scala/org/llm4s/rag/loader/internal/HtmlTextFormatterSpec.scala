@@ -74,6 +74,25 @@ class HtmlTextFormatterSpec extends AnyFlatSpec with Matchers with EitherValues 
       List("> Outer", ">", "> > Inner")
   }
 
+  it should "be marked no deeper than its deepest level, and still keep every line in order" in {
+    val depth = HtmlTextFormatter.MaxQuoteDepth + 5
+    val html =
+      (1 to depth).map(n => s"<blockquote>in $n").mkString + (1 to depth).map(n => s"</blockquote>out $n").mkString
+    val quoted = (1 to depth).map(n => "> " * math.min(n, HtmlTextFormatter.MaxQuoteDepth) + s"in $n")
+    val after  = (1 to depth).map(n => "> " * math.min(depth - n, HtmlTextFormatter.MaxQuoteDepth) + s"out $n")
+    lines(html).filter(_.exists(_.isLetter)) shouldBe (quoted ++ after).toList
+  }
+
+  it should "not multiply a page by the depth of its quotes (#4239)" in {
+    val count = 50000
+    val html  = "<blockquote>" * 480 + (1 to count).map(n => s"<br>line $n").mkString + "</blockquote>" * 480
+    LinearTime.timed("480 nested quotes", 60.seconds) {
+      val out = text(html)
+      out.length should be < html.length * 5
+      out.linesIterator.count(_.contains("line ")) shouldBe count
+    }
+  }
+
   "An item" should "have no line when it is empty" in {
     lines("<ul><li>One</li><li> </li><li>Two</li></ul>") shouldBe List("• One", "• Two")
   }

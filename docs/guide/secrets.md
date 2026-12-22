@@ -6,7 +6,6 @@ search_title: "Read LLM4S API keys from Vault or AWS Secrets Manager"
 parent: Configuration and Credentials
 nav_order: 1
 grand_parent: User Guide
-cites_closed_issues: [2479]
 type: guide
 module: [llm4s-secrets-aws, llm4s-secrets-vault]
 ---

@@ -4,7 +4,6 @@ title: Migration Guide
 description: "An index of every LLM4S migration note by release, each linking to its home on that release's upgrade page under Migrations."
 parent: Reference
 nav_order: 2
-cites_issues: all
 type: upgrade
 ---
 

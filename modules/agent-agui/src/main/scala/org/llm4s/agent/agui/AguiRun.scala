@@ -416,7 +416,7 @@ object AguiRun:
     /**
      * Counts input that has a `tool` message for a call that neither waits on the client nor has its result already: a
      * server tool's, or one the thread never made. It is never taken. Resent history is not counted, nor, beside a
-     * `resume`, is a message for a call it answers: CopilotKit adds one with the user's decision as its content.
+     * `resume`, is a message for a call held for the user: CopilotKit adds one with the user's decision as its content.
      */
     private def strays(pending: Option[Suspension]): Unit =
       val waiting = pending.toVector.flatMap(s =>
