@@ -1318,7 +1318,8 @@ private[llm4s] class JdkHttpClient(
         val limit   = encoded.responseTimeout
         val builder = JHttpRequest.newBuilder().uri(URI.create(url))
         if (!timesHead) builder.timeout(Duration.ofNanos(limit.toNanos)): Unit
-        else if (limit.toNanos <= 0) throw new IllegalArgumentException(s"Invalid timeout: $limit")
+        else if (limit.toNanos <= 0)
+          throw new IllegalArgumentException(s"Invalid duration: ${Duration.ofNanos(limit.toNanos)}")
         encoded.headers.foreach { case (key, value) => builder.header(key, value) }
         val publisher = encoded.body match {
           case HttpBody.Text(text)   => JHttpRequest.BodyPublishers.ofString(text)
@@ -1401,8 +1402,9 @@ private[llm4s] object JdkHttpClient {
 
   /**
    * `body`, which notes that it was asked for its length: the JDK asks once it has a connection to write to. It tells a
-   * timeout while connecting, which a wrong URL, proxy or firewall gives, from a slow server. Were the JDK to ask at
-   * another time, only the timeout's message would differ.
+   * timeout while connecting, which a wrong URL, proxy or firewall gives, from a slow server. Only the timeout's message
+   * depends on it, and that is wrong in one case: when the JDK sends a request again because a pooled connection had
+   * been closed, and the new connection is not made in time, it still says the request timed out.
    */
   final private class SeesConnection(body: JHttpRequest.BodyPublisher) extends JHttpRequest.BodyPublisher {
     @volatile var connected = false

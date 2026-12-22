@@ -119,6 +119,8 @@ class HttpTimeoutSemanticsSpec extends AnyFlatSpec with Matchers with BeforeAndA
     server.setExecutor(executor)
     server.start()
     baseUrl = s"http://localhost:${server.getAddress.getPort}"
+    // a JVM's first call takes longer than the timeouts below allow on a slow machine
+    Seq(client, timingHead).foreach(_.get(s"$baseUrl/quick", timeout = 30.seconds))
   }
 
   override def afterAll(): Unit = {
@@ -260,8 +262,10 @@ class HttpTimeoutSemanticsSpec extends AnyFlatSpec with Matchers with BeforeAndA
     }
 
     s"A response timeout that is not positive, $how," should "be refused as invalid" in {
-      http.get(s"$baseUrl/quick", timeout = Duration.Zero).left.toOption.map(_.getClass) shouldBe
-        Some(classOf[ValidationError])
+      http.get(s"$baseUrl/quick", timeout = Duration.Zero) match {
+        case Left(error: ValidationError) => error.message should include("Invalid duration: PT0S")
+        case other                        => fail(s"a ValidationError expected, got $other")
+      }
     }
   }
 
