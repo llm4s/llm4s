@@ -384,10 +384,11 @@ class MCPToolRegistry(
     onServer(serverName)(_.getPrompt(name, arguments))
 
   /**
-   * Asks the client the registry holds for the server named `serverName`, without its refresh lock: a long read must
-   * not hold up a lookup of its tools. The registry may then let go of that client meanwhile - a refresh failed, or
-   * [[closeMCPClients]] ran - and a closed client that is asked again connects again, to a connection nobody would
-   * close; so one the registry no longer holds is closed once more afterwards.
+   * Asks the client the registry holds for the server named `serverName`, without its refresh lock, so a long read does
+   * not keep a refresh of its tools from starting (one that fails closes the client, and may wait for the read to end).
+   * The registry may let go of that client meanwhile - a refresh failed, or [[closeMCPClients]] ran. Its transport then
+   * stays closed, but the client itself connects again when it is asked again, to a connection nobody would close; so
+   * one the registry no longer holds is closed once more afterwards.
    */
   private def onServer[A](serverName: String)(ask: MCPClient => Result[A]): Result[A] =
     for {

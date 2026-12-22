@@ -7,7 +7,7 @@ import org.llm4s.types.Result
 import org.slf4j.LoggerFactory
 import ujson.Value
 
-import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.{ AtomicLong, AtomicReference }
 import java.util.concurrent.locks.ReentrantLock
 import scala.util.{ Failure, Success, Try, Using }
 
@@ -48,8 +48,9 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
 
   /** A client with pins of its own (#3405); an [[MCPToolRegistry]] passes one store per server, kept across clients. */
   def this(config: MCPServerConfig) = this(config, new MCPClientImpl.ToolPins)
-  private val logger                                      = LoggerFactory.getLogger(getClass)
-  private[mcp] var transport: Option[MCPTransportImpl]    = None
+  private val logger = LoggerFactory.getLogger(getClass)
+  // Atomic, so two closes at once cannot lose a transport a third call has just opened (#3082)
+  private val transportRef                                = new AtomicReference[Option[MCPTransportImpl]](None)
   private val requestId                                   = new AtomicLong(0)
   @volatile private var initialized                       = false
   private val sessionLock                                 = new ReentrantLock
@@ -223,7 +224,8 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
    */
   private def sendRecovering(
     transportImpl: MCPTransportImpl,
-    newRequest: () => JsonRpcRequest
+    newRequest: () => JsonRpcRequest,
+    needs: Option[String] = None
   ): Result[JsonRpcResponse] =
     // Taken under the lock, so a request made while a recovery runs waits for it (#4093)
     // The epoch is read before the request is built, not taken from the session id the request carried.
@@ -233,7 +235,12 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
     withSessionLock[Long](Right(sessionEpoch)).flatMap { epoch =>
       sendCancelling(transportImpl, newRequest()) match {
         case Left(lost: MCPSessionLost) =>
-          recover(epoch, lost).flatMap(_ => sendCancelling(transportImpl, newRequest()))
+          for {
+            _ <- recover(epoch, lost)
+            // the server that came back may declare less than the one that was lost
+            _        <- needs.fold[Result[Unit]](Right(()))(declared)
+            response <- sendCancelling(transportImpl, newRequest())
+          } yield response
         case other => other
       }
     }
@@ -332,7 +339,12 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
    * `nextCursor` until a page has none. A cursor seen before, or more than [[MCPClientImpl.MaxToolPages]] pages, ends
    * the listing with the entries read so far and a warning: a server that pages for ever cannot hang discovery.
    */
-  private def listAll(transportImpl: MCPTransportImpl, method: String, key: String): Result[Seq[Value]] = {
+  private def listAll(
+    transportImpl: MCPTransportImpl,
+    method: String,
+    key: String,
+    needs: Option[String] = None
+  ): Result[Seq[Value]] = {
     def page(cursor: Option[String]): Result[(Seq[Value], Option[String])] =
       for {
         response <- sendRecovering(
@@ -342,7 +354,8 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
               id = generateId(),
               method = method,
               params = cursor.map(c => ujson.Obj("cursor" -> ujson.Str(c)))
-            )
+            ),
+          needs
         )
         value <- response.result.toRight(SimpleError(s"No $key result from ${config.name}"): LLMError)
         entries <- value.objOpt
@@ -481,25 +494,30 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
     for {
       _             <- initialize()
       transportImpl <- transport.toRight(SimpleError(s"No transport available for ${config.name}"): LLMError)
-      _ <- Either.cond(
-        serverCaps.flatMap(_.objOpt).exists(_.contains(capability)),
-        (),
-        SimpleError(
-          s"MCP server ${config.name} does not offer $capability: its reply to initialize declared no " +
-            s"'$capability' capability"
-        ): LLMError
-      )
+      _             <- declared(capability)
     } yield transportImpl
+
+  /** Whether the server's last reply to `initialize` declared `capability`; a `null` one declares nothing. */
+  private def declared(capability: String): Result[Unit] =
+    Either.cond(
+      serverCaps.flatMap(_.objOpt).flatMap(_.get(capability)).exists(_ != ujson.Null),
+      (),
+      SimpleError(
+        s"MCP server ${config.name} does not offer $capability: its reply to initialize declared no " +
+          s"'$capability' capability"
+      )
+    )
 
   /**
    * Every entry of the list, read by `read`. As for tools, an entry it cannot read is skipped and logged, and a list
    * none of whose entries it can read is a `Left`: a broken server must not look like one with nothing to offer.
    */
   private def listed[A](capability: String, method: String, key: String)(read: Value => Option[A]): Result[Seq[A]] =
-    offered(capability).flatMap(listAll(_, method, key)).flatMap { entries =>
-      val got = entries.flatMap { entry =>
+    offered(capability).flatMap(listAll(_, method, key, Some(capability))).flatMap { entries =>
+      val got = entries.zipWithIndex.flatMap { case (entry, index) =>
         val one = read(entry)
-        if (one.isEmpty) logger.warn(s"MCP server ${config.name}: skipped a $method entry that cannot be read")
+        if (one.isEmpty)
+          logger.warn(s"MCP server ${config.name}: skipped $method entry ${index + 1}: it cannot be read")
         one
       }
       Either.cond(
@@ -513,7 +531,11 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
   private def requested(capability: String, method: String, params: Value, what: String): Result[Value] =
     for {
       transportImpl <- offered(capability)
-      response      <- sendRecovering(transportImpl, () => JsonRpcRequest("2.0", generateId(), method, Some(params)))
+      response <- sendRecovering(
+        transportImpl,
+        () => JsonRpcRequest("2.0", generateId(), method, Some(params)),
+        Some(capability)
+      )
       result <- response.result.toRight(SimpleError(s"No $method result from ${config.name} for $what"): LLMError)
     } yield result
 
@@ -534,10 +556,12 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
     requested("prompts", "prompts/get", params, s"prompt $name").flatMap(MCPResources.promptResult(_, name))
   }
 
+  private[mcp] def transport: Option[MCPTransportImpl]               = transportRef.get()
+  private[mcp] def transport_=(open: Option[MCPTransportImpl]): Unit = transportRef.set(open)
+
   // Closes the transport connection and resets initialization state
   override def close(): Unit = {
-    transport.foreach(_.close())
-    transport = None
+    transportRef.getAndSet(None).foreach(_.close())
     initialized = false
     toolHints = Map.empty
     outputSchemas = Map.empty
@@ -774,7 +798,7 @@ object MCPClientImpl {
     org.llm4s.util.Hex.sha256(bytes)
   }
 
-  /** The most `tools/list` pages read from one server, a bound on a server that pages for ever (#3075). */
+  /** The most pages of one list, of tools or any other, read from a server: one that pages for ever is cut off (#3075). */
   val MaxToolPages: Int = 100
 
   val listRequest: JsonRpcRequest = JsonRpcRequest(

@@ -178,7 +178,7 @@ class MCPReferenceServerSpec extends AnyFlatSpec with Matchers {
 
   // ---- resources and prompts (#3082); the expected values are the server's own source, version 2026.8.31
 
-  it should "list the server's resources and read each as the text it is" in withClient { client =>
+  it should "list the server's resources and read one as the text it is" in withClient { client =>
     val resources = client.listResources().fold(e => fail(e.formatted), identity)
     resources.map(_.uri).filter(_.startsWith("demo://resource/static/document/")) should not be empty
     val first = resources.find(_.uri.startsWith("demo://resource/static/document/")).get

@@ -20,6 +20,8 @@ import scala.util.Try
  * @param description what it is, when the server says
  * @param mimeType    its MIME type, when the server says
  * @param size        its size in bytes, when the server says
+ *
+ * The specification's `annotations` (audience, priority, last change) are not read.
  */
 final case class MCPResource(
   uri: String,
@@ -85,6 +87,20 @@ private[mcp] object MCPResources {
   private def text(fields: collection.Map[String, Value], name: String): Option[String] =
     str(fields, name).filter(_.nonEmpty)
 
+  private val MaxExactSize = 9007199254740992.0 // 2^53
+
+  /**
+   * Base64 as servers send it: the standard alphabet the specification means, and also the URL-safe one (older Python
+   * SDK servers send it) and line breaks. `None` for anything else.
+   */
+  private def decoded(base64: String): Option[Array[Byte]] = {
+    val standard = base64.filterNot(c => c == '\r' || c == '\n').replace('-', '+').replace('_', '/')
+    Try(Base64.getDecoder.decode(standard)).toOption
+  }
+
+  /** Server text for an error message, as the transports report it: redacted, and cut to a bound. */
+  private def shown(serverText: String): String = PayloadLog.preview(serverText)
+
   /** A listed resource, or `None` for an entry without a `uri` or a `name`. */
   def resource(entry: Value): Option[MCPResource] =
     entry.objOpt.flatMap { f =>
@@ -97,7 +113,8 @@ private[mcp] object MCPResources {
         text(f, "title"),
         text(f, "description"),
         text(f, "mimeType"),
-        f.get("size").flatMap(_.numOpt).filter(n => n >= 0 && n.isWhole).map(_.toLong)
+        // a JSON number is a Double here: past 2^53 it no longer says which size was meant
+        f.get("size").flatMap(_.numOpt).filter(n => n >= 0 && n.isWhole && n <= MaxExactSize).map(_.toLong)
       )
     }
 
@@ -141,10 +158,10 @@ private[mcp] object MCPResources {
             (str(f, "text"), str(f, "blob")) match {
               case (Some(t), _) => Right(read :+ MCPResourceContents.Text(entryUri, mime, t))
               case (None, Some(blob)) =>
-                Try(Base64.getDecoder.decode(blob)).toOption
-                  .toRight(bad(s"the blob of $entryUri is not base64"))
+                decoded(blob)
+                  .toRight(bad(s"the blob of ${shown(entryUri)} is not base64"))
                   .map(bytes => read :+ MCPResourceContents.Blob(entryUri, mime, ArraySeq.unsafeWrapArray(bytes)))
-              case (None, None) => Left(bad(s"an entry for $entryUri has neither text nor blob"))
+              case (None, None) => Left(bad(s"an entry for ${shown(entryUri)} has neither text nor blob"))
             }
           }
         }
@@ -172,7 +189,7 @@ private[mcp] object MCPResources {
                   Right(messages :+ AssistantMessage(MCPClientImpl.contentText(Seq(content))))
                 case (Some("user" | "assistant"), None) => Left(bad(s"message ${index + 1} has no content block"))
                 case (other, _) =>
-                  Left(bad(s"message ${index + 1} has role ${other.getOrElse("(none)")}, not user or assistant"))
+                  Left(bad(s"message ${index + 1} has role ${other.fold("(none)")(shown)}, not user or assistant"))
               }
             }
           }
@@ -186,7 +203,7 @@ private[mcp] object MCPResources {
     val mime = str(f, "mimeType").flatMap(MediaType.fromMimeType)
     val source =
       str(f, "data")
-        .flatMap(d => Try(Base64.getDecoder.decode(d)).toOption)
+        .flatMap(decoded)
         .map(b => MediaSource.Inline(IArray.from(b)))
     val media = (str(f, "type"), mime, source) match {
       case (Some("image"), Some(t: ImageMediaType), Some(s)) => ContentPart.image(s, t).toOption

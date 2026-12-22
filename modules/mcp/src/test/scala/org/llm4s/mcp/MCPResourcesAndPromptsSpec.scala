@@ -11,6 +11,7 @@ import org.scalatest.matchers.should.Matchers
 
 import java.util.Base64
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicInteger
 import scala.collection.immutable.ArraySeq
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
@@ -223,6 +224,78 @@ class MCPResourcesAndPromptsSpec extends AnyFlatSpec with Matchers with EitherVa
     )
 
     clientOver(transport).readResource("file:///x").left.value.message should include("file:///x")
+  }
+
+  it should "read a blob in the URL-safe alphabet, or broken into lines, as some servers send it" in {
+    val bytes   = Array.tabulate[Byte](120)(i => (i * 7 - 5).toByte)
+    val urlSafe = Base64.getUrlEncoder.encodeToString(bytes)
+    (urlSafe should include).regex("[-_]")
+    Seq(urlSafe, Base64.getMimeEncoder.encodeToString(bytes)).foreach { blob =>
+      val transport = new Scripted(
+        both,
+        answer(_, ujson.Obj("contents" -> ujson.Arr(ujson.Obj("uri" -> "file:///x", "blob" -> blob))))
+      )
+      clientOver(transport).readResource("file:///x").value shouldBe
+        Seq(MCPResourceContents.Blob("file:///x", None, ArraySeq.unsafeWrapArray(bytes)))
+    }
+  }
+
+  it should "refuse a reply with an entry that has neither text nor blob, rather than leave it out" in {
+    val entries   = ujson.Arr(ujson.Obj("uri" -> "file:///x", "text" -> "ok"), ujson.Obj("uri" -> "file:///y"))
+    val transport = new Scripted(both, answer(_, ujson.Obj("contents" -> entries)))
+
+    clientOver(transport).readResource("file:///x").left.value.message should include("file:///y has neither")
+  }
+
+  it should "leave out a size that is not a whole number of bytes it can say exactly" in {
+    val sizes     = Seq[ujson.Value](ujson.Num(1e300), ujson.Num(-1), ujson.Num(1.5), ujson.Str("12"), ujson.Num(12))
+    val listed    = ujson.Arr.from(sizes.map(n => ujson.Obj("uri" -> "db://a", "name" -> "a", "size" -> n)))
+    val transport = new Scripted(both, answer(_, ujson.Obj("resources" -> listed)))
+
+    clientOver(transport).listResources().value.map(_.size) shouldBe Seq(None, None, None, None, Some(12L))
+  }
+
+  it should "keep server text in an error short, and secrets out of it" in {
+    val secret = "sk-live-0123456789abcdef0123456789abcdef"
+    val long   = s"api_key=$secret " + "x" * 200000
+    val read   = new Scripted(both, answer(_, ujson.Obj("contents" -> ujson.Arr(ujson.Obj("uri" -> long)))))
+    val odd    = ujson.Obj("role" -> long, "content" -> ujson.Obj("type" -> "text", "text" -> "hi"))
+    val prompt = new Scripted(both, answer(_, ujson.Obj("messages" -> ujson.Arr(odd))))
+
+    Seq(
+      clientOver(read).readResource("file:///x").left.value.message,
+      clientOver(prompt).getPrompt("p", Map.empty).left.value.message
+    ).foreach { message =>
+      message.length should be < 5000
+      (message should not).include(secret)
+    }
+  }
+
+  it should "count a null capability as none declared" in {
+    val transport =
+      new Scripted(ujson.Obj("resources" -> ujson.Null), r => fail(s"no request expected: ${r.method}"))
+
+    clientOver(transport).listResources().left.value.message should include("does not offer resources")
+  }
+
+  it should "not ask again a server that came back from a lost session without the capability" in {
+    val handshakes = new AtomicInteger()
+    val asked      = new ConcurrentLinkedQueue[String]()
+    val transport = new MCPTransportImpl {
+      override val name: String                                                      = "restarted"
+      override def close(): Unit                                                     = ()
+      override def sendNotification(notification: JsonRpcNotification): Result[Unit] = Right(())
+      override def sendRequest(request: JsonRpcRequest): Result[JsonRpcResponse] = {
+        asked.add(request.method): Unit
+        if (request.method == "initialize") {
+          val capabilities = if (handshakes.incrementAndGet() == 1) both else ujson.Obj("tools" -> ujson.Obj())
+          answer(request, ujson.Obj("protocolVersion" -> "2025-06-18", "capabilities" -> capabilities))
+        } else Left(MCPSessionLost.Restarted)
+      }
+    }
+
+    clientOver(transport).listResources().left.value.message should include("does not offer resources")
+    asked.asScala.toVector shouldBe Vector("initialize", "resources/list", "initialize")
   }
 
   // ---- prompts
