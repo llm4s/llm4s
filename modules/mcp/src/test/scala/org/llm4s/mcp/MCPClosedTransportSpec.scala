@@ -413,6 +413,30 @@ class MCPClosedTransportSpec extends AnyFlatSpec with TestTimeLimit with Matcher
     }
   }
 
+  "Closing a client that another thread is closing" should "wait for that close, which its HTTP client is needed for" in
+    withSessionServer { (server, url) =>
+      val http            = Llm4sHttpClient.create()
+      val (asked, closes) = (new CountDownLatch(1), new AtomicBoolean(false))
+      // the first close is held up here, before it has sent the end of the session
+      val keys = new ApiKeyProvider {
+        def current(): Result[ApiKey] = {
+          if (closes.get) { asked.countDown(); Thread.sleep(200) }
+          Right(ApiKey("k"))
+        }
+      }
+      val options = MCPHttpOptions().withApiKey(keys).withHttpClient(http)
+      withClient(MCPServerConfig("http", StreamableHTTPTransport(url, "http", options), 10.seconds)) { client =>
+        client.initialize().isRight shouldBe true
+        closes.set(true)
+        val first = Thread.ofVirtual().start(() => client.close())
+        asked.await(5, TimeUnit.SECONDS) shouldBe true
+        client.close()
+        http.close() // the application's own, which it may close once its close of the MCP client has returned
+        first.join(5000)
+        eventually(server.sessions.asScala shouldBe empty)
+      }
+    }
+
   "Closing a client on an interrupted thread" should "still end its session, and keep the interrupt" in
     withSessionServer { (server, url) =>
       withClient(MCPServerConfig.streamableHTTP("http", url, 10.seconds)) { client =>

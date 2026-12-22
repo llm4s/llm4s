@@ -8,6 +8,7 @@ import org.slf4j.LoggerFactory
 import ujson.Value
 
 import java.util.concurrent.atomic.{ AtomicLong, AtomicReference }
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import scala.util.{ Failure, Success, Try, Using }
 
@@ -56,11 +57,12 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
   // The transport the last handshake was completed on: the client is initialised while that is still its transport
   @volatile private var ready: Option[MCPTransportImpl] = None
   // Closes begun and ended. A handshake refuses to begin between the two, and gives up what it opened if one began since
-  private val closesBegun                                 = new AtomicLong(0)
-  private val closesEnded                                 = new AtomicLong(0)
-  private val sessionLock                                 = new ReentrantLock
-  private var sessionEpoch                                = 0L        // guarded by sessionLock
-  private var lastRecovery: Result[Unit]                  = Right(()) // shared with waiters; guarded by sessionLock
+  private val closesBegun                = new AtomicLong(0)
+  private val closesEnded                = new AtomicLong(0)
+  private val closeLock                  = new ReentrantLock // held by a close while it runs
+  private val sessionLock                = new ReentrantLock
+  private var sessionEpoch               = 0L                // guarded by sessionLock
+  private var lastRecovery: Result[Unit] = Right(())         // shared with waiters; guarded by sessionLock
   @volatile private var toolHints: Map[String, ToolHints] = Map.empty
   @volatile private var outputSchemas: Map[String, Value] = Map.empty
   private var negotiatedVersion: Option[String]           = None
@@ -518,10 +520,27 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
   // Closes the transport connection and resets initialization state
   override def close(): Unit = {
     closesBegun.incrementAndGet(): Unit
-    Using.resource(new AutoCloseable { def close(): Unit = closesEnded.incrementAndGet(): Unit }) { _ =>
+    val held = lockClose()
+    Using.resource(new AutoCloseable {
+      def close(): Unit = {
+        closesEnded.incrementAndGet(): Unit
+        if (held) closeLock.unlock()
+      }
+    }) { _ =>
       transportRef.getAndSet(None).foreach(_.close())
       forgetTools()
     }
+  }
+
+  /**
+   * Waits for a close another thread is running, a second at most and on an interrupted thread too, whose interrupt is
+   * kept: once a close has returned, its caller may close the HTTP client it supplied, which the other still needs.
+   */
+  private def lockClose(): Boolean = {
+    val interrupted = Thread.interrupted()
+    val held        = CancelledError.catchInterrupt(closeLock.tryLock(1, TimeUnit.SECONDS))
+    if (interrupted || held.isLeft) Thread.currentThread().interrupt()
+    held.contains(true)
   }
 
   private def forgetTools(): Unit = {
