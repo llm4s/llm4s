@@ -4,6 +4,7 @@ import org.llm4s.annotation.Experimental
 import java.util.Locale
 import org.llm4s.llmconnect.model._
 import org.llm4s.types.Result
+import org.llm4s.util.CodePointBoundary
 import org.slf4j.LoggerFactory
 
 /**
@@ -270,16 +271,21 @@ object CompressionRule {
     }
   }
 
+  /**
+   * Brings `content` within `targetTokens`, as `truncateAtWordBoundary` counts them. Up to three sentences are cut at a
+   * word boundary. Longer content keeps its first and last sentences around a marker, and that summary is cut too when
+   * it is still over the cap (#4076).
+   */
   private def summarizeContent(content: String, targetTokens: Int): String = {
     val sentences = content.split("\\.\\s+").filter(_.trim.nonEmpty)
     sentences.length match {
-      case 1           => truncateAtWordBoundary(content, targetTokens)
-      case n if n <= 3 => content
+      case n if n <= 3 => truncateAtWordBoundary(content, targetTokens)
       case n =>
         val firstSentence = sentences.head
-        val lastSentence  = sentences.last
-        val middleCount   = n - 2
-        s"$firstSentence. ...[summarized $middleCount sentences]... $lastSentence."
+        // The split leaves the content's own final full stop on the last sentence.
+        val lastSentence = if (sentences.last.endsWith(".")) sentences.last else s"${sentences.last}."
+        val middleCount  = n - 2
+        truncateAtWordBoundary(s"$firstSentence. ...[summarized $middleCount sentences]... $lastSentence", targetTokens)
     }
   }
 
@@ -288,7 +294,8 @@ object CompressionRule {
     val targetChars         = targetTokens * approxCharsPerToken
     if (content.length <= targetChars) content
     else {
-      val truncated = content.take(targetChars)
+      // Never ends inside a surrogate pair, so the model is not sent half an emoji (#4076).
+      val truncated = CodePointBoundary.take(content, targetChars)
       val lastSpace = truncated.lastIndexOf(' ')
       val finalCut  = if (lastSpace > targetChars * 0.8) truncated.take(lastSpace) else truncated
       s"$finalCut...[content capped for length]"
