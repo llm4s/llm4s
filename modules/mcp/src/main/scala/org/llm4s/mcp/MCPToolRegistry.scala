@@ -297,9 +297,10 @@ class MCPToolRegistry(
         logger.trace("{}", ex.getStackTrace)
         SimpleError(ex.getMessage): LLMError
       }
-      raw <- client.getTools()
+      listed = client.getTools()
       // An interrupted close does not wait for this refresh: a client it let go of meanwhile is nobody's to close
       _ = if (mcpClients.get(server.name) ne client) Try(client.close()): Unit
+      raw <- listed
     } yield {
       logger.debug(s"Successfully refreshed ${raw.size} tools from server ${server.name}")
       val tools = raw.map(tool => followingReconnects(server, tool))

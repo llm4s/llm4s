@@ -182,13 +182,13 @@ class SSETransportImpl(
       }
   }
 
+  private def refused: LLMError = SimpleError("SSE transport error: the transport is closed")
+
   /**
    * The open stream, opened if there is none or it has ended; serialised, so concurrent first calls open one. A new
    * stream after an earlier one is a new session: anything but `initialize` is refused there until the handshake has
    * run again ([[MCPSessionLost]]).
    */
-  private def refused: LLMError = SimpleError("SSE transport error: the transport is closed")
-
   private def streamFor(request: Option[JsonRpcRequest], deadline: Deadline): Result[EventStream] =
     connectLock.synchronized {
       val open = stream match {
@@ -365,6 +365,9 @@ class SSETransportImpl(
    * `Left(CancelledError)` with the flag set and leaves nothing pending.
    */
   override def sendRequest(request: JsonRpcRequest): Result[JsonRpcResponse] =
+    if (request.method == "initialize") owned.handshake(exchange(request)) else exchange(request)
+
+  private def exchange(request: JsonRpcRequest): Result[JsonRpcResponse] =
     CancelledError.attempt("mcp.sse.request") {
       logger.debug(s"SSETransport($name) sending request: method=${request.method}, id=${request.id}")
       val deadline = Deadlines.after(timeout)
@@ -427,8 +430,10 @@ class SSETransportImpl(
       }
     }
 
-  /** Closes the event stream, which ends the session, fails any call still waiting, and closes an owned client. */
-  /** Closes the event stream, which ends the session. A message sent on the transport from now on is refused. */
+  /**
+   * Closes the event stream, which ends the session, fails any call still waiting, and closes an owned client. A message
+   * sent on the transport from now on is refused.
+   */
   override def close(): Unit = {
     logger.info(s"SSETransport($name) closing connection to ${HttpFailures.safeEndpoint(url)}")
     closed = true

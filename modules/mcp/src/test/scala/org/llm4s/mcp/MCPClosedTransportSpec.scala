@@ -1,6 +1,7 @@
 package org.llm4s.mcp
 
 import com.sun.net.httpserver.HttpExchange
+import org.llm4s.error.SimpleError
 import org.llm4s.http.Llm4sHttpClient
 import org.llm4s.testkit.LocalProviderTestServer
 import org.llm4s.testutil.TestTimeLimit
@@ -18,7 +19,7 @@ import java.util.concurrent.{ ConcurrentHashMap, CountDownLatch, TimeUnit }
 import java.util.concurrent.atomic.{ AtomicBoolean, AtomicInteger, AtomicReference }
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
-import scala.util.Using
+import scala.util.{ Try, Using }
 
 /**
  * A client closed while a call runs on it leaves nothing open: no server process, no event stream, no session. The
@@ -257,13 +258,19 @@ class MCPClosedTransportSpec extends AnyFlatSpec with TestTimeLimit with Matcher
       }
     }
 
-  /** How long `client.close()` takes while its first handshake waits, `waiting` once it does, for a server's answer. */
-  private def closeWhileUnanswered(client: MCPClientImpl, waiting: CountDownLatch): FiniteDuration = {
+  /**
+   * How long `client.close()` takes while its first handshake waits, `waiting` once it does, for a server's answer.
+   * `closed` runs after it, before the handshake is interrupted.
+   */
+  private def closeWhileUnanswered(client: MCPClientImpl, waiting: CountDownLatch)(
+    closed: => Unit
+  ): FiniteDuration = {
     val handshake = Thread.ofVirtual().start(() => client.initialize(): Unit)
     waiting.await(10, TimeUnit.SECONDS) shouldBe true
     val began = System.nanoTime()
     client.close()
     val took = (System.nanoTime() - began).nanos
+    closed
     handshake.interrupt()
     took
   }
@@ -274,29 +281,46 @@ class MCPClosedTransportSpec extends AnyFlatSpec with TestTimeLimit with Matcher
         val (waiting, answer) = (new CountDownLatch(1), new CountDownLatch(1))
         server.beforeReply = () => { waiting.countDown(); answer.await(20, TimeUnit.SECONDS): Unit }
         Using.resource(new AutoCloseable { def close(): Unit = answer.countDown() }) { _ =>
-          closeWhileUnanswered(client, waiting) should be < 5.seconds
+          closeWhileUnanswered(client, waiting)(()) should be < 5.seconds
         }
       }
     }
 
   it should "not wait for it, over HTTP+SSE, for a stream that never names its endpoint" in {
-    val (waiting, done) = (new CountDownLatch(1), new CountDownLatch(1))
+    val (waiting, done, left) = (new CountDownLatch(1), new CountDownLatch(1), new CountDownLatch(1))
     LocalProviderTestServer.withServer("/") { exchange =>
       if (exchange.getRequestMethod == "GET") {
         exchange.getResponseHeaders.set("Content-Type", "text/event-stream")
         exchange.sendResponseHeaders(200, 0)
-        exchange.getResponseBody.write(": hello\n\n".getBytes(StandardCharsets.UTF_8))
-        exchange.getResponseBody.flush()
-        waiting.countDown()
-        done.await(20, TimeUnit.SECONDS): Unit
+        // comments and no endpoint, until the client has let go of the stream
+        def said: Boolean = Try {
+          exchange.getResponseBody.write(": hello\n\n".getBytes(StandardCharsets.UTF_8))
+          exchange.getResponseBody.flush()
+        }.isSuccess
+        while (said && !done.await(100, TimeUnit.MILLISECONDS)) waiting.countDown()
+        if (done.getCount > 0) left.countDown()
       } else exchange.sendResponseHeaders(405, -1)
       exchange.close()
     } { url =>
       Using.resource(new AutoCloseable { def close(): Unit = done.countDown() }) { _ =>
         withClient(MCPServerConfig.sse("sse", url, 30.seconds)) { client =>
-          closeWhileUnanswered(client, waiting) should be < 5.seconds
+          closeWhileUnanswered(client, waiting) {
+            left.await(10, TimeUnit.SECONDS) shouldBe true: Unit
+          } should be < 5.seconds
         }
       }
+    }
+  }
+
+  it should "not wait for it, over HTTP+SSE, for a server that does not acknowledge `initialize`" in {
+    val release = new CountDownLatch(1)
+    Using.resource(new LegacySseServer(holdAck = body => Option.when(body("method").str == "initialize")(release))) {
+      server =>
+        Using.resource(new AutoCloseable { def close(): Unit = release.countDown() }) { _ =>
+          withClient(MCPServerConfig.sse("sse", server.url, 30.seconds)) { client =>
+            closeWhileUnanswered(client, server.ackHeld)(()) should be < 5.seconds
+          }
+        }
     }
   }
 
@@ -363,7 +387,8 @@ class MCPClosedTransportSpec extends AnyFlatSpec with TestTimeLimit with Matcher
       eventually(lastServer(pidFile) shouldBe None)
   }
 
-  "A registry closed by an interrupted thread while it lists a server's tools" should "keep no client connected" in {
+  /** Closes a registry while it lists a server's tools, on a client that connects again and then answers `listed`. */
+  private def closeWhileListing(listed: Result[Seq[ToolFunction[?]]]): Boolean = {
     val open   = new AtomicBoolean(false)
     val closed = new CountDownLatch(1)
     lazy val registry: MCPToolRegistry =
@@ -384,11 +409,19 @@ class MCPClosedTransportSpec extends AnyFlatSpec with TestTimeLimit with Matcher
           registry.closeMCPClients()
         }: Unit
         closed.await(10, TimeUnit.SECONDS) shouldBe true
-        initialize().map(_ => Seq.empty)
+        initialize().flatMap(_ => listed)
       }
     }
     registry.refreshCache()
-    open.get shouldBe false
+    open.get
+  }
+
+  "A registry closed by an interrupted thread while it lists a server's tools" should "keep no client connected" in {
+    closeWhileListing(Right(Seq.empty)) shouldBe false
+  }
+
+  it should "keep none connected when the listing fails either" in {
+    closeWhileListing(Left(SimpleError("tools/list failed"))) shouldBe false
   }
 
   // ---- each transport by itself
