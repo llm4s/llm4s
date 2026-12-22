@@ -211,6 +211,37 @@ object AgentMetrics:
   val DrainedRuns: Metric.Counter =
     Metric.counter("llm4s.agent.worker.drained", "Runs of a draining worker, by how they ended", "result")
 
+  // ---- live events across instances (LiveRelay, RFC 0015, #3458) ----
+
+  /** Live events a runtime gave its `LiveRelay` to send. */
+  val RelayPublished: Metric.Counter =
+    Metric.counter("llm4s.relay.published", "Live events given to a relay to send")
+
+  /** Live events of other runtimes' runs that a relay brought and a subscription delivered. */
+  val RelayReceived: Metric.Counter =
+    Metric.counter("llm4s.relay.received", "Live events of other runtimes delivered to a subscription")
+
+  /**
+   * Live events lost on the way, by `reason`: `outbound_full` (too many frames waiting to be sent), `send_failed`,
+   * `too_large` (over `maxEventBytes`, or nested too deep), `queue_guard` (a transport protecting its own queue, as the
+   * PostgreSQL relay will), `inbox_full` (a subscriber too slow for the frames that came) and `hold_expired` (they came
+   * after their run's terminal event was delivered). A subscriber is told of each but the last as a `LiveGap`.
+   */
+  val RelayDropped: Metric.Counter =
+    Metric.counter("llm4s.relay.dropped", "Relayed live events lost, by reason", "reason")
+
+  /**
+   * Frames a subscription refused, by `reason`: `seal` (it could not be opened or read), `tenant` (another tenant's),
+   * `replay` (seen before), `superseded` (of a claim that lost the thread) and `stale` (sent longer ago than `maxAge`, or
+   * by a clock that far off; or its durable event did not come within `maxAge`, the listener's own time not counted).
+   */
+  val RelayRejected: Metric.Counter =
+    Metric.counter("llm4s.relay.rejected", "Relayed frames refused, by reason", "reason")
+
+  /** Frames waiting to be sent, as the relay's sender last saw them. */
+  val RelayOutbound: Metric.Gauge =
+    Metric.gauge("llm4s.relay.outbound.frames", "Frames waiting in a relay to be sent")
+
   // ---- scheduled runs (RunScheduler, #2446) ----
 
   /**
