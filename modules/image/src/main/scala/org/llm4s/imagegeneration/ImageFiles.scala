@@ -20,8 +20,9 @@ private[llm4s] object ImageFiles {
     val target = path.toAbsolutePath.normalize()
     Try(Files.createFile(target.resolveSibling(s".${target.getFileName}.${UUID.randomUUID()}.tmp"))).toEither.flatMap {
       temp =>
-        val moved = Try(keepPermissions(target, temp))
-          .flatMap(_ => Try(Files.write(temp, bytes)))
+        // Permissions are copied after the write: a read-only target would make the temporary file unwritable.
+        val moved = Try(Files.write(temp, bytes))
+          .flatMap(_ => Try(keepPermissions(target, temp)))
           .flatMap(_ => move(temp, target, overwrite))
           .toEither
         if (moved.isLeft) Try(Files.deleteIfExists(temp))

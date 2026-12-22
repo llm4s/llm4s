@@ -107,6 +107,18 @@ class ImageSaveSpec extends AnyFlatSpec with Matchers {
     listing(dir) shouldBe Set("out.png")
   }
 
+  it should "overwrite a read-only file, leaving it read-only" in withDir { dir =>
+    assume(Files.getFileStore(dir).supportsFileAttributeView("posix"), "needs POSIX permissions")
+    val target   = Files.writeString(dir.resolve("out.png"), "old")
+    val readOnly = PosixFilePermissions.fromString("r--r--r--")
+    Files.setPosixFilePermissions(target, readOnly)
+
+    image(Base64.getEncoder.encodeToString(payload)).saveToFile(target, overwrite = true).isRight shouldBe true
+    Files.readAllBytes(target).toSeq shouldBe payload.toSeq
+    Files.getPosixFilePermissions(target) shouldBe readOnly
+    listing(dir) shouldBe Set("out.png")
+  }
+
   "The OpenAI image client" should "refuse a response entry with neither b64_json nor url" in {
     val ok = Try(HttpResponse(200, """{"created": 1, "data": [{"revised_prompt": "x"}]}"""))
     val http = new provider.HttpClient {
