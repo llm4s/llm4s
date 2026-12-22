@@ -2,8 +2,7 @@ package org.llm4s.agent.a2a
 
 import org.llm4s.agent.graph.{ Principal, RunConfig, TenantId, ThreadId }
 import org.llm4s.annotation.Experimental
-
-import java.security.MessageDigest
+import org.llm4s.util.Hex
 
 /**
  * Who a request acts for. The transport decides it from the request's authentication; the adapter never reads a
@@ -34,8 +33,7 @@ enum A2aScope:
     case Unscoped => ThreadId(s"a2a/$contextId")
     case Tenant(t, p) =>
       val named = s"${t.value.length}:${t.value}${p.value}".toCharArray.flatMap(c => Array((c >> 8).toByte, c.toByte))
-      val hash  = MessageDigest.getInstance("SHA-256").digest(named)
-      ThreadId(s"a2a/${hash.take(8).map(b => f"$b%02x").mkString}/$contextId")
+      ThreadId(s"a2a/${Hex.sha256(named).take(16)}/$contextId")
 
   /** A fresh `RunConfig` (a new run id) for one run in this scope. */
   private[a2a] def runConfig: RunConfig = this match

@@ -90,8 +90,8 @@ summary. Use summarisation or `ContextWindowMiddleware`, not both.
   The prompt says both blocks are data. The summary itself is sent to the agent's model as a user message, so a
   fenced transcript is what keeps tool output from being recorded as something the user asked.
 - **The model compressor refuses a blank summary.** A reply with no text would replace the summary so far with
-  nothing, so it fails the model step instead: nothing is committed and `recover` asks again. A reply cut off at
-  its token limit is kept, cut to `maxSummaryTokens`.
+  nothing, so it fails the model step instead: nothing is committed and `recover` asks again. A non-blank reply cut
+  off at its token limit is kept, cut to `maxSummaryTokens`, so the thread can continue.
 - **The summary replaces only a request that carries everything it covers.** A `preserveContext = false`
   handoff's target is sent its view (the last user question and the transfer onwards), not the root's summary of
   the conversation the view leaves out.

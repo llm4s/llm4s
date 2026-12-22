@@ -54,7 +54,7 @@ Before posting a REQUEST CHANGES, open the cited lines yourself and confirm the 
 | Enqueue refused | Read the error: a required check not green on that head means waiting for (or rerunning) it. Never bypass a required check. |
 | Left the queue, still OPEN | `gh run list --event merge_group` gives the cause. Infra: enqueue the same head again. Real failure, or a conflict: comment on the PR and treat it like a change request. |
 
-Record any follow-up that has to wait until a PR merges (e.g. moving an issue to `cites_closed_issues`), and report it.
+Record any follow-up that has to wait until a PR merges (e.g. ticking a follow-up issue), and report it.
 
 ## 5. Report to the user
 Use these sections, each with PR numbers and one line on why:

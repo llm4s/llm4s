@@ -109,17 +109,20 @@ class A2aStreamingSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
     val client = ScriptedLLMClient.of(calling(call("c1", "slow")), CompletionFixture.simple("after"))
     val s      = server(AgentFixture.built(Agent.builder("assistant", client).withToolSet(SpecTools.set(slow))))
     val seen   = new CopyOnWriteArrayList[String]()
+    val wrote  = new CountDownLatch(1)
     val reply =
       s.handle(rpc("SendStreamingMessage", sendParams(userMessage(Seq(text("go")), Some("c")))), A2aScope.Unscoped)
     val writer = Thread.ofVirtual().start { () =>
       reply match
         case A2aReply.Events(write) =>
           write { json =>
-            val _ = seen.add(json)
+            seen.add(json)
+            wrote.countDown()
           }
         case _ => ()
     }
     entered.await(10, TimeUnit.SECONDS) shouldBe true
+    wrote.await(10, TimeUnit.SECONDS) shouldBe true // the tool can start before the task is written
     val taskId = ujson.read(seen.get(0))("result")("task")("id")
 
     val canceled = s.rpcCall("CancelTask", ujson.Obj("id" -> taskId))("result")
@@ -156,7 +159,8 @@ class A2aStreamingSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
         Agent.builder("assistant", client).withToolSet(SpecTools.set(slow)).withRuntime(new GraphRuntime(store))
       )
     )
-    val seen = new CopyOnWriteArrayList[String]()
+    val seen  = new CopyOnWriteArrayList[String]()
+    val wrote = new CountDownLatch(1)
     val writer = Thread.ofVirtual().start { () =>
       s.handle(
         rpc("SendStreamingMessage", sendParams(userMessage(Seq(text("go")), Some("c")))),
@@ -164,11 +168,13 @@ class A2aStreamingSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
       ) match
         case A2aReply.Events(write) =>
           write { json =>
-            val _ = seen.add(json)
+            seen.add(json)
+            wrote.countDown()
           }
         case _ => ()
     }
     entered.await(10, TimeUnit.SECONDS) shouldBe true
+    wrote.await(10, TimeUnit.SECONDS) shouldBe true // the tool can start before the task is written
     val id = ujson.Obj("id" -> ujson.read(seen.get(0))("result")("task")("id"))
 
     cancelled.set(true)

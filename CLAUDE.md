@@ -212,7 +212,7 @@ Every token read stays in context for the rest of the session, so read narrowly.
   - gh: `gh pr view N --json title,state,mergeable,statusCheckRollup`, `gh run view ID --log-failed | tail -80`.
   - git: `git diff --stat` before any full diff, then diff file by file.
 - **Docs changes:** run `scripts/check-docs.sh` before pushing; it runs every doc check of Quick Checks that needs no sbt (`--model FILE` adds the build-model ones, `--online` the cited issues' states).
-  - Every page has a 50 to 170 character `description`. A page that links an llm4s issue declares it in front matter: `cites_open_issues`, `cites_closed_issues` or `cites_issues` (`all` for release posts, migration guides and RFCs).
+  - Every page has a 50 to 170 character `description`. A page that says something is not done yet links its issue and lists it in `cites_open_issues`; the PR that closes the issue updates every such page.
   - A spec that copies a page's code marks the copy `// guide-block` ... `// end-guide-block`; `GuideMirror` fails it when the page drifts. A `skip.txt` `with` entry may declare stand-ins (`val x: T = ???`).
   - `modules/samples/notebooks/*.ipynb` import the latest published release and stay on its API.
 - **A large output saved to a file:** `grep` or `tail` it. Never Read the whole file back.

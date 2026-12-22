@@ -66,7 +66,7 @@ object PositionalPatternsGainFields {
     "org/llm4s/agent/graph/ClaimRequest"                        -> 4,
     "org/llm4s/agent/graph/RunResumedDetails"                   -> 5,
     "org/llm4s/agent/Suspension"                                -> 7,
-    "org/llm4s/agent/agui/AguiInput"                            -> 11,
+    "org/llm4s/agent/agui/AguiInput"                            -> 10,
     "org/llm4s/agent/agui/AguiOptions"                          -> 12,
     "org/llm4s/agent/graph/tool/ToolQuestion"                   -> 3,
     "org/llm4s/agent/graph/toolloop/ToolQuestionRequest"        -> 8,

@@ -6,7 +6,6 @@ description: "An optional answer schema on ToolQuestion, stored with the questio
 parent: RFCs
 grand_parent: Reference
 nav_exclude: true
-cites_issues: all
 type: project
 module: llm4s-agent
 ---

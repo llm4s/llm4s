@@ -16,13 +16,15 @@ import java.nio.charset.StandardCharsets.UTF_8
  * and go into every model call, so a server turns this on knowingly. Tools over a limit are refused before anything
  * runs, with `RUN_ERROR` `llm4s:invalid_client_tool`. A result over its limit is not read: the model is told it failed.
  *
- * @param allow the only names a client may declare; `None` for any
+ * @param allow the only names a client may declare; `None` for any. Names only: the description and schema stay the
+ *   client's
  * @param maxTools how many tools one input may declare; 0 ignores them and counts the field, as without client tools
  * @param maxDescriptionBytes the longest description, in UTF-8 bytes
  * @param maxSchemaBytes the largest `parameters`, written as JSON, in UTF-8 bytes
  * @param maxSchemaDepth how deep the objects and arrays of `parameters` may nest, itself the first
  * @param maxTotalBytes the most all names, descriptions and schemas of one input may take together
  * @param maxResultBytes the largest result, in UTF-8 bytes: its text, or its parts written as JSON, with its error
+ *   Checked once the input is parsed, so the route needs a limit of its own on the request's body
  * @param lenientSchemas keep a schema keyword the agent's validator does not support (`oneOf`, `$ref`, `format`),
  *   unchecked, instead of refusing the tool
  */
@@ -149,15 +151,11 @@ object ClientToolPolicy:
 enum AguiUnanswered:
 
   /**
-   * The default: the results the input has are taken, each missing call is answered with an error the model reads, and
-   * the resumed turn runs. The message is not taken: `CUSTOM` `llm4s.message_not_taken` says so, and the client sends
-   * it again, to a thread that no longer waits. While an approval or a question is pending too, nothing is declined:
-   * everything is sent again.
+   * The default: each missing call is answered with an error the model reads and the resumed turn runs, then the message,
+   * in the same request. While an approval or a question is pending too, nothing is declined: everything is sent again,
+   * and the message is not taken ([[AguiMapper.MessageNotTaken]]).
    */
   case Decline
 
-  /**
-   * `RUN_ERROR` `llm4s:client_result_missing`, or `llm4s:unsupported_input` when every result came with the message, or
-   * some beside a `resume`: the thread waits for input that has the results and no new message.
-   */
+  /** `RUN_ERROR` `llm4s:client_result_missing`: the thread waits until the input has every result. */
   case Refuse

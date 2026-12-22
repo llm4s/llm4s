@@ -1369,6 +1369,15 @@ categories:
         needs_detail: "Neo4j at `bolt://localhost:7687` with the password `password` (for example `docker run -p 7687:7687 -e NEO4J_AUTH=neo4j/password neo4j:5`), and a configured provider"
         modules: ["llm4s-knowledgegraph-neo4j"]
         run: "sbt \"samples/runMain org.llm4s.samples.knowledge.Neo4jKnowledgeGraphExample\""
+      - name: "OfflineGraphExtractionExample"
+        anchor: "offlinegraphextractionexample"
+        main: "org.llm4s.samples.knowledge.OfflineGraphExtractionExample"
+        source: "modules/samples/src/main/scala/org/llm4s/samples/knowledge/OfflineGraphExtractionExample.scala"
+        description: "Offline knowledge-graph extraction with `KnowledgeGraphGenerator` and `SchemaGuidedExtractor` against a scripted model, storing multiple documents under source-prefixed IDs and filtering out-of-schema entities with `SchemaValidator`."
+        needs: "none"
+        needs_detail: ""
+        modules: ["llm4s-knowledgegraph", "llm4s-testkit"]
+        run: "sbt \"samples/runMain org.llm4s.samples.knowledge.OfflineGraphExtractionExample\""
       - name: "OfflineGraphRAGExample"
         anchor: "offlinegraphragexample"
         main: "org.llm4s.samples.knowledge.OfflineGraphRAGExample"
@@ -1802,6 +1811,15 @@ categories:
     anchor: "java-examples"
     aliases: []
     samples:
+      - name: "JavaAgentOfflineExample"
+        anchor: "javaagentofflineexample"
+        main: "org.llm4s.samples.java.JavaAgentOfflineExample"
+        source: "modules/samples/src/main/java/org/llm4s/samples/java/JavaAgentOfflineExample.java"
+        description: "Run a Java support agent through a follow-up conversation and a blocked input using a scripted model, without an API key or network access."
+        needs: "none"
+        needs_detail: ""
+        modules: ["llm4s-java-api"]
+        run: "sbt \"samples/runMain org.llm4s.samples.java.JavaAgentOfflineExample\""
       - name: "JavaAiServiceExample"
         anchor: "java-ai-service-example"
         main: "org.llm4s.samples.java.JavaAiServiceExample"

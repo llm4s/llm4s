@@ -8,6 +8,7 @@ import org.llm4s.llmconnect.model.{
   ServiceTier,
   Thinking
 }
+import org.llm4s.toolapi.{ Schema, ToolBuilder, ToolFunction }
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -49,6 +50,31 @@ class CompletionCacheKeySpec extends AnyFlatSpec with Matchers {
     CompletionCacheKey.of(base.withThinking(Thinking.Off)) should not be CompletionCacheKey.of(
       base.withThinking(Thinking.Adaptive)
     )
+  }
+
+  it should "match a tool on what the model is sent, so the same tools built again give the same key" in {
+    val schema =
+      Schema
+        .`object`[Map[String, Any]]("Weather parameters")
+        .withProperty(Schema.property("city", Schema.string("City")))
+    // the handler uses `unit`, so every call builds a new function and the two tools are not `==`
+    def weather(unit: String) =
+      ToolBuilder[String]("weather", "Looks up the weather", schema)
+        .withHandler(args => args.getString("city").map(city => s"$city: 20 $unit"))
+        .build()
+        .toOption
+        .get
+    val first = weather("C")
+    val again = weather("C")
+    first should not be again
+
+    def keyOf(tool: ToolFunction[?]) = CompletionCacheKey.of(CompletionOptions().withTools(Seq(tool)))
+    keyOf(again) shouldBe keyOf(first)
+
+    keyOf(first) should not be CompletionCacheKey.of(CompletionOptions())
+    keyOf(first.withName("forecast")) should not be keyOf(first)
+    keyOf(first.withDescription("Looks up the forecast")) should not be keyOf(first)
+    keyOf(first.withSchema(Schema.`object`[Map[String, Any]]("No parameters"))) should not be keyOf(first)
   }
 
   it should "leave out promptCache and serviceTier, which change what a call costs and not what it returns" in {

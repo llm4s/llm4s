@@ -3,21 +3,15 @@ package org.llm4s.rag.evaluation
 import org.llm4s.error.{ CancelledError, LLMError, ProcessingError }
 import org.llm4s.rag.loader.Document
 import org.llm4s.types.Result
+import org.llm4s.util.Hex
 
-import java.nio.charset.StandardCharsets
-import java.security.MessageDigest
 import java.util.Locale
 import scala.util.Try
 
 /** What [[RagTarget]], [[RagasScorer]] and [[RagDataset]] share: hashes, names, and calls that honour interrupts. */
 private[evaluation] object RagEvalSupport {
 
-  def sha256Hex(text: String): String =
-    MessageDigest
-      .getInstance("SHA-256")
-      .digest(text.getBytes(StandardCharsets.UTF_8))
-      .map(b => f"${b & 0xff}%02x")
-      .mkString
+  def sha256Hex(text: String): String = Hex.sha256(text)
 
   /** JSON with object keys sorted and no whitespace, so a hash over it does not depend on insertion order. */
   def canonical(json: ujson.Value): String = ujson.write(sorted(json))

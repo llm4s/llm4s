@@ -6,8 +6,6 @@ search_title: "Agent run claims, recovery and fencing in Scala"
 nav_order: 1
 parent: Durable Checkpointers
 grand_parent: Agents
-cites_closed_issues: [1919]
-cites_issues: [3262, 3264, 3338]
 type: guide
 module: llm4s-agent
 ---

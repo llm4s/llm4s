@@ -47,7 +47,7 @@ Each has a recommendation, and the rest of the document assumes it. None could b
    turn (an input guardrail's `RUN_ERROR` `llm4s:blocked`) would follow a first turn already streamed as completed;
    and another request can claim the thread between the turns (`ThreadBusy`). Recommended: not now. The default
    refuses that input (`RUN_ERROR` `llm4s:unsupported_input`); CopilotKit sends results alone and runs the agent
-   again.
+   again. *Decided the other way when built: see "As built (slice C2)".*
 
 ## Intent
 
@@ -257,7 +257,8 @@ rather than instead of it").
   again as the AG-UI design does for input on a suspended thread (with `strictInterrupts`, `RUN_ERROR`
   `llm4s:resume_required` and nothing resumed). With `resume` entries too, all answers go to one `Agent.streamResume`,
   and the AG-UI design's rule that a `resume` covers every interrupt applies to the interrupts.
-- **One llm4s run per AG-UI run**, as the merged design has it. Per input on a thread with pending client calls:
+- **One llm4s run per AG-UI run**, as the merged design has it (*superseded for results with a new user message,
+  which run as two llm4s runs: see "As built (slice C2)"*). Per input on a thread with pending client calls:
   - results and no new user message: resumed, as above; with results for only some calls, a partial resume, and
     the rest are sent again at the run's end;
   - results and a new user message: `RUN_ERROR` `llm4s:unsupported_input`, nothing resumed (open question 5);
@@ -296,18 +297,33 @@ part. *Importing the tool message as history*: trusts client content for any cal
   the calls either, so both are sent again, with `llm4s.message_not_taken`.
 - `ClientToolPolicy.none` still takes the result of a call that already waits, so turning client tools off strands no
   thread.
-- Results with a new message are taken under `Decline`, and the message is not (`llm4s.message_not_taken`); only `Refuse`
-  answers `llm4s:unsupported_input`. A front end sends its whole list each time, so a refusal for what the list holds
-  would repeat for every later input: the lock open question 3 rejects.
-- For the same reason a result over its limit is an error the model reads, not `llm4s:client_result_too_large`.
-- A `tool` message is history when an answer and then a user message or another call follow it in the input, or a
-  message that uses its call id again: llm4s holds call ids unique within one message only. A result
-  with only an answer behind it is taken when the list has more results for that id than the thread holds: a client
-  whose list is behind the thread has no more. When the thread cannot be read to compare, the input is refused with
-  `llm4s:failed` and nothing is resumed. For the same reason a client call is also sent when its id was an
-  earlier call's in the same run. Two cases stay open, both under an id
-  used again: a client that resends only its newest result has it taken for the new call, and one that trims its list
-  and adds a text behind a new result has it left out, and the call sent again.
+- **A new message with results runs, in the same AG-UI run** (open question 5, decided the other way): the thread is
+  resumed with the results, then the message is its next turn, and both stream. The design called this input rare. It is
+  not: CopilotKit 1.93 runs a tool after the run has ended, and when the tool throws, or is marked `followUp: false`, it
+  sends the result only with the user's next message. Leaving that message out lost it: the closing snapshot replaces
+  the client's list, so it went from the user's screen unanswered. `RUN_STARTED` names the turn's run. Under `Decline` a
+  missing result is an error the model reads and the message still runs; `Refuse` refuses only an input with one missing.
+  `llm4s.message_not_taken` is left for a thread that waits again after its results, and for results whose run fails, is
+  blocked by a guardrail or is cancelled: the request then ends with that and the message does not run. The terminal
+  event's `usage` is both runs'. `RunConfig`'s budgets hold for each run.
+- **When a client runs a frontend tool** (left open above, and wrong in the reasoning): CopilotKit 1.93 runs it once the
+  run has ended, from the messages the run added, also when the run ended on an interrupt. So a held call must stay out
+  of the events and of the snapshot, as built. With an interrupt pending it keeps the results and sends them with the
+  `resume`. The first was run against the example service (slice C3); what it does on an interrupt was read in its source.
+- A front end sends its whole list each time, so a refusal for what the list holds would repeat for every later input:
+  a result over its limit is an error the model reads, not `llm4s:client_result_too_large`.
+- **A client call has an id of its own on the wire**, in the events, the snapshots and `pendingToolCallIds`: a digest of the
+  thread, the id of the stored message that made the call, and the model's call id. llm4s holds the model's ids unique
+  within one message only, and the OpenAI-compatible client makes `call_0` in every step for a server that sends none, so
+  a request sent again after the thread had moved on answered a later call with the old result. A message's id is never
+  used again in its thread, not even once a guardrail's block takes a turn back, which counting the calls would miss.
+  Nothing more is stored: a waiting call names its message. The model keeps its own ids. The id is at most 40 characters
+  of `[a-zA-Z0-9_-]`, since a client's list may seed another thread and providers bound theirs. So a `tool` message counts
+  only by its id, wherever in the list it is. The interrupt of a call still held has the model's id in `metadata.llm4s`,
+  as a delegated one does: the client has not been sent that call. A call to a tool nobody has gets such an id too, in its
+  events as in the snapshots: by its name it may be a client tool's of an earlier request. Deleting a thread and making it again under its id starts the ids over.
+- When the closing checkpoint cannot be read, a run whose messages hold a client call ends with no `MESSAGES_SNAPSHOT`:
+  the result's own messages have no ids to tell the calls' from.
 - A call refused before it starts (invalid arguments) has a live result and no live start. Its result is kept until the
   durable `ToolExecuted` names the tool, and is not sent when it is the client's.
 - A result whose content llm4s does not hold (a video part) is an error the model reads, not a missing result.
@@ -373,7 +389,7 @@ Each slice is one PR. C1 needs the RFC and U0; C2 needs C1 and the AG-UI design'
 |---|---|---|
 | **C0** RFC | The RFC (open question 1): `RunConfig.clientTools` on a `@Stable` type, `AgentBuilder.withClientTools`, `Suspension.clientCalls`, `ClientToolSpec`, `ClientToolResult`, and the eleven lookup sites. | Review only. |
 | **C1** runtime | The shared node, the resolver at every lookup site, offering, `Suspension.clientCalls`, the answer rule; `RunConfig`'s eleventh field with the forwarding `apply` and the arity table at `10 -> 11`; a `changelog.d/agent-runtime/3457.md` fragment, migration notes and `PositionalPatternsGainFields` entries for `RunConfig` and `Suspension` (`6 -> 7`, after U0's `taskCalls`). Depends on U0 (#3545). | A scripted model (`FixtureChatProvider`) calls a client tool: the run suspends with it in `clientCalls`, not `questions`; `ToolExecuted` names the client tool, not `<unknown>`; `Agent.resume` with a result completes the turn and the model reads the content; with `error`, a tool error with error then content; resumed with no tool in `RunConfig`; `recover` of a run that crashed before the call suspended records `Unknown tool`; a client tool named like a server tool, a middleware tool or `handoff_to_x` of any family agent fails before the first model call; after a handoff to an agent without `withClientTools()`, no client tool is offered; a delegated child is offered none; without `withClientTools()`, a `ValidationError`; arguments that fail the client's schema are a tool error and nothing suspends; an `ApprovalMiddleware` holds a client call, and after approval it lands in `clientCalls` with the approved arguments; two client calls in one batch answered in two resumes; an agent without client tools has an unchanged `GraphShape`; a ten-field `RunConfig.apply` call still compiles. |
-| **C2** AG-UI | `ClientToolPolicy`, `AguiUnanswered`, decoding of `tools` and `tool` messages, decision 5's sending, ending and resume rules, metrics. | One request calls a client tool: `TOOL_CALL_START/ARGS/END` before `MESSAGES_SNAPSHOT`, no result, `RUN_FINISHED` success with `pendingToolCallIds`; **an approval on a client call gives no `TOOL_CALL_*` for it before approval**, an interrupt with no `toolCallId` and the arguments in metadata, and no such call in the snapshot's `toolCalls`; approved, the resumed run sends its `TOOL_CALL_*` and ends with it pending; rejected, the client never gets the call; the next input's tool message resumes it, with no `TOOL_CALL_START` or `TOOL_CALL_RESULT` for it in the resumed run; resent history skipped without counting; a tool message for a server tool's call ignored and counted; mixed approval and client call: a tool message alone resumes the client call and sends the approval interrupt again, `strictInterrupts` refuses it, and one input with both answers resumes both; a new message with no result: with `Decline` an error result, the resumed turn only, and `llm4s.message_not_taken`, then the resent message runs on a thread no longer suspended; with `Refuse` `llm4s:client_result_missing`; results and a user message `llm4s:unsupported_input` with nothing resumed; neither results nor a message: nothing runs, the `TOOL_CALL_*` and `pendingToolCallIds` sent again (the interrupt outcome when interrupts are also pending), and `strictInterrupts` gives `llm4s:resume_required`; a rejected client call never sent as a call, shown with its error result in a later snapshot; each limit, the total size and the allow-list refused; `strict` refuses `oneOf`, `$ref` and an object-valued `additionalProperties` naming the keyword, `lenient` keeps them unchecked, and a boolean `additionalProperties` (checked) and `$schema` and `title` (ignored) pass under both, as on `main`; `ClientToolPolicy.none` ignores `tools` as today; another tenant's thread `TenantMismatch`. |
+| **C2** AG-UI | `ClientToolPolicy`, `AguiUnanswered`, decoding of `tools` and `tool` messages, decision 5's sending, ending and resume rules, metrics. | One request calls a client tool: `TOOL_CALL_START/ARGS/END` before `MESSAGES_SNAPSHOT`, no result, `RUN_FINISHED` success with `pendingToolCallIds`; **an approval on a client call gives no `TOOL_CALL_*` for it before approval**, an interrupt with no `toolCallId` and the arguments in metadata, and no such call in the snapshot's `toolCalls`; approved, the resumed run sends its `TOOL_CALL_*` and ends with it pending; rejected, the client never gets the call; the next input's tool message resumes it, with no `TOOL_CALL_START` or `TOOL_CALL_RESULT` for it in the resumed run; resent history skipped without counting; a tool message for a server tool's call ignored and counted; mixed approval and client call: a tool message alone resumes the client call and sends the approval interrupt again, `strictInterrupts` refuses it, and one input with both answers resumes both; a new message with no result: with `Decline` an error result, the resumed turn only, and `llm4s.message_not_taken`, then the resent message runs on a thread no longer suspended; with `Refuse` `llm4s:client_result_missing`; results and a user message `llm4s:unsupported_input` with nothing resumed (as built: resumed, then the message runs); neither results nor a message: nothing runs, the `TOOL_CALL_*` and `pendingToolCallIds` sent again (the interrupt outcome when interrupts are also pending), and `strictInterrupts` gives `llm4s:resume_required`; a rejected client call never sent as a call, shown with its error result in a later snapshot; each limit, the total size and the allow-list refused; `strict` refuses `oneOf`, `$ref` and an object-valued `additionalProperties` naming the keyword, `lenient` keeps them unchecked, and a boolean `additionalProperties` (checked) and `$schema` and `title` (ignored) pass under both, as on `main`; `ClientToolPolicy.none` ignores `tools` as today; another tenant's thread `TenantMismatch`. |
 | **C3** example and docs | The example route allows `ClientToolPolicy.strict`; a guide section; the protocol and CopilotKit's behaviour rechecked. | A route test: two requests, a client tool answered; an approval round trip for a client tool; the guide's code compiled. |
 
 ## Prior art

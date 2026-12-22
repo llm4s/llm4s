@@ -860,6 +860,9 @@ object ToolLoop:
   /** The tool a durable `ToolExecuted` names for a call to a tool the agent does not have. */
   val UnknownTool: String = "<unknown>"
 
+  /** The id of the message that model task `taskId` stores, which its calls name as their `assistantMessageId`. */
+  private[agent] def assistantMessageId(taskId: String): String = s"$taskId/assistant"
+
   /** A pending question, decoded as the asking tool's question type `Q`. */
   def question[Q: ReadWriter](request: ToolQuestionRequest): Result[Q] =
     Try(upickle.default.read[Q](request.question)).toResult
@@ -1852,7 +1855,7 @@ object ToolLoop:
     ): NodeResult =
       val assistant = completion.message
       val taskId    = context.position.taskId.value
-      val stored    = StoredMessage(s"$taskId/assistant", assistant)
+      val stored    = StoredMessage(ToolLoop.assistantMessageId(taskId), assistant)
       def appended(
         batch: Set[StateKey[?, ?]],
         hooked: Map[String, PriorValue] => Map[String, PriorValue] = identity
