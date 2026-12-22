@@ -1802,6 +1802,15 @@ categories:
     anchor: "java-examples"
     aliases: []
     samples:
+      - name: "JavaAgentOfflineExample"
+        anchor: "javaagentofflineexample"
+        main: "org.llm4s.samples.java.JavaAgentOfflineExample"
+        source: "modules/samples/src/main/java/org/llm4s/samples/java/JavaAgentOfflineExample.java"
+        description: "Run a Java support agent through a follow-up conversation and a blocked input using a scripted model, without an API key or network access."
+        needs: "none"
+        needs_detail: ""
+        modules: ["llm4s-java-api"]
+        run: "sbt \"samples/runMain org.llm4s.samples.java.JavaAgentOfflineExample\""
       - name: "JavaAiServiceExample"
         anchor: "java-ai-service-example"
         main: "org.llm4s.samples.java.JavaAiServiceExample"
