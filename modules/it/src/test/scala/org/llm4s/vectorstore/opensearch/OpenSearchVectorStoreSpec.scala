@@ -93,6 +93,18 @@ class OpenSearchVectorStoreSpec extends AnyWordSpec with Matchers with BeforeAnd
       store.get("missing") shouldBe Right(None)
     }
 
+    "write a record whose metadata value is longer than Lucene's term limit" in withOpenSearch {
+      val long   = "x" * 40000
+      val record = rec("doc-long", Array(1f, 0f, 0f), "summary" -> long)
+      val store  = newStore()
+
+      store.upsert(record) shouldBe Right(())
+      store.get("doc-long") shouldBe Right(Some(record))
+      val equalsLong = MetadataFilter.Equals("summary", long)
+      store.list(filter = Some(equalsLong)).map(_.map(_.id)) shouldBe Right(Seq("doc-long"))
+      store.list(filter = Some(MetadataFilter.Not(equalsLong))).map(_.map(_.id)) shouldBe Right(Seq.empty)
+    }
+
     "answer as an empty store before anything is written" in withOpenSearch {
       val store = newStore()
       store.count() shouldBe Right(0L)

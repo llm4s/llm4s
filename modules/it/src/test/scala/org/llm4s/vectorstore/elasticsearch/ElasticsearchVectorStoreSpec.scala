@@ -141,9 +141,12 @@ class ElasticsearchVectorStoreSpec extends AnyWordSpec with Matchers with Before
 
       store.upsert(record) shouldBe Right(())
       store.get("doc-long") shouldBe Right(Some(record))
-      // the long entry is kept but not indexed: other filters still match the record, one on that value does not
-      store.list(filter = Some(MetadataFilter.Equals("lang", "en"))).map(_.map(_.id)) shouldBe Right(Seq("doc-long"))
-      store.list(filter = Some(MetadataFilter.Equals("summary", long))).map(_.map(_.id)) shouldBe Right(Seq.empty)
+      // the long entry is indexed as a digest, so a filter on that value finds the record and its negation does not
+      val equalsLong = MetadataFilter.Equals("summary", long)
+      store.list(filter = Some(equalsLong)).map(_.map(_.id)) shouldBe Right(Seq("doc-long"))
+      store.list(filter = Some(MetadataFilter.Not(equalsLong))).map(_.map(_.id)) shouldBe Right(Seq.empty)
+      store.list(filter = Some(MetadataFilter.In("summary", Set(long)))).map(_.map(_.id)) shouldBe
+        Right(Seq("doc-long"))
     }
 
     "delete by ID, by prefix and by filter" in withElasticsearch {
