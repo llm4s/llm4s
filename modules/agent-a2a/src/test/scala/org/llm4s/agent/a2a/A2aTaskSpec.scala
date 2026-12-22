@@ -87,6 +87,7 @@ class A2aTaskSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
     val answer = answers(interrupts(parked).head("id").str -> ujson.Obj("decision" -> "approve"))
     val done   = task(s.send(userMessage(Seq(answer), contextId = Some(""), taskId = Some(parked("id").str))))
     state(done) shouldBe "TASK_STATE_COMPLETED"
+    done("id") shouldBe parked("id")
     done("contextId") shouldBe parked("contextId")
   }
 
