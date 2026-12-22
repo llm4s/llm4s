@@ -52,8 +52,9 @@ private[a2a] object Wire:
       "parts"     -> ujson.Arr.from(parts)
     )
 
-  def status(state: TaskState, message: Option[ujson.Obj]): ujson.Obj =
-    val json = ujson.Obj("state" -> state.wire)
+  /** A status recorded `at`, which A2A writes in ISO 8601, in UTC. */
+  def status(state: TaskState, message: Option[ujson.Obj], at: java.time.Instant): ujson.Obj =
+    val json = ujson.Obj("state" -> state.wire, "timestamp" -> at.toString)
     message.foreach(m => json("message") = m)
     json
 
