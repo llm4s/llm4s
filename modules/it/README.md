@@ -165,6 +165,10 @@ A suite whose service is missing cancels its tests, which ScalaTest reports as s
 Set `LLM4S_IT_STRICT=true` - as every tier's CI job does - to make that a failure instead,
 so a service that did not start cannot pass for a suite that did.
 
+## PostgreSQL run queue benchmark
+
+See the [PostgreSQL run queue baseline](POSTGRES-QUEUE-BASELINE.md) for the opt-in benchmark and reproduction commands. It does not run as part of the test suite.
+
 ## The watsonx assumption probe
 
 `llm4s-watsonx` has never been run against the real service: there was no IBM account behind the project.

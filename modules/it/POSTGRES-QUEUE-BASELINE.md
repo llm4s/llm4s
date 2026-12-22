@@ -35,6 +35,7 @@ The query plan timings are for selecting the first 16 candidates, not for leasin
 | Deep | 604.15 | 601,033 | 100 | 751.81 / 774.29 / 791.44 | 2.45 | 1.44 |
 | Mixed | 238.57 | 156,666 | 400 | 293.95 / 348.28 / 391.27 | 0.54 | 1.12 |
 
+Wide and Deep each report p99 from 100 takes. Treat those tail estimates as indicative, not precise.
 Mixed has fewer distinct open threads than Wide despite the same number of entries, and uses four workers.
 Do not read its lower latency as a concurrency speedup. These are local baselines, not a direct
 comparison with PostgreSQL 16 or the proposed scheduler.
