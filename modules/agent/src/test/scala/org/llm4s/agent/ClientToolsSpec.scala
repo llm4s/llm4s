@@ -353,6 +353,32 @@ class ClientToolsSpec
     message should include("more")
   }
 
+  it should "check a lenient schema with the agent's own validator, which may support what the default does not" in {
+    // a validator that knows a `type` JSON Schema does not have: a colour, a string beginning with '#'
+    val colours = new ToolArgumentValidator {
+      def unsupported(schema: ujson.Value): Vector[String] = Vector.empty
+      def validate(schema: ujson.Value, arguments: ujson.Value): Vector[String] =
+        val wanted = schema.obj.get("properties").flatMap(_.obj.get("current")).flatMap(_.obj.get("type"))
+        val sent   = arguments.obj.get("current").flatMap(_.strOpt)
+        if wanted.contains(ujson.Str("colour")) && !sent.exists(_.startsWith("#")) then
+          Vector("$.current: not a colour")
+        else Vector.empty
+    }
+    val client = ScriptedLLMClient.of(calling(pickCall("c1", "red")), CompletionFixture.simple("done"))
+    val agent  = built(supporting(client).withToolSet(ToolSet.of(colours).value))
+    val spec = ClientToolSpec
+      .of(
+        "pick_color",
+        "d",
+        ujson.Obj("type" -> "object", "properties" -> ujson.Obj("current" -> ujson.Obj("type" -> "colour")))
+      )
+      .value
+    // the default validator would drop `type: colour` from the check, and the call would reach the client
+    val offering = agent.checkingClientTools(Vector(spec), lenient = true).value
+    offering.run(ThreadId("own-validator"), "go").value.answer shouldBe Some("done")
+    client.sent.last.collect { case t: ToolMessage => t.content }.loneElement should include("not a colour")
+  }
+
   "Agent.withClientTools" should "leave the agent it was called on, and one given no tools, as they were" in {
     val client = ScriptedLLMClient.of(CompletionFixture.simple("a"), CompletionFixture.simple("b"))
     val agent  = built(supporting(client))

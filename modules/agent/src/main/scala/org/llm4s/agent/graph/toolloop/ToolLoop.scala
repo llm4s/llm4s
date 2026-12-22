@@ -2861,11 +2861,13 @@ object ToolLoop:
             .fromThrowable(thrown, s"tool ${tool.spec.name}")
             .fold[Refusal](Refusal.Invalid(describe(thrown)))(Refusal.Cancelled(_))
         }
-      val schema = tool match
-        case client: ClientTool => client.checked
-        case _                  => tool.spec.argumentSchema
+      val validator = tools.validatorOf(tool.spec.name)
       for
-        violations <- code(tools.validatorOf(tool.spec.name).validate(schema, argumentsOf(tool, call)))
+        schema <- code(tool match
+          case client: ClientTool => client.checked(validator)
+          case _                  => tool.spec.argumentSchema
+        )
+        violations <- code(validator.validate(schema, argumentsOf(tool, call)))
         _          <- Either.cond(violations.isEmpty, (), Refusal.Invalid(violations.mkString("; ")))
         args       <- decode(tool, call).left.map(Refusal.Invalid(_))
         check      <- code(tool.spec.validateDecoded(args))

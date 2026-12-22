@@ -67,7 +67,22 @@ class AguiRoutesHttpSpec extends AnyFlatSpec with TestTimeLimit with Matchers wi
     new Instance(plain, agent, new AgentService(plain.submitter, plain.store, plain.config.agentId, None))
   }
 
-  private val instances = Seq(plainAt, approvingAt, droppingAt, busyAt, cappedAt, otherAt)
+  private val repeating = new RepeatsIds(new DemoModel(50.millis))
+
+  /** `plain`'s store, behind a model that gives every call the same id, so ids repeat from one turn to the next. */
+  private val repeatingAt = {
+    val agent = ExampleAgent
+      .build(
+        plain.config.agentId,
+        repeating,
+        new GraphRuntime(plain.store),
+        plain.config
+      )
+      .fold(e => throw new IllegalStateException(e.message), identity)
+    new Instance(plain, agent, new AgentService(plain.submitter, plain.store, plain.config.agentId, None))
+  }
+
+  private val instances = Seq(plainAt, approvingAt, droppingAt, busyAt, cappedAt, otherAt, repeatingAt)
 
   private val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()
 
@@ -207,6 +222,124 @@ class AguiRoutesHttpSpec extends AnyFlatSpec with TestTimeLimit with Matchers wi
     second.last("type").str shouldBe "RUN_FINISHED"
     second.last("outcome")("type").str shouldBe "success"
     second.last("result").str shouldBe "Echo: deploy"
+  }
+
+  // ---- the front end's own tools (RFC 0017, slice C3)
+
+  /** `body` with a tool the front end runs itself, and the `text` or tool result it brings. */
+  private def withPicker(body: ujson.Obj): ujson.Obj = {
+    body("tools") = ujson.Arr(
+      ujson.Obj(
+        "name"        -> "pick_color",
+        "description" -> "Lets the user pick a colour",
+        "parameters" -> ujson.Obj(
+          "type"       -> "object",
+          "properties" -> ujson.Obj("current" -> ujson.Obj("type" -> "string")),
+          "required"   -> ujson.Arr("current")
+        )
+      )
+    )
+    body
+  }
+
+  /** The front end's next input: the messages the last run left it with, and what its tool returned for `call`. */
+  private def answering(thread: String, run: Vector[ujson.Obj], call: String, result: String): ujson.Obj = {
+    val body = input(thread, "")
+    val held = run.filter(_("type").str == "MESSAGES_SNAPSHOT").last("messages").arr.toVector
+    body("messages") = ujson.Arr.from(
+      held :+ ujson.Obj("id" -> "result", "role" -> "tool", "toolCallId" -> call, "content" -> result)
+    )
+    withPicker(body)
+  }
+
+  private def pending(run: Vector[ujson.Obj]): Vector[String] =
+    run.last("outcome")("pendingToolCallIds").arr.toVector.map(_.str)
+
+  private def started(run: Vector[ujson.Obj]): Vector[(String, String)] =
+    run.filter(_("type").str == "TOOL_CALL_START").map(e => e("toolCallId").str -> e("toolCallName").str)
+
+  it should "have the front end run its own tool: the call ends the run, and the next request's result goes on" in {
+    val t     = thread()
+    val first = aguiRun(plainAt, t, withPicker(input(t, "paint it")))
+    val call = started(first) match {
+      case Vector((id, "pick_color")) => id
+      case other                      => fail(s"expected one pick_color call, got $other")
+    }
+    ujson.read(first.find(_("type").str == "TOOL_CALL_ARGS").get("delta").str) shouldBe
+      ujson.Obj("current" -> "paint it")
+    first.count(_("type").str == "TOOL_CALL_RESULT") shouldBe 0
+    pending(first) shouldBe Vector(call)
+
+    val second = aguiRun(plainAt, t, answering(t, first, call, "blue"))
+    started(second) shouldBe empty
+    second.last("outcome") shouldBe ujson.Obj("type" -> "success")
+    second.last("result").str shouldBe "Echo: paint it (pick_color: blue)"
+  }
+
+  it should "ask for approval before the front end sees the call, then have it run the tool" in {
+    val t     = thread()
+    val first = aguiRun(approvingAt, t, withPicker(input(t, "paint it")))
+    started(first) shouldBe empty
+    val interrupt = interrupts(first) match {
+      case Vector(i) => i
+      case other     => fail(s"expected one interrupt, got $other")
+    }
+    interrupt.value.get("toolCallId") shouldBe None
+    interrupt("message").str should include("pick_color")
+    interrupt("metadata")("llm4s")("tool").str shouldBe "pick_color"
+    interrupt("metadata")("llm4s")("arguments") shouldBe ujson.Obj("current" -> "paint it")
+
+    val approve = input(t, "paint it")
+    approve("resume") = ujson.Arr(
+      ujson.Obj(
+        "interruptId" -> interrupt("id").str,
+        "status"      -> "resolved",
+        "payload"     -> ujson.Obj("approved" -> true)
+      )
+    )
+    val second = aguiRun(approvingAt, t, withPicker(approve))
+    val call = started(second) match {
+      case Vector((id, "pick_color")) => id
+      case other                      => fail(s"expected the approved call, got $other")
+    }
+    pending(second) shouldBe Vector(call)
+    aguiRun(approvingAt, t, answering(t, second, call, "blue")).last("result").str shouldBe
+      "Echo: paint it (pick_color: blue)"
+  }
+
+  it should "leave the next call waiting when the request that answered the last one is sent again" in {
+    // the model calls every tool `call_0`, so only the ids the route gives the calls tell them apart
+    val t     = thread()
+    val first = aguiRun(repeatingAt, t, withPicker(input(t, "paint it")))
+    val old   = answering(t, first, pending(first).head, "blue")
+    aguiRun(repeatingAt, t, old).last("result").str shouldBe "Echo: paint it (pick_color: blue)"
+    val next = pending(aguiRun(repeatingAt, t, withPicker(input(t, "again"))))
+    next should not be pending(first)
+    pending(aguiRun(repeatingAt, t, old)) shouldBe next
+    // the model's own ids did repeat: one call in each of the two turns, both `call_0`, and none for the request sent
+    // again
+    repeating.renamed shouldBe 2
+  }
+
+  it should "bound the body that brings a front end's tools like any other" in {
+    // a short message, under the limit by itself and with its tools: a tool's long description takes it over
+    val t    = thread()
+    val bare = input(t, "hi")
+    ujson.write(bare).length should be < MaxBody
+    val body = withPicker(bare)
+    // the same body with its usual description is taken
+    post(cappedAt, s"/agui/threads/$t", ujson.write(body)).statusCode shouldBe 200
+    body("tools")(0)("description") = "d" * MaxBody
+    post(cappedAt, s"/agui/threads/$t", ujson.write(body)).statusCode shouldBe 413
+  }
+
+  it should "refuse a front end's tool named like the agent's own" in {
+    val t    = thread()
+    val body = input(t, "hello")
+    body("tools") = ujson.Arr(ujson.Obj("name" -> ExampleAgent.PauseTool, "description" -> "mine"))
+    val es = aguiRun(plainAt, t, body)
+    es.last("code").str shouldBe "llm4s:invalid_client_tool"
+    es.last("message").str should include(ExampleAgent.PauseTool)
   }
 
   it should "send a reload during a suspension its interrupts again, without taking the new message" in {
@@ -480,4 +613,27 @@ class AguiRoutesHttpSpec extends AnyFlatSpec with TestTimeLimit with Matchers wi
     // the server still answers after the bodies it refused
     types(aguiRun(cappedAt, t, input(t, "again"))).last shouldBe "RUN_FINISHED"
   }
+}
+
+/**
+ * A model whose every tool call has the id `call_0`, so ids repeat across turns, as a provider's may. The agent it is
+ * given to is built without streaming, so only `complete` is called.
+ */
+final private class RepeatsIds(inner: org.llm4s.llmconnect.LLMClient) extends org.llm4s.llmconnect.LLMClient {
+  import org.llm4s.llmconnect.model.*
+  private val count = new java.util.concurrent.atomic.AtomicInteger()
+
+  /** The tool calls given `call_0` so far. */
+  def renamed: Int = count.get
+  private def same(c: Completion): Completion =
+    count.addAndGet(c.message.toolCalls.size): Unit
+    c.withMessage(
+      c.message.withToolCalls(c.message.toolCalls.map(t => ToolCall(ToolCallId("call_0"), t.name, t.arguments)))
+    )
+  override def complete(conversation: Conversation, options: CompletionOptions) =
+    inner.complete(conversation, options).map(same)
+  override def streamComplete(conversation: Conversation, options: CompletionOptions)(onChunk: StreamedChunk => Unit) =
+    complete(conversation, options)
+  override def contextWindow: Int     = inner.contextWindow
+  override def reserveCompletion: Int = inner.reserveCompletion
 }

@@ -760,6 +760,35 @@ class AguiClientToolsSpec
     news.counts(Ignored -> Seq("assistant", "tool_message")) shouldBe 1.0
   }
 
+  it should "not count the tool message CopilotKit adds for a server call the user approved" in {
+    val metrics             = new RecordingMetrics
+    val (_, agent, held, _) = mixed("t-adopted")
+    val both = answering("t-adopted", toolResult("s1", """{"approved":true}"""), toolResult("c1", "blue"))
+    both("resume") = ujson.Arr(answer(held.id, resolved(ujson.Obj("approved" -> true))))
+    val events = request(agent, both, Set("s1", "c1"), Options.withMetrics(metrics))
+    finishedResult(events) shouldBe Some(ujson.Str("ok"))
+    results(events).loneElement._2 should include("echo prod") // the tool ran: the message is not its result
+    metrics.counts.get(Ignored -> Seq("assistant", "tool_message")) shouldBe None
+
+    // beside a `resume` too, one for a call the thread never made is counted
+    val (_, other, asked, _) = mixed("t-adopted-stray")
+    val stray                = answering("t-adopted-stray", toolResult("nope", "x"), toolResult("c1", "blue"))
+    stray("resume") = ujson.Arr(answer(asked.id, resolved(ujson.Obj("approved" -> true))))
+    request(other, stray, Set("s1", "c1"), Options.withMetrics(metrics))
+    metrics.counts(Ignored -> Seq("assistant", "tool_message")) shouldBe 1.0
+  }
+
+  it should "count a tool message for a call held for the user when no resume comes with it" in {
+    val metrics          = new RecordingMetrics
+    val (_, agent, _, _) = mixed("t-unresumed")
+    val alone            = answering("t-unresumed", toolResult("s1", """{"approved":true}"""), toolResult("c1", "blue"))
+    val events           = request(agent, alone, Set("s1", "c1"), Options.withMetrics(metrics))
+    results(events)
+      .map(_._2)
+      .filter(_.contains("echo prod")) shouldBe empty // it approves nothing: the tool did not run
+    metrics.counts(Ignored -> Seq("assistant", "tool_message")) shouldBe 1.0
+  }
+
   it should "not count a result sent again while the run that took it goes on" in {
     // held while the answered call runs through the middleware: its result is in no message and not recorded yet
     val (asked, go, armed) = (new CountDownLatch(1), new CountDownLatch(1), new AtomicBoolean(false))

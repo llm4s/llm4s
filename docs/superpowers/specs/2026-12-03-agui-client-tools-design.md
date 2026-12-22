@@ -333,6 +333,25 @@ part. *Importing the tool message as history*: trusts client content for any cal
   message of the thread yet.
 - The metric is `llm4s.agui.client.tools`: a metric's name takes no underscore.
 
+**As built (slice C3).** The example service's AG-UI route offers a request's tools under `ClientToolPolicy.strict`,
+and its demo model calls the first one with the least its schema takes (types, `enum` and `minimum`; no unions,
+lengths or other bounds). `LLM4S_SERVICE_APPROVAL` now holds every tool call, so a front end's own can be approved
+too. Both of the service's agents are built `withClientToolSupport()`, since that is part of the graph's version and
+they share threads: a service on a durable store refuses to resume or recover a thread the version before left
+suspended or running, so let such runs end before an upgrade. A rollback is harder: the version before refuses every
+thread this one wrote, a finished one included, as the builder's Scaladoc says of taking `withClientToolSupport()` out
+again. Those threads go on only once it is rolled forward again. While an upgrade rolls, the pods still on the version
+before refuse them the same way, and so does the deploy script's automatic `kubectl rollout undo`, on a shared store.
+On the memory store the script's own overlays use, a pod's threads go with it, so nothing is refused.
+
+The protocol was read again at AG-UI's `release/2026-12-20` and CopilotKit 1.93.1. The 1.0 schema is the one the module is
+tested against, unchanged. The spec's rules for frontend tools hold: no `TOOL_CALL_RESULT` for one, a success outcome,
+and `pendingToolCallIds` naming exactly the calls left open. `@copilotkit/core` and `@ag-ui/client` were run against the
+service: a call and its result, a second turn, a tool that throws, one that returns nothing, one marked `followUp: false`,
+an approval and a rejection. That showed the two things "As built (slice C2)" says of CopilotKit, and one more: for a
+server's call the user approves, it also appends a `tool` message with the decision as its content. It is not taken,
+and beside the `resume` it is not counted as ignored either.
+
 ### 6. Security and tenancy
 
 - **Scope.** Unchanged: `AguiScope` sets the run's tenant and principal, and `Agent.resume` refuses another tenant's
