@@ -509,7 +509,7 @@ class MCPClosedTransportSpec extends AnyFlatSpec with TestTimeLimit with Matcher
       client.initialize().isLeft shouldBe true
       waiter.join(8000)
 
-      second.get.map(_.isLeft) shouldBe Some(true)
+      second.get.getOrElse(fail("still waiting")).left.value.message should include("was closed")
       server.opened.get shouldBe 1
       eventually(server.sessions.asScala shouldBe empty)
     }
