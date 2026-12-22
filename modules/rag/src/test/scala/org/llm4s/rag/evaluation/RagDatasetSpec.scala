@@ -128,4 +128,9 @@ class RagDatasetSpec extends AnyFlatSpec with Matchers with EitherValues {
       .isLeft shouldBe true
     RagDataset.contexts(ex.copy(metadata = Map(RagDataset.ContextsKey -> "{oops"))).isLeft shouldBe true
   }
+
+  "The hash behind a drawn id" should "be the SHA-256 of the text's UTF-8 bytes, in lower-case hex" in {
+    RagEvalSupport.sha256Hex("abc") shouldBe "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    RagEvalSupport.sha256Hex("caf\u00e9") shouldBe "850f7dc43910ff890f8879c0ed26fe697c93a067ad93a7d50f466a7028a9bf4e"
+  }
 }
