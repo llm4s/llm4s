@@ -317,6 +317,11 @@ collector records its webhook deliveries. The names below are Micrometer's; Prom
 | `llm4s.agent.sweep.tombstones.reclaimed` | counter | none | Tombstones reclaimed | worker |
 | `llm4s.agent.sweep.entries.reclaimed` | counter | none | Closed entries past their ticket lifetime reclaimed | worker |
 | `llm4s.agent.worker.drained` | counter | `result` (`finished`, `cancelled`, `abandoned`) | Runs of a draining worker, by how they ended | worker |
+| `llm4s.relay.published` | counter | none | Live events a runtime gave its `LiveRelay` to send | the relay's collector |
+| `llm4s.relay.received` | counter | none | Live events of other runtimes delivered to a subscription | the relay's collector |
+| `llm4s.relay.dropped` | counter | `reason` (`outbound_full`, `send_failed`, `too_large`, `queue_guard`, `inbox_full`, `hold_expired`) | Relayed live events lost | the relay's collector |
+| `llm4s.relay.rejected` | counter | `reason` (`seal`, `tenant`, `replay`, `superseded`, `stale`) | Relayed frames refused | the relay's collector |
+| `llm4s.relay.outbound.frames` | gauge | none | Frames waiting in a relay to be sent | the relay's collector |
 | `llm4s.agent.schedule.firings` | counter | `agent`, `outcome` (`submitted`, `skipped_busy`, `skipped_missed`, `abandoned`, `refused`) | Scheduled fire times settled | scheduler |
 | `llm4s.agent.schedule.missed` | counter | `agent` | Fire times passed over after an outage | scheduler |
 | `llm4s.agent.schedule.lateness` | timer, 100 ms to 1 h | `agent` | How late each submitted firing was queued, by the store's clock | scheduler |

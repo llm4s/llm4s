@@ -257,11 +257,18 @@ private[graph] trait Dispatched extends Subscription:
  * a deleted thread's numbers. A subscription judged `Lagging` - every lag is judged by sequence numbers,
  * which a delete makes jump - is checked against the store before it ends, on its dispatcher thread,
  * and ends `ThreadDeleted` if its log was deleted.
+ *
+ * '''Live events of other runtimes''' ([[LiveRelay]], #3458). With a `relay`, each live event offered here is also sent
+ * to the other runtimes, and a thread-scoped subscription takes theirs: its dispatcher gives them between the items of
+ * its queue, each once the durable events committed before it was sent have been delivered ([[RelayReceiver]]). Its
+ * run's terminal event waits for them at the head of the queue, at most [[RelaySettings.holdFor]]. A run-scoped
+ * subscription is to a run of this runtime, so it takes none.
  */
 final private[graph] class EventHub(
   checkpointer: Checkpointer,
   commitLocks: ThreadLocks = ThreadLocks(),
-  watch: WatchPolicy = WatchPolicy.disabled
+  watch: WatchPolicy = WatchPolicy.disabled,
+  relay: Option[RelayLink] = None
 ):
 
   private val PageSize = 500
@@ -314,6 +321,7 @@ final private[graph] class EventHub(
     Try(dispatcher.start()).toResult.left
       .map { error =>
         leave(threadId, dispatcher)
+        dispatcher.leaveRelay()
         error
       }
       .map(_ => dispatcher)
@@ -427,6 +435,7 @@ final private[graph] class EventHub(
           if unread.isEmpty then
             // every gap is read: the whole hand-over, to every subscriber, under this one hold
             handed = handed.updated(threadId.value, handed.get(threadId.value).fold(top)(math.max(_, top)))
+            relay.foreach(_.publisher.handedOver(threadId, records))
             dispatchers.foreach(_.offerDurable(records, reads))
             // a call's TaskEnded is now the log's: a late nested subscription replays it, so its child is over (#2074)
             forgetEnded(threadId, records)
@@ -437,6 +446,7 @@ final private[graph] class EventHub(
           val room = missing.iterator.map(_.room).max
           handOver(reads :+ GapRead(from, readBetween(threadId, from, first, room)))
       handOver(Vector.empty)
+      relay.foreach(_.publisher.send())
 
   /**
    * What a subscriber `after` the given `seq` is missing before a commit, with `room` durable slots
@@ -485,7 +495,9 @@ final private[graph] class EventHub(
     withLock(hubLock) {
       handed = handed - threadId.value
       running = running - threadId.value
+      relay.foreach(_.publisher.forget(threadId))
     }
+    relay.foreach(_.publisher.send())
 
   /**
    * Forgets the thread's running children ([[running]]). The runtime calls it whenever a run releases the thread, even
@@ -495,7 +507,9 @@ final private[graph] class EventHub(
   def forgetChildren(threadId: ThreadId): Unit =
     withLock(hubLock) {
       running = running - threadId.value
+      relay.foreach(_.publisher.forget(threadId))
     }
+    relay.foreach(_.publisher.send())
 
   /**
    * Runs `f` with the highest `seq` handed over on the thread (0 if none), holding `hubLock`, so no
@@ -520,6 +534,9 @@ final private[graph] class EventHub(
   def threadDeleted(threadId: ThreadId): Unit =
     withLock(hubLock)(subscribers.getOrElse(threadId.value, Vector.empty)).foreach(_.threadDeleted())
 
+  /** Whether the relay's publisher has given the relay every frame closed so far; for tests. */
+  private[graph] def relayIdle: Boolean = relay.forall(_.publisher.idle)
+
   /** Whether the hub holds a hand-over mark for the thread; for tests. */
   private[graph] def marked(threadId: ThreadId): Boolean = withLock(hubLock)(handed.contains(threadId.value))
 
@@ -531,12 +548,34 @@ final private[graph] class EventHub(
    * thread only once an earlier run's loss has been found or its claim released, so a node of the lost
    * run that ignores the interrupt and outlives it (#1918), or one that keeps its context past its run
    * (#1737), sends nothing after the next run's claim. `current` must not block, nor take a lock.
+   *
+   * With a relay the event is sent to the other runtimes too, as `tenantId`'s, with the mark it has here.
    */
-  def live(threadId: ThreadId, event: StreamEvent.Live, current: () => Boolean = () => true): Unit =
-    withLock(hubLock) {
+  def live(
+    threadId: ThreadId,
+    event: StreamEvent.Live,
+    current: () => Boolean = () => true,
+    tenantId: Option[TenantId] = None
+  ): Unit =
+    relaying(threadId, event, tenantId) { relayed =>
       if current() then
         subscribers.getOrElse(threadId.value, Vector.empty).foreach(_.offerLive(event, event.event.token))
+        relayed()
     }
+
+  /** Runs `offer` holding `hubLock`, given what sends `event` to the other runtimes: nothing without a relay. */
+  private def relaying(threadId: ThreadId, event: StreamEvent.Live, tenantId: Option[TenantId])(
+    offer: (() => Unit) => Unit
+  ): Unit =
+    relay match
+      case None       => withLock(hubLock)(offer(() => ()))
+      case Some(link) =>
+        // measured first: it writes the event's JSON
+        val bytes = link.publisher.sized(event.event)
+        withLock(hubLock)(offer { () =>
+          link.publisher.offer(threadId, tenantId, event.event, bytes, handed.getOrElse(threadId.value, 0L))
+        })
+        link.publisher.send()
 
   /**
    * Offers a delegated child's event (design 4.47), sent by a task of the run holding `threadId` under the claim
@@ -554,10 +593,17 @@ final private[graph] class EventHub(
    * child as running until its call's `TaskEnded` is handed over ([[forgetEnded]]), so that a nested subscription made
    * meanwhile is told of it ([[running]]).
    */
-  def childStarted(threadId: ThreadId, child: ChildRef, started: StreamEvent.Live, current: () => Boolean): Unit =
-    withLock(hubLock) {
+  def childStarted(
+    threadId: ThreadId,
+    child: ChildRef,
+    started: StreamEvent.Live,
+    current: () => Boolean,
+    tenantId: Option[TenantId] = None
+  ): Unit =
+    relaying(threadId, started, tenantId) { relayed =>
       if current() then
         subscribers.getOrElse(threadId.value, Vector.empty).foreach(_.offerLive(started, started.event.token))
+        relayed()
         val children = running.getOrElse(threadId.value, Map.empty).updated(child.threadId.value, started -> child)
         running = running.updated(threadId.value, children)
     }
@@ -770,6 +816,25 @@ final private[graph] class EventHub(
     /** A listener call is in progress; set, with `cancelled` checked, under `lock`. */
     private var delivering = false
 
+    /**
+     * What other runtimes send of the thread's live events, for a thread-scoped subscription on a runtime with a relay.
+     * Only [[drain]] takes from it, so nothing is delivered before the replay is done.
+     */
+    private val relayed: Option[RelayReceiver] = relay
+      .filterNot(_ => preJoined || listener.isInstanceOf[RunListener])
+      .map { link =>
+        val tenant = scope match
+          case TenantScope.Unscoped      => None
+          case TenantScope.Of(tenant, _) => Some(tenant)
+        link.receiver(threadId, tenant, nested, () => withLock(lock)(notEmpty.signalAll()))
+      }
+
+    /** The subscription to the relay, while the dispatcher lives; set by `start`. */
+    @volatile private var relaying: Option[RelaySubscription] = None
+
+    /** When the terminal event at the head of the queue stops waiting for its run's last frame; dispatcher thread only. */
+    private var holdUntil = Option.empty[Long]
+
     /** The highest durable `seq` the listener returned from; written only by the dispatcher thread. */
     @volatile private var lastDeliveredSeq = afterSeq
 
@@ -777,7 +842,16 @@ final private[graph] class EventHub(
     @volatile private var thread: Option[Thread] = None
 
     def start(): Unit =
+      // before `subscribe` returns, so that no frame sent after it does is missed
+      relaying = for
+        link     <- relay
+        receiver <- relayed
+        joined   <- link.join(threadId, receiver)
+      yield joined
       thread = Some(Thread.ofVirtual().name(s"llm4s-subscriber-${threadId.value}").start(() => run()))
+
+    /** Ends the subscription to the relay; holding no lock, as it waits for a frame being queued. */
+    def leaveRelay(): Unit = relaying.foreach(r => Try(r.cancel()))
 
     /** Starts a pre-joined dispatcher: it never replays, and has been in the live set since `observe`. */
     def startObserved(lastSeq: Long): Unit =
@@ -1045,12 +1119,14 @@ final private[graph] class EventHub(
           finished = true
           watcher.foreach(_.interrupt())
           leave(threadId, Dispatcher.this)
+          leaveRelay()
       }) { _ =>
         val ready = if preJoined then Right(()) else replay().flatMap(_ => switchToLive())
         val ending = ready.fold(
           identity,
           _ =>
             startWatching()
+            seedRelay()
             drain()
         )
         ending match
@@ -1178,13 +1254,45 @@ final private[graph] class EventHub(
             if switched then Right(()) else catchUp()
       catchUp()
 
+    /**
+     * Shows the receiver the thread's last durable event when the replay delivered none, the subscription having been
+     * made at the end of the log: which claim holds the thread, and whether its run has ended. Without it a frame of a
+     * run that lost the thread, or that has ended, would pass until the next commit. A read that fails is left: the
+     * watch meets the same store.
+     */
+    private def seedRelay(): Unit =
+      relayed.filterNot(_.placed || cancelled).foreach { receiver =>
+        val at = lastDeliveredSeq
+        if at > 0 then
+          CancelledError
+            .catchInterrupt(Try(checkpointer.eventsAfter(threadId, at - 1, 1)).toResult.flatten)
+            .foreach(_.foreach(_.headOption.filter(_.seq == at).foreach(receiver.delivered)))
+      }
+
+    /** Delivers the relayed live events whose place has come. */
+    private def deliverRelayed(): Either[End, Unit] =
+      relayed.fold[Either[End, Unit]](Right(())) { receiver =>
+        receiver
+          .next(lastDeliveredSeq)
+          .foldLeft[Either[End, Unit]](Right(()))((sent, event) => sent.flatMap(_ => deliver(event)))
+      }
+
     /** Takes queued events in order; ends when cancelled, or when lagging and drained. */
-    @tailrec private def drain(): End =
+    private def drain(): End =
+      deliverRelayed() match
+        case Left(stop) => stop
+        case Right(_)   => drainQueued()
+
+    @tailrec private def drainQueued(): End =
       val next: Either[End, Option[Queued]] =
         CancelledError.catchInterrupt(withLock(lock) {
           awaitWork()
           if cancelled then Left(End.Cancelled)
+          // frames came while there was nothing to take, or before an event that ends their run
+          else if relayed.exists(_.arrived) && (if queue.isEmpty then !halted else endsRun(queue.peek())) then
+            Right(None)
           else
+            holdUntil = None
             Option(queue.poll())
               .map { item =>
                 item match
@@ -1199,17 +1307,44 @@ final private[graph] class EventHub(
           case Right(taken) => taken
           // only `cancel` interrupts this thread; anything else is ignored
           case Left(_) => if cancelled then Left(End.Cancelled) else Right(None)
-      next match
-        case Left(stop)  => stop
-        case Right(None) => drain()
-        case Right(Some(item)) =>
-          val delivered = item match
-            case AfterGap(dropped, rest) => deliver(StreamEvent.LiveGap(dropped)).flatMap(_ => deliverItem(rest))
-            case RunEnd(runId)           => reachEnd(runId)
-            case event: StreamEvent      => deliver(event)
-          delivered match
-            case Right(_)   => drain()
-            case Left(stop) => stop
+      val delivered = next.flatMap {
+        case None                          => Right(())
+        case Some(AfterGap(dropped, rest)) => deliver(StreamEvent.LiveGap(dropped)).flatMap(_ => deliverItem(rest))
+        case Some(RunEnd(runId))           => reachEnd(runId)
+        case Some(event: StreamEvent)      => deliver(event)
+      }
+      delivered.flatMap(_ => deliverRelayed()) match
+        case Right(_)   => drainQueued()
+        case Left(stop) => stop
+
+    /** Whether `item` is a durable event that ends its run. */
+    private def endsRun(item: Queued): Boolean = terminalOf(item).isDefined
+
+    private def terminalOf(item: Queued): Option[EventRecord] = item match
+      case StreamEvent.Durable(record) if RelayReceiver.terminal(record.event)              => Some(record)
+      case AfterGap(_, StreamEvent.Durable(record)) if RelayReceiver.terminal(record.event) => Some(record)
+      case _                                                                                => None
+
+    /**
+     * How long the event at the head of the queue, one that ends a run on another runtime, still waits for the live
+     * events of that run, in nanoseconds: nothing once its last frame was delivered, or `holdFor` has passed since it
+     * came to the head. Holding `lock`, on the dispatcher thread.
+     */
+    private def heldFor: Option[Long] =
+      for
+        receiver <- relayed
+        link     <- relay
+        head     <- Option(queue.peek())
+        record   <- terminalOf(head)
+        if receiver.awaits(record)
+        now = System.nanoTime()
+        until = holdUntil.getOrElse {
+          val end = now + link.settings.holdFor.toNanos
+          holdUntil = Some(end)
+          end
+        }
+        if until - now > 0
+      yield until - now
 
     private def deliverItem(item: StreamEvent.Durable | RunEnd): Either[End, Unit] =
       item match
@@ -1224,9 +1359,17 @@ final private[graph] class EventHub(
 
     /** Waits, holding `lock`, until there is something to deliver or a reason to stop. */
     @tailrec private def awaitWork(): Unit =
-      if !cancelled && !halted && queue.isEmpty then
-        notEmpty.await()
-        awaitWork()
+      if !cancelled && !relayed.exists(_.arrived) then
+        if queue.isEmpty then
+          if !halted then
+            notEmpty.await()
+            awaitWork()
+        else
+          heldFor match
+            case None => ()
+            case Some(left) =>
+              notEmpty.awaitNanos(left): Unit
+              awaitWork()
 
     /**
      * Calls the listener; a throw ends the subscription, and a delivered durable event advances
@@ -1241,8 +1384,10 @@ final private[graph] class EventHub(
           screened(event).flatMap(_ =>
             outcome(call(() => listener(event))).map { _ =>
               event match
-                case StreamEvent.Durable(record) => lastDeliveredSeq = record.seq
-                case _                           => ()
+                case StreamEvent.Durable(record) =>
+                  lastDeliveredSeq = record.seq
+                  relayed.foreach(_.delivered(record))
+                case _ => ()
             }
           )
 
@@ -1425,3 +1570,30 @@ private[graph] object EventHub:
   def disconnectFor(error: LLMError): DisconnectReason = error match
     case _: GraphError.ThreadDeleted => DisconnectReason.ThreadDeleted
     case other                       => DisconnectReason.ReplayFailed(other)
+
+/**
+ * A runtime's use of its [[LiveRelay]]: `origin` is the runtime's own, by which it knows the frames it sent, and `clock`
+ * stamps those and judges the age of others'.
+ */
+final private[graph] class RelayLink(relay: LiveRelay, origin: RelayOrigin, clock: java.time.Clock):
+  val settings: RelaySettings   = relay.settings
+  val publisher: RelayPublisher = new RelayPublisher(relay, origin, clock)
+  private val metrics           = new org.llm4s.agent.metrics.RelayMetrics(relay.metrics)
+
+  def receiver(threadId: ThreadId, tenant: Option[Option[String]], nested: Boolean, wake: () => Unit): RelayReceiver =
+    new RelayReceiver(threadId, tenant, origin, settings, metrics, clock, nested, wake)
+
+  /** Subscribes `receiver`; a relay that refuses, or throws, costs the subscription its relayed live events only. */
+  def join(threadId: ThreadId, receiver: RelayReceiver): Option[RelaySubscription] =
+    Try(relay.subscribe(threadId)(receiver.offer)).toResult.flatten.fold(
+      error =>
+        RelayLink.logger.warn(
+          s"A subscription gets no live events of other runtimes: its relay refused it (${error.getClass.getSimpleName})"
+        )
+        None
+      ,
+      Some(_)
+    )
+
+private object RelayLink:
+  private val logger = org.slf4j.LoggerFactory.getLogger("org.llm4s.agent.graph.LiveRelay")

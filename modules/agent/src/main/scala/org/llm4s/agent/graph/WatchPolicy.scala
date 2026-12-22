@@ -16,8 +16,8 @@ import scala.concurrent.duration.*
  * timeout, from the last event it has queued. A store that can be told of commits returns as soon as
  * one lands; one that cannot - the default, and the SQLite store - is read once per `pollInterval`,
  * so a commit made elsewhere reaches the subscription up to `pollInterval` after it lands. Only
- * durable events cross runtimes: live progress ([[StreamEvent.Live]]) is never stored, so it reaches
- * only the subscriptions of the runtime whose run sent it. When disabled, a subscription sees another
+ * durable events cross runtimes this way: live progress ([[StreamEvent.Live]]) is never stored, so it reaches other
+ * runtimes' subscriptions only through a [[LiveRelay]], which needs this watch enabled. When disabled, a subscription sees another
  * runtime's commits only by subscribing again, which replays the log; a runtime that knows it is the
  * only one using its store can disable it to save the watching thread and its reads.
  *
