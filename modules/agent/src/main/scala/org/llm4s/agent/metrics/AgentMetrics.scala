@@ -233,7 +233,7 @@ object AgentMetrics:
   /**
    * Frames a subscription refused, by `reason`: `seal` (it could not be opened or read), `tenant` (another tenant's),
    * `replay` (seen before), `superseded` (of a claim that lost the thread) and `stale` (sent longer ago than `maxAge`, or
-   * by a clock that far off).
+   * by a clock that far off; or its durable event did not come within `maxAge`, the listener's own time not counted).
    */
   val RelayRejected: Metric.Counter =
     Metric.counter("llm4s.relay.rejected", "Relayed frames refused, by reason", "reason")

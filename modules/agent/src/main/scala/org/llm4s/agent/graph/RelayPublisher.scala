@@ -59,6 +59,9 @@ final private[graph] class RelayPublisher(relay: LiveRelay, origin: RelayOrigin,
     if start then recording = true
     start
 
+  /** How many threads it keeps a claim for; for tests. */
+  private[graph] def threads: Int = withLock(lock)(claims.size)
+
   /** Whether nothing waits to be given to the relay, and no sender is at it; for tests. */
   private[graph] def idle: Boolean = withLock(lock)(outbox.isEmpty && !sending)
 

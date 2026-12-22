@@ -17,7 +17,8 @@ import scala.concurrent.duration.*
  * @param flushEvery the longest an event waits for others to join its frame
  * @param outboundFrames how many frames wait to be sent, and how many a subscription holds, before more are dropped
  * @param holdFor the longest a run's terminal event waits for the rest of its live events, and a frame for its parts
- * @param maxAge how far a frame's `sentAt` may be from the receiver's clock, so clocks must agree within it
+ * @param maxAge how far a frame's `sentAt` may be from the receiver's clock, so clocks must agree within it; and how
+ *               long a frame waits for the durable event it follows, not counting the time the listener takes
  * @param maxEventBytes an event whose JSON is larger is not sent, and is counted in the next [[StreamEvent.LiveGap]]
  * @param queueGuard for the PostgreSQL relay: the share of the notification queue in use above which it sends nothing
  * @param silenceWarn for the PostgreSQL relay: how long it may hear none of its own frames before it warns

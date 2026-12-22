@@ -200,6 +200,51 @@ class RelayReceiverSpec extends AnyFlatSpec with Matchers:
     f.rejected("stale") shouldBe 1.0
   }
 
+  it should "not let the time its listener takes age a frame" in new Fixture {
+    delivered(1, 1)
+    offer(body(1, 1, afterSeq = 2, firstIndex = 0, Seq("late")))
+    receiver.calling()
+    clock.now.updateAndGet(_.plusSeconds(60)) // the listener takes a minute over an event
+    receiver.returned()
+    receiver.next(1) shouldBe empty
+    clock.now.updateAndGet(_.plusSeconds(29))
+    receiver.next(1) shouldBe empty
+    rejected("stale") shouldBe 0.0
+
+    clock.now.updateAndGet(_.plusSeconds(2))
+    receiver.next(1) shouldBe empty
+    rejected("stale") shouldBe 1.0
+  }
+
+  it should "let go of forged frames that fill its queue, however often its listener is called" in
+    new Fixture(settings = RelaySettings.default.withOutboundFrames(2)) {
+      delivered(1, 1)
+      Seq(1L, 2L).foreach(n => offer(body(1, n, afterSeq = 1000, firstIndex = 0, Seq("forged"))))
+      receiver.next(1) shouldBe empty
+      offer(body(1, 3, afterSeq = 1, firstIndex = 0, Seq("no room")))
+      dropped("inbox_full") shouldBe 1.0
+
+      clock.now.updateAndGet(_.plusSeconds(31)) // nothing to do for longer than maxAge, then one more event
+      receiver.calling()
+      receiver.returned()
+      delivered(2, 1)
+      receiver.next(2) shouldBe empty
+      rejected("stale") shouldBe 2.0
+      offer(body(1, 4, afterSeq = 2, firstIndex = 0, Seq("real")))
+      texts(receiver.next(2)) shouldBe Vector("real")
+    }
+
+  it should "keep a frame when the clock is set back while it waits" in new Fixture {
+    delivered(1, 1)
+    receiver.calling()
+    receiver.returned()
+    clock.now.updateAndGet(_.minusSeconds(60))
+    offer(body(1, 1, afterSeq = 2, firstIndex = 0, Seq("kept")))
+    receiver.next(1) shouldBe empty
+    delivered(2, 1)
+    texts(receiver.next(2)) shouldBe Vector("kept")
+  }
+
   it should "refuse another tenant's frame, and take any for a subscription with no tenant scope" in {
     val scoped = Fixture(tenant = Some(Some("acme")))
     scoped.delivered(1, 5)

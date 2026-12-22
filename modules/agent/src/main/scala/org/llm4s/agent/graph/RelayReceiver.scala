@@ -63,6 +63,22 @@ final private[graph] class RelayReceiver(
 
   // ---- the dispatcher thread's from here on
 
+  /** When the listener's call under way began, and when its last one returned. */
+  private var calledAt   = Instant.MIN
+  private var returnedAt = Instant.MIN
+
+  /** The listener is about to be called. */
+  def calling(): Unit = calledAt = clock.instant()
+
+  /**
+   * The listener has returned. The time it took does not age a frame: the durable event a frame waits for may be queued
+   * behind what a slow listener has yet to take. It only pauses the age, so a frame whose event never comes still goes.
+   */
+  def returned(): Unit =
+    returnedAt = clock.instant()
+    val took = java.time.Duration.between(calledAt, returnedAt)
+    if waiting.nonEmpty && !took.isNegative then waiting = waiting.map(a => a.copy(at = a.at.plus(took)))
+
   /** Accepted frames whose place has not come, in the order they arrived. */
   private var waiting = Vector.empty[Accepted]
 
@@ -83,7 +99,7 @@ final private[graph] class RelayReceiver(
       claims = claims.rangeFrom(token)
     if terminal(record.event) then
       val now = clock.instant()
-      // a frame older than `maxAge` is refused as stale, so its claim need not be known for longer
+      // let go only as a later run ends: its claim is then the bar, below which their frames are superseded
       ended = ended.filter((_, at) => within(at, now, 2)).updated(token, now)
       claims = claims.removed(token)
 
@@ -105,7 +121,7 @@ final private[graph] class RelayReceiver(
     val now            = clock.instant()
     val (ready, later) = (waiting ++ accepted).partition(_.body.afterSeq <= seq)
     // one the durable event of which does not come - a forged one, say - must not hold its place for good
-    val (kept, stale) = later.partition(a => within(a.at, now, 1))
+    val (kept, stale) = later.partition(a => !a.at.plusNanos(settings.maxAge.toNanos).isBefore(now))
     stale.foreach(_ => metrics.rejected("stale"))
     waiting = kept
     withLock(lock) { held = kept.size }
@@ -128,7 +144,8 @@ final private[graph] class RelayReceiver(
           // only a forged frame has a claim far above the thread's: the thread's own go last
           if claims.size > MaxClaims then
             claims.keys.toVector.reverseIterator.find(_ != token).foreach(highest => claims = claims.removed(highest))
-          Some(Accepted(body, arrived.at))
+          // one that came during a call begins to age when it returned
+          Some(Accepted(body, if arrived.at.isAfter(returnedAt) then arrived.at else returnedAt))
 
   private def refused(reason: String): Option[Nothing] =
     metrics.rejected(reason)

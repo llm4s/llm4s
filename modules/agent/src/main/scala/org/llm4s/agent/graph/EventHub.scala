@@ -537,6 +537,9 @@ final private[graph] class EventHub(
   /** Whether the relay's publisher has given the relay every frame closed so far; for tests. */
   private[graph] def relayIdle: Boolean = relay.forall(_.publisher.idle)
 
+  /** How many threads the relay's publisher keeps a claim for; for tests. */
+  private[graph] def relayThreads: Int = relay.fold(0)(_.publisher.threads)
+
   /** Whether the hub holds a hand-over mark for the thread; for tests. */
   private[graph] def marked(threadId: ThreadId): Boolean = withLock(hubLock)(handed.contains(threadId.value))
 
@@ -1381,15 +1384,17 @@ final private[graph] class EventHub(
       event match
         case StreamEvent.Durable(record) if listener.isInstanceOf[RunListener] && abandoned(record) => Right(())
         case _ =>
-          screened(event).flatMap(_ =>
+          screened(event).flatMap { _ =>
+            relayed.foreach(_.calling())
             outcome(call(() => listener(event))).map { _ =>
+              relayed.foreach(_.returned())
               event match
                 case StreamEvent.Durable(record) =>
                   lastDeliveredSeq = record.seq
                   relayed.foreach(_.delivered(record))
                 case _ => ()
             }
-          )
+          }
 
     /** Whether the thread is known to be the subscriber's tenant's ([[TenantScope]]); dispatcher thread only. */
     private var confirmed = scope match

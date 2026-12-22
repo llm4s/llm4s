@@ -2741,6 +2741,7 @@ final class GraphRuntime(
 
   /** Whether this runtime's relay publisher has given the relay every frame closed so far; for tests. */
   private[graph] def relayIdle: Boolean = hub.relayIdle
+  private[graph] def relayThreads: Int  = hub.relayThreads
 
   private def started(config: RunConfig): RunEvent =
     RunEvent.RunStarted(RunStartedDetails(config.tenantId.map(_.value), config.principal.map(_.value)))

@@ -144,6 +144,22 @@ class LiveRelaySpec extends AnyFlatSpec with TestTimeLimit with Matchers with Ei
 
   private def fast = RelaySettings.default.withFlushEvery(5.millis)
 
+  /**
+   * Subscribes and waits until the subscription's replay is over, which is when its store watch starts. A replay that is
+   * still reading when the run ends delivers the run's end itself, and then drops the frames that came meanwhile: the RFC
+   * allows that, so a test that expects those frames must not leave it to the machine's load.
+   */
+  private def following(
+    runtime: GraphRuntime,
+    thread: ThreadId,
+    afterSeq: Long = 0L,
+    config: RunConfig = RunConfig()
+  )(listener: StreamEvent => Unit): Subscription =
+    val before       = runtime.storeWatches(thread)
+    val subscription = runtime.subscribe(thread, afterSeq, config = config)(listener).value
+    eventually(runtime.storeWatches(thread) shouldBe before + 1)
+    subscription
+
   /** Lets go of whatever waits on `latch` when the test ends, whether it passed or not. */
   private def released(latch: CountDownLatch): AutoCloseable = () => latch.countDown()
 
@@ -226,7 +242,7 @@ class LiveRelaySpec extends AnyFlatSpec with TestTimeLimit with Matchers with Ei
     val (a, b) = runtimes(relay)
     val thread = newThread()
     val seen   = Seen()
-    val sub    = b.subscribe(thread)(seen).value
+    val sub    = following(b, thread)(seen)
     run(a, thread, chain(steps = 3, live = 2))
     eventually(seen.ended shouldBe true)
     seen.texts shouldBe Vector("0.1", "0.2", "1.1", "1.2", "2.1", "2.2")
@@ -252,7 +268,7 @@ class LiveRelaySpec extends AnyFlatSpec with TestTimeLimit with Matchers with Ei
     val tenant = RunConfig().withTenantId(TenantId("acme"))
     await(a.start(thread, chain(2, 1), (), tenant).value)
     val seen = Seen()
-    val sub  = b.subscribe(thread, config = tenant)(seen).value
+    val sub  = following(b, thread, config = tenant)(seen)
     await(a.start(thread, chain(2, 1), (), tenant).value)
     eventually(seen.all.count(_.isInstanceOf[StreamEvent.Live]) shouldBe 2)
     relay.bodies.flatMap(_.tenantId).distinct shouldBe Vector(TenantId("acme"))
@@ -270,7 +286,7 @@ class LiveRelaySpec extends AnyFlatSpec with TestTimeLimit with Matchers with Ei
     val handle = a.start(thread, chain(steps = 3, live = 2, gate = Some(1 -> gate)), (), RunConfig()).value
     eventually(early.get shouldBe 3)
     val seen = Seen()
-    val sub  = b.subscribe(thread)(seen).value
+    val sub  = following(b, thread)(seen)
     gate.countDown()
     await(handle)
     eventually(seen.ended shouldBe true)
@@ -285,7 +301,7 @@ class LiveRelaySpec extends AnyFlatSpec with TestTimeLimit with Matchers with Ei
     relay.drop = _.relaySeq == 1
     val thread = newThread()
     val seen   = Seen()
-    val sub    = b.subscribe(thread)(seen).value
+    val sub    = following(b, thread)(seen)
     run(a, thread, chain(steps = 3, live = 2))
     eventually(seen.ended shouldBe true)
     val lost = relay.bodies.find(_.relaySeq == 1).get.events.size
@@ -300,7 +316,7 @@ class LiveRelaySpec extends AnyFlatSpec with TestTimeLimit with Matchers with Ei
     relay.hold = _.last
     val thread = newThread()
     val seen   = Seen()
-    val sub    = b.subscribe(thread)(seen).value
+    val sub    = following(b, thread)(seen)
     run(a, thread, chain(steps = 2, live = 2))
     Thread.sleep(300)
     seen.ended shouldBe false
@@ -321,7 +337,7 @@ class LiveRelaySpec extends AnyFlatSpec with TestTimeLimit with Matchers with Ei
     relay.hold = _.last
     val thread = newThread()
     val seen   = Seen()
-    val sub    = b.subscribe(thread)(seen).value
+    val sub    = following(b, thread)(seen)
     run(a, thread, chain(steps = 2, live = 2))
     eventually(seen.ended shouldBe true)
     relay.release()
@@ -340,7 +356,7 @@ class LiveRelaySpec extends AnyFlatSpec with TestTimeLimit with Matchers with Ei
     relay.hold = _ => true
     val thread = newThread()
     val seen   = Seen()
-    val sub    = b.subscribe(thread)(seen).value
+    val sub    = following(b, thread)(seen)
     run(a, thread, chain(steps = 2, live = 2))
     eventually(seen.ended shouldBe true)
     relay.release()
@@ -359,7 +375,7 @@ class LiveRelaySpec extends AnyFlatSpec with TestTimeLimit with Matchers with Ei
     run(a, thread, chain(steps = 1, live = 2))
     val seen = Seen()
     val last = store.eventsAfter(thread, 0L, 10000).value.last.seq
-    val sub  = b.subscribe(thread, afterSeq = last)(seen).value
+    val sub  = following(b, thread, afterSeq = last)(seen)
     Thread.sleep(100) // its replay finds nothing, and it reads the thread's last event
     relay.release()
     eventually(metrics.count(AgentMetrics.RelayDropped, "hold_expired") should be >= 2.0)
@@ -379,7 +395,7 @@ class LiveRelaySpec extends AnyFlatSpec with TestTimeLimit with Matchers with Ei
     val (lost, now) = (log.head.token, log.last.token)
     lost.value should be < now.value
     val seen = Seen()
-    val sub  = b.subscribe(thread, afterSeq = log.last.seq)(seen).value
+    val sub  = following(b, thread, afterSeq = log.last.seq)(seen)
     Thread.sleep(100) // its replay finds nothing, and it reads the thread's last event
     // a worker that lost the thread keeps sending
     val late = LiveEvent(thread.value, "lost", lost, "t", "n", "text", 1, ujson.Str("lost text"))
@@ -412,7 +428,7 @@ class LiveRelaySpec extends AnyFlatSpec with TestTimeLimit with Matchers with Ei
     val (a, b) = runtimes(relay, gated = Some(small))
     val thread = newThread()
     val seen   = Seen()
-    val sub    = b.subscribe(thread)(seen).value
+    val sub    = following(b, thread)(seen)
     val b2     = GraphBuilder("relayed-large", "v1")
     val n0 = b2.node[Unit]("n0") { (_, _, ctx) =>
       ctx.progress("text", 1, ujson.Str("0.1"))
@@ -448,7 +464,7 @@ class LiveRelaySpec extends AnyFlatSpec with TestTimeLimit with Matchers with Ei
     val (a, _) = runtimes(relay)
     val thread = newThread()
     val seen   = Seen()
-    val sub    = a.subscribe(thread)(seen).value
+    val sub    = following(a, thread)(seen)
     run(a, thread, chain(steps = 2, live = 2))
     eventually(seen.ended shouldBe true)
     Thread.sleep(100)
@@ -526,14 +542,63 @@ class LiveRelaySpec extends AnyFlatSpec with TestTimeLimit with Matchers with Ei
     }
   }
 
+  it should "lose a slow listener none of its text, however far behind maxAge leaves it" in {
+    val relay  = Gated(new InMemoryLiveRelay(fast.withMaxAge(1.second)))
+    val (a, b) = runtimes(relay)
+    val thread = newThread()
+    val seen   = Seen()
+    val sub = following(b, thread) { event =>
+      if event.isInstanceOf[StreamEvent.Durable] then Thread.sleep(200)
+      seen(event)
+    }
+    run(a, thread, chain(steps = 4, live = 1))
+    eventually(seen.ended shouldBe true)
+    seen.texts shouldBe Vector("0.1", "1.1", "2.1", "3.1")
+    sub.cancel()
+  }
+
+  it should "leave nothing registered with the relay once its subscriptions have ended" in {
+    val registered = new AtomicInteger()
+    val inner      = new InMemoryLiveRelay(fast)
+    val counting = new LiveRelay:
+      def settings: RelaySettings          = inner.settings
+      def publish(frame: RelayFrame): Unit = inner.publish(frame)
+      def close(): Unit                    = inner.close()
+      def subscribe(threadId: ThreadId)(onFrame: RelayFrame => Unit): Result[RelaySubscription] =
+        inner.subscribe(threadId)(onFrame).map { subscription =>
+          registered.incrementAndGet()
+          () => { subscription.cancel(); registered.decrementAndGet(): Unit }
+        }
+    val (a, b) = runtimes(counting)
+    val thread = newThread()
+    run(a, thread, chain(steps = 1, live = 1))
+    val cancelled = b.subscribe(thread)(_ => ()).value
+    // ended by itself: its listener throws at the first event it is given
+    val failing = b.subscribe(thread)(_ => throw new IllegalStateException("listener")).value
+    val deleted = b.subscribe(thread)(_ => ()).value
+    registered.get should be >= 2
+
+    cancelled.cancel()
+    b.deleteThread(thread).value
+    eventually(registered.get shouldBe 0)
+    failing.cancel()
+    deleted.cancel()
+  }
+
+  it should "remember no thread once its run has let it go" in {
+    val (a, _) = runtimes(Gated(new InMemoryLiveRelay(fast)))
+    (1 to 3).foreach(_ => run(a, newThread(), chain(steps = 1, live = 1)))
+    eventually(a.relayThreads shouldBe 0)
+  }
+
   it should "keep a slow listener from holding up another subscription to the thread" in {
     val relay  = Gated(new InMemoryLiveRelay(fast))
     val (a, b) = runtimes(relay)
     val thread = newThread()
     val paused = new CountDownLatch(1)
-    val slow   = b.subscribe(thread)(_ => paused.await(10, TimeUnit.SECONDS): Unit).value
+    val slow   = following(b, thread)(_ => paused.await(10, TimeUnit.SECONDS): Unit)
     val seen   = Seen()
-    val sub    = b.subscribe(thread)(seen).value
+    val sub    = following(b, thread)(seen)
     run(a, thread, chain(steps = 2, live = 2))
     eventually(seen.ended shouldBe true)
     seen.texts shouldBe Vector("0.1", "0.2", "1.1", "1.2")
@@ -552,7 +617,7 @@ class LiveRelaySpec extends AnyFlatSpec with TestTimeLimit with Matchers with Ei
     val (a, b) = runtimes(refusing)
     val thread = newThread()
     val seen   = Seen()
-    val sub    = b.subscribe(thread)(seen).value
+    val sub    = following(b, thread)(seen)
     run(a, thread, chain(steps = 1, live = 2))
     eventually(seen.ended shouldBe true)
     seen.texts shouldBe empty
