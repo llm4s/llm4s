@@ -204,6 +204,17 @@ class AguiMapperSpec extends AnyFlatSpec with Matchers:
     m.on(toolResult("c2", "Rejected: no")) shouldBe Vector(ToolCallResult("r1.c2.result", "c2", "Rejected: no", false))
   }
 
+  it should "go on with a second run: the open text closed, the first run's attempts not held against its tasks" in {
+    val m = mapper()
+    m.on(modelCall(attempt = 2))
+    types(m.on(textDelta("first", attempt = 2))) shouldBe Vector("TEXT_MESSAGE_START", "TEXT_MESSAGE_CONTENT")
+    types(m.nextRun()) shouldBe Vector("TEXT_MESSAGE_END")
+    m.nextRun() shouldBe empty
+    // the same task id in the next run, at its first attempt
+    m.on(modelCall(attempt = 1)) shouldBe empty
+    m.on(textDelta("second", attempt = 1)).collect { case TextMessageContent(_, d) => d } shouldBe Vector("second")
+  }
+
   it should "make up an <unknown> start with empty arguments when its call was never seen and is not answered" in {
     mapper().on(toolResult("c9")) shouldBe Vector(
       ToolCallStart("c9", AguiMapper.UnknownTool, None),

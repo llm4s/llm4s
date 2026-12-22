@@ -4,8 +4,9 @@ import org.llm4s.agent.{ AgentResult, AgentStatus }
 import org.llm4s.agent.events.AgentEvents
 import org.llm4s.agent.graph.{ Checkpoint, DisconnectReason, EventRecord, RunEvent, RunId, StreamEvent, ThreadId }
 import org.llm4s.agent.graph.GraphError
+import org.llm4s.agent.graph.toolloop.ToolLoop
 import org.llm4s.annotation.Experimental
-import org.llm4s.llmconnect.model.{ ToolCall, ToolCallId }
+import org.llm4s.llmconnect.model.{ ToolCallId, UsageSummary }
 import org.llm4s.types.Result
 
 import java.util.concurrent.atomic.AtomicReference
@@ -36,7 +37,9 @@ import scala.util.Try
  * events.
  *
  * Ids (decision 3): a text message is `<llm4s run>.<task>.<attempt>`, its reasoning the same with `r` appended, and a
- * tool result `<llm4s run>.<tool call>.result`. A model call whose text is interrupted by reasoning or a tool call
+ * tool result `<llm4s run>.<tool call>.result`. A call's id is the model's, but a client tool's has one of its own, the
+ * same in the events, the snapshots and `pendingToolCallIds`: the model's may repeat, and a late result would then answer
+ * another call. A model call whose text is interrupted by reasoning or a tool call
  * continues in a new message, `.<n>` appended for the n-th. `MESSAGES_SNAPSHOT` ids are `<thread>.<index>` over the
  * thread's message list.
  *
@@ -57,7 +60,9 @@ final class AguiMapper private[agui] (
   /** Whether a call to a tool of this name is one a client tool takes. */
   isClientCall: String => Boolean,
   /** The client tools' calls this run resumes: neither their start nor their result is sent. */
-  clientOwned: Set[ToolCallId]
+  clientOwned: Set[ToolCallId],
+  /** The id of the stored message whose calls this run resumes. */
+  resumed: Option[String] = None
 ):
   import AguiMapper.*
 
@@ -86,6 +91,9 @@ final class AguiMapper private[agui] (
   // start since, is another call's
   private var done: Set[String] = Set.empty
 
+  // the id of the stored message that made the calls now run
+  private var calledIn: Option[String] = resumed
+
   private var open: Option[Open]                               = None
   private var parentText: Option[String]                       = None
   private var attempts: Map[String, Int]                       = Map.empty
@@ -98,6 +106,8 @@ final class AguiMapper private[agui] (
   private val lastState                                        = new AtomicReference[Option[ujson.Value]](None)
   private[agui] val viewing                                    = !(options.stateView eq AguiStateView.none)
   private var ended: Boolean                                   = false
+  // of the llm4s runs of this AG-UI run before the one that ends it
+  private var spent: UsageSummary = UsageSummary()
 
   /**
    * `RUN_STARTED`, then `STATE_SNAPSHOT` of `state` when one is given, which later [[stateDelta]]s patch; nothing when
@@ -118,7 +128,9 @@ final class AguiMapper private[agui] (
       event match
         case StreamEvent.Live(live) =>
           event match
-            case AgentEvents.ModelCallStarted(call) => modelCallStarted(live.taskId, call.attempt)
+            case AgentEvents.ModelCallStarted(call) =>
+              calledIn = Some(ToolLoop.assistantMessageId(live.taskId))
+              modelCallStarted(live.taskId, call.attempt)
             case AgentEvents.TextDelta(delta) =>
               attemptSeen(live.taskId, delta.attempt) ++ text(live.runId, live.taskId, delta.attempt, delta.text)
             case AgentEvents.ThinkingDelta(delta) =>
@@ -237,17 +249,17 @@ final class AguiMapper private[agui] (
           case status if AguiTurns.passed(status) => r.messages
           case _                                  => AguiTurns.withoutAnswer(r.messages.toVector)
       }
-      val held = AguiMessages.held(closing, fallback)
+      val held = AguiMessages.held(threadId, closing, fallback, isClientCall)
       val waiting = result.toOption.map(_.status) match
         case Some(AgentStatus.Suspended(suspension)) =>
-          AguiMessages.inOrder(suspension.clientCalls.map(_._2.call), held)
+          AguiMessages
+            .inOrder(suspension.clientCalls.map(_._2), held)
+            .map(r => AguiMessages.waitingId(threadId, r, isClientCall) -> r.call)
         case _ => Vector.empty
-      val waitingIds = waiting.map(_.id.asString)
-      val messages = held.toVector.map { ms =>
-        val unsent = (c: ToolCall) => isClientCall(c.name) && !waitingIds.contains(c.id.asString)
-        AguiEvent.MessagesSnapshot(AguiMessages.of(threadId, ms, unsent))
-      }
-      val usage = result.toOption.map(r => AguiUsage.of(r.runUsage)).getOrElse(Vector.empty)
+      val waitingIds = waiting.map(_._1)
+      val messages =
+        held.toVector.map(ms => AguiEvent.MessagesSnapshot(AguiMessages.of(threadId, ms, waitingIds.toSet)))
+      val usage = AguiUsage.of(result.fold(_ => spent, r => spent.merge(r.runUsage)))
       def finishedWith(result: Option[ujson.Value], outcome: AguiOutcome) =
         messages :+ AguiEvent.RunFinished(threadId.value, runId, result, outcome, usage)
       def failedWith(message: String, code: String) = messages :+ AguiEvent.RunError(message, Some(code))
@@ -270,8 +282,8 @@ final class AguiMapper private[agui] (
               val interrupts = AguiInterrupts.of(suspension, isClientCall)
               // a mapper that knows no client tools has sent them live already
               val calls = waiting
-                .filter(c => isClientCall(c.name) || !toolCalls.contains(c.id.asString))
-                .flatMap(c => callEvents(c.id.asString, c.name, parentText, c.arguments))
+                .filter((id, c) => isClientCall(c.name) || !toolCalls.contains(id))
+                .flatMap((id, c) => callEvents(id, c.name, parentText, c.arguments))
               if interrupts.isEmpty && waiting.isEmpty then failedWith(FailedMessage, Codes.Failed)
               else if interrupts.isEmpty then
                 calls ++ finishedWith(None, AguiOutcome.ClientTools(waitingIds, Vector.empty))
@@ -307,6 +319,28 @@ final class AguiMapper private[agui] (
     else
       ended = true
       close() :+ AguiEvent.RunFinished(threadId.value, runId, None, AguiOutcome.Success, Vector.empty)
+
+  /**
+   * Goes on with another llm4s run of the same AG-UI run: the open message is closed, and what is kept by task is
+   * forgotten, since the next run's tasks are its own.
+   */
+  private[agui] def nextRun(used: UsageSummary = UsageSummary()): Vector[AguiEvent] =
+    if ended || !begun then Vector.empty
+    else
+      val closed = runOver(used)
+      parentText = None
+      attempts = Map.empty
+      textSegments = Map.empty
+      reasoningSegments = Map.empty
+      unnamed = Vector.empty
+      closed
+
+  /** Closes the open message of an llm4s run that is over, `used` its usage: the terminal event gives all runs' together. */
+  private[agui] def runOver(used: UsageSummary): Vector[AguiEvent] =
+    if ended || !begun then Vector.empty
+    else
+      spent = spent.merge(used)
+      close()
 
   /** Whether the run's terminal event has been answered: a `RUN_ERROR`, or [[finished]]'s. */
   private[agui] def isEnded: Boolean = ended
@@ -413,9 +447,11 @@ final class AguiMapper private[agui] (
   private def named(id: String, tool: String): Vector[AguiEvent] =
     val (now, later) = unnamed.partition(_._2 == id)
     unnamed = later
-    // the runtime names a tool the agent does not have `<unknown>`
+    // the runtime names a tool the agent does not have `<unknown>`; the snapshot has such a call by its client id
+    val sent =
+      if tool == UnknownTool then calledIn.fold(id)(AguiMessages.clientId(threadId, _, ToolCallId(id))) else id
     if tool != UnknownTool && isClientCall(tool) then Vector.empty
-    else now.flatMap((run, _, content, isError) => serverResult(run, id, content, isError))
+    else now.flatMap((run, _, content, isError) => serverResult(run, sent, content, isError))
 
   private def serverResult(run: String, id: String, content: String, isError: Boolean): Vector[AguiEvent] =
     val start =
@@ -445,6 +481,10 @@ final class AguiMapper private[agui] (
       case _ => false
     val closed = if viewing && commit && record.checkpointId.isDefined then close() else Vector.empty
     val results = StreamEvent.Durable(record) match
+      // also when the live start was lost
+      case AgentEvents.ModelCallCompleted(_) =>
+        calledIn = record.taskId.map(ToolLoop.assistantMessageId).orElse(calledIn)
+        Vector.empty
       case AgentEvents.ToolExecuted(t) if offersClientTools =>
         done += t.toolCallId.asString
         named(t.toolCallId.asString, t.tool)
@@ -512,11 +552,10 @@ object AguiMapper:
     val ThreadBusy: String          = "llm4s:thread_busy"
     val CancelTimeout: String       = "llm4s:cancel_timeout"
 
-    // AguiRun's for client tools (RFC 0017): tools its policy or the agent refuses, and, under AguiUnanswered.Refuse,
-    // a message with a result missing or with every result
+    // AguiRun's for client tools (RFC 0017): tools its policy or the agent refuses, and a message with a result missing
+    // under AguiUnanswered.Refuse
     val InvalidClientTool: String   = "llm4s:invalid_client_tool"
     val ClientResultMissing: String = "llm4s:client_result_missing"
-    val UnsupportedInput: String    = "llm4s:unsupported_input"
 
     // AguiRun.follow's, for a suspended entry whose interrupts cannot be offered though the run did not fail: its
     // closing checkpoint was pruned, or a later turn on its thread answered some or all of them
@@ -538,9 +577,11 @@ object AguiMapper:
   val HandedOff: String = "llm4s.handed_off"
 
   /**
-   * `CUSTOM` `llm4s.message_not_taken`: the input's user message was not taken, because the thread waited on client
-   * tools; send it again once the thread no longer waits. `{declined: [...]}` lists the calls answered with an error for
-   * want of a result ([[AguiUnanswered.Decline]]); if the run then cannot start (`llm4s:thread_busy`), none was.
+   * `CUSTOM` `llm4s.message_not_taken`: the input's user message was not taken, and is not in the thread. It came with the
+   * results of client tools, or while the thread waited on them, and the thread still waits (on an approval or a question
+   * beside them, or on what the run that took the results came to), or that run failed, was blocked or was cancelled, or
+   * the thread could not be read, or another run took it, before the message's turn. Send it again: in the first case
+   * with the answers the thread waits for.
    */
   val MessageNotTaken: String = "llm4s.message_not_taken"
 

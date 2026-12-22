@@ -45,12 +45,8 @@ enum AguiResume:
  *   `forwardedProps`; `tools` only without [[AguiOptions.clientTools]]
  * @param clientTools `tools` as the client sent it, unchecked; `None` when it was absent or empty. [[AguiRun]] checks it
  *   against [[AguiOptions.clientTools]]
- * @param clientResults what the input's `tool` messages say each call returned, the last one per call, and not one of
- *   an earlier turn: an answer and then more of the conversation, or a call with the same id, behind it shows that it
- *   is. [[AguiRun]] takes only those for calls that wait on the client
- * @param answeredResults the calls of `clientResults` whose result has nothing behind it but an answer, with how many
- *   results the input has for that id in all. The answer is a text of the front end's own or, from a client whose list
- *   is behind the thread, an earlier turn's: [[AguiRun]] takes such a result only when the thread holds fewer for the id
+ * @param clientResults what the input's `tool` messages say each call returned, the last one per call. A front end sends
+ *   its whole list, so most are old: [[AguiRun]] takes only those for calls that wait on the client
  */
 @Experimental
 final case class AguiInput private (
@@ -63,8 +59,7 @@ final case class AguiInput private (
   resume: Vector[AguiResume],
   ignored: Set[String],
   clientTools: Option[ujson.Value],
-  clientResults: Map[ToolCallId, ClientToolResult],
-  answeredResults: Map[ToolCallId, Int]
+  clientResults: Map[ToolCallId, ClientToolResult]
 ):
   def withThreadId(value: ThreadId): AguiInput                               = copy(threadId = value)
   def withRunId(value: String): AguiInput                                    = copy(runId = value)
@@ -79,7 +74,6 @@ final case class AguiInput private (
   def withClientTools(value: Option[ujson.Value]): AguiInput                 = copy(clientTools = value)
   def withClientTools(value: ujson.Value): AguiInput                         = copy(clientTools = Some(value))
   def withClientResults(value: Map[ToolCallId, ClientToolResult]): AguiInput = copy(clientResults = value)
-  def withAnsweredResults(value: Map[ToolCallId, Int]): AguiInput            = copy(answeredResults = value)
 
 @Experimental
 object AguiInput:
@@ -100,8 +94,7 @@ object AguiInput:
     resume: Vector[AguiResume] = Vector.empty,
     ignored: Set[String] = Set.empty,
     clientTools: Option[ujson.Value] = None,
-    clientResults: Map[ToolCallId, ClientToolResult] = Map.empty,
-    answeredResults: Map[ToolCallId, Int] = Map.empty
+    clientResults: Map[ToolCallId, ClientToolResult] = Map.empty
   ): AguiInput =
     new AguiInput(
       threadId,
@@ -113,8 +106,7 @@ object AguiInput:
       resume,
       ignored,
       clientTools,
-      clientResults,
-      answeredResults
+      clientResults
     )
 
   /**
@@ -146,9 +138,8 @@ object AguiInput:
       decoded  <- traverse(raw.zipWithIndex.toVector)((m, i) => decode(m, s"messages[$i]"))
       resume   <- resumeOf(root.value.get("resume"))
     yield
-      val (earlier, last)     = if decoded.isEmpty then (decoded, None) else (decoded.init, decoded.lastOption)
-      val (results, answered) = resultsOf(raw.toVector.zip(decoded))
-      val ignored             = IgnoredFields.filter(f => root.value.get(f).exists(meaningful)).toSet
+      val (earlier, last) = if decoded.isEmpty then (decoded, None) else (decoded.init, decoded.lastOption)
+      val ignored         = IgnoredFields.filter(f => root.value.get(f).exists(meaningful)).toSet
       new AguiInput(
         ThreadId(threadId),
         runId,
@@ -159,52 +150,18 @@ object AguiInput:
         resume,
         ignored,
         root.value.get("tools").filter(meaningful),
-        results,
-        answered
+        resultsOf(raw.toVector.zip(decoded))
       )
 
   /**
-   * The last result of each call, without those of an earlier turn, which a call id used again would match. A result is
-   * of one when an answer (an assistant message with no call) and then a user message or another call follow it, or a
-   * call with its id. An answer alone is not enough, as a front end may add a text of its own, and nor is a message
-   * with other calls, as it may set each result behind its own call's message. The second map has the calls whose result
-   * an answer alone follows: the thread tells those apart ([[AguiInput.answeredResults]]).
-   *
-   * Linear in the messages, which are as many as a client sends.
+   * The last result of each call. One of an earlier call is no danger: a call that waits on the client has an id no
+   * other has ([[AguiMessages.clientId]]).
    */
-  private def resultsOf(
-    messages: Vector[(ujson.Value, Decoded)]
-  ): (Map[ToolCallId, ClientToolResult], Map[ToolCallId, Int]) =
-    val indexed = messages.zipWithIndex
-    // where each call's last result is, and where its id was last used for a call
-    val sent = indexed.collect {
-      case ((raw, _), i) if raw("role").str == "tool" => ToolCallId(raw("toolCallId").str) -> i
+  private def resultsOf(messages: Vector[(ujson.Value, Decoded)]): Map[ToolCallId, ClientToolResult] =
+    val sent = messages.collect {
+      case m @ (raw, _) if raw("role").str == "tool" => ToolCallId(raw("toolCallId").str) -> m
     }
-    val last = TreeMap.from(sent)
-    val made = TreeMap.from(indexed.collect { case ((_, Decoded.Taken(a: AssistantMessage)), i) =>
-      a.toolCalls.map(_.id -> i)
-    }.flatten)
-    // the last answer, and the last one that the conversation goes on after
-    val answers = indexed.collect { case ((_, Decoded.Taken(a: AssistantMessage)), i) if a.toolCalls.isEmpty => i }
-    val goesOn = indexed.reverseIterator.collectFirst {
-      case ((_, Decoded.Taken(_: UserMessage)), i)                              => i
-      case ((_, Decoded.Taken(a: AssistantMessage)), i) if a.toolCalls.nonEmpty => i
-    }
-    val lastAnswer = answers.lastOption.getOrElse(-1)
-    val turnEnd    = answers.reverseIterator.find(i => goesOn.exists(_ > i)).getOrElse(-1)
-    val current    = last.filter((id, i) => i > turnEnd && !made.get(id).exists(_ > i))
-    // a call has one result, so one id's in a row are the same one, sent twice
-    val groups = messages.scanLeft(0)((n, m) => if m._1("role").str == "tool" then n else n + 1)
-    val counts = sent.foldLeft(TreeMap.empty[ToolCallId, (Int, Int)]) { case (counted, (id, i)) =>
-      counted.get(id) match
-        case Some((group, _)) if group == groups(i) => counted
-        case Some((_, n))                           => counted.updated(id, groups(i) -> (n + 1))
-        case None                                   => counted.updated(id, groups(i) -> 1)
-    }
-    (
-      current.map((id, i) => id -> resultOf(messages(i))),
-      current.collect { case (id, i) if i < lastAnswer => id -> counts(id)._2 }
-    )
+    TreeMap.from(sent).map((id, message) => id -> resultOf(message))
 
   private def resultOf(message: (ujson.Value, Decoded)): ClientToolResult =
     val (raw, decoded) = message

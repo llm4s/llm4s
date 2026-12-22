@@ -18,7 +18,7 @@ class Arity11Spec extends AnyFlatSpec with Matchers {
   }
 
   it should "widen a pattern of a type 1.1.0 was the first to have" in {
-    gained(List(arity10, arity11), "org/llm4s/agent/agui/AguiInput", 8) shouldBe Some(3)
+    gained(List(arity10, arity11), "org/llm4s/agent/agui/AguiInput", 8) shouldBe Some(2)
     gained(List(arity10, arity11), "org/llm4s/agent/agui/AguiOptions", 10) shouldBe Some(2)
   }
 
