@@ -1269,13 +1269,18 @@ private[llm4s] object HttpFailures {
  * Never fails on non-2xx responses — the caller is responsible for
  * checking `statusCode`.
  *
- * Both timeouts are this client's own, not the JDK request's `timeout`: that one ended once the response head had
- * arrived until JDK 26 made it cover the body too (JDK-8208693), which cut off a streamed reply that outlasted it. The
- * wait for the head is bounded by [[awaitHead]], and each wait for more of the body by [[IdleTimeoutInputStream]].
+ * `responseTimeout` ends once the response head has arrived, and each wait for more of the body is bounded by
+ * `idleTimeout` ([[IdleTimeoutInputStream]]). The JDK request's own `timeout` ends at the head too, until JDK 26, which
+ * made it cover the body (JDK-8208693) and so cut off a streamed reply that outlasted it. From JDK 26 on the wait for the
+ * head is timed here instead ([[awaitHead]]). That would not do before JDK 24: a virtual thread that calls holding a
+ * monitor pins its carrier there, and enough of them would leave none for the thread that sends.
+ *
+ * @param timesHead whether to time the wait for the head here; a spec sets it to run that path on any JDK
  */
 private[llm4s] class JdkHttpClient(
   connectTimeout: Option[FiniteDuration],
-  network: HttpNetworkSettings = HttpNetworkSettings.default
+  network: HttpNetworkSettings = HttpNetworkSettings.default,
+  timesHead: Boolean = Runtime.version.feature >= 26
 ) extends Llm4sHttpClient {
 
   // Unreadable TLS material fails every request with the same ConfigurationError rather than throwing here.
@@ -1316,8 +1321,14 @@ private[llm4s] class JdkHttpClient(
           // withMultipartEncoded left no multipart body.
           case HttpBody.Empty | _: HttpBody.Multipart => JHttpRequest.BodyPublishers.noBody()
         }
+        builder.method(encoded.method.name, publisher)
         val response =
-          awaitHead(client, builder.method(encoded.method.name, publisher).build(), encoded.responseTimeout)
+          if (timesHead) awaitHead(client, builder.build(), encoded.responseTimeout)
+          else
+            client.send(
+              builder.timeout(Duration.ofNanos(encoded.responseTimeout.toNanos)).build(),
+              JHttpResponse.BodyHandlers.ofInputStream()
+            )
         StreamingHttpResponse(response.statusCode(), response.body(), HttpFailures.headerMap(response.headers()))
           .withIdleTimeout(encoded.idleTimeout)
       }
@@ -1346,15 +1357,16 @@ private[llm4s] class JdkHttpClient(
     // Whichever of the two comes second sees the other, and closes the body
     val opened  = new AtomicReference[InputStream]()
     val givenUp = new AtomicBoolean(false)
-    val recorded: JHttpResponse.BodyHandler[InputStream] = _ =>
-      JHttpResponse.BodySubscribers.mapping(
-        JHttpResponse.BodySubscribers.ofInputStream(),
-        body => {
-          opened.set(body)
-          if (givenUp.get) body.close()
-          body
-        }
-      )
+    val recorded: JHttpResponse.BodyHandler[InputStream] = _ => {
+      // The JDK's own subscriber, not one mapped from it: that one runs later, and a body that is malformed from the
+      // start would then fail the call before its status is seen
+      val subscriber = JHttpResponse.BodySubscribers.ofInputStream()
+      subscriber.getBody.thenAccept { body =>
+        opened.set(body)
+        if (givenUp.get) body.close()
+      }: Unit
+      subscriber
+    }
 
     val sending = senders.submit(() => client.send(request, recorded))
     def giveUp(): Unit = {
