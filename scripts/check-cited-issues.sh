@@ -28,9 +28,10 @@
 #
 # The states come from the GitHub GraphQL API through `gh api` (GH_TOKEN must be set in CI), up to 100 issues per query,
 # and a failed call is retried once. CI runs
-# this weekly and on pull requests that touch docs/ (.github/workflows/docs-cited-issues.yml). `--offline` checks only
-# the declarations, with no network: Quick Checks and scripts/check-docs.sh run it so. scripts/test-check-cited-issues.sh
-# runs it against a fake `gh`.
+# `--pr` on pull requests, and the all-pages check (scripts/report-cited-issues-drift.sh) weekly and when an issue is
+# closed or reopened (.github/workflows/docs-cited-issues.yml). `--offline` checks only the declarations, with no
+# network: Quick Checks and scripts/check-docs.sh run it so. scripts/test-check-cited-issues.sh runs it against a fake
+# `gh`.
 #
 # Usage: scripts/check-cited-issues.sh [--offline | --pr <number>] [page.md ...]
 #   GH        the gh executable (default: gh)

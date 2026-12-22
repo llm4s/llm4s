@@ -201,5 +201,38 @@ awk 'NR == 1 && $0 == "---" { inside = 1; next } inside && $0 == "---" { exit } 
   "$REPO_ROOT/docs/guide/comparison.md" | grep -qE '^cites_(open_|closed_)?issues:' &&
   PASSED=$((PASSED + 1)) || { FAILED=$((FAILED + 1)); echo "FAIL: docs/guide/comparison.md declares no cited issues"; }
 
+# Drift report (#3714): one tracking issue, filed or updated when a cited issue is closed or reopened
+cat > "$WORK/drift-gh" <<'FAKE'
+#!/usr/bin/env bash
+dir="$(dirname "$0")"
+case "$1 $2" in
+  "api graphql") exec "$dir/gh" "$@" ;;
+  "api "*) echo "closed as not_planned by someone" ;;
+  "issue list") cat "$dir/tracking" ;;
+  *) echo "$*" >> "$dir/writes" ;;
+esac
+FAKE
+chmod +x "$WORK/drift-gh"
+
+expect_drift() { # name, tracking issue number or empty, text the writes must contain or empty for no writes
+  echo "$2" > "$WORK/tracking"; : > "$WORK/writes"
+  GH="$WORK/drift-gh" "$REPO_ROOT/scripts/report-cited-issues-drift.sh" "$WORK/page.md" > "$WORK/out" 2>&1 || true
+  if { [ -z "$3" ] && [ ! -s "$WORK/writes" ]; } || { [ -n "$3" ] && grep -qF -- "$3" "$WORK/writes"; }; then
+    PASSED=$((PASSED + 1))
+  else FAILED=$((FAILED + 1)); echo "FAIL: $1"; cat "$WORK/out" "$WORK/writes"; fi
+}
+printf '%s\n' '1 open' '2 closed' > "$WORK/states.txt"
+page $'cites_open_issues: [2]' "$(link 2)"
+expect_drift "drift on close files an issue" "" "issue create"
+expect_drift "drift on close says why it closed" "" "closed as not_planned"
+expect_drift "further drift updates the same issue" 9 "issue edit 9"
+page $'cites_closed_issues: [1]' "$(link 1)"
+expect_drift "drift on reopen files an issue" "" "cites #1 as closed, but it is open"
+page $'cites_open_issues: [1]' "$(link 1)"
+expect_drift "no drift closes the tracking issue" 9 "issue close 9"
+expect_drift "no drift and no tracking issue writes nothing" "" ""
+page $'cites_open_issues: [8]' "$(link 8)"
+expect_drift "an API failure leaves the tracking issue alone" 9 ""
+
 echo "check-cited-issues tests: $PASSED passed, $FAILED failed"
 [ "$FAILED" -eq 0 ]
