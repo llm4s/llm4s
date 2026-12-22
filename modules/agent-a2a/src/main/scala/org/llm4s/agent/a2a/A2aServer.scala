@@ -34,8 +34,9 @@ import scala.util.Try
  *
  * `GetTask` reads what this server remembers ([[A2aOptions.maxTasks]]); the thread itself, its history included, is
  * the agent's, so a task carries no history and `historyLength` has nothing to limit. Tasks are in memory: after a
- * restart a context whose turn was suspended or cut short takes no further message, and its client starts another. `ListTasks`, `SubscribeToTask`, push notifications and the extended card are refused with the A2A error
- * for an unsupported operation. Thread-safe.
+ * restart a context whose turn was suspended or cut short takes no further message, and its client starts another.
+ * `ListTasks` pages through the tasks remembered for the request's scope. `SubscribeToTask`, push notifications and the
+ * extended card are refused with the A2A error for an unsupported operation. Thread-safe.
  */
 @Experimental
 final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2aOptions):
@@ -56,7 +57,9 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
           case "SendStreamingMessage" => A2aReply.Events(write => stream(request, scope, write))
           case "GetTask"              => A2aReply.Single(reply(request.id, getTask(request.params, scope)))
           case "CancelTask"           => A2aReply.Single(reply(request.id, cancelTask(request.params, scope)))
-          case "ListTasks" | "SubscribeToTask" =>
+          case "ListTasks" =>
+            A2aReply.Single(reply(request.id, TaskQuery.of(request.params).map(tasks.list(_, scope))))
+          case "SubscribeToTask" =>
             A2aReply.Single(Wire.error(request.id, RpcError.unsupported(s"${request.method} is not supported")))
           case "CreateTaskPushNotificationConfig" | "GetTaskPushNotificationConfig" |
               "ListTaskPushNotificationConfigs" | "DeleteTaskPushNotificationConfig" =>
@@ -98,7 +101,7 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
       case Right((task, run)) =>
         out.started(run, Wire.result(request.id, ujson.Obj("task" -> tasks.json(task))))
         settle(task, run, outcome(run))
-        val (answer, status) = tasks.read(task)(t => (t.answer, Wire.status(t.state, t.message)))
+        val (answer, status) = tasks.read(task)(t => (t.answer, Wire.status(t.state, t.message, t.updated)))
         answer.foreach(text =>
           out.emit(Wire.result(request.id, Wire.artifactUpdate(task.id, task.contextId, text, false, true)))
         )
