@@ -23,7 +23,7 @@ import java.nio.charset.StandardCharsets.UTF_8
  * @param maxSchemaBytes the largest `parameters`, written as JSON, in UTF-8 bytes
  * @param maxSchemaDepth how deep the objects and arrays of `parameters` may nest, itself the first
  * @param maxTotalBytes the most all names, descriptions and schemas of one input may take together
- * @param maxResultBytes the largest result, in UTF-8 bytes: its text, or its parts written as JSON, with its error
+ * @param maxResultBytes the largest result, in UTF-8 bytes: its text, or its parts written as JSON, with its error.
  *   Checked once the input is parsed, so the route needs a limit of its own on the request's body
  * @param lenientSchemas keep a schema keyword the agent's validator does not support (`oneOf`, `$ref`, `format`),
  *   unchecked, instead of refusing the tool
