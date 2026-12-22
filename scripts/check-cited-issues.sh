@@ -22,14 +22,21 @@
 # Pages checked: by default every page the site serves (docs/**/*.md, except under a `_` directory other than _posts
 # and the paths `exclude:` in docs/_config.yml names, as scripts/check-doc-seo.sh reads them); or the pages given.
 #
-# The states come from the GitHub REST API through `gh api` (GH_TOKEN must be set in CI), each issue read once. CI runs
-# this weekly and on pull requests that touch docs/ (.github/workflows/docs-cited-issues.yml). `--offline` checks only
-# the declarations, with no network: Quick Checks and scripts/check-docs.sh run it so. scripts/test-check-cited-issues.sh
-# runs it against a fake `gh`.
+# `--pr N` checks only the issues pull request N closes (#3714): it fails when a page still cites one of them as open, so
+# the pull request that closes an issue updates the pages. No other issue's state can fail it, and if GitHub cannot be
+# read it says "Could not check" and passes.
 #
-# Usage: scripts/check-cited-issues.sh [--offline] [page.md ...]
+# The states come from the GitHub GraphQL API through `gh api` (GH_TOKEN must be set in CI), up to 100 issues per query,
+# and a failed call is retried once. CI runs
+# `--pr` on pull requests, and the all-pages check (scripts/report-cited-issues-drift.sh) weekly and when an issue is
+# closed or reopened (.github/workflows/docs-cited-issues.yml). `--offline` checks only the declarations, with no
+# network: Quick Checks and scripts/check-docs.sh run it so. scripts/test-check-cited-issues.sh runs it against a fake
+# `gh`.
+#
+# Usage: scripts/check-cited-issues.sh [--offline | --pr <number>] [page.md ...]
 #   GH        the gh executable (default: gh)
 #   REPO      the repository the issues belong to (default: llm4s/llm4s)
+#   RETRY_DELAY seconds to wait before retrying a failed call (default: 5)
 #   DOCS_ROOT the repository root whose docs/ are checked by default (default: this script's)
 set -euo pipefail
 
@@ -37,9 +44,14 @@ REPO_ROOT="${DOCS_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 GH="${GH:-gh}"
 REPO="${REPO:-llm4s/llm4s}"
 OFFLINE=false
+PR=""
 if [ "${1:-}" = "--offline" ]; then
   OFFLINE=true
   shift
+elif [ "${1:-}" = "--pr" ]; then
+  PR="${2:-}"
+  [[ "$PR" =~ ^[0-9]+$ ]] || { echo "--pr needs a pull request number" >&2; exit 2; }
+  shift 2
 fi
 
 pages=()
@@ -85,18 +97,32 @@ front_matter_list() {
 errors=0
 fail() { echo "ERROR: $*" >&2; errors=$((errors + 1)); }
 
-STATES="$(mktemp)"
-trap 'rm -f "$STATES"' EXIT
-# The state of issue $1, read once per run.
-state_of() {
-  local n="$1" s
-  s="$(sed -nE "s/^$n (.*)/\1/p" "$STATES")"
-  if [ -z "$s" ]; then
-    s="$("$GH" api "repos/$REPO/issues/$n" --jq .state)" || { echo "Could not read the state of #$n" >&2; exit 2; }
-    echo "$n $s" >> "$STATES"
+# Runs a GraphQL query on $REPO and prints what the jq filter $2 selects, retrying once.
+graphql() {
+  local query="query { repository(owner: \"${REPO%/*}\", name: \"${REPO#*/}\") { $1 } }" out
+  if ! out="$("$GH" api graphql -f query="$query" --jq "$2")"; then
+    sleep "${RETRY_DELAY:-5}"
+    out="$("$GH" api graphql -f query="$query" --jq "$2")" || return 1
   fi
-  echo "$s"
+  printf '%s\n' "$out"
 }
+
+# Prints "<number> <state>" for each issue number given, 100 to a query. A merged pull request counts as closed.
+read_states() {
+  local fields n
+  while [ $# -gt 0 ]; do
+    fields=""
+    for n in "${@:1:100}"; do
+      fields+=" i$n: issueOrPullRequest(number: $n) { ... on Issue { state } ... on PullRequest { state } }"
+    done
+    shift "$(($# < 100 ? $# : 100))"
+    graphql "$fields" '.data.repository | to_entries[] | "\(.key[1:]) \(.value.state | ascii_downcase | sub("merged"; "closed"))"' ||
+      return 1
+  done
+}
+
+open_claims=()   # "<issue> <page>"
+closed_claims=() # "<issue> <page>"
 
 checked=0
 for page in "${pages[@]}"; do
@@ -130,22 +156,45 @@ for page in "${pages[@]}"; do
     fail "$name lists #$n in more than one of cites_open_issues, cites_closed_issues and cites_issues"
   done
 
-  [ "$OFFLINE" = false ] || continue
-  for n in $open_list; do
-    state="$(state_of "$n")"
-    [ "$state" = "open" ] || fail "$name cites #$n as open, but it is $state: update the page and move it to cites_closed_issues"
-  done
-  for n in $closed_list; do
-    state="$(state_of "$n")"
-    [ "$state" = "closed" ] || fail "$name cites #$n as closed, but it is $state"
-  done
+  for n in $open_list; do open_claims+=("$n $name"); done
+  for n in $closed_list; do closed_claims+=("$n $name"); done
 done
+
+if [ -n "$PR" ]; then
+  filter=".data.repository.pullRequest.closingIssuesReferences.nodes[] | select(.repository.nameWithOwner == \"$REPO\") | .number"
+  if closing="$(graphql "pullRequest(number: $PR) { closingIssuesReferences(first: 100) { nodes { number repository { nameWithOwner } } } }" "$filter")"; then
+    for claim in ${open_claims[@]+"${open_claims[@]}"}; do
+      n="${claim%% *}"
+      ! grep -qx "$n" <<< "$closing" ||
+        fail "${claim#* } cites #$n as open, but this pull request closes it: update the page and move it to cites_closed_issues"
+    done
+  else
+    echo "Could not check: the issues pull request #$PR closes could not be read from GitHub." >&2
+    PR_UNREAD=true
+  fi
+elif [ "$OFFLINE" = false ]; then
+  wanted="$(printf '%s\n' ${open_claims[@]+"${open_claims[@]}"} ${closed_claims[@]+"${closed_claims[@]}"} | awk 'NF {print $1}' | sort -un)"
+  states="$(read_states $wanted)" || { echo "Could not read the issue states from GitHub" >&2; exit 2; }
+  for claim in ${open_claims[@]+"${open_claims[@]}"}; do
+    n="${claim%% *}"
+    state="$(sed -nE "s/^$n (.*)/\1/p" <<< "$states")"
+    [ "$state" = "open" ] || fail "${claim#* } cites #$n as open, but it is ${state:-unknown}: update the page and move it to cites_closed_issues"
+  done
+  for claim in ${closed_claims[@]+"${closed_claims[@]}"}; do
+    n="${claim%% *}"
+    state="$(sed -nE "s/^$n (.*)/\1/p" <<< "$states")"
+    [ "$state" = "closed" ] || fail "${claim#* } cites #$n as closed, but it is ${state:-unknown}"
+  done
+fi
 
 if [ "$errors" -gt 0 ]; then
   echo "$errors problem(s) with cited issues." >&2
   exit 1
 fi
-if [ "$OFFLINE" = true ]; then
+if [ -n "$PR" ]; then
+  [ "${PR_UNREAD:-false}" = true ] ||
+    echo "No page cites as open an issue pull request #$PR closes ($checked page(s) cite issues)."
+elif [ "$OFFLINE" = true ]; then
   echo "Every linked issue is declared ($checked page(s) cite issues; states not checked: --offline)."
 else
   echo "Cited issues are in the state their pages say ($checked page(s) cite issues)."
