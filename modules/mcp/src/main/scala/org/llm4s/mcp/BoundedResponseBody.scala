@@ -16,7 +16,7 @@ import scala.util.control.NonFatal
 /**
  * A response body read against the deadline of the exchange it belongs to ([[https://github.com/llm4s/llm4s/issues/1785 #1785]]).
  *
- * The JDK HTTP client's request timeout stops counting once the response headers arrive. A
+ * The HTTP client's response timeout stops counting once the response headers arrive. A
  * Streamable HTTP server that answers with an SSE stream sends its headers at once and the
  * JSON-RPC response only when the tool has finished, so without a bound of its own the read would
  * last as long as the server liked, whatever [[MCPServerConfig.timeout]] said.

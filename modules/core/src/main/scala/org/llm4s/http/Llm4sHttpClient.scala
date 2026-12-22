@@ -15,7 +15,7 @@ import org.llm4s.syntax.toResult
 import org.llm4s.types.Result
 import org.llm4s.util.Redaction
 
-import java.io.IOException
+import java.io.{ IOException, InputStream }
 import java.lang.ref.WeakReference
 import java.net.URI
 import java.net.URLEncoder
@@ -27,13 +27,22 @@ import java.net.http.{
   HttpResponse => JHttpResponse,
   HttpTimeoutException
 }
+import java.nio.ByteBuffer
 import java.nio.charset.{ Charset, StandardCharsets }
 import java.nio.file.Path
 import java.time.{ Clock, Duration, ZonedDateTime }
 import java.time.format.DateTimeFormatter
 import java.util.{ Locale, UUID }
-import java.util.concurrent.{ ScheduledFuture, ScheduledThreadPoolExecutor }
-import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.{
+  ExecutionException,
+  Executors,
+  Flow,
+  ScheduledFuture,
+  ScheduledThreadPoolExecutor,
+  TimeUnit,
+  TimeoutException
+}
+import java.util.concurrent.atomic.{ AtomicBoolean, AtomicReference }
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 import scala.util.{ Try, Using }
@@ -1262,13 +1271,18 @@ private[llm4s] object HttpFailures {
  * Never fails on non-2xx responses — the caller is responsible for
  * checking `statusCode`.
  *
- * `responseTimeout` is the JDK request's `timeout`, which on the JDKs this was checked on (21) ends once the
- * response head has arrived: a body that then stalls would block its reader for good, so the body is wrapped
- * to enforce `idleTimeout` ([[IdleTimeoutInputStream]]).
+ * `responseTimeout` ends once the response head has arrived, and each wait for more of the body is bounded by
+ * `idleTimeout` ([[IdleTimeoutInputStream]]). The JDK request's own `timeout` ends at the head too, until JDK 26, which
+ * made it cover the body (JDK-8208693) and so cut off a streamed reply that outlasted it. From JDK 26 on the wait for the
+ * head is timed here instead ([[awaitHead]]). That would not do before JDK 24: a virtual thread that calls holding a
+ * monitor pins its carrier there, and enough of them would leave none for the thread that sends.
+ *
+ * @param timesHead whether to time the wait for the head here; a spec sets it to run that path on any JDK
  */
 private[llm4s] class JdkHttpClient(
   connectTimeout: Option[FiniteDuration],
-  network: HttpNetworkSettings = HttpNetworkSettings.default
+  network: HttpNetworkSettings = HttpNetworkSettings.default,
+  timesHead: Boolean = JdkHttpClient.timeoutCoversBody(Runtime.version.feature)
 ) extends Llm4sHttpClient {
 
   // Unreadable TLS material fails every request with the same ConfigurationError rather than throwing here.
@@ -1301,10 +1315,11 @@ private[llm4s] class JdkHttpClient(
       url = encoded.fullUrl
       // The request is built inside the guarded block, so an invalid URL, header or timeout is a `Left` too.
       response <- HttpFailures.attempt(encoded.method.name, url, encoded.responseTimeout) {
-        val builder = JHttpRequest
-          .newBuilder()
-          .uri(URI.create(url))
-          .timeout(Duration.ofNanos(encoded.responseTimeout.toNanos))
+        val limit   = encoded.responseTimeout
+        val builder = JHttpRequest.newBuilder().uri(URI.create(url))
+        if (!timesHead) builder.timeout(Duration.ofNanos(limit.toNanos)): Unit
+        else if (limit.toNanos <= 0)
+          throw new IllegalArgumentException(s"Invalid duration: ${Duration.ofNanos(limit.toNanos)}")
         encoded.headers.foreach { case (key, value) => builder.header(key, value) }
         val publisher = encoded.body match {
           case HttpBody.Text(text)   => JHttpRequest.BodyPublishers.ofString(text)
@@ -1312,12 +1327,92 @@ private[llm4s] class JdkHttpClient(
           // withMultipartEncoded left no multipart body.
           case HttpBody.Empty | _: HttpBody.Multipart => JHttpRequest.BodyPublishers.noBody()
         }
-        val response = client.send(
-          builder.method(encoded.method.name, publisher).build(),
-          JHttpResponse.BodyHandlers.ofInputStream()
-        )
+        val response =
+          if (timesHead) {
+            val body = new JdkHttpClient.SeesConnection(publisher)
+            awaitHead(client, builder.method(encoded.method.name, body).build(), limit, () => body.connected)
+          } else
+            client.send(
+              builder.method(encoded.method.name, publisher).build(),
+              JHttpResponse.BodyHandlers.ofInputStream()
+            )
         StreamingHttpResponse(response.statusCode(), response.body(), HttpFailures.headerMap(response.headers()))
           .withIdleTimeout(encoded.idleTimeout)
       }
     } yield response
+
+  // An executor rather than bare threads: tracing agents carry their context across one. It holds no thread of its own.
+  private val senders = Executors.newVirtualThreadPerTaskExecutor()
+
+  /**
+   * Sends `request` and waits at most `limit` for the response's head. `HttpClient.send` runs on a virtual thread, so
+   * its failures are the ones it has always had, and only the wait for it is timed here. (`sendAsync` with a timed `get`
+   * would not do: what it returns completes on the common pool, so an application that keeps that pool busy would see
+   * a prompt answer as a timeout.)
+   *
+   * A call given up on, at the limit or by an interrupt, is interrupted, which makes `send` cancel its exchange. A
+   * response that arrives at that very moment is dropped by `send`, so its body is closed here. One given up on at the
+   * limit before it was `connected` says so, as the JDK's own timeout does.
+   */
+  private def awaitHead(
+    client: JHttpClient,
+    request: JHttpRequest,
+    limit: FiniteDuration,
+    connected: () => Boolean
+  ): JHttpResponse[InputStream] = {
+    if (Thread.interrupted()) throw new InterruptedException()
+
+    // Whichever of the two comes second sees the other, and closes the body
+    val opened  = new AtomicReference[InputStream]()
+    val givenUp = new AtomicBoolean(false)
+    val recorded: JHttpResponse.BodyHandler[InputStream] = _ => {
+      // The JDK's own subscriber, not one mapped from it: that one runs later, and a body that is malformed from the
+      // start would then fail the call before its status is seen
+      val subscriber = JHttpResponse.BodySubscribers.ofInputStream()
+      subscriber.getBody.thenAccept { body =>
+        opened.set(body)
+        if (givenUp.get) body.close()
+      }: Unit
+      subscriber
+    }
+
+    val sending = senders.submit(() => client.send(request, recorded))
+    def giveUp(): Unit = {
+      givenUp.set(true)
+      sending.cancel(true): Unit
+      Option(opened.get).foreach(body => Try(body.close()))
+    }
+    try sending.get(limit.toNanos, TimeUnit.NANOSECONDS)
+    catch
+      case e: InterruptedException =>
+        giveUp()
+        throw e
+      case _: TimeoutException =>
+        giveUp()
+        throw if (connected()) new HttpTimeoutException("request timed out")
+        else new HttpConnectTimeoutException("HTTP connect timed out")
+      case e: ExecutionException => throw e.getCause
+  }
+}
+
+private[llm4s] object JdkHttpClient {
+
+  /** Whether a request's `timeout` covers the response's body on a JDK of this feature version (JDK-8208693). */
+  def timeoutCoversBody(feature: Int): Boolean = feature >= 26
+
+  /**
+   * `body`, which notes that it was asked for its length: the JDK asks once it has a connection to write to. It tells a
+   * timeout while connecting, which a wrong URL, proxy or firewall gives, from a slow server. Only the timeout's message
+   * depends on it, and that is wrong in one case: when the JDK sends a request again because a pooled connection had
+   * been closed, and the new connection is not made in time, it still says the request timed out.
+   */
+  final private class SeesConnection(body: JHttpRequest.BodyPublisher) extends JHttpRequest.BodyPublisher {
+    @volatile var connected = false
+
+    override def contentLength(): Long = {
+      connected = true
+      body.contentLength()
+    }
+    override def subscribe(subscriber: Flow.Subscriber[? >: ByteBuffer]): Unit = body.subscribe(subscriber)
+  }
 }
