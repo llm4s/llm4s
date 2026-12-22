@@ -281,6 +281,9 @@ object LinearTime {
       case None          => measureFrom(math.min(repeats * 2, maxRepeats), remeasures + 1)
     }
     val scaling = measureFrom(repeats, 0)
+    // experiment for #4238, not for merging: print every measurement, passing ones too
+    if (sys.env.contains("LINEARTIME_LOG"))
+      println(s"LT|$label|${scaling.small.toNanos}|${scaling.large.toNanos}|${scaling.repeats}|${scaling.largeStopped}")
     if (scaling.large.toNanos > scaling.small.toNanos * maxRatio + allowance)
       fail(
         f"$label: not linear: $scaling, more than ${maxRatio}x the small input's cost plus ${allowance / 1e6}%.3f ms"
