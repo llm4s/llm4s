@@ -223,16 +223,14 @@ class LiveRelaySpec extends AnyFlatSpec with TestTimeLimit with Matchers with Ei
 
   "RelaySettings" should "default as the RFC says, and refuse a value out of range" in {
     val d = RelaySettings.default
-    (d.maxFrameBytes, d.flushEvery, d.outboundFrames, d.holdFor, d.maxAge, d.maxEventBytes, d.queueGuard) shouldBe
-      (4096, 50.millis, 1024, 2.seconds, 30.seconds, 256 * 1024, 0.25)
-    d.silenceWarn shouldBe 60.seconds
+    (d.maxFrameBytes, d.flushEvery, d.outboundFrames, d.holdFor, d.maxAge, d.maxEventBytes) shouldBe
+      (4096, 50.millis, 1024, 2.seconds, 30.seconds, 256 * 1024)
     d.withHoldFor(Duration.Zero).holdFor shouldBe Duration.Zero
     RelaySettings.of(outboundFrames = 0).left.value.message should include("outboundFrames")
-    RelaySettings.of(queueGuard = Double.NaN).left.value.message should include("queueGuard")
     RelaySettings.of(flushEvery = Duration.Zero, maxAge = Duration.Zero).left.value.message should
       (include("flushEvery").and(include("maxAge")))
     an[IllegalArgumentException] should be thrownBy d.withMaxFrameBytes(0)
-    an[IllegalArgumentException] should be thrownBy RelaySettings(queueGuard = 1.5)
+    an[IllegalArgumentException] should be thrownBy RelaySettings(maxEventBytes = 0)
   }
 
   // ---- two runtimes

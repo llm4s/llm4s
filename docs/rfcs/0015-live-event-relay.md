@@ -12,7 +12,7 @@ module: llm4s-agent
 
 # RFC 0015: A relay for live events across instances
 
-- **Status:** Proposed; slice R1 implemented for 1.2.0
+- **Status:** Proposed
 - **Author(s):** @Somay-kousis
 - **Tracking issue:** [#3458](https://github.com/llm4s/llm4s/issues/3458)
 - **Pull request:** [#4006](https://github.com/llm4s/llm4s/pull/4006); the design is [#3534](https://github.com/llm4s/llm4s/pull/3534),
@@ -22,9 +22,9 @@ module: llm4s-agent
 
 A subscriber on one instance sees the text, reasoning and tool calls of a run that executes on another instance over
 the same store, without any of that content being stored. The [design] (#3534) settles ordering, gaps, sealing and the
-PostgreSQL transport, and splits the work into slices R0 to R4. This RFC is slice R0. It decides only what the RFC
-process asks for (`docs/rfcs/README.md`, "When an RFC is required": a new or changed public type or member of a Frozen
-module, `@Experimental` included):
+PostgreSQL transport, and splits the work into slices R0 to R4. This RFC is slice R0, and slice R1 is implemented
+for 1.2.0. It decides only what the RFC process asks for (`docs/rfcs/README.md`, "When an RFC is required": a new or
+changed public type or member of a Frozen module, `@Experimental` included):
 
 1. **A new SPI in `llm4s-agent`**: `LiveRelay`, with its data types `RelayFrame`, `RelayBody`, `RelayRoute`,
    `RelayOrigin`, `RelaySettings` and `RelaySubscription`, and the in-process `InMemoryLiveRelay` (slice R1).

@@ -20,8 +20,6 @@ import scala.concurrent.duration.*
  * @param maxAge how far a frame's `sentAt` may be from the receiver's clock, so clocks must agree within it; and how
  *               long a frame waits for the durable event it follows, not counting the time the listener takes
  * @param maxEventBytes an event whose JSON is larger is not sent, and is counted in the next [[StreamEvent.LiveGap]]
- * @param queueGuard for the PostgreSQL relay: the share of the notification queue in use above which it sends nothing
- * @param silenceWarn for the PostgreSQL relay: how long it may hear none of its own frames before it warns
  */
 @Experimental
 final case class RelaySettings private (
@@ -30,18 +28,14 @@ final case class RelaySettings private (
   outboundFrames: Int,
   holdFor: FiniteDuration,
   maxAge: FiniteDuration,
-  maxEventBytes: Int,
-  queueGuard: Double,
-  silenceWarn: FiniteDuration
+  maxEventBytes: Int
 ):
-  def withMaxFrameBytes(value: Int): RelaySettings          = RelaySettings.checked(copy(maxFrameBytes = value))
-  def withFlushEvery(value: FiniteDuration): RelaySettings  = RelaySettings.checked(copy(flushEvery = value))
-  def withOutboundFrames(value: Int): RelaySettings         = RelaySettings.checked(copy(outboundFrames = value))
-  def withHoldFor(value: FiniteDuration): RelaySettings     = RelaySettings.checked(copy(holdFor = value))
-  def withMaxAge(value: FiniteDuration): RelaySettings      = RelaySettings.checked(copy(maxAge = value))
-  def withMaxEventBytes(value: Int): RelaySettings          = RelaySettings.checked(copy(maxEventBytes = value))
-  def withQueueGuard(value: Double): RelaySettings          = RelaySettings.checked(copy(queueGuard = value))
-  def withSilenceWarn(value: FiniteDuration): RelaySettings = RelaySettings.checked(copy(silenceWarn = value))
+  def withMaxFrameBytes(value: Int): RelaySettings         = RelaySettings.checked(copy(maxFrameBytes = value))
+  def withFlushEvery(value: FiniteDuration): RelaySettings = RelaySettings.checked(copy(flushEvery = value))
+  def withOutboundFrames(value: Int): RelaySettings        = RelaySettings.checked(copy(outboundFrames = value))
+  def withHoldFor(value: FiniteDuration): RelaySettings    = RelaySettings.checked(copy(holdFor = value))
+  def withMaxAge(value: FiniteDuration): RelaySettings     = RelaySettings.checked(copy(maxAge = value))
+  def withMaxEventBytes(value: Int): RelaySettings         = RelaySettings.checked(copy(maxEventBytes = value))
 
 @Experimental
 object RelaySettings:
@@ -52,9 +46,7 @@ object RelaySettings:
     outboundFrames: Int = 1024,
     holdFor: FiniteDuration = 2.seconds,
     maxAge: FiniteDuration = 30.seconds,
-    maxEventBytes: Int = 256 * 1024,
-    queueGuard: Double = 0.25,
-    silenceWarn: FiniteDuration = 60.seconds
+    maxEventBytes: Int = 256 * 1024
   ): RelaySettings =
     checked(
       new RelaySettings(
@@ -63,9 +55,7 @@ object RelaySettings:
         outboundFrames,
         holdFor,
         maxAge,
-        maxEventBytes,
-        queueGuard,
-        silenceWarn
+        maxEventBytes
       )
     )
 
@@ -75,9 +65,7 @@ object RelaySettings:
     outboundFrames: Int = 1024,
     holdFor: FiniteDuration = 2.seconds,
     maxAge: FiniteDuration = 30.seconds,
-    maxEventBytes: Int = 256 * 1024,
-    queueGuard: Double = 0.25,
-    silenceWarn: FiniteDuration = 60.seconds
+    maxEventBytes: Int = 256 * 1024
   ): Result[RelaySettings] =
     val settings = new RelaySettings(
       maxFrameBytes,
@@ -85,9 +73,7 @@ object RelaySettings:
       outboundFrames,
       holdFor,
       maxAge,
-      maxEventBytes,
-      queueGuard,
-      silenceWarn
+      maxEventBytes
     )
     problems(settings) match
       case Nil   => Right(settings)
@@ -108,10 +94,7 @@ object RelaySettings:
       atLeastOne("outboundFrames", s.outboundFrames),
       atLeast("holdFor", s.holdFor, Duration.Zero),
       atLeast("maxAge", s.maxAge, 1.millisecond),
-      atLeastOne("maxEventBytes", s.maxEventBytes),
-      // NaN fails both comparisons
-      Option.when(!(s.queueGuard > 0 && s.queueGuard <= 1))(s"queueGuard must be in (0, 1], was ${s.queueGuard}"),
-      atLeast("silenceWarn", s.silenceWarn, 1.millisecond)
+      atLeastOne("maxEventBytes", s.maxEventBytes)
     ).flatten
 
   val default: RelaySettings = apply()

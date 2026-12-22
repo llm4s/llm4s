@@ -451,7 +451,10 @@ Where the code departs from the above or RFC 0015, or settles what they left ope
   back to an older depth, and the depth is still seen while a sender is stuck in `publish`. The receiving side records
   on the relay's thread and on the subscription's dispatcher, outside their locks. With `MetricsCollector.noop`, the
   default, nothing is noted and no recorder starts.
-- **`RelaySettings.of`** (RFC open question 6) is built, beside the throwing `apply` and setters.
+- **`RelaySettings.of`** (RFC decision 6) is built, beside the throwing `apply` and setters.
+- **`RelaySettings` has no `queueGuard` or `silenceWarn`.** RFC 0015 was accepted with both as settings of
+  `PostgresLiveRelay` (its sections 2 and 8), so R3 adds them there. Decision 5 and the API sketch above still show them
+  together.
 - **`InMemoryLiveRelay`** delivers on one virtual thread that lives only while frames wait, so an unclosed relay holds
   no thread.
 
