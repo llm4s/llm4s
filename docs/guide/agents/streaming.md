@@ -343,7 +343,8 @@ runtime as they are sent ([RFC 0015](../../rfcs/0015-live-event-relay)).
 ```scala
 import org.llm4s.agent.graph.*
 
-// runtimes of one process (a worker and the routes, say): one InMemoryLiveRelay for all of them
+// runtimes of one process (a worker and the routes, say): one store and one InMemoryLiveRelay for all of them
+val store  = InMemoryCheckpointer()
 val relay  = new InMemoryLiveRelay()
 val worker = GraphRuntime(store, relay = relay)
 val routes = GraphRuntime(store, relay = relay)
