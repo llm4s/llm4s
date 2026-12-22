@@ -158,7 +158,7 @@ further dependency:
 |---|---|
 | PDF | Apache PDFBox (a PDF with no text layer, such as a scan, is a failure: it needs OCR) |
 | Word `.docx` | Apache POI, tables, headers and footers included |
-| HTML | its text, keeping headings, paragraphs, list items, table rows and `<pre>` on their own lines |
+| HTML | its text, keeping headings, paragraphs, list items, table rows and `<pre>` on their own lines; nested lists are indented, an `<ol>` keeps its numbers and a table its caption |
 | Text, Markdown, JSON, XML, CSV | as written, in the charset its byte-order mark or Content-Type names, else UTF-8 |
 
 `llm4s-rag` depends on `tika-core` alone, which detects formats but parses none. A file in any other
