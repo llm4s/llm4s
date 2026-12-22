@@ -27,6 +27,7 @@ import java.net.http.{
   HttpResponse => JHttpResponse,
   HttpTimeoutException
 }
+import java.nio.ByteBuffer
 import java.nio.charset.{ Charset, StandardCharsets }
 import java.nio.file.Path
 import java.time.{ Clock, Duration, ZonedDateTime }
@@ -35,6 +36,7 @@ import java.util.{ Locale, UUID }
 import java.util.concurrent.{
   ExecutionException,
   Executors,
+  Flow,
   ScheduledFuture,
   ScheduledThreadPoolExecutor,
   TimeUnit,
@@ -1280,7 +1282,7 @@ private[llm4s] object HttpFailures {
 private[llm4s] class JdkHttpClient(
   connectTimeout: Option[FiniteDuration],
   network: HttpNetworkSettings = HttpNetworkSettings.default,
-  timesHead: Boolean = Runtime.version.feature >= 26
+  timesHead: Boolean = JdkHttpClient.timeoutCoversBody(Runtime.version.feature)
 ) extends Llm4sHttpClient {
 
   // Unreadable TLS material fails every request with the same ConfigurationError rather than throwing here.
@@ -1313,7 +1315,10 @@ private[llm4s] class JdkHttpClient(
       url = encoded.fullUrl
       // The request is built inside the guarded block, so an invalid URL, header or timeout is a `Left` too.
       response <- HttpFailures.attempt(encoded.method.name, url, encoded.responseTimeout) {
+        val limit   = encoded.responseTimeout
         val builder = JHttpRequest.newBuilder().uri(URI.create(url))
+        if (!timesHead) builder.timeout(Duration.ofNanos(limit.toNanos)): Unit
+        else if (limit.toNanos <= 0) throw new IllegalArgumentException(s"Invalid timeout: $limit")
         encoded.headers.foreach { case (key, value) => builder.header(key, value) }
         val publisher = encoded.body match {
           case HttpBody.Text(text)   => JHttpRequest.BodyPublishers.ofString(text)
@@ -1321,12 +1326,13 @@ private[llm4s] class JdkHttpClient(
           // withMultipartEncoded left no multipart body.
           case HttpBody.Empty | _: HttpBody.Multipart => JHttpRequest.BodyPublishers.noBody()
         }
-        builder.method(encoded.method.name, publisher)
         val response =
-          if (timesHead) awaitHead(client, builder.build(), encoded.responseTimeout)
-          else
+          if (timesHead) {
+            val body = new JdkHttpClient.SeesConnection(publisher)
+            awaitHead(client, builder.method(encoded.method.name, body).build(), limit, () => body.connected)
+          } else
             client.send(
-              builder.timeout(Duration.ofNanos(encoded.responseTimeout.toNanos)).build(),
+              builder.method(encoded.method.name, publisher).build(),
               JHttpResponse.BodyHandlers.ofInputStream()
             )
         StreamingHttpResponse(response.statusCode(), response.body(), HttpFailures.headerMap(response.headers()))
@@ -1344,14 +1350,15 @@ private[llm4s] class JdkHttpClient(
    * a prompt answer as a timeout.)
    *
    * A call given up on, at the limit or by an interrupt, is interrupted, which makes `send` cancel its exchange. A
-   * response that arrives at that very moment is dropped by `send`, so its body is closed here.
+   * response that arrives at that very moment is dropped by `send`, so its body is closed here. One given up on at the
+   * limit before it was `connected` says so, as the JDK's own timeout does.
    */
   private def awaitHead(
     client: JHttpClient,
     request: JHttpRequest,
-    limit: FiniteDuration
+    limit: FiniteDuration,
+    connected: () => Boolean
   ): JHttpResponse[InputStream] = {
-    if (limit.toNanos <= 0) throw new IllegalArgumentException(s"Invalid timeout: $limit")
     if (Thread.interrupted()) throw new InterruptedException()
 
     // Whichever of the two comes second sees the other, and closes the body
@@ -1381,7 +1388,29 @@ private[llm4s] class JdkHttpClient(
         throw e
       case _: TimeoutException =>
         giveUp()
-        throw new HttpTimeoutException("request timed out")
+        throw if (connected()) new HttpTimeoutException("request timed out")
+        else new HttpConnectTimeoutException("HTTP connect timed out")
       case e: ExecutionException => throw e.getCause
+  }
+}
+
+private[llm4s] object JdkHttpClient {
+
+  /** Whether a request's `timeout` covers the response's body on a JDK of this feature version (JDK-8208693). */
+  def timeoutCoversBody(feature: Int): Boolean = feature >= 26
+
+  /**
+   * `body`, which notes that it was asked for its length: the JDK asks once it has a connection to write to. It tells a
+   * timeout while connecting, which a wrong URL, proxy or firewall gives, from a slow server. Were the JDK to ask at
+   * another time, only the timeout's message would differ.
+   */
+  final private class SeesConnection(body: JHttpRequest.BodyPublisher) extends JHttpRequest.BodyPublisher {
+    @volatile var connected = false
+
+    override def contentLength(): Long = {
+      connected = true
+      body.contentLength()
+    }
+    override def subscribe(subscriber: Flow.Subscriber[? >: ByteBuffer]): Unit = body.subscribe(subscriber)
   }
 }

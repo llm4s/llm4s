@@ -4,13 +4,22 @@ import com.sun.net.httpserver.{ HttpExchange, HttpHandler, HttpServer }
 import org.llm4s.error.{ CancelledError, NetworkError, TimeoutError, ValidationError }
 import org.llm4s.types.Result
 import org.scalatest.BeforeAndAfterAll
+import org.scalatest.concurrent.Eventually
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
+import org.scalatest.time.{ Seconds, Span }
 
-import java.net.{ InetAddress, InetSocketAddress, ServerSocket }
+import java.net.{ InetAddress, InetSocketAddress, ServerSocket, Socket }
 import java.nio.charset.StandardCharsets
-import java.util.concurrent.atomic.AtomicReference
-import java.util.concurrent.{ ConcurrentLinkedQueue, CountDownLatch, Executors, ForkJoinPool, TimeUnit }
+import java.util.concurrent.atomic.{ AtomicInteger, AtomicReference }
+import java.util.concurrent.{
+  ConcurrentLinkedQueue,
+  CountDownLatch,
+  Executors,
+  ForkJoinPool,
+  ThreadLocalRandom,
+  TimeUnit
+}
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 import scala.concurrent.{ Await, ExecutionContext, Future }
@@ -18,10 +27,11 @@ import scala.util.{ Try, Using }
 
 /**
  * What a request's timeouts bound (#2802): the wait for the response head, and each wait for more of the
- * body. Neither is the JDK's own request timeout: up to JDK 25 that one stops at the head, so a body that stalls would
- * block its reader for good, and from JDK 26 it covers the body too, so one that keeps coming would be cut off.
+ * body. The JDK's own request timeout is not enough for them: up to JDK 25 it stops at the head, so a body that stalls
+ * would block its reader for good, and from JDK 26 it covers the body too, so one that keeps coming would be cut off.
  */
-class HttpTimeoutSemanticsSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll {
+class HttpTimeoutSemanticsSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll with Eventually {
+  implicit override val patienceConfig: PatienceConfig = PatienceConfig(timeout = Span(10, Seconds))
 
   private var server: HttpServer = _
   private var baseUrl: String    = _
@@ -31,6 +41,8 @@ class HttpTimeoutSemanticsSpec extends AnyFlatSpec with Matchers with BeforeAndA
   private val release            = new CountDownLatch(1)
   private given ExecutionContext = ExecutionContext.fromExecutor(executor)
 
+  private val Raced       = 60.millis
+  private val endless     = new AtomicInteger()
   private val Steady      = 15
   private val steadyLines = (1 to Steady).map(n => s"data: $n\n").mkString
 
@@ -85,6 +97,25 @@ class HttpTimeoutSemanticsSpec extends AnyFlatSpec with Matchers with BeforeAndA
         exchange.close()
       }
     )
+    // Sends its head about when `Raced` passes, a little before for some calls and after for others, then a body without
+    // an end, until the client lets go of the connection.
+    server.createContext(
+      "/endless",
+      (exchange: HttpExchange) => {
+        endless.incrementAndGet(): Unit
+        Try {
+          Thread.sleep(Raced.toMillis - 8 + ThreadLocalRandom.current.nextLong(12))
+          exchange.sendResponseHeaders(200, 0)
+          while (true) {
+            exchange.getResponseBody.write('a')
+            exchange.getResponseBody.flush()
+            Thread.sleep(20)
+          }
+        }: Unit
+        endless.decrementAndGet(): Unit
+        exchange.close()
+      }
+    )
     server.setExecutor(executor)
     server.start()
     baseUrl = s"http://localhost:${server.getAddress.getPort}"
@@ -93,8 +124,8 @@ class HttpTimeoutSemanticsSpec extends AnyFlatSpec with Matchers with BeforeAndA
   override def afterAll(): Unit = {
     release.countDown()
     if (server != null) server.stop(0)
-    client.close()
-    timingHead.close()
+    // closing a client waits for its connections: one that a failed test found open must not hang the suite
+    Try(within(10.seconds) { client.close(); timingHead.close() }): Unit
     executor.shutdownNow()
   }
 
@@ -122,13 +153,33 @@ class HttpTimeoutSemanticsSpec extends AnyFlatSpec with Matchers with BeforeAndA
       .withResponseTimeout(500.millis)
       .withIdleTimeout(10.seconds)
 
-  /** A server that accepts one connection and never answers; the future completes once the client lets go of it. */
-  private def withSilentServer[A](body: (String, Future[Int]) => A): A =
+  /**
+   * A server that accepts one connection and never answers. `asked` is counted down once a request arrives; the future
+   * completes once the client lets go of the connection.
+   */
+  private def withSilentServer[A](body: (String, CountDownLatch, Future[Int]) => A): A =
     Using.resource(new ServerSocket(0, 1, InetAddress.getLoopbackAddress)) { silent =>
+      val asked = new CountDownLatch(1)
       val letGo = Future {
-        Using.resource(silent.accept())(s => Iterator.continually(s.getInputStream.read()).indexOf(-1))
+        Using.resource(silent.accept()) { s =>
+          Iterator.continually { val read = s.getInputStream.read(); asked.countDown(); read }.indexOf(-1)
+        }
       }
-      body(s"http://127.0.0.1:${silent.getLocalPort}/", letGo)
+      body(s"http://127.0.0.1:${silent.getLocalPort}/", asked, letGo)
+    }
+
+  /** The address of a server whose queue of connections is full, so that one more is never made. */
+  private def withUnreachableServer[A](body: String => A): A =
+    Using.resource(new ServerSocket(0, 1, InetAddress.getLoopbackAddress)) { full =>
+      val address = new InetSocketAddress(InetAddress.getLoopbackAddress, full.getLocalPort)
+      val waiting = Iterator
+        .continually(new Socket())
+        .take(500)
+        .takeWhile(s => Try(s.connect(address, 300)).isSuccess || { s.close(); false })
+        .toVector
+      Using.resource(new AutoCloseable { def close(): Unit = waiting.foreach(_.close()) }) { _ =>
+        body(s"http://127.0.0.1:${full.getLocalPort}/")
+      }
     }
 
   // The client as it is on this JDK, and the path it takes from JDK 26 on, which JDK 21 would not run by itself
@@ -144,7 +195,7 @@ class HttpTimeoutSemanticsSpec extends AnyFlatSpec with Matchers with BeforeAndA
     }
 
     s"A server that never answers, $how," should "be given up on at the response timeout, and its connection dropped" in
-      withSilentServer { (url, letGo) =>
+      withSilentServer { (url, _, letGo) =>
         val started = System.nanoTime()
         val result  = within(20.seconds)(http.get(url, timeout = 500.millis))
 
@@ -153,19 +204,39 @@ class HttpTimeoutSemanticsSpec extends AnyFlatSpec with Matchers with BeforeAndA
         Await.result(letGo, 10.seconds) should be > 0
       }
 
-    it should "have its connection dropped when the caller is interrupted too" in withSilentServer { (url, letGo) =>
-      val outcome = new AtomicReference[Option[(Result[HttpResponse], Boolean)]](None)
-      val caller = Thread.ofPlatform().start { () =>
-        val result = http.get(url, timeout = 30.seconds)
-        outcome.set(Some(result -> Thread.currentThread().isInterrupted))
-      }
-      Thread.sleep(300)
-      caller.interrupt()
-      caller.join(10000)
+    it should "have its connection dropped when the caller is interrupted too" in withSilentServer {
+      (url, asked, letGo) =>
+        val outcome = new AtomicReference[Option[(Result[HttpResponse], Boolean)]](None)
+        val caller = Thread.ofPlatform().start { () =>
+          val result = http.get(url, timeout = 30.seconds)
+          outcome.set(Some(result -> Thread.currentThread().isInterrupted))
+        }
+        asked.await(10, TimeUnit.SECONDS) shouldBe true
+        caller.interrupt()
+        caller.join(10000)
 
-      outcome.get.map { case (result, flag) => result.left.toOption.map(_.getClass) -> flag } shouldBe
-        Some(Some(classOf[CancelledError]) -> true)
-      Await.result(letGo, 10.seconds) should be > 0
+        outcome.get.map { case (result, flag) => result.left.toOption.map(_.getClass) -> flag } shouldBe
+          Some(Some(classOf[CancelledError]) -> true)
+        Await.result(letGo, 10.seconds) should be > 0
+    }
+
+    // The troubleshooting guide tells a wrong URL, proxy or firewall from a slow server by this message
+    s"A server that cannot be reached, $how," should "be a connection that timed out, not a request" in
+      withUnreachableServer { url =>
+        Seq(http.get(url, timeout = 1.second), http.post(url, body = "{}", timeout = 1.second)).foreach {
+          case Left(error: TimeoutError) => error.message should include("connection timed out")
+          case other                     => fail(s"a TimeoutError expected, got $other")
+        }
+      }
+
+    s"An answer that arrives as its call is given up on, $how," should "leave no connection open" in {
+      val request = HttpRequest(HttpMethod.Get, s"$baseUrl/endless").withResponseTimeout(Raced)
+      val calls = (1 to 400).map { n =>
+        Thread.sleep(if (n % 8 == 0) 10 else 0)
+        Future(http.send(request).foreach(_.body.close()))
+      }
+      within(30.seconds)(calls.foreach(Await.result(_, 30.seconds)))
+      eventually(endless.get shouldBe 0)
     }
 
     // What `HttpClient.sendAsync` returns completes on the common pool, which an application may keep busy
@@ -192,6 +263,10 @@ class HttpTimeoutSemanticsSpec extends AnyFlatSpec with Matchers with BeforeAndA
       http.get(s"$baseUrl/quick", timeout = Duration.Zero).left.toOption.map(_.getClass) shouldBe
         Some(classOf[ValidationError])
     }
+  }
+
+  "The JDK's request timeout" should "be taken to cover the body from JDK 26 on, and not before" in {
+    Seq(21, 24, 25, 26, 27).filter(JdkHttpClient.timeoutCoversBody) shouldBe Seq(26, 27)
   }
 
   // Before JDK 24 a virtual thread waiting inside `synchronized` holds its carrier: the call must not need another
