@@ -376,7 +376,7 @@ class MCPClosedTransportSpec extends AnyFlatSpec with TestTimeLimit with Matcher
       }
     }
 
-  /** How long closing a client of `config` takes while a call it made waits for `answer`; `asked` once it does. */
+  /** How long closing a client of `config` takes while a call it made is not answered; `asked` once it waits. */
   private def closeDuringCall(config: MCPServerConfig, asked: CountDownLatch): FiniteDuration =
     withClient(config) { client =>
       val tool = echo(client)
@@ -673,5 +673,48 @@ class MCPClosedTransportSpec extends AnyFlatSpec with TestTimeLimit with Matcher
     transport.sendRequest(list.copy(method = "initialize")).isRight shouldBe true
     transport.close()
     server.sessions.asScala shouldBe empty
+  }
+
+  /** A transport to `url` that has a session, whose key provider runs `onClose` each time it is asked from then on. */
+  private def withSession(url: String, onClose: () => Unit): StreamableHTTPTransportImpl = {
+    val open = new AtomicBoolean(false)
+    val keys = new ApiKeyProvider {
+      def current(): Result[ApiKey] = {
+        if (open.get) onClose()
+        Right(ApiKey("k"))
+      }
+    }
+    val transport = new StreamableHTTPTransportImpl(url, "http", 10.seconds, MCPHttpOptions().withApiKey(keys))
+    transport.sendRequest(list.copy(method = "initialize")).isRight shouldBe true
+    open.set(true)
+    transport
+  }
+
+  it should "end its session on an interrupted thread whose key has to be fetched" in withSessionServer {
+    (server, url) =>
+      val transport = withSession(url, () => Thread.sleep(20)) // throws if the thread is still interrupted
+      val kept      = new AtomicBoolean(false)
+      Thread
+        .ofVirtual()
+        .start { () =>
+          Thread.currentThread().interrupt()
+          transport.close()
+          kept.set(Thread.currentThread().isInterrupted)
+        }
+        .join(8000)
+      kept.get shouldBe true
+      server.sessions.asScala shouldBe empty
+  }
+
+  it should "end its session when it is closed again before the first close has sent the end" in withSessionServer {
+    (server, url) =>
+      val again = new AtomicBoolean(false)
+      lazy val transport: StreamableHTTPTransportImpl = withSession(
+        url,
+        () => if (again.compareAndSet(false, true)) Thread.ofVirtual().start(() => transport.close()).join(3000): Unit
+      )
+      transport.close()
+      again.get shouldBe true
+      server.sessions.asScala shouldBe empty
   }
 }

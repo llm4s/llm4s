@@ -2,6 +2,7 @@ package org.llm4s.mcp
 
 import org.llm4s.error.CancelledError
 import org.llm4s.http.Llm4sHttpClient
+import org.llm4s.types.Result
 
 import java.time.Duration
 import java.util.concurrent.atomic.{ AtomicBoolean, AtomicInteger }
@@ -34,6 +35,14 @@ final private[mcp] class TransportHttpClient(val client: Llm4sHttpClient, owned:
   def detached(body: => Unit): Unit = {
     handshakes.incrementAndGet(): Unit
     waitFor(Thread.ofVirtual().start(() => Using.resource(finished)(_ => body)))
+  }
+
+  /** Runs `body` with this thread's interrupt set aside, and set again after it; an interrupt meanwhile is kept too. */
+  def uninterrupted[A](body: => Result[A]): Result[A] = {
+    val interrupted = Thread.interrupted()
+    Using.resource((() => if (interrupted) Thread.currentThread().interrupt()): AutoCloseable)(_ =>
+      CancelledError.attempt("mcp.close")(body)
+    )
   }
 
   private def finished: AutoCloseable = () =>
