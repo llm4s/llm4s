@@ -19,6 +19,7 @@ import org.slf4j.LoggerFactory
  * - `llm4s.metrics.enabled`: enable metrics collection (default: false)
  * - `llm4s.metrics.prometheus.enabled`: use the Prometheus backend when metrics are enabled (default: true)
  * - `llm4s.metrics.prometheus.port`: port for the `/metrics` HTTP endpoint (default: 9090)
+ * - `llm4s.metrics.prometheus.host`: host to bind the endpoint to (optional; unset listens on every interface)
  *
  * Example application.conf:
  * {{{
@@ -43,7 +44,8 @@ object MetricsConfigLoader {
 
   final private case class PrometheusSection(
     enabled: Option[Boolean],
-    port: Option[Int]
+    port: Option[Int],
+    host: Option[String]
   )
 
   final private case class MetricsSection(
@@ -54,7 +56,7 @@ object MetricsConfigLoader {
   final private case class MetricsRoot(metrics: Option[MetricsSection])
 
   implicit private val prometheusSectionReader: PureConfigReader[PrometheusSection] =
-    PureConfigReader.forProduct2("enabled", "port")(PrometheusSection.apply)
+    PureConfigReader.forProduct3("enabled", "port", "host")(PrometheusSection.apply)
 
   implicit private val metricsSectionReader: PureConfigReader[MetricsSection] =
     PureConfigReader.forProduct2("enabled", "prometheus")(MetricsSection.apply)
@@ -93,7 +95,7 @@ object MetricsConfigLoader {
       logger.info("Metrics disabled (llm4s.metrics.enabled = false)")
       Right((MetricsCollector.noop, None))
     } else {
-      val prometheusSection = metricsSection.prometheus.getOrElse(PrometheusSection(None, None))
+      val prometheusSection = metricsSection.prometheus.getOrElse(PrometheusSection(None, None, None))
       val prometheusEnabled = prometheusSection.enabled.getOrElse(true)
 
       if (!prometheusEnabled) {
@@ -105,7 +107,9 @@ object MetricsConfigLoader {
         logger.info(s"Initializing Prometheus metrics on port $port")
 
         val metrics = PrometheusMetrics.create()
-        PrometheusEndpoint.start(port, metrics.registry).map(endpoint => (metrics, Some(endpoint)))
+        prometheusSection.host
+          .fold(PrometheusEndpoint.start(port, metrics.registry))(PrometheusEndpoint.start(_, port, metrics.registry))
+          .map(endpoint => (metrics, Some(endpoint)))
       }
     }
   }

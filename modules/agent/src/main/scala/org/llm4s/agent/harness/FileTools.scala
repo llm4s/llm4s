@@ -14,6 +14,7 @@ import org.llm4s.annotation.Experimental
 import org.llm4s.error.{ LLMError, ValidationError }
 import org.llm4s.toolapi.{ Schema, ToolHints }
 import org.llm4s.types.Result
+import org.llm4s.util.CodePointBoundary
 import upickle.default.ReadWriter
 
 /**
@@ -475,16 +476,9 @@ object FileTools:
 /** Text assembled within a bound: lines added until the next would pass it, then cut and marked (rule 12). */
 private[harness] object Bounded:
 
-  /** The first `n` characters of `s`, never splitting a surrogate pair. */
-  private def prefix(s: String, n: Int): String =
-    if s.length <= n then s
-    else if n <= 0 then ""
-    else if Character.isHighSurrogate(s.charAt(n - 1)) then s.substring(0, n - 1)
-    else s.substring(0, n)
-
   /** `s` cut to `max` characters, marked when cut. */
   def line(s: String, max: Int): String =
-    if s.length <= max then s else s"${prefix(s, max)} [... line cut at $max characters]"
+    if s.length <= max then s else s"${CodePointBoundary.take(s, max)} [... line cut at $max characters]"
 
   private def cutNote(max: Int): String = s"[output cut at $max characters]"
 
@@ -493,7 +487,7 @@ private[harness] object Bounded:
     if s.length <= max then s
     else
       val note = cutNote(max)
-      s"${prefix(s, max - note.length - 1)}\n$note"
+      s"${CodePointBoundary.take(s, max - note.length - 1)}\n$note"
 
   /** The characters `c` takes inside a JSON string as ujson renders it; a lone surrogate counted high. */
   private def escapedWidth(c: Char): Int =
@@ -576,8 +570,8 @@ private[harness] object Bounded:
       else
         if room > 0 then
           if sep == 1 then out.append('\n')
-          out.append(prefix(item, room)): Unit
+          out.append(CodePointBoundary.take(item, room)): Unit
         cut = true
-    trailer(shown).foreach(t => out.append('\n').append(prefix(t, TrailerChars)))
+    trailer(shown).foreach(t => out.append('\n').append(CodePointBoundary.take(t, TrailerChars)))
     if cut then out.append('\n').append(cutNote(max))
     out.toString

@@ -5,7 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
-import io.quarkus.test.QuarkusUnitTest;
+import io.quarkus.test.QuarkusExtensionTest;
 import jakarta.enterprise.inject.Produces;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
@@ -26,7 +26,7 @@ class OwnCollectorTest {
     static final SimpleMeterRegistry SECOND = new SimpleMeterRegistry();
 
     @RegisterExtension
-    static final QuarkusUnitTest app = new QuarkusUnitTest()
+    static final QuarkusExtensionTest app = new QuarkusExtensionTest()
         .withApplicationRoot(jar -> jar.addClasses(OllamaStub.class, Collectors.class))
         .setBeforeAllCustomizer(() -> OllamaStub.start(false))
         .setAfterAllCustomizer(OllamaStub::stop)

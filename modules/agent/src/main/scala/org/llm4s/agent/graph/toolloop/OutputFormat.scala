@@ -8,6 +8,7 @@ import org.llm4s.llmconnect.JsonReply
 import org.llm4s.llmconnect.model.{ OutputCorrection, ResponseFormat }
 import org.llm4s.toolapi.SchemaDefinition
 import org.llm4s.types.Result
+import org.llm4s.util.CodePointBoundary
 import upickle.default.{ ReadWriter, Reader }
 
 import scala.util.Try
@@ -216,15 +217,9 @@ object OutputFormat:
   private[toolloop] def correction(problems: Vector[String]): String = OutputCorrection.message(problems)
 
   /** The invalid answer as it is sent back to the model: cut to [[MaxEchoedAnswerChars]]. */
-  private[toolloop] def echoed(answer: String): String = cut(answer, MaxEchoedAnswerChars)
-
-  /** The first `max` characters of `s`, without splitting a surrogate pair (an emoji) in half. */
-  private def cut(s: String, max: Int): String =
-    if s.length <= max then s
-    else if max > 0 && Character.isHighSurrogate(s.charAt(max - 1)) then s.take(max - 1)
-    else s.take(max)
+  private[toolloop] def echoed(answer: String): String = CodePointBoundary.take(answer, MaxEchoedAnswerChars)
 
   private def bounded(problems: Vector[String]): Vector[String] = problems.take(MaxErrors).map(truncate)
 
   private[toolloop] def truncate(problem: String): String =
-    if problem.length <= MaxErrorChars then problem else cut(problem, MaxErrorChars - 3) + "..."
+    if problem.length <= MaxErrorChars then problem else CodePointBoundary.take(problem, MaxErrorChars - 3) + "..."

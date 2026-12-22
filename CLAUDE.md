@@ -67,7 +67,7 @@
 
 ## Adding a module
 
-Each step below is easy to miss because a missing one does not fail the build (step 3 now fails Quick Checks' `docsSourcesCheck`).
+Each step below is easy to miss. CI checks steps 1, 3 and 5; a miss in the others can go unnoticed.
 1. Add a coverage floor (or an explicit disabled policy), a codecov flag and a CI upload in the same commit. CI runs a
    module's tests only in its coverage leg, or, with no floor, in the `test` job's `TEST_MODULES`; `scripts/check-coverage-legs.sh` fails a module in neither.
 2. Add a migration note in the CHANGELOG and docs.
@@ -199,7 +199,7 @@ sbt "samples/runMain org.llm4s.samples.basic.BasicLLMCallingExample"
 ## Reading files and output efficiently
 
 Every token read stays in context for the rest of the session, so read narrowly.
-- **Locate, then read a range.** `grep -n` first, then `sed -n 'a,bp'` or Read with `offset`/`limit`. Never print all of `CHANGELOG.md`, `build.sbt` (1.6k), a page under `docs/migrations/` or a design document.
+- **Locate, then read a range.** `grep -n` first, then `sed -n 'a,bp'` or Read with `offset`/`limit`. Never print all of `CHANGELOG.md`, `build.sbt`, a page under `docs/migrations/` or a design document.
 - **Don't re-read** a file already read in this session unless it has changed since. Keep the line numbers from the first read.
 - **Changelog: write a fragment, never edit CHANGELOG.md.** An entry is its own file, `changelog.d/<area>/<issue>.md`, so PRs in one area never conflict; the release folds them into `[Unreleased]` (`scripts/changelog-fragments.sh assemble`). The format is in `changelog.d/README.md`. Never read CHANGELOG.md whole.
   - Areas (18, the release sections' headings; the table in `changelog.d/README.md`): `core`, `capabilities`, `providers`, `observability`, `agent-runtime`, `agent-harness`, `memory`, `tools`, `mcp`, `embeddings-rag`, `speech-image`, `configuration`, `java-kotlin`, `streaming-integrations`, `security`, `testkits`, `docs`, `build-tooling`. The file holds the entry as it will read: `- **Added**` / `**Changed**` / `**Removed**` / `**Fixed**`, a continuation line indented two spaces, linking `[#N](https://github.com/llm4s/llm4s/issues/N)`. A breaking change adds front matter `breaking: <line>` that links its `docs/reference/migration.md#...` entry; the note itself goes on the next release's page under `docs/migrations/` (`1-1-to-1-2.md`), its entry in `migration.md` (`changelog.d/README.md`).
@@ -316,7 +316,7 @@ TYPESAFE_API_KEY=...                 # llm4s-jev (Jev decision client, not a pro
 EMBEDDING_MODEL=openai/text-embedding-3-small  # provider/model
 # OPENAI_EMBEDDING_BASE_URL / VOYAGE_EMBEDDING_BASE_URL / OLLAMA_EMBEDDING_BASE_URL override base URLs
 
-# Speech (llm4s-speech): cloud TTS/STT, "provider/model" like LLM_MODEL
+# Speech (llm4s-speech): cloud TTS/STT, "provider/model" like EMBEDDING_MODEL
 SPEECH_TTS_MODEL=openai/tts-1                  # or openai/tts-1-hd, elevenlabs/<voice-id>, azure/<voice-name>
 SPEECH_STT_MODEL=openai/whisper-1              # or azure/en-US
 # SPEECH_TTS_VOICE=alloy                       # optional voice override
@@ -356,7 +356,7 @@ val apiKey = sys.env.get("OPENAI_API_KEY")
 
 ### Naming
 
-- Types: `PascalCase` (`LLMClient`, `CompletionResponse`)
+- Types: `PascalCase` (`LLMClient`, `Completion`)
 - Values/functions: `camelCase` (`apiKey`, `createClient`)
 - Constants: `PascalCase` (`DefaultTimeout`); an external identifier keeps its spelling (`TokenizerId.CL100K_BASE`)
 - Factories, sum types and accessors: see `docs/reference/contributing.md`, "Follow the naming conventions"
@@ -483,7 +483,7 @@ for {
 
 ```scala
 val options = CompletionOptions()
-  .withReasoning(ReasoningEffort.High)  // None, Low, Medium, High
+  .withReasoning(ReasoningEffort.High)  // Minimal, Low, Medium, High, XHigh, Max
   .withMaxTokens(4096)
 
 client.complete(conversation, options)
@@ -540,7 +540,7 @@ Checks) fails otherwise, and when a test that checks `os.name` does not run on W
 
 ### New Sample
 1. Create in `modules/samples/src/main/scala/org/llm4s/samples/<category>/`
-2. Implement with `extends App`
+2. Implement as an `object` with `def main(args: Array[String]): Unit`
 3. Run with `sbt "samples/runMain org.llm4s.samples.<category>.YourExample"`
 
 ### New Provider

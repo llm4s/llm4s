@@ -16,10 +16,14 @@ private[repl] object Engine {
   val ExtractPrompt: String =
     "Extract the requested fields from the user's text. Answer with JSON that matches the schema."
 
+  /** The reply `ask` records for a tool call it showed but did not run, because it was given no tools. */
+  val NotRun: String = ujson.Obj("error" -> ujson.Str("not run: ask was given no tools")).render()
+
   /**
    * Sends `prompt` after the conversation so far, streaming the answer to the session's output. When the model calls
    * tools from `tools`, each call and its result are printed and sent back, up to the session's `maxToolSteps` model
    * calls. The question, the answer and the tool messages are added to the history only when the whole turn succeeds.
+   * A tool call made when `tools` is empty is printed but not run, and is answered with [[NotRun]].
    */
   def ask(prompt: String, tools: ToolRegistry, session: Session): Result[String] =
     session.client.flatMap { client =>
@@ -49,9 +53,10 @@ private[repl] object Engine {
             if (printed.get || completion.content.nonEmpty) out.println()
             val answered = turn :+ completion.message
             if (completion.toolCalls.isEmpty || tools.tools.isEmpty) {
-              // a tool call with no tools to run it is shown, not run
+              // a tool call with no tools to run it is shown, not run; each is answered, so the history stays a
+              // conversation a provider accepts on the next ask
               completion.toolCalls.foreach(call => out.println(Render.toolCall(call)))
-              Right((completion.content, answered))
+              Right((completion.content, answered ++ completion.toolCalls.map(call => ToolMessage(NotRun, call.id))))
             } else if (step >= session.maxToolSteps) {
               Left(
                 ProcessingError(

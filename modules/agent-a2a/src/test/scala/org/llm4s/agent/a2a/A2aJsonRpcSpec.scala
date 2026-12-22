@@ -118,6 +118,21 @@ class A2aJsonRpcSpec extends AnyFlatSpec with Matchers:
     code(ujson.Obj("acceptedOutputModes" -> ujson.Arr("image/png"))) shouldBe -32005
   }
 
+  it should "accept a text output mode with parameters or in another case" in {
+    def sent(modes: String*) =
+      fresh.rpcCall(
+        "SendMessage",
+        ujson.Obj(
+          "message"       -> userMessage(Seq(text("hi"))),
+          "configuration" -> ujson.Obj("acceptedOutputModes" -> ujson.Arr.from(modes.map(ujson.Str(_))))
+        )
+      )
+    state(task(sent("text/plain; charset=utf-8"))) shouldBe "TASK_STATE_COMPLETED"
+    state(task(sent("Text/Plain"))) shouldBe "TASK_STATE_COMPLETED"
+    state(task(sent("application/json", " TEXT/* "))) shouldBe "TASK_STATE_COMPLETED"
+    errorCode(sent("text/markdown; charset=utf-8")) shouldBe -32005
+  }
+
   it should "refuse a streamed message the same way, with one error response" in {
     val replies = events(fresh.handle(rpc("SendStreamingMessage", ujson.Obj()), A2aScope.Unscoped))
     replies.map(errorCode) shouldBe Vector(-32602)

@@ -4,6 +4,7 @@ import org.llm4s.agent.graph.{ FencingToken, RunContext, RunId, TaskId, ThreadId
 import org.llm4s.agent.graph.middleware.{ MiddlewareId, ModelContext, PromptSection }
 import org.llm4s.error.CancelledError
 import org.llm4s.types.Result
+import org.llm4s.util.CodePointBoundary
 
 import scala.util.control.Exception.ultimately
 
@@ -203,7 +204,7 @@ private[harness] object DocumentText:
             else
               if separator == 1 then out.append('\n')
               if line.length.toLong > room then
-                out.append(cut(line, room))
+                out.append(CodePointBoundary.take(line, room))
                 lastLineCut = true
                 outcome = Some(true)
               else
@@ -212,14 +213,6 @@ private[harness] object DocumentText:
           // lines the call did not return are lines the bound left out
           val wasCut = outcome.getOrElse(page.lines.size < page.totalLines)
           Right(Some(BoundedText(out.toString, wasCut, lastLineCut)))
-
-  /** At most `max` characters of `s`, on a code-point boundary. */
-  def cut(s: String, max: Long): String =
-    if s.length.toLong <= max then s
-    else if max <= 0 then ""
-    else
-      val end = max.toInt
-      s.substring(0, if Character.isHighSurrogate(s.charAt(end - 1)) then end - 1 else end)
 
   /** `s` with line breaks and other control characters replaced by spaces, so it stays on its line. */
   def oneLine(s: String): String =
@@ -258,7 +251,7 @@ final private[harness] class SectionText(maxChars: Long):
     else
       // a cut keeps at least one character of the part's own text: a heading and a marker alone show nothing.
       // `cutFrom` is what is cut instead of `part` - the part without a marker of its own, so no marker is ever cut
-      val kept = DocumentText.cut(cutFrom.getOrElse(part), remaining - marker.length)
+      val kept = CodePointBoundary.take(cutFrom.getOrElse(part), remaining - marker.length)
       if kept.length <= prefix then None
       else
         out.append(kept).append(marker)

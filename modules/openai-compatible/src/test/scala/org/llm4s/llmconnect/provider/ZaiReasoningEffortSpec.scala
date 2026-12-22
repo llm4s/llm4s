@@ -70,7 +70,7 @@ class ZaiReasoningEffortSpec extends AnyFlatSpec with Matchers {
     body.obj.view.filterKeys(Set("thinking", "reasoning_effort")).toMap
 
   "Z.ai with no reasoning option" should "send neither `thinking` nor `reasoning_effort`, on every model family" in {
-    Seq("GLM-4.7", "glm-5.2", "glm-5.3", "glm-4-32b-0414-128k").foreach { model =>
+    Seq("GLM-4.7", "glm-5.2", "glm-5.3", "glm-5.4", "glm-4-32b-0414-128k").foreach { model =>
       sentBodies(model, plain, CompletionOptions()).foreach(reasoningFields(_) shouldBe empty)
     }
   }
@@ -132,7 +132,7 @@ class ZaiReasoningEffortSpec extends AnyFlatSpec with Matchers {
       ReasoningEffort.XHigh   -> "max",
       ReasoningEffort.Max     -> "max"
     )
-    Seq("glm-5.3", "GLM-5.3-Flash").foreach { model =>
+    Seq("glm-5.4", "GLM-5.4", "glm-5.3", "GLM-5.3-Flash").foreach { model =>
       sentBodies(model, plain, off).foreach(reasoningFields(_) shouldBe Map("reasoning_effort" -> ujson.Str("low")))
       efforts.foreach { effort =>
         sentBodies(model, plain, CompletionOptions().withReasoning(effort)).foreach { body =>
@@ -204,6 +204,8 @@ class ZaiReasoningEffortSpec extends AnyFlatSpec with Matchers {
   "ZaiDialect.family" should "place each documented GLM chat model, case-insensitively" in {
     import ZaiDialect.Family._
     val families = Map(
+      "glm-5.4"             -> ForcedThinking,
+      "GLM-5.4"             -> ForcedThinking,
       "glm-5.3"             -> ForcedThinking,
       "glm-5.3-flash"       -> ForcedThinking,
       "glm-5.3-flashx"      -> ForcedThinking,
@@ -218,6 +220,7 @@ class ZaiReasoningEffortSpec extends AnyFlatSpec with Matchers {
       "glm-4.5v"            -> Toggle,
       "glm-4-32b-0414-128k" -> Unknown,
       "glm-5.30"            -> Unknown,
+      "glm-5.40"            -> Unknown,
       "glm-6"               -> Unknown
     )
     families.foreach { case (model, family) => withClue(model)(ZaiDialect.family(model) shouldBe family) }

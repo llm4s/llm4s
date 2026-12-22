@@ -760,10 +760,8 @@ final class RAG private (
   /**
    * Delete a specific document and its chunks.
    *
-   * Limitation: a document's chunks are named `<docId>-chunk-<n>` and the stores delete by prefix, so deleting
-   * `a` also deletes the chunks of a document whose id itself looks like `a-chunk-<n>` (for example `a-chunk-1`,
-   * whose chunks are `a-chunk-1-chunk-0`, ...). Avoid document ids of that shape. Re-ingesting a document is not
-   * affected: it replaces chunks by their exact ids.
+   * Only the document's own chunks go, found by their exact ids (`<docId>-chunk-0` and on): a document whose id
+   * merely starts with `<docId>-chunk-`, such as `a-chunk-1` when deleting `a`, keeps its chunks (#4187).
    *
    * With a [[org.llm4s.rag.permissions.SearchIndex SearchIndex]] configured it also deletes the document from every
    * collection [[ingestWithPermissions]] wrote it to (`SearchIndex.deleteDocumentFromAllCollections`), whose chunks
@@ -1099,13 +1097,39 @@ final class RAG private (
   }
 
   private def deleteDocumentChunks(docId: String): Result[Unit] =
-    // Chunks are named "docId-chunk-N". The prefix must include the "-chunk-" separator: a bare
-    // docId prefix would also match every other document whose id merely starts with it
-    // ("doc-1" would take "doc-10" and "doc-1-appendix" with it).
-    for {
-      _ <- hybridSearcher.vectorStore.deleteByPrefix(s"$docId-chunk-")
-      _ <- hybridSearcher.keywordIndex.deleteByPrefix(s"$docId-chunk-")
-    } yield ()
+    // Chunks are named "docId-chunk-N". Deleting them by that prefix would also take the chunks of another document
+    // whose id itself starts with it: deleting "a" would remove "a-chunk-1-chunk-0", a chunk of the document
+    // "a-chunk-1" (#4187). So the document's own chunk ids are read back and deleted exactly.
+    //
+    // A document is found again by its chunk 0 in the vector store, and a delete that fails is retried by the caller
+    // (the document stays registered). So the keyword index goes first, and chunk 0 goes last in the vector store:
+    // whichever step fails, the document is still found and the next attempt finishes the job.
+    storedChunkIds(docId).flatMap { ids =>
+      if (ids.isEmpty) Right(())
+      else
+        for {
+          _ <- hybridSearcher.keywordIndex.deleteBatch(ids)
+          _ <- if (ids.size > 1) hybridSearcher.vectorStore.deleteBatch(ids.tail) else Right(())
+          _ <- hybridSearcher.vectorStore.delete(ids.head)
+        } yield ()
+    }
+
+  /**
+   * The ids of the chunks of `docId` the vector store holds, `docId-chunk-0` on, or none when it holds the document
+   * under no id.
+   *
+   * Chunk indices run `0 until n` with no gaps, so a document is stored exactly when its chunk 0 is, and its `n`
+   * chunks are the ones carrying `docId` in their metadata, the same way `storedVersion` counts them. The ids are
+   * exact, so the chunks of another document whose id starts with `docId-chunk-` are not among them.
+   */
+  private def storedChunkIds(docId: String): Result[Seq[String]] =
+    hybridSearcher.vectorStore.get(chunkId(docId, 0)).flatMap {
+      case None => Right(Seq.empty[String])
+      case Some(_) =>
+        hybridSearcher.vectorStore
+          .count(Some(MetadataFilter.Equals("docId", docId)))
+          .map(stored => (0 until math.max(stored, 1L).toInt).map(chunkId(docId, _)))
+    }
 
   private def chunkId(docId: String, index: Int): String = s"$docId-chunk-$index"
 

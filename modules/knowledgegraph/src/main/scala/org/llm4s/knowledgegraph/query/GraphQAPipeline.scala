@@ -1,11 +1,12 @@
 package org.llm4s.knowledgegraph.query
 
 import org.llm4s.context.tokens.{ Tokenizer, TokenizerId }
-import org.llm4s.knowledgegraph.{ DocumentProvenance, Graph, Node, PromptFence, TextCut }
+import org.llm4s.knowledgegraph.{ DocumentProvenance, Graph, Node, PromptFence }
 import org.llm4s.knowledgegraph.storage.{ Direction, GraphStore }
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model.{ CompletionOptions, Conversation, SystemMessage, UserMessage }
 import org.llm4s.types.Result
+import org.llm4s.util.CodePointBoundary
 import org.llm4s.util.Margin.margin
 import org.slf4j.LoggerFactory
 
@@ -208,7 +209,7 @@ class GraphQAPipeline(
     }
     if (text.length <= config.maxPropertyChars) text
     else {
-      val kept = TextCut.prefix(text, config.maxPropertyChars)
+      val kept = CodePointBoundary.take(text, config.maxPropertyChars)
       kept + s"... [${text.length - kept.length} more chars]"
     }
   }

@@ -1,9 +1,11 @@
 package org.llm4s.agent.agui
 
 import org.llm4s.agent.graph.ThreadId
+import org.llm4s.agent.graph.tool.{ ClientToolResult, ToolContent }
 import org.llm4s.error.ValidationError
 import org.llm4s.llmconnect.model.*
 import org.llm4s.media.{ MediaSource, MediaType }
+import org.llm4s.testutil.LinearTime
 import org.scalatest.{ EitherValues, LoneElement, OptionValues }
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -232,6 +234,23 @@ class AguiInputSpec extends AnyFlatSpec with Matchers with EitherValues with Opt
     AguiInput.parse(body(q)("protocolVersion" -> 1)).left.value shouldBe a[ValidationError]
   }
 
+  it should "name the full path of a bad field inside a tool call's function or a media part's source" in {
+    def field(messages: ujson.Value*): String =
+      AguiInput.parse(body(messages*)()).left.value.asInstanceOf[ValidationError].field
+    val q                           = user("q")
+    def assistant(call: ujson.Obj)  = ujson.Obj("id" -> "a", "role" -> "assistant", "toolCalls" -> ujson.Arr(call))
+    def call(function: ujson.Value) = ujson.Obj("id" -> "c", "type" -> "function", "function" -> function)
+    def image(source: ujson.Value)  = ujson.Obj("type" -> "image", "source" -> source)
+    def userParts(part: ujson.Obj)  = ujson.Obj("id" -> "u", "role" -> "user", "content" -> ujson.Arr(part))
+
+    field(assistant(call(ujson.Obj("arguments" -> "{}"))), q) shouldBe "messages[0].toolCalls[0].function.name"
+    field(assistant(call(ujson.Obj("name" -> "n"))), q) shouldBe "messages[0].toolCalls[0].function.arguments"
+    field(assistant(call(ujson.Str("f"))), q) shouldBe "messages[0].toolCalls[0].function"
+    field(userParts(image(ujson.Obj("type" -> "url")))) shouldBe "messages[0].content[0].source.value"
+    field(userParts(image(ujson.Obj("value" -> "https://x.test/i.png")))) shouldBe "messages[0].content[0].source.type"
+    field(userParts(image(ujson.Str("s")))) shouldBe "messages[0].content[0].source"
+  }
+
   it should "list an earlier message whose content llm4s does not hold as unseedable by its role, not refuse the input" in {
     // decision 7: earlier messages matter only when they seed a new thread, so one llm4s cannot hold is no error here
     val video =
@@ -357,5 +376,59 @@ class AguiInputSpec extends AnyFlatSpec with Matchers with EitherValues with Opt
     d.withOutboundBytes(0).outboundBytes shouldBe 1
     d.withMaxResubscribes(-1).maxResubscribes shouldBe 0
     AguiOptions(outboundBytes = -5, maxResubscribes = -2) shouldBe d.withOutboundBytes(1).withMaxResubscribes(0)
+  }
+
+  "tool messages" should "be read in time linear in how many a client sends" in {
+    def tool(i: Int): ujson.Value =
+      ujson.Obj("id" -> s"m$i", "role" -> "tool", "toolCallId" -> s"c$i", "content" -> "x")
+    val said: ujson.Value = ujson.Obj("id" -> "a", "role" -> "assistant", "content" -> "ok")
+    def parsed(messages: Vector[ujson.Value]) =
+      AguiInput.parse(ujson.Obj("threadId" -> "t", "runId" -> "r", "messages" -> ujson.Arr.from(messages))).value
+    // a few megabytes each: every result behind one text, and a text behind each result of a call sent again
+    val many = Vector.tabulate(80000)(tool) :+ said
+    LinearTime.timed("many results, a text behind them")(parsed(many).answeredResults should have size 80000)
+    val mixed = many.take(50000) ++ Vector.fill(50000)(Vector(said, tool(0))).flatten
+    LinearTime.timed("a text between results")(parsed(mixed).clientResults should have size 50000)
+  }
+
+  they should "be a result of several parts when their content is" in {
+    val text = ujson.Obj("type" -> "text", "text" -> "a")
+    val url  = ujson.Obj("type" -> "image", "source" -> ujson.Obj("type" -> "url", "value" -> "https://x.test/a.png"))
+    val sent = ujson.Obj("id" -> "m", "role" -> "tool", "toolCallId" -> "c1", "content" -> ujson.Arr(text, url))
+    parsed(body(sent)()).clientResults(ToolCallId("c1")) shouldBe ClientToolResult(
+      ToolContent.Parts(
+        Vector(
+          ContentPart.Text("a"),
+          ContentPart.image(MediaSource.Url(URI.create("https://x.test/a.png")), MediaType.Png).value
+        )
+      )
+    )
+  }
+
+  they should "be results only of the turn that goes on: an answer and more behind them, or their id used again, ends one" in {
+    def result(content: String): ujson.Value =
+      ujson.Obj("id" -> "m", "role" -> "tool", "toolCallId" -> "c1", "content" -> content)
+    def called(id: String): ujson.Value = ujson.Obj(
+      "id"   -> "a",
+      "role" -> "assistant",
+      "toolCalls" -> ujson.Arr(
+        ujson.Obj("id" -> id, "type" -> "function", "function" -> ujson.Obj("name" -> "f", "arguments" -> "{}"))
+      )
+    )
+    val said: ujson.Value  = ujson.Obj("id" -> "a", "role" -> "assistant", "content" -> "ok")
+    val asked: ujson.Value = ujson.Obj("id" -> "u", "role" -> "user", "content" -> "and?")
+    def taken(messages: ujson.Value*) =
+      val in =
+        AguiInput.parse(ujson.Obj("threadId" -> "t", "runId" -> "r", "messages" -> ujson.Arr.from(messages))).value
+      in.clientResults.keySet.map(_.asString) -> in.answeredResults.map((id, n) => id.asString -> n)
+    val none = Set.empty[String] -> Map.empty[String, Int]
+    taken(called("c1"), result("x")) shouldBe Set("c1")               -> Map.empty
+    taken(called("c1"), result("x"), asked) shouldBe Set("c1")        -> Map.empty
+    taken(called("c1"), result("x"), called("c2")) shouldBe Set("c1") -> Map.empty
+    taken(called("c1"), result("x"), said) shouldBe Set("c1")         -> Map("c1" -> 1)
+    taken(called("c1"), result("x"), said, asked) shouldBe none
+    taken(called("c1"), result("x"), said, called("c2")) shouldBe none
+    taken(called("c1"), result("x"), called("c1")) shouldBe none
+    taken(called("c1"), result("x"), called("c1"), result("y"), said) shouldBe Set("c1") -> Map("c1" -> 2)
   }
 }

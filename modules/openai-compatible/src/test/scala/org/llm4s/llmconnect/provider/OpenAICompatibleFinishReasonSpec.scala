@@ -3,12 +3,15 @@ package org.llm4s.llmconnect.provider
 import org.llm4s.types.ProviderModelTypes.BaseUrl
 import org.llm4s.types.ProviderModelTypes.ModelName
 import org.llm4s.error.ContentFilteredError
-import org.llm4s.llmconnect.config.OpenAICompatibleConfig
+import org.llm4s.llmconnect.config.{ OpenAICompatibleConfig, ProviderTimeouts }
 import org.llm4s.llmconnect.model._
 import org.llm4s.model.ModelRegistryService
-import org.llm4s.testkit.LocalProviderTestServer.{ sendJsonResponse, sendSseResponse, withServer }
+import org.llm4s.testkit.LocalProviderTestServer.{ sendJsonResponse, sendSseResponse, streamThenHold, withServer }
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
+
+import scala.concurrent.duration.*
+import scala.util.Using
 
 /**
  * RFC 0009 Part 1, the chat-completions row: `stop`, `tool_calls` (and the older `function_call`) and `length` map to
@@ -106,5 +109,27 @@ class OpenAICompatibleFinishReasonSpec extends AnyFlatSpec with Matchers {
     }
     chunks.flatMap(_.contentDelta).mkString shouldBe "Here"
     chunks.flatMap(_.finishReason) shouldBe empty
+  }
+
+  it should "fail at once with billed usage when content_filter is followed by usage and [DONE] on an open stream" in {
+    val stream = Seq(
+      """data: {"id":"c1","choices":[{"index":0,"delta":{"content":"Here"},"finish_reason":null}]}""",
+      """data: {"id":"c1","choices":[{"index":0,"delta":{},"finish_reason":"content_filter"}]}""",
+      s"""data: {"id":"c1","choices":[],$usage}""",
+      "data: [DONE]"
+    ).mkString("", "\n\n", "\n\n")
+    withServer("/")(streamThenHold(_, stream)) { baseUrl =>
+      val config = OpenAICompatibleConfig(ModelName("m"), BaseUrl(baseUrl), None)
+        .withTimeouts(ProviderTimeouts.default.withStream(1.second))
+      val result = Using.resource(
+        new OpenAICompatibleClient(OpenAICompatibleClient.settings(config), OpenAICompatibleDialect.Standard)
+      )(_.streamComplete(Conversation(Seq(UserMessage("Hi"))))(_ => ()))
+      result match {
+        case Left(e: ContentFilteredError) =>
+          e.message should include("after 4 characters")
+          e.usage.map(_.totalTokens) shouldBe Some(13)
+        case other => fail(s"expected a ContentFilteredError, got $other")
+      }
+    }
   }
 }

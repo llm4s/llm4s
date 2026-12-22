@@ -5,7 +5,7 @@ import java.util.Locale
 import org.llm4s.error.ContextError
 import org.llm4s.llmconnect.model.{ ContentPart, Message, ToolMessage }
 import org.llm4s.types.{ ArtifactKey, ContentSize, Result }
-import org.llm4s.util.BoundedJson
+import org.llm4s.util.{ BoundedJson, CodePointBoundary }
 import org.slf4j.LoggerFactory
 import ujson._
 
@@ -320,16 +320,26 @@ object ToolOutputCompressor {
     val errorHeader = lines.take(3).mkString("\n")
 
     // Find stack trace portion
-    val stackLines =
-      lines.drop(3).filter(line => line.trim.startsWith("at ") || line.contains(".java:") || line.contains(".scala:"))
+    def isFrame(line: String) = line.trim.startsWith("at ") || line.contains(".java:") || line.contains(".scala:")
+    val body                  = lines.drop(3).toVector
+    val frames                = body.indices.filter(i => isFrame(body(i)))
 
-    stackLines.length match {
+    frames.length match {
       case n if n <= 10 => Right(content) // Keep short stacks as-is
       case _ =>
-        val topFrames    = stackLines.take(10)
-        val skippedCount = stackLines.length - 10
+        val topFrames = frames.take(10)
+        // A chained exception's "Caused by:" line names the root cause, usually the most useful line of the trace: each
+        // one is kept wherever it sits, with the frame that throws it, and every kept line stays in its original order
+        // (#4146)
+        val causes       = body.indices.filter(i => body(i).trim.startsWith("Caused by:"))
+        val causeFrames  = causes.map(_ + 1).filter(i => i < body.length && isFrame(body(i)))
+        val keptIndices  = (topFrames ++ causes ++ causeFrames).distinct.sorted
+        val skippedCount = frames.length - keptIndices.count(i => isFrame(body(i)))
+        val marker       = s"... [+$skippedCount additional stack frames] ..."
+        val (head, tail) = keptIndices.span(_ <= topFrames.last)
+        val kept         = head.map(body) ++ (if (skippedCount > 0) marker +: tail.map(body) else tail.map(body))
 
-        Right(s"$errorHeader\n${topFrames.mkString("\n")}\n... [+$skippedCount additional stack frames] ...")
+        Right((errorHeader +: kept).mkString("\n"))
     }
   }
 
@@ -349,8 +359,8 @@ object ToolOutputCompressor {
           words.take(50).mkString(" ") + s" ... [+${words.length - 70} words] ... " + words.takeRight(20).mkString(" ")
         if (words.length > 70 && byWords.length < content.length) Right(byWords)
         else {
-          val headEnd   = codePointBoundary(content, 500)
-          val tailStart = codePointBoundary(content, content.length - 200)
+          val headEnd   = CodePointBoundary.floor(content, 500)
+          val tailStart = CodePointBoundary.floor(content, content.length - 200)
           Right(
             content.substring(0, headEnd) +
               s" ... [+${tailStart - headEnd} characters] ... " +
@@ -358,14 +368,6 @@ object ToolOutputCompressor {
           )
         }
     }
-
-  /** `index`, moved back one when it would split a surrogate pair. */
-  private def codePointBoundary(s: String, index: Int): Int =
-    if (
-      index > 0 && index < s.length && Character.isLowSurrogate(s.charAt(index)) &&
-      Character.isHighSurrogate(s.charAt(index - 1))
-    ) index - 1
-    else index
 
   /**
    * Collapses each run of identical lines into one line, written `line ×count` when the run is longer than one. The
@@ -397,7 +399,7 @@ object ToolOutputCompressor {
       case "error" =>
         val firstLine = content.split("\n").headOption.getOrElse("Error")
         // never cut inside an emoji: the summary goes to the model (#4051)
-        val shown = firstLine.substring(0, codePointBoundary(firstLine, math.min(firstLine.length, 100)))
+        val shown = firstLine.substring(0, CodePointBoundary.floor(firstLine, math.min(firstLine.length, 100)))
         s"Error: $shown, $size bytes"
       case _ =>
         s"${contentType.capitalize} content, $size bytes"

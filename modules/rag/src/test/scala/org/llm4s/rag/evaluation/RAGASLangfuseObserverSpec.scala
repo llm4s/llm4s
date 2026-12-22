@@ -275,7 +275,7 @@ class RAGASLangfuseObserverSpec extends AnyFlatSpec with Matchers with LoneEleme
   private def preSliceComment(details: Map[String, Any]): String =
     details
       .take(3)
-      .map { case (k, v) => s"$k: ${org.llm4s.llmconnect.utils.CodePointBoundary.take(v.toString, 50)}" }
+      .map { case (k, v) => s"$k: ${org.llm4s.util.CodePointBoundary.take(v.toString, 50)}" }
       .mkString(", ")
 
   private def sample = EvalSample(

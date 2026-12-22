@@ -5,9 +5,10 @@ import org.llm4s.llmconnect.EmbeddingClient
 import org.llm4s.llmconnect.config.EmbeddingModelConfig
 import org.llm4s.llmconnect.model.{ EmbeddingRequest, EmbeddingResponse }
 import org.llm4s.llmconnect.provider.EmbeddingProvider
-import org.llm4s.llmconnect.utils.{ ChunkingUtils, CodePointBoundary }
+import org.llm4s.llmconnect.utils.ChunkingUtils
 import org.llm4s.model.ModelRegistryService
 import org.llm4s.types.Result
+import org.llm4s.util.CodePointBoundary
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 

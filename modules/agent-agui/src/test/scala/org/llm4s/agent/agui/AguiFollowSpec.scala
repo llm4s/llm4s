@@ -182,6 +182,32 @@ class AguiFollowSpec
     (again.mkString should not).include("c2")
   }
 
+  it should "send the calls of an entry that ends waiting on the client's own tools, and name them pending" in {
+    import AguiClientToolsSpec.{ approveAll, outcome, pick, pickCall, shownCalls, withTools }
+    val instances = new Instances(
+      _.withClientToolSupport().withMiddleware(approveAll),
+      () => new ByToolResults(calling(pickCall("c1"))),
+      startWorker = true
+    )
+    // the page that declares the tool gets an approval; a reviewer answers it through the queue
+    val seen    = new Seen
+    val options = AguiOptions.default.withClientTools(ClientToolPolicy.strict)
+    val first   = AguiInput.parse(withTools(AguiRunSpec.input("f-client"), pick)).value
+    AguiRun.stream(instances.follower, first, AguiScope.Unscoped, options)(seen.emit)
+    val approval = instances.follower.pending(ThreadId("f-client")).value.value.approvals.head._1
+    val approve = upickle.default.writeJs[org.llm4s.agent.graph.toolloop.ApprovalDecision](
+      org.llm4s.agent.graph.toolloop.ApprovalDecision.Approve
+    )
+    val entry = instances.submitter
+      .submit(ThreadId("f-client"), instances.follower.id, QueuedInput.Resume(Map(approval -> approve)), None)
+      .value
+      .entryId
+    val events = instances.follow(entry)
+    AguiRunSpec.starts(events) shouldBe Vector("c1")
+    outcome(events) shouldBe ujson.Obj("type" -> "success", "pendingToolCallIds" -> ujson.Arr("c1"))
+    shownCalls(events) shouldBe Vector("c1")
+  }
+
   /** An approval instance whose model asks `first` with no tool results, then `second` with one, then "ok". */
   private def approving(first: Completion, second: Completion): Instances =
     new Instances(
@@ -566,13 +592,19 @@ class AguiFollowSpec
     val failing  = new FailingRead(instances.store, closing)
     val follower = built(Agent.builder("assistant", new ByToolResults()).withRuntime(new GraphRuntime(failing)))
     val seen     = new Seen
+    val metrics  = new org.llm4s.agent.metrics.RecordingMetrics
+    val options  = AguiOptions.default.withMetrics(metrics)
     AguiRun
-      .follow(follower, instances.submitter, entry, AguiScope.Unscoped, pageSize = 2, pageWait = 200.millis)(seen.emit)
+      .follow(follower, instances.submitter, entry, AguiScope.Unscoped, options, pageSize = 2, pageWait = 200.millis)(
+        seen.emit
+      )
       .value
     failing.reads should be >= 1
     val events = checked(seen.all)
     events.exists(_.isInstanceOf[RunFinished]) shouldBe false
     events.last shouldBe RunError(AguiMapper.FailedMessage, Some(AguiMapper.Codes.Failed))
+    metrics.series(AguiMetrics.Runs) shouldBe Map(Vector("assistant", "error") -> 1.0)
+    metrics.series(AguiMetrics.Errors) shouldBe Map(Vector("assistant", AguiMapper.Codes.Failed) -> 1.0)
   }
 
   it should "end with RUN_ERROR, not loop, when the store reports a floor at or below where following stands" in {

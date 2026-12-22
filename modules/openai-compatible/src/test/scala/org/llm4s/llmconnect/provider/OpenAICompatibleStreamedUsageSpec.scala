@@ -3,7 +3,7 @@ package org.llm4s.llmconnect.provider
 import org.llm4s.types.ProviderModelTypes.BaseUrl
 import org.llm4s.types.ProviderModelTypes.ModelName
 import org.llm4s.security.Secret
-import org.llm4s.llmconnect.config.{ DeepSeekConfig, OpenAICompatibleConfig }
+import org.llm4s.llmconnect.config.{ DeepSeekConfig, OpenAICompatibleConfig, ProviderTimeouts }
 import org.llm4s.llmconnect.model.{ Completion, TokenUsage }
 import org.llm4s.llmconnect.{ LlmClientOptions, ProviderExchange, ProviderExchangeLogging, ProviderExchangeSink }
 import org.llm4s.llmconnect.model.{ CompletionOptions, Conversation, UserMessage }
@@ -16,6 +16,8 @@ import org.scalatest.matchers.should.Matchers
 import java.io.ByteArrayInputStream
 import java.nio.charset.StandardCharsets
 import scala.collection.mutable.ListBuffer
+import scala.concurrent.duration.*
+import scala.util.Using
 
 /**
  * Token usage on a streamed completion (#1132).
@@ -135,6 +137,26 @@ class OpenAICompatibleStreamedUsageSpec extends AnyFlatSpec with Matchers with E
       )
     }
     recorded should have size 1
+  }
+
+  it should "return usage sent between finish_reason and [DONE] at once when the server holds the stream open" in {
+    val body =
+      Seq(
+        s"data: ${delta("hi", "\"stop\"")}",
+        """data: {"id":"s","choices":[],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}""",
+        "data: [DONE]"
+      ).mkString("", "\n\n", "\n\n")
+    withServer("/chat/completions")(streamThenHold(_, body)) { baseUrl =>
+      val config = OpenAICompatibleConfig(ModelName("m"), BaseUrl(baseUrl), None)
+        .withTimeouts(ProviderTimeouts.default.withStream(1.second))
+      val completion = Using
+        .resource(OpenAICompatibleClient(config).value)(
+          _.streamComplete(Conversation(Seq(UserMessage("hi"))), CompletionOptions())(_ => ())
+        )
+        .value
+      completion.content shouldBe "hi"
+      completion.usage shouldBe Some(TokenUsage(3, 2, 5))
+    }
   }
 
   // ==========================================================================

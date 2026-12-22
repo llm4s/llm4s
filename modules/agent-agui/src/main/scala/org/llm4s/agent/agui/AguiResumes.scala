@@ -4,7 +4,7 @@ import org.llm4s.agent.Suspension
 import org.llm4s.agent.delegation.{ ChildInterrupt, DelegatedRequest }
 import org.llm4s.agent.graph.{ Breakpoint, InterruptId }
 import org.llm4s.agent.graph.toolloop.ApprovalDecision
-import org.llm4s.llmconnect.model.ToolCallId
+import org.llm4s.llmconnect.model.{ ToolCall, ToolCallId }
 
 /**
  * A `resume` checked against the thread's pending [[Suspension]] and turned into `Agent.resume`'s answers (design,
@@ -29,12 +29,22 @@ private[agui] object AguiResumes:
    * The tool calls a run resuming `s` answers (design, decision 2): each interrupt's own call, and for a delegated
    * one the root thread's `task` call it goes through. Their `TOOL_CALL_START` was the suspending run's.
    */
-  def answering(s: Suspension): Set[ToolCallId] =
-    s.approvals.map(_._2.call.id).toSet ++
-      s.questions.map(_._2.call.id) ++
-      s.middlewareQuestions.flatMap(_._2.call.map(_.call.id)) ++
-      s.breakpoints.flatMap(_._2.call.map(_.id)) ++
-      s.taskCalls.values
+  def answering(s: Suspension): Set[ToolCallId] = held(s).map(_.id).toSet ++ s.taskCalls.values
+
+  /**
+   * The calls of `s` the client's own tools take (RFC 0017), those that wait on it and those the server still holds. A
+   * resuming run never streams one: it is sent when it waits on the client, and its result is the client's own, or an
+   * error the closing snapshot shows.
+   */
+  def clientOwned(s: Suspension, isClient: String => Boolean): Set[ToolCallId] =
+    s.clientCalls.map(_._2.call.id).toSet ++ held(s).filter(c => isClient(c.name)).map(_.id)
+
+  /** The calls the interrupts of `s` hold. */
+  private def held(s: Suspension): Vector[ToolCall] =
+    s.approvals.map(_._2.call) ++
+      s.questions.map(_._2.call) ++
+      s.middlewareQuestions.flatMap(_._2.call.map(_.call)) ++
+      s.breakpoints.flatMap(_._2.call)
 
   /** `resume` as answers to `s`, or why it is refused; ids not pending are named before unanswered ones. */
   def answers(s: Suspension, resume: Vector[AguiResume]): Either[Refusal, Map[InterruptId, ujson.Value]] =

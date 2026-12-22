@@ -11,13 +11,13 @@ import org.llm4s.llmconnect.model.{
   Completion,
   CompletionOptions,
   Conversation,
-  FinishReason,
   Message,
   SystemMessage,
   ToolMessage,
   UserMessage
 }
 import org.llm4s.types.Result
+import org.llm4s.util.CodePointBoundary
 
 /**
  * Writes the summary a [[SummarizationMiddleware]] keeps (design §4.34).
@@ -59,8 +59,9 @@ object SummaryCompressor:
    * it). A transcript over `maxInputTokens` (four characters a token) is folded in chunks, one call each, each
    * extending the summary the last call produced; a single message larger than a chunk is cut, and says so.
    *
-   * A blank reply or a reply cut off at its token limit is refused with a `ValidationError`. The model step fails
-   * without committing a new summary, and `recover` asks again.
+   * A blank reply is refused with a `ValidationError`, so the summary so far is never replaced by nothing: the model
+   * step fails and commits nothing, and `recover` asks again. A non-blank reply cut off at its token limit is kept, cut to
+   * `maxTokens`, so a repeatedly cut-off reply cannot strand the thread.
    */
   def model(
     client: LLMClient,
@@ -109,7 +110,7 @@ object SummaryCompressor:
             if old.isEmpty || extended.length.toLong <= room then Right(extended)
             else digestOf(UserMessage(old) +: messages, math.max(1L, room / 4).toInt)
           }
-          .map(body => (media.toVector :+ SummarizationMiddleware.cut(body, room)).filter(_.nonEmpty).mkString("\n"))
+          .map(body => (media.toVector :+ CodePointBoundary.take(body, room)).filter(_.nonEmpty).mkString("\n"))
 
     /**
      * The digest of `messages`. Media parts are first named by kind in their message's text, so `HistoryCompressor`
@@ -231,16 +232,13 @@ object SummaryCompressor:
         .map(_.getOrElse(""))
 
     /**
-     * A reply can cover the chunk only if it has text and was not cut off at its token limit. On rejection the
-     * middleware does not advance the saved summary or its coverage.
+     * The reply's text, unless it is blank: a blank reply would replace the summary so far, and the middleware would
+     * send it in place of every message it covers (#4053). The model step then fails and commits nothing. The finish
+     * reason is not read: a reply cut off at its token limit is cut to the bound like any other.
      */
     private def extended(completion: Completion): Result[String] =
       val text = completion.message.content.trim
       if text.isEmpty then Left(ValidationError("summary", "the model's summary was blank: the summary so far is kept"))
-      else if completion.finishReason == FinishReason.Length then
-        Left(
-          ValidationError("summary", "the model's summary was cut off at its token limit: the summary so far is kept")
-        )
       else Right(text)
 
     private def maxChars: Long = maxInputTokens.toLong * 4
@@ -251,7 +249,7 @@ object SummaryCompressor:
         if line.length.toLong <= maxChars then line
         else
           // the marker is at most CutMarkerChars, so a cut line fits its chunk whenever the chunk can hold a marker
-          val kept = SummarizationMiddleware.cut(line, maxChars - CutMarkerChars)
+          val kept = CodePointBoundary.take(line, maxChars - CutMarkerChars)
           s"$kept ... [cut: ${line.length - kept.length} more characters]"
       }
       cut.foldLeft(Vector.empty[Vector[String]]) { (acc, line) =>
