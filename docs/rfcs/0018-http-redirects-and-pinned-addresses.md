@@ -22,9 +22,11 @@ module: llm4s-core
 `HttpRequest` gains two optional settings: a redirect policy (`withFollowRedirects(false)`), and an address to connect
 to that keeps the URL's host for the `Host` header, SNI and the certificate check (`withResolvedAddress(address)`).
 `Llm4sHttpClient` gains `supports(feature)`, a concrete member that answers `false` unless a client says otherwise, so a
-caller can tell before sending whether a client will honour a setting. The built-in clients honour both settings; for
-the resolved address they send the request over a pinned transport generalised from `llm4s-rag`'s `PinnedHttpClient`.
-`WebhookDispatcher` uses both, and accepts a caller's client again only when the client supports them.
+caller can tell before sending whether a client will honour a setting. Both built-in clients honour the redirect
+policy. The JDK client also honours the resolved address, sending such a request over a pinned transport generalised
+from `llm4s-rag`'s `PinnedHttpClient`; the sttp client refuses one, because it cannot see its backend's network
+settings. `WebhookDispatcher` uses both where it can, and accepts a caller's client again when the client supports
+what it needs.
 
 ## Motivation
 
@@ -128,34 +130,55 @@ name: "Host"`, short of the JVM-wide `-Djdk.httpclient.allowRestrictedHeaders=ho
 its users). Its `HTTPS` endpoint identification checks the certificate against the host the connection was opened to,
 and `SSLParameters` cannot name a different one. sttp's backends have the same problem.
 
-So both built-in clients send a request that has a resolved address over a **pinned transport** in core
+So the JDK client sends a request that has a resolved address over a **pinned transport** in core
 (`org.llm4s.http.internal.PinnedTransport`). This is `PinnedHttpClient` generalised:
 
 - any method and any `HttpBody`, with a `StreamingHttpResponse`, so it can stand behind `send`;
 - no redirect following (the caller follows one if it wants to, checking the next address itself);
-- the client's TLS settings: the `SSLContext` built from `HttpClientOptions.network` (extra trust and client
-  certificate), not only the JVM default;
+- the JDK client's own TLS settings: the `SSLContext` built from its `HttpClientOptions.network` (extra trust and
+  client certificate), not only the JVM default;
 - the same layered TLS socket: `createSocket(plain, host, port, autoClose = true)` with `HTTPS` endpoint
-  identification and SNI set to the URL's host, so the certificate is checked against the name, never the address.
+  identification and SNI set to the URL's host, so the certificate is checked against the name, never the address;
+- HTTP/1.1 for every pinned request, which is enough for webhooks and loaders. Requests without a resolved address
+  are unchanged and still use HTTP/2 where the JDK client negotiates it.
 
 `llm4s-rag`'s `PinnedHttpClient` then keeps only its redirect loop and its `UrlPolicy` checks, and sends each hop
-through `PinnedTransport`. Both built-in clients answer `supports(ResolvedAddress)` with `true`.
+through `PinnedTransport`. The JDK client answers `supports(ResolvedAddress)` with `true`.
 
-Requests the pinned transport refuses with `Left(ConfigurationError)`, rather than sending them unpinned:
+**The sttp client does not support a resolved address.** `SttpLlm4sHttpClient` takes only a `SyncBackend`, so it
+cannot see the backend's trust, client certificate, proxy or middleware. Sending a pinned request around the backend
+would use the JVM's default trust, connect directly when the backend has a proxy, skip its middleware, and open a real
+connection when the backend is a `SyncBackendStub`. So it answers `supports(ResolvedAddress)` with `false`, and a
+request with a resolved address is a `Left(ConfigurationError)` with nothing sent. It still supports `NoRedirects`.
+Pinned requests through sttp can be added later, if it gains explicit network settings for them.
+
+Requests the JDK client refuses with `Left(ConfigurationError)` when they have a resolved address, rather than sending
+them unpinned:
 
 - **A proxy applies to the URL.** Through a proxy, the proxy resolves the name, so the vetted address cannot be
   enforced.
 - **The `https` host has an underscore**, such as a Docker Compose service (`docs_site`). Java's `SNIHostName` refuses
   the name, so neither SNI nor the certificate check can name it. Since #4205, `UrlAuthority` reads such a host from
   the URI; a plain-`http` request to it is sent normally.
-- **HTTP/2.** The pinned transport speaks HTTP/1.1 only, which is enough for webhooks and loaders.
 
 ### Callers
 
-`WebhookDispatcher` sends every delivery with `withFollowRedirects(false)` and `withResolvedAddress(<first address
-validateUrl returned>)`. Its client parameter becomes public again. A caller's client is accepted only if
-`supports(NoRedirects) && supports(ResolvedAddress)`; otherwise the delivery fails with a `ConfigurationError` that
-names the missing feature.
+`WebhookDispatcher` sends every delivery with `withFollowRedirects(false)`. It also sets `withResolvedAddress(<first
+address validateUrl returned>)`, except in two cases where it sends the delivery as it does today, with redirects
+refused but the address not pinned:
+
+- **The endpoint allows private addresses.** Such an endpoint skips `validateUrl`, so there is no vetted address to
+  pass.
+- **The dispatcher's own client has a proxy that applies to the endpoint's URL.** The dispatcher builds that client
+  from `settings.network`, which includes the application's `llm4s.http` proxy when the settings come from
+  `WebhookConfigLoader`. Pinning would make every delivery fail for a deployment behind a proxy, and the proxy, not
+  the dispatcher, resolves the name there.
+
+Its client parameter becomes public again. A caller's client must support `NoRedirects`, and must also support
+`ResolvedAddress` unless every endpoint allows private addresses; otherwise the delivery fails with a
+`ConfigurationError` that names the missing feature. The proxy exception above applies only to the dispatcher's own
+client: it cannot see a caller's client's proxy, so a caller's client behind a proxy returns the `ConfigurationError`
+for a pinned request, and the caller passes a client without a proxy.
 
 ## Alternatives
 
@@ -179,8 +202,9 @@ names the missing feature.
 ## Compatibility impact
 
 - **Modules:** `llm4s-core` (frozen) gains `RedirectPolicy`, `HttpClientFeature`, the two `HttpRequest` fields and
-  setters, `Llm4sHttpClient.supports` and the internal `PinnedTransport`; `llm4s-sttp` implements both features;
-  `llm4s-rag`'s `PinnedHttpClient` moves onto `PinnedTransport`; `WebhookDispatcher` in `llm4s-agent` uses them.
+  setters, `Llm4sHttpClient.supports` and the internal `PinnedTransport`; the JDK client supports both features;
+  `llm4s-sttp` supports `NoRedirects` and refuses a resolved address; `llm4s-rag`'s `PinnedHttpClient` moves onto
+  `PinnedTransport`; `WebhookDispatcher` in `llm4s-agent` uses them.
 - **Stability:** all new members are `@Experimental`; existing `@Stable` members are unchanged.
 - **Binary:** `HttpRequest`'s private constructor gains two parameters. `HttpRequest.apply` keeps its current
   signature and fills the new fields with their defaults, so it needs no old overload. `supports` is a concrete trait
@@ -189,11 +213,13 @@ names the missing feature.
 - **Source:** additive. A positional pattern on `HttpRequest` (`case HttpRequest(m, u, h, q, b, r, i)`) no longer
   compiles, because the pattern gains two fields. This needs a `PositionalPatternsGainFields` row in
   `modules/scalafix-rules` and a migration-guide line, as earlier field additions had.
-- **Behaviour:** unchanged unless a caller uses the new settings. A third-party client keeps working, answers
+- **Behaviour:** unchanged for callers that do not use the new settings. A third-party client keeps working, answers
   `supports(...)` with `false`, and is refused by callers that need the features, rather than silently ignoring them.
+- **`WebhookDispatcher` (shipped in 1.1.0):** a delivery to an endpoint that does not allow private addresses, with no
+  proxy applying, now goes to the address `validateUrl` vetted, over HTTP/1.1. A `3xx` stays `Dead`, as today: its own
+  JDK client already follows no redirects. Deliveries to private-address endpoints or through the configured proxy are
+  sent unpinned as today. This goes in the changelog and the migration guide.
 - **Wire formats:** none.
-- **Docs:** `docs/rfcs/README.md` is also edited by #4181 (the rows for 0016 and 0017), so whichever PR merges second
-  needs a rebase.
 
 ## Migration
 
@@ -228,17 +254,20 @@ else
 
 ## Done when
 
-For each supported transport (the JDK client and the sttp client, both through the pinned transport for a resolved
-address):
-
-- A request to a local server answering `302` returns the `302` under `withFollowRedirects(false)`, and no second
-  request reaches the server.
-- A request with `withResolvedAddress` reaches the vetted address after the name's DNS answer changes.
-- **TLS identity, before the webhook change uses the transport:** against a local `https` server whose certificate is
+- **Redirects, JDK and sttp clients:** a request to a local server answering `302` returns the `302` under
+  `withFollowRedirects(false)`, and no second request reaches the server.
+- **Resolved address, JDK client:** a request with `withResolvedAddress` reaches the vetted address after the name's DNS
+  answer changes, and is sent over HTTP/1.1.
+- **TLS identity, JDK client, before the webhook change uses it:** against a local `https` server whose certificate is
   trusted by the test's trust store, a certificate for the URL's host passes, and a certificate for a different host
-  fails with a TLS error and no request sent.
-- A resolved address with a proxy configured, or with an `https` host containing an underscore, is a
-  `Left(ConfigurationError)` and nothing is sent.
-- A third-party client that does not override `supports` answers `false`, and `WebhookDispatcher` refuses it with a
-  `ConfigurationError`.
-- `WebhookDispatcher` passes both settings on every delivery through a client that supports them.
+  fails with a TLS error and no request sent. The trust store and client certificate come from the client's
+  `HttpClientOptions.network`.
+- **Refusals, JDK client:** a resolved address with a proxy that applies, or with an `https` host containing an
+  underscore, is a `Left(ConfigurationError)` and nothing is sent.
+- **sttp client:** `supports(ResolvedAddress)` is `false`, and a request with a resolved address is a
+  `Left(ConfigurationError)` with nothing sent, against a `SyncBackendStub` as well.
+- **Third-party clients:** a client that does not override `supports` answers `false`, and `WebhookDispatcher` refuses
+  it with a `ConfigurationError`.
+- **`WebhookDispatcher`:** every delivery refuses redirects; one to a vetted endpoint also sets the resolved address;
+  one to a private-address endpoint, or through its own client's proxy, sets only `withFollowRedirects(false)` and is
+  delivered.
