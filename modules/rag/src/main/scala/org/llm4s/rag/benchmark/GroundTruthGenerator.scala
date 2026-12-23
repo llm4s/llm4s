@@ -6,6 +6,7 @@ import org.llm4s.rag.evaluation.{ EvalSample, EvaluationError, TestDataset }
 import org.llm4s.syntax.toResult
 import org.llm4s.types.Result
 import org.llm4s.util.BoundedJson
+import org.llm4s.util.Margin.margin
 
 import scala.util.Try
 
@@ -117,13 +118,13 @@ class GroundTruthGenerator(
          |Example: [{"question": "What is X?", "answer": "X is..."}]""".stripMargin
 
     val userPrompt =
-      s"""Generate $count question-answer pairs from this document:
+      margin"""Generate $count question-answer pairs from this document:
          |
          |---
          |$content
          |---
          |
-         |Respond with ONLY a JSON array:""".stripMargin
+         |Respond with ONLY a JSON array:"""
 
     val conversation = Conversation(
       Seq(
@@ -207,7 +208,7 @@ class GroundTruthGenerator(
         |Example: {"question": "How does X relate to Y?", "answer": "..."}""".stripMargin
 
     val userPrompt =
-      s"""Create a multi-hop question from these two documents:
+      margin"""Create a multi-hop question from these two documents:
          |
          |Document 1:
          |${doc1._2}
@@ -215,7 +216,7 @@ class GroundTruthGenerator(
          |Document 2:
          |${doc2._2}
          |
-         |Respond with ONLY JSON:""".stripMargin
+         |Respond with ONLY JSON:"""
 
     val conversation = Conversation(
       Seq(

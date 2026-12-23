@@ -174,4 +174,11 @@ class Neo4jGraphStoreUnitSpec extends AnyFunSuite with Matchers {
     Neo4jProperties.fromDriverValue(java.util.Map.of("k", java.lang.Boolean.TRUE)) shouldBe ujson.Obj("k" -> true)
     Neo4jProperties.fromDriverValue(java.time.LocalDate.of(2026, 1, 2)) shouldBe ujson.Str("2026-01-02")
   }
+
+  test("schema reads one entry more than it keeps, but never past Int.MaxValue, where n + 1 wraps (#4023)") {
+    Neo4jGraphStore.oneMore(1) shouldBe 2
+    Neo4jGraphStore.oneMore(50) shouldBe 51
+    Neo4jGraphStore.oneMore(Int.MaxValue) shouldBe Int.MaxValue
+    Iterator.range(0, 3).take(Neo4jGraphStore.oneMore(Int.MaxValue)).toVector shouldBe Vector(0, 1, 2)
+  }
 }

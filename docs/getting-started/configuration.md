@@ -4,8 +4,9 @@ title: Configuration
 description: "Configure LLM4S providers in application.conf: named provider sections, API keys from the environment, precedence and per-section validation."
 search_title: "Configure LLM4S providers and API keys in Scala"
 parent: Getting Started
-nav_order: 3
-cites_closed_issues: [903, 2265, 2273, 2341, 2948]
+nav_order: 7
+type: guide
+module: llm4s-core
 ---
 
 # Configuration Guide
@@ -414,9 +415,9 @@ section with an `apiKey`.
 | `headers` | Extra HTTP headers; sent by generic `openai-compatible` endpoints and by model listing |
 | `timeouts` | How long a request and a stream may take: `timeouts { request = 3m, stream = 15m }`. Every provider that makes HTTP calls reads it; see [Timeouts](#timeouts) |
 | `organization` | OpenAI, Requesty and OpenRouter: the OpenAI organisation id, sent as `OpenAI-Organization` |
-| `api` | OpenAI: `responses` or `chat-completions`, the API the section uses; unset, the client chooses ([which API a section uses](../guide/providers#which-api-a-section-uses)) |
-| `reasoningSummary` | OpenAI, Responses API only: `auto`, `concise` or `detailed`, the reasoning summary to ask for; unset, none ([details](../guide/providers#which-api-a-section-uses)) |
-| `keepReasoning` | OpenAI, Responses API only: `false` keeps the model's reasoning out of the thread and later requests; default `true` ([details](../guide/providers#reasoning-kept-across-a-thread)) |
+| `api` | OpenAI: `responses` or `chat-completions`, the API the section uses; unset, the client chooses ([which API a section uses](../reference/providers/openai#which-api-a-section-uses)) |
+| `reasoningSummary` | OpenAI, Responses API only: `auto`, `concise` or `detailed`, the reasoning summary to ask for; unset, none ([details](../reference/providers/openai#which-api-a-section-uses)) |
+| `keepReasoning` | OpenAI, Responses API only: `false` keeps the model's reasoning out of the thread and later requests; default `true` ([details](../reference/providers/openai#reasoning-kept-across-a-thread)) |
 | `endpoint`, `apiVersion` | Azure OpenAI: the resource endpoint (required) and API version |
 | `project`, `location` | Vertex AI: the GCP project id (required) and region (default `us-central1`) |
 | `region`, `profile`, `accessKeyId`, `secretAccessKey`, `sessionToken` | AWS Bedrock: the AWS region (required, never defaulted); a shared-config profile; or explicit credentials, with a session token for temporary ones. With none of the credential keys the AWS default credential chain is used. `baseUrl` overrides the endpoint |
@@ -890,7 +891,7 @@ ollama pull nomic-embed-text
 `EMBEDDING_MODEL` is the only selector. The older `EMBEDDING_PROVIDER` variable (`llm4s.embeddings.provider`)
 was removed in 0.7.0: a configuration that still sets `llm4s.embeddings.provider` and no model fails to load,
 asking for `EMBEDDING_MODEL=provider/model` (see the
-[migration note](../reference/migration#the-legacy-embedding-provider-selector-is-removed)).
+[migration note](https://github.com/llm4s/llm4s/blob/v1.1.0/docs/reference/migration.md#the-legacy-embedding-provider-selector-is-removed)).
 
 ### Using Embeddings in Code
 
@@ -1222,7 +1223,7 @@ Add the 'org.llm4s' %% 'llm4s-observability-otel' dependency. Available modes: c
 
 That hint is only a message: dispatch never consults it, and a third-party mode needs no entry in
 it. See the
-[observability guide](../guide/observability/#adding-a-tracing-backend) to write one.
+[observability guide](../guide/observability/tracing#adding-a-tracing-backend) to write one.
 
 ### Disable Tracing
 
@@ -1237,6 +1238,10 @@ TRACING_MODE=none
 These are the variables bound by a `${?VAR}` in some llm4s module's `reference.conf`, so they
 work without any configuration of your own. Each sets the config key beside it, which you can
 also set in `application.conf` or with `-D`.
+
+The [Configuration keys](../reference/configuration-keys) reference lists every `llm4s.*` key a
+module's `reference.conf` defines, with its type, default, variable, artifact and meaning. It is
+generated from the `reference.conf` files, so it is never out of date.
 
 | Variable | Config key | Bound by |
 |---|---|---|

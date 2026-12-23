@@ -559,7 +559,7 @@ object WorkspaceSandboxConfig {
    * falling back, so that typos like strict do not weaken the sandbox.
    */
   def fromProfileName(name: String): Either[String, WorkspaceSandboxConfig] = {
-    val normalized = if (name == null) "" else name.trim.toLowerCase
+    val normalized = if (name == null) "" else name.trim.toLowerCase(java.util.Locale.ROOT)
     normalized match {
       case "" | "permissive"        => Right(Permissive)
       case "locked" | "locked-down" => Right(LockedDown)

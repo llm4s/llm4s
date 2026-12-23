@@ -23,7 +23,7 @@
 
 ## Architecture rules
 
-**Core is the spine** (`types`, `error`, `config`, `model`, `toolapi`, `context`, `llmconnect`, the `trace`/`metrics` contracts, `util`, `http`, `reliability`, `security`, `syntax`) on cats, upickle, slf4j-api, Typesafe Config, pureconfig and jtokkit only.
+**Core is the spine** (`types`, `error`, `config`, `model`, `toolapi`, `context`, `llmconnect`, the `trace`/`metrics` contracts, `util`, `http`, `reliability`, `security`, `syntax`) on upickle, slf4j-api, Typesafe Config, pureconfig and jtokkit only.
 - No vendor SDK (`com.anthropic`, `com.azure`, `com.openai`), observability, JDBC, parsing or speech dependency in core. `commonSettings` carries no JDBC driver: declare one per module. The build has no third-party resolvers; think hard before adding one.
 - Nothing in core imports `org.llm4s.agent` or `org.llm4s.assistant`. Core's trace specs build `TraceEvent.AgentRunEnded` directly.
 - A utility with one consuming module lives in that module, not core. A helper only llm4s modules use is `private[llm4s]`.
@@ -67,7 +67,7 @@
 
 ## Adding a module
 
-Each step below is easy to miss because a missing one does not fail the build (step 3 now fails Quick Checks' `docsSourcesCheck`).
+Each step below is easy to miss. CI checks steps 1, 3 and 5; a miss in the others can go unnoticed.
 1. Add a coverage floor (or an explicit disabled policy), a codecov flag and a CI upload in the same commit. CI runs a
    module's tests only in its coverage leg, or, with no floor, in the `test` job's `TEST_MODULES`; `scripts/check-coverage-legs.sh` fails a module in neither.
 2. Add a migration note in the CHANGELOG and docs.
@@ -129,6 +129,7 @@ llm4s/
 │   ├── agent-checkpoint-sqlite/ # SqliteCheckpointer: the first durable Checkpointer, one SQLite file (published)
 │   ├── agent-checkpoint-postgres/ # PostgresCheckpointer: threads, run queue and LongTermStore shared across machines (published)
 │   ├── agent-memory/          # SemanticMemoryMiddleware: per-tenant recall and replay-safe recording on llm4s-memory (published)
+│   ├── agent-a2a/             # A2aServer: an agent over A2A (Agent2Agent) 1.0 JSON-RPC, transport-free (published, experimental)
 │   ├── agent-agui/            # llm4s-agent-agui: AG-UI protocol support, a run's events as AG-UI events and SSE frames (published, experimental)
 │   ├── bom/                   # llm4s-bom: POM-only bill of materials pinning every published artifact, generated (published)
 │   ├── llm4s-effect/          # cats-effect IO / fs2 wrappers over LLMClient and Agent (published)
@@ -150,6 +151,7 @@ llm4s/
 │   ├── repl/                  # llm4s-repl: ask, extract, chat() helpers for the REPL, worksheets and scripts (published, experimental)
 │   ├── config-policy/         # Config policy checks + CLI
 │   ├── knowledgegraph-neo4j/  # Neo4j graph store
+│   ├── knowledgegraph-postgres/ # PostgresGraphStore: a durable GraphStore on plain Postgres, beside the vectors (published)
 │   ├── trace-opentelemetry/   # OpenTelemetry tracing backend, `llm4s-observability-otel` (published)
 │   ├── benchmarks/            # JMH benchmarks
 │   ├── benchmarks-comparative/ # llm4s vs LangChain4j and Spring AI on a mock server; outside the aggregate (unpublished)
@@ -158,6 +160,7 @@ llm4s/
 │   ├── gradle-demo/           # Gradle consumer of llm4s, kept buildable (not published)
 │   └── it/                    # Integration tests
 ├── docs/                # Documentation
+├── site/                # Docs site v2 (Starlight, #3770): convert/ turns docs/ at a git ref into its content; never edit the output
 ├── project/             # SBT config
 └── build.sbt
 ```
@@ -196,11 +199,11 @@ sbt "samples/runMain org.llm4s.samples.basic.BasicLLMCallingExample"
 ## Reading files and output efficiently
 
 Every token read stays in context for the rest of the session, so read narrowly.
-- **Locate, then read a range.** `grep -n` first, then `sed -n 'a,bp'` or Read with `offset`/`limit`. Never print all of `CHANGELOG.md`, `build.sbt` (1.6k), `docs/reference/migration.md` or a design document.
+- **Locate, then read a range.** `grep -n` first, then `sed -n 'a,bp'` or Read with `offset`/`limit`. Never print all of `CHANGELOG.md`, `build.sbt`, a page under `docs/migrations/` or a design document.
 - **Don't re-read** a file already read in this session unless it has changed since. Keep the line numbers from the first read.
 - **Changelog: write a fragment, never edit CHANGELOG.md.** An entry is its own file, `changelog.d/<area>/<issue>.md`, so PRs in one area never conflict; the release folds them into `[Unreleased]` (`scripts/changelog-fragments.sh assemble`). The format is in `changelog.d/README.md`. Never read CHANGELOG.md whole.
-  - Areas (18, the release sections' headings; the table in `changelog.d/README.md`): `core`, `capabilities`, `providers`, `observability`, `agent-runtime`, `agent-harness`, `memory`, `tools`, `mcp`, `embeddings-rag`, `speech-image`, `configuration`, `java-kotlin`, `streaming-integrations`, `security`, `testkits`, `docs`, `build-tooling`. The file holds the entry as it will read: `- **Added**` / `**Changed**` / `**Removed**` / `**Fixed**`, a continuation line indented two spaces, linking `[#N](https://github.com/llm4s/llm4s/issues/N)`. A breaking change adds front matter `breaking: <line>` that links its `docs/reference/migration.md#...` note.
-  - An entry is 1-2 lines (at most 900 characters): the user-visible change plus the issue and design-record links; relative links are from the repository root. Detail goes in the design records and `docs/reference/migration.md`.
+  - Areas (18, the release sections' headings; the table in `changelog.d/README.md`): `core`, `capabilities`, `providers`, `observability`, `agent-runtime`, `agent-harness`, `memory`, `tools`, `mcp`, `embeddings-rag`, `speech-image`, `configuration`, `java-kotlin`, `streaming-integrations`, `security`, `testkits`, `docs`, `build-tooling`. The file holds the entry as it will read: `- **Added**` / `**Changed**` / `**Removed**` / `**Fixed**`, a continuation line indented two spaces, linking `[#N](https://github.com/llm4s/llm4s/issues/N)`. A breaking change adds front matter `breaking: <line>` that links its `docs/reference/migration.md#...` entry; the note itself goes on the next release's page under `docs/migrations/` (`1-1-to-1-2.md`), its entry in `migration.md` (`changelog.d/README.md`).
+  - An entry is 1-2 lines (at most 900 characters): the user-visible change plus the issue and design-record links; relative links are from the repository root. Detail goes in the design records and the release's page under `docs/migrations/`.
   - A fix or follow-up to something not yet released edits that issue's fragment, or its entry already under `[Unreleased]` (`grep -rn '#N\b' changelog.d CHANGELOG.md`), or adds nothing. It never adds a new entry.
   - `scripts/changelog-fragments.sh check` (Quick Checks, `scripts/check-docs.sh`) fails a malformed fragment.
 - **Typed agent runtime design:** `docs/design/typed-agent-runtime-design.md` holds the model and roadmap, with one file per slice (§4.2 onwards) under `docs/design/typed-agent-runtime/`. Open only the § you need.
@@ -209,7 +212,7 @@ Every token read stays in context for the rest of the session, so read narrowly.
   - gh: `gh pr view N --json title,state,mergeable,statusCheckRollup`, `gh run view ID --log-failed | tail -80`.
   - git: `git diff --stat` before any full diff, then diff file by file.
 - **Docs changes:** run `scripts/check-docs.sh` before pushing; it runs every doc check of Quick Checks that needs no sbt (`--model FILE` adds the build-model ones, `--online` the cited issues' states).
-  - Every page has a 50 to 170 character `description`. A page that links an llm4s issue declares it in front matter: `cites_open_issues`, `cites_closed_issues` or `cites_issues` (`all` for release posts, migration guides and RFCs).
+  - Every page has a 50 to 170 character `description`. A page that says something is not done yet links its issue and lists it in `cites_open_issues`; the PR that closes the issue updates every such page.
   - A spec that copies a page's code marks the copy `// guide-block` ... `// end-guide-block`; `GuideMirror` fails it when the page drifts. A `skip.txt` `with` entry may declare stand-ins (`val x: T = ???`).
   - `modules/samples/notebooks/*.ipynb` import the latest published release and stay on its API.
 - **A large output saved to a file:** `grep` or `tail` it. Never Read the whole file back.
@@ -313,7 +316,7 @@ TYPESAFE_API_KEY=...                 # llm4s-jev (Jev decision client, not a pro
 EMBEDDING_MODEL=openai/text-embedding-3-small  # provider/model
 # OPENAI_EMBEDDING_BASE_URL / VOYAGE_EMBEDDING_BASE_URL / OLLAMA_EMBEDDING_BASE_URL override base URLs
 
-# Speech (llm4s-speech): cloud TTS/STT, "provider/model" like LLM_MODEL
+# Speech (llm4s-speech): cloud TTS/STT, "provider/model" like EMBEDDING_MODEL
 SPEECH_TTS_MODEL=openai/tts-1                  # or openai/tts-1-hd, elevenlabs/<voice-id>, azure/<voice-name>
 SPEECH_STT_MODEL=openai/whisper-1              # or azure/en-US
 # SPEECH_TTS_VOICE=alloy                       # optional voice override
@@ -353,7 +356,7 @@ val apiKey = sys.env.get("OPENAI_API_KEY")
 
 ### Naming
 
-- Types: `PascalCase` (`LLMClient`, `CompletionResponse`)
+- Types: `PascalCase` (`LLMClient`, `Completion`)
 - Values/functions: `camelCase` (`apiKey`, `createClient`)
 - Constants: `PascalCase` (`DefaultTimeout`); an external identifier keeps its spelling (`TokenizerId.CL100K_BASE`)
 - Factories, sum types and accessors: see `docs/reference/contributing.md`, "Follow the naming conventions"
@@ -480,7 +483,7 @@ for {
 
 ```scala
 val options = CompletionOptions()
-  .withReasoning(ReasoningEffort.High)  // None, Low, Medium, High
+  .withReasoning(ReasoningEffort.High)  // Minimal, Low, Medium, High, XHigh, Max
   .withMaxTokens(4096)
 
 client.complete(conversation, options)
@@ -537,7 +540,7 @@ Checks) fails otherwise, and when a test that checks `os.name` does not run on W
 
 ### New Sample
 1. Create in `modules/samples/src/main/scala/org/llm4s/samples/<category>/`
-2. Implement with `extends App`
+2. Implement as an `object` with `def main(args: Array[String]): Unit`
 3. Run with `sbt "samples/runMain org.llm4s.samples.<category>.YourExample"`
 
 ### New Provider

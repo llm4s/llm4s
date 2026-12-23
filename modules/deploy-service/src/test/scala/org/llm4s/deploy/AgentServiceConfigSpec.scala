@@ -56,7 +56,101 @@ class AgentServiceConfigSpec extends AnyFlatSpec with Matchers {
     }
   }
 
+  it should "report the original value of an unknown model" in {
+    AgentServiceConfig
+      .load(source("""agent.model = "GPT-4o""""))
+      .left
+      .map(_.message)
+      .left
+      .getOrElse(fail("accepted an unknown model")) should include("'GPT-4o'")
+  }
+
+  it should "report the value of a zero events wait" in {
+    AgentServiceConfig
+      .load(source("events.wait = 0 seconds"))
+      .left
+      .map(_.message)
+      .left
+      .getOrElse(fail("accepted a zero events wait")) should include("was 0")
+  }
+
+  it should "report the value of a zero AG-UI keep-alive" in {
+    AgentServiceConfig
+      .load(source("agui.keepAlive = 0 seconds"))
+      .left
+      .map(_.message)
+      .left
+      .getOrElse(fail("accepted a zero keep-alive")) should include("was 0")
+  }
+
+  // ---- the AG-UI settings (#2451, slice U4) ----
+
+  it should "read the approval switch and the AG-UI keep-alive, both optional" in {
+    AgentServiceConfig.load(source()).map(c => (c.approval, c.aguiKeepAlive)) shouldBe Right((false, 15.seconds))
+    AgentServiceConfig
+      .load(source("agent.approval = true\nagui.keepAlive = 2 seconds"))
+      .map(c => (c.approval, c.aguiKeepAlive)) shouldBe Right((true, 2.seconds))
+  }
+
+  it should "refuse a keep-alive or an events wait above half the server's write timeout, and a zero keep-alive" in {
+    // Undertow ends a connection at the first write after a silence longer than its write timeout; a keep-alive follows
+    // a wait plus a store read and a write, so the wait keeps half the timeout as headroom
+    AgentServiceConfig.WriteTimeout shouldBe 30.seconds
+    AgentServiceConfig.MaxSilence shouldBe 15.seconds
+    Seq(
+      "agui.keepAlive = 16 seconds"  -> "agui.keepAlive",
+      "agui.keepAlive = 29 seconds"  -> "agui.keepAlive",
+      "agui.keepAlive = 30 seconds"  -> "agui.keepAlive",
+      "agui.keepAlive = 0 seconds"   -> "agui.keepAlive",
+      "events.wait = 16 seconds"     -> "events.wait",
+      "events.wait = 29 seconds"     -> "events.wait",
+      "events.wait = 45 seconds"     -> "events.wait",
+      """agent.approval = "maybe"""" -> "agent.approval"
+    ).foreach { (setting, key) =>
+      withClue(setting) {
+        AgentServiceConfig.load(source(setting)).left.map(_.message) match {
+          case Left(message) => message should include(s"llm4s.deploy-service.$key")
+          case Right(config) => fail(s"accepted $config")
+        }
+      }
+    }
+    AgentServiceConfig.load(source("agui.keepAlive = 15 seconds\nevents.wait = 15 seconds")).isRight shouldBe true
+  }
+
+  it should "refuse the same silences in a configuration built in code" in {
+    an[IllegalArgumentException] should be thrownBy AgentServiceConfig.default.copy(eventsWait = 16.seconds)
+    an[IllegalArgumentException] should be thrownBy AgentServiceConfig.default.copy(aguiKeepAlive = 29.seconds)
+    AgentServiceConfig.default.copy(eventsWait = 15.seconds, aguiKeepAlive = 15.seconds).eventsWait shouldBe 15.seconds
+  }
+
   // ---- the one webhook endpoint (#2447, slice H4) ----
+
+  it should "read maxBodyBytes as a size or a number of bytes, 10 MiB by default" in {
+    AgentServiceConfig.default.maxBodyBytes shouldBe 10 * 1024 * 1024
+    AgentServiceConfig.load(source()).map(_.maxBodyBytes) shouldBe Right(10 * 1024 * 1024)
+    AgentServiceConfig.load(source("maxBodyBytes = 64 KiB")).map(_.maxBodyBytes) shouldBe Right(65536)
+    AgentServiceConfig.load(source("maxBodyBytes = 1")).map(_.maxBodyBytes) shouldBe Right(1)
+    AgentServiceConfig.load(source(s"maxBodyBytes = ${Int.MaxValue}")).map(_.maxBodyBytes) shouldBe
+      Right(Int.MaxValue)
+  }
+
+  it should "refuse a maxBodyBytes below 1, above what one array holds or not a size, naming the key and the value" in {
+    Seq("0" -> "was 0", "-1" -> "-1", "2 GiB" -> "was 2147483648", """"plenty"""" -> "plenty").foreach {
+      (value, shown) =>
+        withClue(value) {
+          val message =
+            AgentServiceConfig
+              .load(source(s"maxBodyBytes = $value"))
+              .left
+              .map(_.message)
+              .left
+              .getOrElse(fail("accepted"))
+          message should include("llm4s.deploy-service.maxBodyBytes")
+          message should include(shown)
+        }
+    }
+    an[IllegalArgumentException] should be thrownBy AgentServiceConfig.default.copy(maxBodyBytes = 0)
+  }
 
   it should "configure no webhook endpoint when no url is set" in {
     AgentServiceConfig.load(source()).map(_.webhook) shouldBe Right(None)
@@ -101,6 +195,51 @@ class AgentServiceConfigSpec extends AnyFlatSpec with Matchers {
             (message should not).include("T0SECRETPATH")
           case Right(config) => fail(s"accepted $config")
         }
+      }
+    }
+  }
+
+  // ---- the one schedule (#2446, slice C5) ----
+
+  it should "configure no schedule when no cron is set" in {
+    AgentServiceConfig.load(source("""schedule { id = "example", zone = "UTC" }""")).map(_.schedule) shouldBe Right(
+      None
+    )
+  }
+
+  it should "configure one schedule from a cron, with reference.conf's id, zone, query and keepFor by default" in {
+    val loaded = AgentServiceConfig.load(source("""schedule.cron = "0 9 * * MON-FRI"""")).toOption.flatMap(_.schedule)
+    val s      = loaded.getOrElse(fail("no schedule"))
+    s.id.value shouldBe "example"
+    s.cron.toString shouldBe "0 9 * * MON-FRI"
+    s.zone shouldBe java.time.ZoneId.of("UTC")
+    s.query shouldBe "Scheduled check-in"
+    s.keepFor shouldBe 7.days
+    val full = AgentServiceConfig
+      .load(
+        source(
+          """schedule { id = "daily-report", cron = "30 2 * * *", zone = "Europe/London", query = "Report",
+            |  keepFor = 2 hours }""".stripMargin
+        )
+      )
+      .toOption
+      .flatMap(_.schedule)
+      .getOrElse(fail("no schedule"))
+    (full.id.value, full.zone.getId, full.query, full.keepFor) shouldBe
+      (("daily-report", "Europe/London", "Report", 2.hours))
+  }
+
+  it should "refuse a bad cron, zone, id, empty query or a keepFor that is not positive, naming the key" in {
+    Seq(
+      """schedule.cron = "61 * * * *""""                                -> "schedule.cron",
+      "schedule.cron = \"* * * * *\"\nschedule.zone = \"Mars/Olympus\"" -> "schedule.zone",
+      "schedule.cron = \"* * * * *\"\nschedule.id = \"no spaces\""      -> "schedule.id",
+      "schedule.cron = \"* * * * *\"\nschedule.query = \" \""           -> "schedule.query",
+      "schedule.cron = \"* * * * *\"\nschedule.keepFor = 0 seconds"     -> "schedule.keepFor"
+    ).foreach { (overrides, key) =>
+      withClue(overrides) {
+        AgentServiceConfig.load(source(overrides)).left.toOption.map(_.message).getOrElse(fail("accepted")) should
+          include(s"llm4s.deploy-service.$key")
       }
     }
   }

@@ -161,8 +161,9 @@ private[spring] object SpringProviderSource {
   /** `api-key` and `api_key` are `apiKey`; a name with neither separator is left as written. */
   def camel(segment: String): String =
     segment.split("[-_]").toList.filter(_.nonEmpty) match {
-      case head :: tail if tail.nonEmpty => head + tail.map(part => part.take(1).toUpperCase + part.drop(1)).mkString
-      case _                             => segment
+      case head :: tail if tail.nonEmpty =>
+        head + tail.map(part => part.take(1).toUpperCase(java.util.Locale.ROOT) + part.drop(1)).mkString
+      case _ => segment
     }
 
   /** The HOCON path a property key stands for, or what is wrong with the key. */
@@ -333,8 +334,8 @@ private[spring] object SpringProviderSource {
   private def readSafely(read: => Vector[String]): Vector[String] = Try(read).getOrElse(Vector.empty)
 
   /** A name that holds a credential: a key, secret, token, password or credential, but not the URL of one. */
-  private def looksSecret(name: String): Boolean = {
-    val lower = name.toLowerCase
+  private[spring] def looksSecret(name: String): Boolean = {
+    val lower = name.toLowerCase(java.util.Locale.ROOT)
     Seq("key", "secret", "token", "password", "authorization", "credential").exists(lower.contains) &&
     !lower.endsWith("url")
   }

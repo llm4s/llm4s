@@ -227,7 +227,8 @@ final class RedisVectorStore private (
             }
             .flatMap {
               // Another writer may have created it between the check and this command: that is the same outcome.
-              case RedisReply.Error(message) if !message.toLowerCase.contains("already exists") =>
+              case RedisReply.Error(message)
+                  if !message.toLowerCase(java.util.Locale.ROOT).contains("already exists") =>
                 Left(refused("create index", message))
               case _ => Right(dimension)
             }
@@ -391,7 +392,7 @@ object RedisVectorStore {
 
   /** Whether an error reply says the index does not exist (Redis Query Engine's and `valkey-search`'s wording). */
   private[redis] def isIndexMissing(message: String): Boolean = {
-    val m = message.toLowerCase
+    val m = message.toLowerCase(java.util.Locale.ROOT)
     m.contains("no such index") || m.contains("unknown index name") || (m.contains("index") && m.contains("not found"))
   }
 

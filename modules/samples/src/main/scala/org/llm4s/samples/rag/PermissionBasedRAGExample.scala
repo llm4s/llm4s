@@ -42,6 +42,8 @@ import scala.util.chaining.*
  *   export PGVECTOR_USER=postgres
  *   export PGVECTOR_PASSWORD=postgres
  *   sbt "samples/runMain org.llm4s.samples.rag.PermissionBasedRAGExample"
+ *
+ * @needs service PostgreSQL with pgvector (`PGVECTOR_*`), and an embedding model (`EMBEDDING_MODEL`)
  */
 object PermissionBasedRAGExample extends App {
   private val logger = LoggerFactory.getLogger(getClass)

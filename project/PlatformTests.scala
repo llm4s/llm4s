@@ -68,19 +68,26 @@ object PlatformTests {
       "org.llm4s.http.Llm4sHttpClientSpec",
       "org.llm4s.util.PrivateSqliteFileSpec"
     ),
-    "agent" -> Seq("org.llm4s.assistant.*", "org.llm4s.agent.harness.HostFileBackendSpec"),
+    "agent" -> Seq(
+      "org.llm4s.assistant.*",
+      "org.llm4s.agent.harness.HostFileBackendSpec",
+      "org.llm4s.agent.harness.StandingFilesGuardSpec"
+    ),
     "agentTestkit" -> Seq(
       "org.llm4s.agent.testkit.HostFileBackendContractSpec",
       "org.llm4s.agent.testkit.HostFileBackendReplaySpec"
     ),
     // a golden set's JSONL file, written with \n line endings and read back with CRLF ones, and a run record written
     // into directories it creates, beside the target and moved onto it; output and judge cache entries written the same
-    // way, and a cassette recorded and replayed under a full run (#3431)
+    // way, a cassette recorded and replayed under a full run, and a baseline, record and JUnit report written by
+    // EvalSuite into directories it creates (#3431)
     "llm4sEval" -> Seq(
       "org.llm4s.eval.DatasetFileSpec",
       "org.llm4s.eval.EvalRunGoldenSpec",
       "org.llm4s.eval.EvalCacheSpec",
-      "org.llm4s.eval.CassetteReplaySpec"
+      "org.llm4s.eval.CassetteReplaySpec",
+      "org.llm4s.eval.JUnitReportSpec",
+      "org.llm4s.eval.EvalSuiteSpec"
     ),
     // the cassette file CassetteHttpClient writes and rewrites after each recorded exchange (#459)
     "testkit" -> Seq("org.llm4s.testkit.CassetteHttpClientSpec"),
@@ -104,6 +111,7 @@ object PlatformTests {
       "org.llm4s.mcp.StdioStderrDrainSpec",
       "org.llm4s.mcp.MCPClientImplSpec",
       "org.llm4s.mcp.MCPSessionRecoverySpec",
+      "org.llm4s.mcp.MCPClosedTransportSpec",
       "org.llm4s.mcp.StdioEnvironmentSpec",
       "org.llm4s.mcp.StdioProcessLifecycleSpec",
       "org.llm4s.mcp.MCPStdioServerSpec",

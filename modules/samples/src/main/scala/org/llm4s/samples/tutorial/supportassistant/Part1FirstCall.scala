@@ -12,6 +12,10 @@ import org.llm4s.testkit.{ Reply, ScriptedLLMClient }
  *   sbt "samples/runMain org.llm4s.samples.tutorial.supportassistant.Part1FirstCall"          # scripted, no key
  *   sbt "samples/runMain org.llm4s.samples.tutorial.supportassistant.Part1FirstCall --live"   # your provider
  * }}}
+ *
+ * @needs none a scripted model; `--live` uses your provider instead
+ *
+ * @run sbt "samples/runMain org.llm4s.samples.tutorial.supportassistant.Part1FirstCall [--live]"
  */
 object Part1FirstCall {
 

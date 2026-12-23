@@ -128,6 +128,24 @@ class GeminiThinkingSpec extends AnyFlatSpec with Matchers {
     )
   }
 
+  it should "send the level and recognise the model independently of the default locale" in {
+    // Under a Turkish default locale "high".toUpperCase is "HİGH" (dotted capital I) and
+    // "GEMINI-3-PRO-PREVIEW".toLowerCase is "gemını-3-pro-preview" (dotless i). No finally
+    // (scalafix NoKeywordFinally): Try runs the body, then the locale is restored before .get rethrows.
+    val previous = java.util.Locale.getDefault
+    val outcome = scala.util.Try {
+      java.util.Locale.setDefault(java.util.Locale.forLanguageTag("tr-TR"))
+      plan("gemini-3-pro-preview", CompletionOptions().withReasoning(ReasoningEffort.High)) shouldBe
+        Plan(level("HIGH"), Nil)
+      plan("gemini-3-flash-preview", CompletionOptions().withReasoning(ReasoningEffort.Minimal)) shouldBe
+        Plan(level("MINIMAL"), Nil)
+      GeminiThinking.family("GEMINI-3-PRO-PREVIEW", None) shouldBe
+        Family.Level(Set(ReasoningEffort.Low, ReasoningEffort.High))
+    }
+    java.util.Locale.setDefault(previous)
+    outcome.get
+  }
+
   it should "send a level the model lacks as the nearest it has, and report it" in {
     plan("gemini-3-pro-preview", CompletionOptions().withReasoning(ReasoningEffort.Max)) shouldBe Plan(
       level("HIGH"),

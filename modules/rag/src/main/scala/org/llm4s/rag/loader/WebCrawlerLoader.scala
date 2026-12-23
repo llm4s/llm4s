@@ -328,7 +328,8 @@ final case class WebCrawlerLoader(
      * Check if content type is acceptable.
      */
     private def isAcceptableContentType(contentType: String): Boolean = {
-      val ct = contentType.toLowerCase.split(";").head.trim
+      // the text before the first `;`, which `split(";").head` throws on for a header of `;` (#3936)
+      val ct = contentType.toLowerCase(java.util.Locale.ROOT).takeWhile(_ != ';').trim
       config.acceptContentTypes.exists(accepted => ct.contains(accepted) || accepted.contains(ct))
     }
   }

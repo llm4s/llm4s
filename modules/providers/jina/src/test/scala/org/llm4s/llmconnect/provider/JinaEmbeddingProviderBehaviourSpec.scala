@@ -2,11 +2,12 @@ package org.llm4s.llmconnect.provider
 
 import org.llm4s.types.ProviderModelTypes.{ BaseUrl, ModelName, ProviderId }
 import org.llm4s.security.Secret
-import org.llm4s.error.NetworkError
+import org.llm4s.error.{ NetworkError, RateLimitError }
 import org.llm4s.http.{ HttpRequest, HttpResponse, Llm4sHttpClient, MockHttpClient }
 import org.llm4s.llmconnect.config.{ EmbeddingModelConfig, EmbeddingProviderConfig }
 import org.llm4s.llmconnect.model.EmbeddingRequest
 import org.llm4s.testkit.LocalProviderTestServer
+import org.llm4s.testutil.EchoedCredentials
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import ujson.read
@@ -114,7 +115,7 @@ class JinaEmbeddingProviderBehaviourSpec extends AnyFlatSpec with Matchers {
     }
   }
 
-  "every HTTP status" should "map to an EmbeddingError carrying that status as its code" in {
+  "non-rate-limit HTTP failures" should "map to an EmbeddingError carrying that status as its code" in {
     val table = Seq(
       400 -> "bad request",
       401 -> "Authentication failed",
@@ -123,7 +124,6 @@ class JinaEmbeddingProviderBehaviourSpec extends AnyFlatSpec with Matchers {
       404 -> "no such model",
       413 -> "too large",
       422 -> "unprocessable",
-      429 -> "Rate limit exceeded",
       500 -> "boom",
       502 -> "bad gateway",
       503 -> "unavailable",
@@ -139,7 +139,30 @@ class JinaEmbeddingProviderBehaviourSpec extends AnyFlatSpec with Matchers {
     }
   }
 
-  it should "treat a 2xx other than 200 as an error rather than parse it" in {
+  "a 429" should "clamp a past HTTP date to zero and ignore a delay that cannot fit in a FiniteDuration" in {
+    val cases = Seq("Sat, 1 Jan 2000 00:00:00 GMT" -> Some(0.seconds), "9223372037" -> None)
+    cases.foreach { case (value, delay) =>
+      val http = new MockHttpClient(HttpResponse(429, "slow down", Map("retry-after" -> Seq(value))))
+      embed(http, Seq("a")) match {
+        case Left(error: RateLimitError) => withClue(value)(error.retryAfter shouldBe delay)
+        case other                       => fail(s"expected a RateLimitError, got $other")
+      }
+    }
+  }
+
+  it should "redact echoed credentials in the warning and keep them out of the rate-limit error" in {
+    Seq(EchoedCredentials.Text, EchoedCredentials.JsonError).foreach { reply =>
+      val http            = new MockHttpClient(HttpResponse(429, reply, Map.empty))
+      val (result, lines) = EchoedCredentials.logged(embed(http, Seq("a")))
+      EchoedCredentials.leaked(result.left.toOption.get.message) shouldBe empty
+      val warnings = lines.filter(_.contains("[JinaEmbeddingProvider] Rate limit (429)"))
+      warnings should not be empty
+      warnings.foreach(_ should include("[REDACTED]"))
+      lines.flatMap(EchoedCredentials.leaked) shouldBe empty
+    }
+  }
+
+  "the success status" should "treat a 2xx other than 200 as an error rather than parse it" in {
     val r = embed(new MockHttpClient(HttpResponse(202, """{"data":[]}""", Map.empty)), Seq("a"))
     r.left.toOption.get.code shouldBe Some("202")
   }
@@ -217,20 +240,30 @@ class JinaEmbeddingProviderBehaviourSpec extends AnyFlatSpec with Matchers {
     }
   }
 
-  it should "map a real 429 and a real 500 from the server" in {
-    Seq(429 -> "Rate limit exceeded", 500 -> "boom").foreach { case (status, frag) =>
-      LocalProviderTestServer.withServer("/v1/embeddings")(ex =>
-        LocalProviderTestServer.sendJsonResponse(ex, status, "boom")
-      ) { base =>
-        val err = JinaEmbeddingProvider
-          .fromConfig(cfg(s"$base/v1"))
-          .embed(EmbeddingRequest(Seq("hi"), modelCfg))
-          .left
-          .toOption
-          .get
-        err.code shouldBe Some(status.toString)
-        err.message should include(if (status == 429) frag else "boom")
+  it should "preserve Retry-After on a 429 received over HTTP" in {
+    LocalProviderTestServer.withServer("/v1/embeddings") { ex =>
+      ex.getResponseHeaders.set("Retry-After", "30")
+      LocalProviderTestServer.sendJsonResponse(ex, 429, "slow down")
+    } { base =>
+      JinaEmbeddingProvider.fromConfig(cfg(s"$base/v1")).embed(EmbeddingRequest(Seq("hi"), modelCfg)) match {
+        case Left(error: RateLimitError) => error.retryAfter shouldBe Some(30.seconds)
+        case other                       => fail(s"expected a RateLimitError, got $other")
       }
+    }
+  }
+
+  it should "carry the status and body of a 500 received over HTTP" in {
+    LocalProviderTestServer.withServer("/v1/embeddings")(ex =>
+      LocalProviderTestServer.sendJsonResponse(ex, 500, "boom")
+    ) { base =>
+      val err = JinaEmbeddingProvider
+        .fromConfig(cfg(s"$base/v1"))
+        .embed(EmbeddingRequest(Seq("hi"), modelCfg))
+        .left
+        .toOption
+        .get
+      err.code shouldBe Some("500")
+      err.message should include("boom")
     }
   }
 

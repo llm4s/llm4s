@@ -47,7 +47,7 @@ JAVA_OPTS="-Dllm4s.providers.openai-main.model=gpt-5.6-terra" build/install/hell
 ```
 
 A provider's key comes from its own environment variable (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, ...); see the
-[configuration guide](https://llm4s.org/getting-started/configuration). With no key the sample says which
+[configuration guide](https://llm4s.org/1.1/getting-started/configuration/). With no key the sample says which
 variable to set and exits with status 1, as it does when a call fails.
 
 The embedding model is separate, `llm4s.embeddings.model` in the same file (or `EMBEDDING_MODEL`), because not every

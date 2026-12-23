@@ -23,8 +23,13 @@ import org.slf4j.LoggerFactory
  *  - Google API keys (AIza...)
  *  - Voyage API keys (pa-...)
  *  - Langfuse keys (pk-lf-... / sk-lf-...)
- *  - AWS Access Key IDs (AKIA...)
+ *  - AWS Access Key IDs (AKIA... / ASIA...)
  *  - JWT tokens (eyJ...eyJ...sig)
+ *  - OpenRouter API keys (sk-or-v1-...)
+ *  - xAI API keys (xai-...)
+ *  - Groq API keys (gsk_...)
+ *  - Perplexity API keys (pplx-...)
+ *  - GitHub tokens (ghp_... / gho_... / ghu_... / ghs_... / ghr_... / github_pat_...)
  *
  * Behaviour is controlled by [[org.llm4s.agent.guardrails.GuardrailAction GuardrailAction]]:
  *  - `Block` (default) – reject the text and return a `Left` error.

@@ -30,11 +30,14 @@ modules/core/src/main/scala/org/llm4s/util/process/ProgramResolver.scala        
 modules/doctor/src/main/scala/org/llm4s/doctor/Doctor.scala                                        doctor:org.llm4s.doctor.DoctorSpec
 modules/eval/src/main/scala/org/llm4s/eval/DatasetFile.scala                                       llm4sEval:org.llm4s.eval.DatasetFileSpec
 modules/eval/src/main/scala/org/llm4s/eval/EvalCache.scala                                        llm4sEval:org.llm4s.eval.EvalCacheSpec
+modules/eval/src/main/scala/org/llm4s/eval/EvalSuite.scala                                        llm4sEval:org.llm4s.eval.EvalSuiteSpec
+modules/eval/src/main/scala/org/llm4s/eval/JUnitReport.scala                                      llm4sEval:org.llm4s.eval.JUnitReportSpec
 modules/eval/src/main/scala/org/llm4s/eval/RunRecord.scala                                         llm4sEval:org.llm4s.eval.EvalRunGoldenSpec
 modules/gemini/src/main/scala/org/llm4s/llmconnect/provider/GcloudAdcLocation.scala                  gemini:org.llm4s.llmconnect.provider.GcloudAdcLocationSpec
 modules/gemini/src/main/scala/org/llm4s/config/VertexAIAdcConfigLoader.scala                         gemini:org.llm4s.llmconnect.provider.GcloudAdcLocationSpec
 modules/gemini/src/main/scala/org/llm4s/llmconnect/provider/VertexAIAuthProvider.scala             gemini:org.llm4s.llmconnect.provider.VertexAIAuthProviderSpec
 modules/knowledgegraph/src/main/scala/org/llm4s/knowledgegraph/storage/JsonGraphStore.scala        knowledgegraph:org.llm4s.knowledgegraph.storage.JsonGraphStoreSpec
+modules/mcp/src/main/scala/org/llm4s/mcp/MCPClientImpl.scala                                      mcp:org.llm4s.mcp.MCPClosedTransportSpec
 modules/mcp/src/main/scala/org/llm4s/mcp/MCPServer.scala                                          mcp:org.llm4s.mcp.MCPStdioServerSpec
 modules/mcp/src/main/scala/org/llm4s/mcp/MCPStdioServer.scala                                     mcp:org.llm4s.mcp.MCPStdioServerProcessSpec
 modules/mcp/src/main/scala/org/llm4s/mcp/MCPTransport.scala                                       mcp:org.llm4s.mcp.StdioEnvironmentSpec

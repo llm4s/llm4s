@@ -123,4 +123,52 @@ class MessageValidationSpec extends AnyFlatSpec with Matchers {
 
     ToolMessage("sunny", ToolCallId("call-1")).findToolCallName(history) shouldBe None
   }
+
+  "Message.validateConversation" should "accept several system messages that all lead, as a prompt and history digests" in {
+    val conversation = Seq[Message](
+      SystemMessage("You are a helpful assistant."),
+      SystemMessage("[HISTORY_SUMMARY] The user asked about the order earlier."),
+      SystemMessage("[HISTORY_SUMMARY] The order shipped on Monday."),
+      UserMessage("When does it arrive?")
+    )
+
+    Message.validateConversation(conversation) shouldBe Right(())
+  }
+
+  it should "still refuse a second system message after the conversation has begun" in {
+    val conversation =
+      Seq[Message](SystemMessage("You are a helpful assistant."), UserMessage("Hi"), SystemMessage("Be brief."))
+
+    rejected(Message.validateConversation(conversation)).violations shouldBe List(
+      "System message at index 2 follows a non-system message - system messages belong at the start"
+    )
+  }
+
+  it should "refuse two tool responses to one call" in {
+    val conversation = Seq[Message](
+      UserMessage("What is the weather?"),
+      AssistantMessage(None, Seq(ToolCall(ToolCallId("call-1"), "get_weather", ujson.Obj()))),
+      ToolMessage("sunny", ToolCallId("call-1")),
+      ToolMessage("raining", ToolCallId("call-1"))
+    )
+
+    rejected(Message.validateConversation(conversation)).violations shouldBe List(
+      "Tool call 'call-1' at 1 has 2 tool responses, at messages 2, 3; it must have exactly one"
+    )
+  }
+
+  it should "accept a call id a later message reuses, each call with its own response" in {
+    val call = ToolCall(ToolCallId("call-1"), "get_weather", ujson.Obj())
+    val conversation = Seq[Message](
+      UserMessage("Weather in Paris?"),
+      AssistantMessage(None, Seq(call)),
+      ToolMessage("sunny", ToolCallId("call-1")),
+      AssistantMessage("Sunny in Paris."),
+      UserMessage("And in Rome?"),
+      AssistantMessage(None, Seq(call)),
+      ToolMessage("raining", ToolCallId("call-1"))
+    )
+
+    Message.validateConversation(conversation) shouldBe Right(())
+  }
 }

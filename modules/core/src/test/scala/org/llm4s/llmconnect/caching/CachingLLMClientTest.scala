@@ -9,6 +9,7 @@ import org.llm4s.llmconnect.model._
 import org.llm4s.llmconnect.provider.EmbeddingProvider
 import org.llm4s.types.Result
 import org.llm4s.trace.{ TraceEvent, Tracing }
+import org.llm4s.toolapi.{ Schema, ToolBuilder, ToolFunction }
 
 import java.time.{ Clock, Instant, ZoneId }
 import scala.concurrent.duration._
@@ -105,6 +106,21 @@ class CachingLLMClientTest extends AnyFunSuite with Matchers {
     tracing.events.last shouldBe a[TraceEvent.CacheHit]
   }
 
+  test("At a similarity threshold of 1.0 the same prompt hits: its embedding is exactly as similar to itself") {
+    // (1, 1, 0) scored 0.9999999999999998 against itself, under the threshold, so the same prompt always missed
+    val mockLLM      = new MockLLMClient()
+    val mockEmbed    = new MockEmbeddingClient(Map("Hello" -> Seq(1.0, 1.0, 0.0)))
+    val tracing      = new MockTracing()
+    val exact        = CacheConfig.create(similarityThreshold = 1.0, ttl = 1.hour).getOrElse(fail("Invalid config"))
+    val client       = CachingLLMClient(mockLLM, mockEmbed, embeddingModel, exact, tracing).withClock(new MockClock())
+    val conversation = Conversation.userOnly("Hello").getOrElse(fail())
+
+    client.complete(conversation)
+    client.complete(conversation)
+    mockLLM.callCount shouldBe 1
+    tracing.events.last shouldBe a[TraceEvent.CacheHit]
+  }
+
   test("A conversation with an image bypasses the cache: its prompt is embedded as text") {
     val mockLLM   = new MockLLMClient()
     val mockEmbed = new MockEmbeddingClient(Map("Hello" -> Seq(1.0, 0.0, 0.0)))
@@ -160,6 +176,34 @@ class CachingLLMClientTest extends AnyFunSuite with Matchers {
         missEvent.reason shouldBe TraceEvent.CacheMissReason.OptionsMismatch
       case other => fail(s"Expected CacheMiss but got $other")
     }
+  }
+
+  test("The same tools built again for the next request hit the answer cached with them") {
+    val mockLLM   = new MockLLMClient()
+    val mockEmbed = new MockEmbeddingClient(Map("Hello" -> Seq(1.0, 0.0, 0.0)))
+    val tracing   = new MockTracing()
+    val client    = CachingLLMClient(mockLLM, mockEmbed, embeddingModel, config, tracing).withClock(new MockClock())
+    val conv      = Conversation.userOnly("Hello").getOrElse(fail())
+
+    // as a service does that builds its tools for each request, around that request's settings
+    def tools(unit: String): Seq[ToolFunction[?]] = {
+      val schema = Schema
+        .`object`[Map[String, Any]]("Weather parameters")
+        .withProperty(Schema.property("city", Schema.string("City")))
+      Seq(
+        ToolBuilder[String]("weather", "Looks up the weather", schema)
+          .withHandler(args => args.getString("city").map(city => s"$city: 20 $unit"))
+          .build()
+          .getOrElse(fail())
+      )
+    }
+
+    client.complete(conv, CompletionOptions().withTools(tools("C")))
+    mockLLM.callCount shouldBe 1
+
+    client.complete(conv, CompletionOptions().withTools(tools("C")))
+    mockLLM.callCount shouldBe 1
+    tracing.events.last shouldBe a[TraceEvent.CacheHit]
   }
 
   test("A different thinking or reasoning setting misses as OptionsMismatch; the same one hits") {
@@ -289,22 +333,20 @@ class CachingLLMClientTest extends AnyFunSuite with Matchers {
     tracing.events shouldBe empty
   }
 
-  test("Security: Prompt text excludes assistant messages") {
+  test("A conversation with an assistant turn bypasses the cache: it is never served another conversation's answer") {
     val mockLLM   = new MockLLMClient()
     val mockEmbed = new MockEmbeddingClient(Map.empty)
-    val client =
-      CachingLLMClient(mockLLM, mockEmbed, embeddingModel, config, new MockTracing()).withClock(new MockClock())
+    val tracing   = new MockTracing()
+    val client    = CachingLLMClient(mockLLM, mockEmbed, embeddingModel, config, tracing).withClock(new MockClock())
 
-    val conversation = Conversation(
-      messages = List(
-        UserMessage("What is the weather?"),
-        AssistantMessage("It is 20C in Paris"),
-        UserMessage("And in London?")
-      )
-    )
+    def picked(number: String) =
+      Conversation(Seq(UserMessage("pick a number"), AssistantMessage(number), UserMessage("double it")))
 
-    client.complete(conversation)
+    client.complete(picked("7"))
+    client.complete(picked("3"))
 
-    mockEmbed.lastInput shouldBe Some("user: What is the weather?\nuser: And in London?")
+    mockLLM.callCount shouldBe 2
+    mockEmbed.lastInput shouldBe None
+    tracing.events shouldBe empty
   }
 }

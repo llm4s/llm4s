@@ -6,6 +6,8 @@ description: "Use LLM4S with Apache Pekko: llm4s-pekko exposes streamed completi
 search_title: "LLM4S with Apache Pekko Streams: stream LLM output"
 nav_order: 504
 grand_parent: User Guide
+type: guide
+module: llm4s-pekko
 ---
 
 # Apache Pekko Integration

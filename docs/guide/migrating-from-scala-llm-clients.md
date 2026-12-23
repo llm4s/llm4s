@@ -6,6 +6,7 @@ search_title: "Migrate from sttp-ai or openai-scala-client to LLM4S"
 parent: Coming from Another Library
 nav_order: 603
 grand_parent: User Guide
+type: guide
 ---
 
 # Coming from sttp-ai or openai-scala-client

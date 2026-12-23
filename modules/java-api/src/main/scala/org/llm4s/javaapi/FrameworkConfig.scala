@@ -130,8 +130,9 @@ private[llm4s] object FrameworkConfig {
   /** `api-key` and `api_key` are `apiKey`; a name with neither separator is left as written. */
   def camel(segment: String): String =
     segment.split("[-_]").toList.filter(_.nonEmpty) match {
-      case head :: tail if tail.nonEmpty => head + tail.map(part => part.take(1).toUpperCase + part.drop(1)).mkString
-      case _                             => segment
+      case head :: tail if tail.nonEmpty =>
+        head + tail.map(part => part.take(1).toUpperCase(java.util.Locale.ROOT) + part.drop(1)).mkString
+      case _ => segment
     }
 
   /** The HOCON path a property stands for, or None for a key that is not llm4s's own. */

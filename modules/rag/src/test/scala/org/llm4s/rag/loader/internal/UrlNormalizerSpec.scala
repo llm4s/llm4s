@@ -306,4 +306,25 @@ class UrlNormalizerSpec extends AnyFlatSpec with Matchers {
     UrlNormalizer.isValidHttpUrl("not-a-url") shouldBe false
     UrlNormalizer.isValidHttpUrl("mailto:test@example.com") shouldBe false
   }
+
+  // `URI.getHost` is null and `URI.getPort` is -1 for these (#4200)
+
+  "a host name with an underscore" should "keep its host and its port when normalized (#4200)" in {
+    UrlNormalizer.normalize("HTTP://Docs_Site:8000/guide/#top") shouldBe "http://docs_site:8000/guide"
+    UrlNormalizer.normalize("http://docs_site:80/") shouldBe "http://docs_site/"
+    UrlNormalizer.resolve("http://docs_site:8000/a/b", "../c") shouldBe Some("http://docs_site:8000/c")
+  }
+
+  it should "be a valid HTTP URL with a domain" in {
+    UrlNormalizer.isValidHttpUrl("http://docs_site:8000/guide") shouldBe true
+    UrlNormalizer.extractDomain("http://Docs_Site:8000/guide") shouldBe Some("docs_site")
+    UrlNormalizer.isInDomains("http://api.docs_site/x", Set("docs_site")) shouldBe true
+    UrlNormalizer.isInDomains("http://other_site/x", Set("docs_site")) shouldBe false
+  }
+
+  it should "stay invalid when its authority is malformed for another reason" in {
+    UrlNormalizer.isValidHttpUrl("http://docs_site:8000:9/x") shouldBe false
+    UrlNormalizer.isValidHttpUrl("http://docs_site:abc/x") shouldBe false
+    UrlNormalizer.extractDomain("http://a_b%2Fc:80/x") shouldBe None
+  }
 }

@@ -119,6 +119,30 @@ object AzureTTSClient {
 
   private val VoiceLocale = """([a-z]{2,3}-[A-Z]{2})(?:-.*)?""".r
 
-  private def escapeXml(s: String): String =
-    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&apos;")
+  /**
+   * `s` as XML 1.0 text or a quoted attribute value (#3973): markup escaped, tab, LF and CR kept, and every other
+   * character XML cannot hold (a C0 control such as the vertical tab Word writes for a line break, a lone surrogate,
+   * U+FFFE, U+FFFF) replaced by a space, so Azure is never sent a document it refuses and the words on either side
+   * stay apart. A surrogate pair is one supplementary character and is kept.
+   */
+  private def escapeXml(s: String): String = {
+    val sb = new StringBuilder(s.length)
+    s.codePoints().forEach { cp =>
+      cp match {
+        case '&'                => sb.append("&amp;")
+        case '<'                => sb.append("&lt;")
+        case '>'                => sb.append("&gt;")
+        case '"'                => sb.append("&quot;")
+        case '\''               => sb.append("&apos;")
+        case '\t' | '\n' | '\r' => sb.append(cp.toChar)
+        case c if isXmlChar(c)  => sb.appendAll(Character.toChars(c))
+        case _                  => sb.append(' ')
+      }
+    }
+    sb.toString
+  }
+
+  /** XML 1.0's `Char` production, less tab, LF and CR, which [[escapeXml]] matches first. */
+  private def isXmlChar(c: Int): Boolean =
+    (c >= 0x20 && c <= 0xd7ff) || (c >= 0xe000 && c <= 0xfffd) || (c >= 0x10000 && c <= 0x10ffff)
 }

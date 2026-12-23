@@ -194,6 +194,23 @@ class RetryContractSpec extends AnyFlatSpec with Matchers {
     }
   }
 
+  it should "wait a server's delay up to the policy's bound, and return an error asking for longer unretried" in {
+    val bound = RetryPolicy.MinServerDelayBound
+    for ((retryAfter, attempts) <- Seq(bound - 1.second -> 3, bound -> 3, bound + 1.second -> 1))
+      withClue(retryAfter) {
+        val error  = RateLimitError(ProviderId("anthropic"), retryAfter)
+        val client = new AlwaysFailing(error)
+        val reliable = ReliableClient(
+          client,
+          "contract",
+          ReliabilityConfig(retryPolicy = RetryPolicy.exponentialBackoff(maxAttempts = 3, baseDelay = 1.millis))
+        ).withSleep(_ => ())
+
+        reliable.complete(Conversation(Seq(UserMessage("hi"))), CompletionOptions()) shouldBe Left(error)
+        client.calls.get() shouldBe attempts
+      }
+  }
+
   "Every concrete LLMError the library defines" should "have a row in the contract" in {
     val covered = rows.map(_.error.getClass.getName).toSet
     val missing = concreteErrorClasses().filterNot(covered.contains)

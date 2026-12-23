@@ -6,6 +6,8 @@ search_title: "Use LLM4S with Spring Boot: LLM client starter"
 parent: Java and Kotlin
 nav_order: 407
 grand_parent: User Guide
+type: guide
+module: llm4s-spring-boot-starter
 ---
 
 # Using LLM4S with Spring Boot
@@ -423,7 +425,7 @@ bean (`llm4sClient`, or one of your own):
 - `memoryStore` names a `ChatMemoryStore` bean that keeps the conversations of `@MemoryId` methods; without it each
   service keeps them in memory.
 - The service is built while the context starts, so a mistake the builder refuses (a method with no user message, a
-  `{{placeholder}}` no `@V` names, a tools bean with no `@Tool` method) or a missing tools bean stops the startup,
+  `{% raw %}{{placeholder}}{% endraw %}` no `@V` names, a tools bean with no `@Tool` method) or a missing tools bean stops the startup,
   naming the method or the bean. `@AiService` on a class or on a composed annotation stops it too: put it on each
   interface. With `spring.main.lazy-initialization=true` a service is built when first injected, and fails then.
 - A bean of your own of the service's type replaces it: the starter builds none. A bean whose type is a sub-interface of

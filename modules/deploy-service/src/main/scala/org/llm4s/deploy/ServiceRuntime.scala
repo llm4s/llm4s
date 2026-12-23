@@ -2,13 +2,19 @@ package org.llm4s.deploy
 
 import io.prometheus.metrics.expositionformats.PrometheusTextFormatWriter
 import io.prometheus.metrics.model.registry.PrometheusRegistry
+import org.llm4s.agent.Agent
 import org.llm4s.agent.graph.spi.CheckpointStore
 import org.llm4s.agent.metrics.MeteredCheckpointer
 import org.llm4s.agent.service.{
   AgentWorker,
   DrainReport,
   QueuedAgent,
+  QueuedInput,
+  RunScheduler,
   RunSubmitter,
+  Schedule,
+  ScheduleError,
+  ScheduleTarget,
   WebhookDispatcher,
   WebhookEndpoints,
   WebhookOutbox,
@@ -44,18 +50,27 @@ import scala.util.Try
  *  - with metrics on, a Prometheus registry fed by a `MeteredCheckpointer` and the worker (design 4.59);
  *  - with a webhook endpoint configured (`llm4s.deploy-service.webhook`, #2447), a submitter that refuses any other
  *    name and a `WebhookDispatcher` over the store's outbox, whose settings are `llm4s.agent.webhooks`. Every instance
- *    runs one; the outbox's leases keep two from sending one delivery at once.
+ *    runs one; the outbox's leases keep two from sending one delivery at once;
+ *  - with a store that keeps schedules, a `RunScheduler` over them on every instance (#2446): instances contend only
+ *    in the store's claim of each fire time, so each fires once. With `llm4s.deploy-service.schedule.cron` set, the
+ *    configured schedule is created when the runtime is built, unless the store already has it.
  *
- * [[start]] starts the worker and the dispatcher; [[drain]] drains the worker (`AgentWorker.shutdown`); [[close]]
- * drains it, stops the dispatcher, and closes the client and the store.
+ * [[agent]] is the AG-UI route's ([[AguiRoutes]]): the worker's agent with streaming on, over the same runtime, so a
+ * turn the route runs in this process shares the queue's threads. The worker's own agent does not stream.
+ *
+ * [[start]] starts the worker, the dispatcher and the scheduler; [[drain]] stops the scheduler, then drains the worker
+ * (`AgentWorker.shutdown`); [[close]] drains, stops the dispatcher, and closes the client and the store.
  */
 final class ServiceRuntime private (
   val service: AgentService,
+  val agent: Agent,
+  val metrics: MetricsCollector,
   val worker: AgentWorker,
   val store: CheckpointStore,
   client: LLMClient,
   registry: Option[PrometheusRegistry],
-  dispatcher: Option[WebhookDispatcher]
+  dispatcher: Option[WebhookDispatcher],
+  val scheduler: Option[RunScheduler]
 ):
 
   private val logger  = LoggerFactory.getLogger(getClass)
@@ -70,19 +85,24 @@ final class ServiceRuntime private (
       out.toString(StandardCharsets.UTF_8)
   )
 
-  /** Starts the worker taking queued runs, and the webhook dispatcher when one is configured. */
+  /** Starts the worker taking queued runs, the webhook dispatcher when one is configured, and the scheduler. */
   def start(): Unit =
     worker.start()
     dispatcher.foreach(_.start())
+    scheduler.foreach(_.start())
 
   /**
-   * Drains the worker: it stops taking entries, lets running runs finish within `llm4s.agent.worker.drain.grace`, then
-   * cancels the rest, whose entries another instance recovers at once. Only the first call drains; later ones answer
-   * an empty report. The HTTP endpoints keep answering from the store until [[close]].
+   * Stops the scheduler, so no firing is claimed while the worker drains, then drains the worker: it stops taking
+   * entries, lets running runs finish within `llm4s.agent.worker.drain.grace`, then cancels the rest, whose entries
+   * another instance recovers at once. Only the first call drains; later ones answer an empty report. The HTTP
+   * endpoints keep answering from the store until [[close]].
    */
   def drain(): DrainReport =
     if !drained.compareAndSet(false, true) then DrainReport(Vector.empty, Vector.empty, Vector.empty)
     else
+      // first, so no firing is claimed during the drain grace for a worker that is stopping; a firing it claimed and
+      // had not settled is re-driven by another instance's scheduler
+      scheduler.foreach(s => Try(s.shutdown()).failed.foreach(e => logger.warn("Stopping the scheduler failed", e)))
       val report = worker.shutdown()
       logger.info(
         s"Drained: ${report.finished.size} finished, ${report.cancelled.size} cancelled, " +
@@ -104,6 +124,8 @@ final class ServiceRuntime private (
       Try(store.close()).failed.foreach(e => logger.warn("Closing the checkpoint store failed", e))
 
 object ServiceRuntime:
+
+  private val logger = LoggerFactory.getLogger(classOf[ServiceRuntime])
 
   /** Opens the store `llm4s.agent.checkpointer` names and builds the service over it; nothing is left open on failure. */
   def open(config: AgentServiceConfig): Result[ServiceRuntime] =
@@ -132,22 +154,63 @@ object ServiceRuntime:
             settings <- WebhookConfigLoader.load()
           yield Some((WebhookEndpoints.of(Map(name -> endpoint)), outbox, settings))
       }
+      schedules <- (store.scheduleStore, config.schedule) match
+        case (Right(found), _) => Right(Some(found))
+        case (Left(_), None)   => Right(None)
+        // a configured schedule needs a store that keeps schedules
+        case (Left(missing), Some(_)) => Left(missing)
       client <- ExampleAgent.client(config)
       built = for
-        agent  <- ExampleAgent.build(config.agentId, client, runtime, config, metrics)
-        worker <- AgentWorker(queue, checkpointer, Seq(QueuedAgent(agent)), workerSettings, queueSettings, metrics)
-      yield worker
+        // the worker's agent, and the AG-UI route's: the same graph over the same runtime, streaming its model calls
+        agents <- ExampleAgent.queuedAndStreaming(config.agentId, client, runtime, config, metrics)
+        (queued, agent) = agents
+        worker <- AgentWorker(queue, checkpointer, Seq(QueuedAgent(queued)), workerSettings, queueSettings, metrics)
+      yield (agent, worker)
       _ = built.left.foreach(_ => Try(client.close()))
-      worker <- built
+      started <- built
+      submitter = new RunSubmitter(queue, checkpointer, queueSettings, metrics, hooks.map(_._1))
+      scheduler = schedules.map(new RunScheduler(_, submitter, runtime, metrics = metrics))
+      _ <- scheduler
+        .zip(config.schedule)
+        .fold[Result[Unit]](Right(()))(created(_, _, config))
+        .left
+        .map { e =>
+          Try(client.close()); e
+        }
     yield
-      val submitter = new RunSubmitter(queue, checkpointer, queueSettings, metrics, hooks.map(_._1))
       val dispatcher =
         hooks.map((endpoints, outbox, settings) => new WebhookDispatcher(outbox, endpoints, settings, metrics))
+      val (agent, worker) = started
       new ServiceRuntime(
         new AgentService(submitter, checkpointer, config.agentId, Some(worker)),
+        agent,
+        metrics,
         worker,
         store,
         client,
         registry,
-        dispatcher
+        dispatcher,
+        scheduler
       )
+
+  /**
+   * Creates the configured schedule unless the store has one of its id (design decision 1: a deployment creates its
+   * schedules at start, taking `Exists` as success), naming the service's webhook when one is configured.
+   */
+  private def created(scheduler: RunScheduler, example: ExampleSchedule, config: AgentServiceConfig): Result[Unit] =
+    val schedule = Schedule(
+      example.id,
+      config.agentId,
+      example.cron,
+      QueuedInput.query(example.query),
+      target = ScheduleTarget.FreshThread(Some(example.keepFor)),
+      zone = example.zone,
+      webhook = config.webhook.map(_._1)
+    )
+    scheduler.create(schedule) match
+      case Right(_)                      => Right(())
+      case Left(_: ScheduleError.Exists) =>
+        // the store's schedule wins: a changed cron in the configuration is not applied to it
+        logger.info(s"Schedule '${example.id.value}' exists; kept as stored, not as configured")
+        Right(())
+      case Left(error) => Left(error)

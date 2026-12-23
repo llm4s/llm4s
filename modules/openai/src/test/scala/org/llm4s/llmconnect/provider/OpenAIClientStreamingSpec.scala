@@ -76,6 +76,40 @@ final class OpenAIClientStreamingSpec extends AnyFlatSpec with Matchers with Eit
     chunks.closed shouldBe true
   }
 
+  it should "return a Left when onChunk throws on a faked stream (o1), and record the exchange" in {
+    val config = OpenAIConfig
+      .fromValues(
+        modelName = ModelName("o1"),
+        apiKey = Secret("test-api-key"),
+        organization = None,
+        baseUrl = BaseUrl("https://example.invalid/v1")
+      )
+      .value
+    val reply = OpenAISdkFixtures.completion(
+      """{"id":"chatcmpl-fake-1","created":0,"model":"o1","choices":[{"index":0,
+        |"message":{"role":"assistant","content":"Hello"},"finish_reason":"stop"}]}""".stripMargin
+    )
+    val recorded = ListBuffer.empty[ProviderExchange]
+    val sink = new ProviderExchangeSink:
+      override def record(exchange: ProviderExchange): Unit = recorded += exchange
+    val client = OpenAIClient.forTest(
+      "o1",
+      transport(complete = _ => reply),
+      config,
+      exchangeLogging = ProviderExchangeLogging.Enabled(sink)
+    )
+
+    val result = client.streamComplete(Conversation(Seq(UserMessage("hello"))), CompletionOptions())(_ =>
+      throw new IllegalStateException("consumer failed")
+    )
+
+    result.isLeft shouldBe true
+    recorded should have size 1
+    recorded.head.requestBody should include("hello")
+    recorded.head.responseBody.value should include("chatcmpl-fake-1")
+    recorded.head.errorMessage shouldBe defined
+  }
+
   it should "record provider exchanges for native streaming when logging is enabled" in {
     val model = "gpt-4"
     val config = OpenAIConfig

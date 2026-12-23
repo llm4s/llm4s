@@ -118,6 +118,7 @@ lines = [
     % version,
     "tags: [release]",
     "version: %s" % version,
+    "type: community",
     "---",
     "",
     "<!-- DRAFT from CHANGELOG.md by scripts/new-release-post.sh: rewrite the summary, keep the lists short. -->",
@@ -135,7 +136,7 @@ lines += ["## Upgrading", ""]
 if breaking:
     lines += [github_links(breaking), ""]
 lines += [
-    "Until the 1.0 binary-compatibility baseline is set, any release may break, patch releases included "
+    "A `@Stable` API of a frozen module does not break in 1.x "
     "([compatibility policy](/reference/compatibility-policy#versions)). Every change to act on is in the "
     "[migration guide](/reference/migration). Which releases get fixes, and for how long, is in the "
     "[support policy](/reference/support-policy).",
@@ -149,7 +150,7 @@ lines += [
     ")",
     "```",
     "",
-    "Every artifact, with its tier: [installation guide](/getting-started/installation).",
+    "Every artifact, with its tier: [Modules](/reference/modules).",
     "",
     "Full list of changes: [CHANGELOG](%s/blob/v%s/CHANGELOG.md#%s) &middot; "
     "[GitHub release](%s/releases/tag/v%s)" % (REPO, version, anchor, REPO, version),

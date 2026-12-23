@@ -14,6 +14,7 @@ import org.llm4s.agent.graph.toolloop.Messages
 import org.llm4s.annotation.Experimental
 import org.llm4s.llmconnect.model.{ ContentPart, ToolMessage }
 import org.llm4s.types.Result
+import org.llm4s.util.CodePointBoundary
 import upickle.default.ReadWriter
 
 import java.time.Instant
@@ -116,7 +117,7 @@ final class ToolOutputOffload(
   private def capped(text: String): String =
     val note =
       s"\n[cut: this tool result is ${text.length} characters, over this agent's limit of $thresholdTokens tokens]"
-    SummarizationMiddleware.cut(text, thresholdChars - note.length) + note
+    CodePointBoundary.take(text, thresholdChars - note.length) + note
 
   /** What the model is shown in place of `full`: where it is stored, and its first lines. */
   private def preview(result: OffloadedResult, full: String, wrapped: Boolean): String =
@@ -244,12 +245,7 @@ object ToolOutputOffload:
   private[harness] def segmentOf(key: String): String =
     if key.matches("[A-Za-z0-9_-]{1,64}") then key else sha256(key)
 
-  private def sha256(s: String): String =
-    java.security.MessageDigest
-      .getInstance("SHA-256")
-      .digest(s.getBytes(java.nio.charset.StandardCharsets.UTF_8))
-      .map(b => f"${b & 0xff}%02x")
-      .mkString
+  private def sha256(s: String): String = org.llm4s.util.Hex.sha256(s)
 
   /**
    * The first `n` lines of `s` as `Text.lines` splits it (on `\n`, a trailing `\r` dropped, no empty line after a
@@ -270,7 +266,7 @@ object ToolOutputOffload:
       start = if nl < 0 then s.length else nl + 1
     (head.result(), count)
 
-  private def cutChars(line: String): String = SummarizationMiddleware.cut(line, PreviewLineChars.toLong)
+  private def cutChars(line: String): String = CodePointBoundary.take(line, PreviewLineChars)
 
   /**
    * The text the loop sends for a result: for JSON, a non-blank string as itself and anything else rendered as JSON;

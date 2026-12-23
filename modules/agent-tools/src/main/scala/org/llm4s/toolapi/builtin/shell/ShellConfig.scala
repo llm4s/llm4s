@@ -93,9 +93,15 @@ object ShellConfig {
 
   /**
    * What [[readOnly]] refuses as an argument: the kernel's views of processes (`/proc/<pid>/environ` holds a process's
-   * environment, API keys included), devices and system state.
+   * environment, API keys included), devices and system state. None on Windows, which has no such views (#4035): there
+   * a rooted path names a folder on the current drive, and `C:\dev` is an ordinary one, often where projects are kept.
+   * Its device namespace (`\\.\`, `\\?\`) is refused by every path policy already.
    */
-  val ReadOnlyBlockedPaths: Seq[String] = Seq("/proc", "/sys", "/dev")
+  val ReadOnlyBlockedPaths: Seq[String] = readOnlyBlockedPaths(FileConfig.Platform.current)
+
+  /** [[ReadOnlyBlockedPaths]] on `platform`. */
+  private[builtin] def readOnlyBlockedPaths(platform: FileConfig.Platform): Seq[String] =
+    if (platform == FileConfig.Platform.Windows) Seq.empty else Seq("/proc", "/sys", "/dev")
 
   /** The process variables a command receives unless `inheritedEnvironment` says otherwise. */
   val DefaultInheritedEnvironment: Seq[String] = Seq("PATH", "LANG", "LC_ALL", "TERM", "TZ", "SystemRoot")
@@ -104,7 +110,7 @@ object ShellConfig {
    * Like [[readOnly]], with the file-like arguments of every command held to `policy` (its `isPathAllowed`, with
    * a `..` after a link read both as POSIX and as Windows applies it; see [[ShellConfig]]). This is the
    * configuration to give a model that can read untrusted content: plain [[readOnly]] holds arguments only to the
-   * paths [[ReadOnlyBlockedPaths]] (`/proc`, `/sys`, `/dev`), so `cat` reads any other file the process can read.
+   * paths [[ReadOnlyBlockedPaths]] (`/proc`, `/sys`, `/dev`, off Windows), so `cat` reads any other file the process can read.
    */
   def readOnlyWithin(policy: FileConfig, workingDirectory: Option[String] = None): ShellConfig =
     readOnly(workingDirectory).copy(pathPolicy = Some(policy))
@@ -132,7 +138,7 @@ object ShellConfig {
     ShellConfig(
       allowedCommands = Seq("ls", "cat", "head", "tail", "pwd", "echo", "wc", "date", "whoami", "which", "file"),
       workingDirectory = workingDirectory,
-      // `/proc`, `/sys` and `/dev` refused, so `cat /proc/<ppid>/environ` cannot read the JVM's environment (#3059);
+      // `/proc`, `/sys` and `/dev` refused off Windows (#4035), so `cat /proc/<ppid>/environ` cannot read the JVM's environment (#3059);
       // readOnlyWithin holds the arguments to a whole policy
       pathPolicy = Some(FileConfig(blockedPaths = ShellConfig.ReadOnlyBlockedPaths, blockedNames = Seq.empty))
     )

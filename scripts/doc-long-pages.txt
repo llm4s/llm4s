@@ -1,0 +1,15 @@
+# Docs pages over 800 lines (scripts/check-doc-front-matter.sh, #3779): one path under docs/ per line.
+# A ratchet: this list can only shrink. The check fails on a listed page that is 800 lines or fewer, or gone, until its
+# line is deleted. Never add a page: split it into pages of 800 lines or fewer.
+getting-started/configuration.md
+guide/agents/guardrails.md
+guide/agents/memory.md
+guide/java.md
+guide/permission-based-rag.md
+guide/production-deployment.md
+guide/reliability.md
+guide/writing-a-provider.md
+migrations/1-0-to-1-1-rag-and-memory.md
+migrations/1-0-to-1-1.md
+reference/review-guidelines.md
+reference/workspace-sandbox.md

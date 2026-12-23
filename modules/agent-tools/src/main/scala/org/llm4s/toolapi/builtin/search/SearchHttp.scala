@@ -1,5 +1,7 @@
 package org.llm4s.toolapi.builtin.search
 
+import org.llm4s.util.Deadlines
+
 import org.llm4s.error.{ ConfigurationError, LLMError, TimeoutError, ValidationError }
 import org.llm4s.http.{ HttpFailures, HttpMethod, HttpRequest, HttpResponse, Llm4sHttpClient }
 import org.llm4s.types.Result
@@ -58,7 +60,7 @@ private[search] object SearchHttp {
     timeout: FiniteDuration,
     maxBytes: Int
   ): Result[HttpResponse] = {
-    val deadline = Deadline.now + timeout
+    val deadline = Deadlines.after(timeout)
     client.send(request).flatMap { response =>
       HttpFailures
         .attempt(request.method.name, request.url, timeout)(

@@ -246,8 +246,9 @@ object ThreadPage:
 
   /**
    * The page of `limit` from `found`, which a store read with one row more than the page holds: the extra row only
-   * says that another page follows.
+   * says that another page follows. An `IllegalArgumentException` if `limit` is below 1.
    */
   def of(found: Vector[ThreadSummary], limit: Int): ThreadPage =
+    require(limit >= 1, s"limit must be at least 1, was $limit")
     val page = found.take(limit)
     ThreadPage(page, Option.when(found.size > limit)(page.last.cursor))

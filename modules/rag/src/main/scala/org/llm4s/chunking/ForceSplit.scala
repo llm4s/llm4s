@@ -1,6 +1,6 @@
 package org.llm4s.chunking
 
-import org.llm4s.llmconnect.utils.CodePointBoundary
+import org.llm4s.util.CodePointBoundary
 
 /**
  * The last-resort split every chunker shares (#3009): text longer than `maxSize` cut into parts of at most `maxSize`

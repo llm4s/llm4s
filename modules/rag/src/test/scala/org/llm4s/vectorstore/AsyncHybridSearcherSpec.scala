@@ -114,6 +114,16 @@ class AsyncHybridSearcherSpec extends AnyWordSpec with Matchers with BeforeAndAf
       result.toOption.get.nonEmpty shouldBe true
     }
 
+    "fuse every match at a topK past half of Int.MaxValue" in {
+      // the legs fetch 2 * topK candidates: at Int.MaxValue that wrapped to -2, and each leg found nothing
+      Seq(FusionStrategy.RRF(60), FusionStrategy.WeightedScore(0.5, 0.5)).foreach { strategy =>
+        val result = await(searcher.search(Array(0.85f, 0.15f, 0.0f), "programming language", Int.MaxValue, strategy))
+        withClue(strategy) {
+          result.fold(e => fail(e.formatted), identity).map(_.id).toSet shouldBe docs.map(_._1).toSet
+        }
+      }
+    }
+
     "respect topK limit" in {
       val queryEmbedding = Array(0.85f, 0.15f, 0.0f)
 
@@ -130,6 +140,33 @@ class AsyncHybridSearcherSpec extends AnyWordSpec with Matchers with BeforeAndAf
 
       result shouldBe a[Right[_, _]]
       result.toOption.get shouldBe empty
+    }
+
+    "searchWithReranking returns topK results when topK is above rerankTopK" in {
+      val queryEmbedding = Array(0.85f, 0.15f, 0.0f)
+      val keepOrder = new Reranker {
+        override def rerank(request: RerankRequest): Result[RerankResponse] =
+          Right(
+            RerankResponse(
+              request.documents.zipWithIndex
+                .map { case (doc, idx) => RerankResult(index = idx, score = 1.0 - (idx * 0.1), document = doc) }
+                .take(request.topK.getOrElse(request.documents.size))
+            )
+          )
+      }
+
+      Seq(None, Some(keepOrder)).foreach { reranker =>
+        val result = await(
+          searcher.searchWithReranking(
+            queryEmbedding,
+            "Scala programming",
+            topK = 3,
+            rerankTopK = 1,
+            reranker = reranker
+          )
+        )
+        result.map(_.size) shouldBe Right(3)
+      }
     }
 
     "searchWithReranking without reranker returns top results" in {

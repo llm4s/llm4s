@@ -155,7 +155,9 @@ final class SQLiteKeywordIndex private (
     failure: String
   ): Result[Seq[KeywordSearchResult]] = locked {
     SQLiteKeywordIndex.matchExpression(query) match {
-      case None => Right(Seq.empty)
+      // SQLite reads `LIMIT -1` as no limit, so a `topK` of zero or less must not reach it (#4098)
+      case _ if topK <= 0 => Right(Seq.empty)
+      case None           => Right(Seq.empty)
       case Some(expression) =>
         Try {
           val (filterSql, filterParams) = filter.fold(("1=1", Seq.empty[String]))(filterToSql)

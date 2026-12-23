@@ -18,12 +18,18 @@ import java.util.UUID
  *
  *  @param store          destination for all recorded spans
  *  @param initialTraceId optional fixed trace ID; a random UUID is used when absent
+ *  @param maxPlacedTraces how many placed traces (design 4.58) the collector remembers having registered in the store
+ *                        (default 1024, least recently used dropped first). A trace it no longer remembers is read
+ *                        from the store on its next event. A trace deleted from the store while the collector still
+ *                        remembers it is registered again when it is dropped from this memory or when its root span
+ *                        is next traced.
  *  @tparam F             effect type of the backing store; an implicit [[org.llm4s.util.LiftToResult]]
  *                        instance must be available to bridge `F[A]` into `Result[A]`
  */
 class TraceCollectorTracing[F[_]](
   store: TraceStore[F],
-  initialTraceId: Option[TraceId] = None
+  initialTraceId: Option[TraceId] = None,
+  maxPlacedTraces: Int = TraceCollectorTracing.DefaultMaxPlacedTraces
 )(implicit lift: LiftToResult[F])
     extends Tracing
     with TraceScrubbing.ScrubsKnownSecrets {
@@ -38,8 +44,14 @@ class TraceCollectorTracing[F[_]](
       .flatMap(_ => lift(store.saveSpan(TraceCollectorTracing.scrubbed(eventToSpan(scrubbed)))))
   }
 
-  // the placed traces this collector has made sure the store holds, with the start it stored; guarded by itself
-  private val placedTraces = scala.collection.mutable.Map.empty[String, java.time.Instant]
+  // the placed traces this collector has made sure the store holds, with the start it stored, the least recently used
+  // dropped once there are more than `maxPlacedTraces`; guarded by itself
+  private val placedTraces = new java.util.LinkedHashMap[String, java.time.Instant](16, 0.75f, true) {
+    override def removeEldestEntry(eldest: java.util.Map.Entry[String, java.time.Instant]): Boolean =
+      size() > maxPlacedTraces
+  }
+
+  private[trace] def placedTraceCount: Int = placedTraces.synchronized(placedTraces.size())
 
   /**
    * Makes sure the store holds the trace a placed event is in (design 4.58) before its span is saved, so the trace can
@@ -54,7 +66,7 @@ class TraceCollectorTracing[F[_]](
     // one registration at a time, so two cannot read the trace and overwrite each other's save; remembered only once
     // the store has it, so a failed read or save is tried again with the next event
     placedTraces.synchronized {
-      placedTraces.get(id.value) match {
+      Option(placedTraces.get(id.value)) match {
         case Some(start) if root.isEmpty && !placed.startedAt.isBefore(start) => Right(())
         case _ =>
           lift(store.getTrace(id))
@@ -66,7 +78,8 @@ class TraceCollectorTracing[F[_]](
               }
               lift(store.saveTrace(trace)).map(_ => trace.startTime)
             }
-            .map(start => placedTraces.update(id.value, start))
+            .map(start => placedTraces.put(id.value, start))
+            .map(_ => ())
       }
     }
   }
@@ -356,6 +369,9 @@ class TraceCollectorTracing[F[_]](
 }
 
 object TraceCollectorTracing {
+
+  /** How many placed traces a collector remembers having registered in its store, by default. */
+  val DefaultMaxPlacedTraces: Int = 1024
 
   /**
    * `span` with every registered credential scrubbed from its name, status message and string attributes, and its

@@ -75,14 +75,14 @@ class RunSchedulerSpec
     wrapStore: ScheduleStore => ScheduleStore = identity,
     wrapQueue: RunQueue => RunQueue = identity
   ) {
-    val clock                               = new MovingClock
-    val store                               = InMemoryCheckpointer(clock)
-    val schedules: ScheduleStore            = wrapStore(store.scheduleStore)
-    val queue: RunQueue                     = wrapQueue(store.runQueue)
-    val submitter                           = new RunSubmitter(queue, store, queueSettings)
-    val metrics                             = new RecordingMetrics
-    val scheduler                           = new RunScheduler(schedules, submitter, settings, metrics)
-    def tick(): Unit                        = scheduler.tick().value
+    val clock                    = new MovingClock
+    val store                    = InMemoryCheckpointer(clock)
+    val schedules: ScheduleStore = wrapStore(store.scheduleStore)
+    val queue: RunQueue          = wrapQueue(store.runQueue)
+    val submitter                = new RunSubmitter(queue, store, queueSettings)
+    val metrics                  = new RecordingMetrics
+    val scheduler    = new RunScheduler(schedules, submitter, new GraphRuntime(store, clock), settings, metrics)
+    def tick(): Unit = scheduler.tick().value
     def firings(of: String): Vector[Firing] = scheduler.firings(tenant, id(of)).value
 
     def schedule(

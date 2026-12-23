@@ -21,6 +21,15 @@ class RateLimitedLoggerSpec extends AnyFlatSpec with Matchers with MockFactory {
     result shouldBe true
   }
 
+  it should "log the first call even when the throttle is longer than the clock has been running (#4033)" in {
+    val mockLogger  = mock[Logger]
+    val rateLimited = RateLimitedLogger(mockLogger, throttle = 36500.days, throttleCount = 100)
+
+    (mockLogger.warn(_: String)).expects("Test message").once()
+
+    rateLimited.warn("Test message") shouldBe true
+  }
+
   it should "suppress subsequent calls within the time window" in {
     val mockLogger  = mock[Logger]
     val rateLimited = RateLimitedLogger(mockLogger, throttle = 60.seconds, throttleCount = 100)

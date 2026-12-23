@@ -5,6 +5,7 @@ parent: Scala AI
 nav_order: 5
 description: "Call OpenAI, Anthropic, Google Gemini, Ollama and other LLM providers from Scala through one LLMClient, choosing the provider in configuration, not code."
 search_title: "Call OpenAI, Anthropic, Gemini or Ollama from Scala"
+type: evaluate
 ---
 
 # Call OpenAI, Anthropic, Gemini or Ollama from Scala

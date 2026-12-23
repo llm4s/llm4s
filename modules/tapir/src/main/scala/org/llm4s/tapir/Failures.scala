@@ -1,5 +1,6 @@
 package org.llm4s.tapir
 
+import org.llm4s.util.CodePointBoundary
 import sttp.tapir.DecodeResult
 
 /** Decode failures as sentences a model can act on. */
@@ -28,6 +29,14 @@ private[tapir] object Text {
   /** The most characters of a response or argument a tool error quotes. */
   val Limit = 2000
 
+  /**
+   * `text` cut to [[Limit]] characters, never between the two halves of a surrogate pair (an emoji), which would send
+   * the model an unpaired surrogate (#3910): a pair the limit falls inside is dropped whole.
+   */
   def truncate(text: String): String =
-    if (text.length <= Limit) text else s"${text.take(Limit)}... (${text.length - Limit} more characters)"
+    if (text.length <= Limit) text
+    else {
+      val kept = CodePointBoundary.take(text, Limit)
+      s"$kept... (${text.length - kept.length} more characters)"
+    }
 }

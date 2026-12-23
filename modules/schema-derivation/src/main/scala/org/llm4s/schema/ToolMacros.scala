@@ -28,7 +28,7 @@ private[schema] object ToolMacros {
     name
       .replaceAll("([A-Z]+)([A-Z][a-z])", "$1_$2")
       .replaceAll("([a-z0-9])([A-Z])", "$1_$2")
-      .toLowerCase
+      .toLowerCase(java.util.Locale.ROOT)
 
   /**
    * A Scaladoc comment's main text (everything before the first tag, its paragraphs separated by a blank line) and

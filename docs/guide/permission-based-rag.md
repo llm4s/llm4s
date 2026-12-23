@@ -4,8 +4,10 @@ title: Permission-Based RAG
 description: "Add access control to RAG in LLM4S: organise documents in collections, grant principals access, and retrieve only what a user may read."
 search_title: "Permission-based RAG with access control in Scala"
 parent: RAG and Data
-nav_order: 306
+nav_order: 305
 grand_parent: User Guide
+type: guide
+module: llm4s-rag
 ---
 
 # Permission-Based RAG
@@ -376,6 +378,28 @@ searchIndex.ingest(CollectionPath.unsafe("hr"), "draft", Seq.empty, Map.empty, V
 `rag.ingestWithPermissions` and `rag.moveWithPermissions` take a `Visibility` too, with the metadata given
 explicitly. `Nobody` is stored as the reserved principal id 0, which no principal has (`PrincipalId(0)` throws), so it needs no
 schema change and a search admits no one to it. `Collection.visibility` reads a collection's.
+
+An admin console reads the list, has someone edit it, and saves it later. Pass the `queryableBy` it read as `expected`,
+and the save applies only if the list has not changed meanwhile, instead of silently undoing the other change:
+
+```scala
+val hrPath = CollectionPath.unsafe("hr")
+
+// Read: queryableBy is what the administrator starts from, and what the save expects to find
+val read: Result[Option[Collection]] = collections.get(hrPath)
+
+// Edit, then save
+def save(before: Collection, edited: Visibility): String =
+  collections.updateVisibility(hrPath, edited, expected = before.queryableBy) match {
+    case Right(saved)                => s"saved: ${saved.visibility}"
+    case Left(_: VisibilityConflict) => "409: someone else changed it; read it again" // nothing was written
+    case Left(other)                 => s"failed: ${other.message}"
+  }
+```
+
+Read with `get(path)`, not `get(path, userAuth)`, which cuts the list for a non-admin. A list that was changed and changed
+back counts as unchanged. A `CollectionStore` that is not `PgCollectionStore` refuses this update with a
+`ConfigurationError` until it overrides it.
 
 ### Permission Inheritance
 

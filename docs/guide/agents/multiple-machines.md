@@ -3,10 +3,12 @@ layout: page
 title: Running agents on several machines
 description: "Run an LLM4S agent service as several instances sharing threads through one PostgreSQL database, with a run queue, workers and recovery of dead runs."
 search_title: "Run LLM agents on several machines with PostgreSQL"
-nav_order: 9
+nav_order: 12
 parent: Agents
 grand_parent: User Guide
-cites_open_issues: [2447, 3712]
+cites_open_issues: [2446, 2447, 3712]
+type: guide
+module: llm4s-agent
 ---
 
 # Running agents on several machines
@@ -36,7 +38,7 @@ and your service puts its own endpoints, authentication and protocol in front of
 
 - a **store** over the shared database (`PostgresCheckpointer`, `llm4s-agent-checkpoint-postgres`), which holds every
   thread's checkpoints and events and the **run queue**, and, if your agents keep files or memories across threads,
-  their [long-term store](durable-checkpointers#long-term-memory-on-the-same-database) (`store.longTermStore()`);
+  their [long-term store](postgres-checkpointer#long-term-memory-on-the-same-database) (`store.longTermStore()`);
 - a **`RunSubmitter`** that your endpoints call to queue a run, follow its events, cancel it or delete a thread;
 - an **`AgentWorker`** that takes queued runs, runs them on your agents, recovers runs whose worker died, runs the
   retention sweep and drains on shutdown.
@@ -98,7 +100,7 @@ yield (store, runtime, queue)
   every instance.
 
 The store's details - fencing, notification, the registry - are in
-[Durable Checkpointers](durable-checkpointers#the-postgresql-store).
+[Durable Checkpointers](postgres-checkpointer).
 
 ## The queue and the workers
 
@@ -208,6 +210,10 @@ Give the process `grace + exitTimeout` plus a margin to stop (Kubernetes'
 **Readiness is `worker.health()`**: the worker is running, its loop is alive and the store answers. Keep liveness on
 the process alone: restarting instances because the database is down turns an outage into a crash loop.
 
+To watch the whole cycle (submit, take, run, close) in one JVM with no database or API key, run the
+[OfflineRunQueueExample](/examples/#offline-run-queue): it queues two questions on the in-memory store's
+`runQueue`, and an `AgentWorker` runs each one and closes its entry.
+
 ## Cancel and the busy-thread policy
 
 **Cancel from any machine** with `submitter.cancel(tenant, CancelTarget.Entry(entryId), note)`, or
@@ -223,7 +229,7 @@ should not be - the tool call it died in would only hang again - cancel the entr
 `ThreadBusy`). The thread is settled at once and is free for its next turn; the entry closes
 `Failed(FailureReason.Abandoned)` when a worker next takes it, with nothing run again, even if the thread has taken
 other turns by then, and the entries queued behind it run after it. See
-[Tool Side Effects](index#tool-side-effects) in the agents guide.
+[Tool Side Effects](agent-tools#tool-side-effects) in the agents guide.
 
 **A message for a busy thread** - one with an open entry or a live run of the submitter's tenant - follows the
 submission's `policy`. Another tenant's entries and runs on the same thread id are never reported: they do not make
@@ -406,6 +412,69 @@ dispatcher at a time. Its metrics are `llm4s.agent.webhook.*` ([Observability](.
 service wires one endpoint, named `default`, from `LLM4S_SERVICE_WEBHOOK_URL` and `LLM4S_SERVICE_WEBHOOK_SECRET`; a run
 names it with `"webhook": "default"`.
 
+## Scheduled runs
+
+A schedule runs an agent at the times a cron expression names, in a time zone, through the run queue: on one thread
+that each run continues, or on a fresh thread each time. Schedules are rows in the store, so any instance can create or
+change one, and a `RunScheduler` on every instance fires each fire time **once**, whichever instances die
+([#2446](https://github.com/llm4s/llm4s/issues/2446); [design](https://github.com/llm4s/llm4s/blob/main/docs/superpowers/specs/2026-11-22-scheduled-runs-design.md)).
+
+```scala
+import org.llm4s.agent.service.{ CronExpression, QueuedInput, RunScheduler, Schedule, ScheduleId, ScheduleTarget, WebhookName }
+
+import java.time.ZoneId
+import scala.concurrent.duration.*
+
+// every instance: one scheduler over the store's schedules, its submitter and a runtime to delete threads with
+val scheduled = for
+  schedules <- store.scheduleStore
+  scheduler  = new RunScheduler(schedules, submitter, runtime, metrics = metrics)
+  _          = scheduler.start()
+  id        <- ScheduleId.of("morning-report")
+  cron      <- CronExpression.parse("0 9 * * MON-FRI")
+  hook      <- WebhookName.of("orders")
+  created <- scheduler.create(
+    Schedule(id, agentId, cron, QueuedInput.query("Summarise yesterday's orders"), tenantId = Some(tenant))
+      .withZone(ZoneId.of("Europe/London"))
+      .withTarget(ScheduleTarget.FreshThread(keepFor = Some(7.days)))
+      .withWebhook(hook)
+  )
+yield created
+```
+
+- **Once per fire time.** Each scheduler ticks every 15 seconds; a fire time is claimed in the store in one step,
+  then submitted under the key `llm4s:schedule:<id>:<epoch second>`, then recorded (`scheduler.firings`). An instance
+  that dies after its claim leaves the firing to another, which submits it under the same key 30 seconds later: one
+  entry either way. Time is the store's, so hosts whose clocks disagree agree on what is due.
+- **Missed fire times** (`withMissed`): `FireOnce`, the default, runs one late run after an outage however many fire
+  times passed; `Skip(lateAfter)` records a fire time later than that as skipped.
+- **A busy thread** (`withBusy`, thread-bound schedules): the queue's own policy. `Reject`, the default, records the
+  firing skipped.
+- **Fresh threads** are deleted `keepFor` after their firing, 7 days by default, once no entry on the thread is open:
+  a run still queued or running, the firing's or a follow-up's, holds the thread until it closes. A follow-up queued
+  after the scheduler found the thread idle and before the delete lands is closed `Cancelled(ThreadDeleted)`, as any
+  entry that races a delete is. A run suspended for an approval or a question has no open entry, so its thread is
+  deleted at the deadline with the question unanswered: give such schedules a `keepFor` longer than an answer takes,
+  or `None`. `None` keeps them. The deadline is on the firing, so deleting the schedule leaves nothing behind.
+- **Webhooks**: a schedule's webhook is checked when it is created or updated, as `submit` checks one, against the
+  submitter's resolver for the schedule's tenant, and each firing's entry names it. A firing that makes no entry
+  (skipped, abandoned, refused) sends nothing; it is in `firings` and the `llm4s.agent.schedule.*` metrics.
+- **Encryption**: wrap the schedules with `EncryptingScheduleStore` and the queue with `EncryptingRunQueue`, with the
+  same keys, on every instance. A schedule's input is sealed; its id, cron expression, zone, policies and webhook name
+  stay in plain, because the store orders and claims by them. An instance without a schedule's key skips it and leaves
+  it to one that has the key.
+- **A shredded tenant**: when you destroy a tenant's key, also delete or pause the tenant's schedules
+  (`scheduler.schedules` lists them, then `delete` or `pause`; none of them needs the key). Otherwise they stay due,
+  are read again on every tick, and once 10,000 are due (at the default batch of 100) the schedules due behind them
+  do not fire. `EncryptingScheduleStore` logs a warning that names up to ten of the tenants as that limit is reached,
+  again when those tenants change, and every hour while it lasts. The SQLite and PostgreSQL stores log theirs the same
+  way when rows they cannot read back hold others back.
+
+A schedule's input is fixed: every run gets the same query. Create schedules from your deployment's start-up code,
+taking `ScheduleError.Exists` as done. The example service does: set `LLM4S_SERVICE_SCHEDULE_CRON` (and
+`LLM4S_SERVICE_SCHEDULE_ZONE`) and it creates a schedule `example` that names its webhook, and every instance runs a
+scheduler.
+
 ## The example deployment
 
 `modules/deploy-service` is an example agent service on this kernel (unpublished; copy it rather than depend on it):
@@ -413,6 +482,8 @@ submit a run, follow it over Server-Sent Events from a sequence number, cancel i
 readiness, Prometheus metrics and SIGTERM draining. `deploy/overlays/postgres` runs three replicas of it against one
 Postgres, with a PodDisruptionBudget. [`deploy/README.md`](https://github.com/llm4s/llm4s/blob/main/deploy/README.md)
 has the endpoints, the environment variables and the `kubectl` steps.
+Its event streams have a 30-second write timeout, so the service does not start with
+`llm4s.deploy-service.events.wait` or `agui.keepAlive` above 15 seconds: a longer silence would end the connection.
 
 Its exit test, `MultiMachineExitSpec` in `modules/it` (`sbt testIntegration`), starts three processes of it on one
 schema and checks, through their HTTP endpoints: a run submitted through one instance, executed by another, streamed
@@ -505,9 +576,9 @@ A store schema change does not roll: there are no expand-then-contract migration
 - **One database.** The SPI is open to another store, but PostgreSQL is the only multi-machine store shipped.
 - **No HTTP server product.** Endpoints, authentication, Agent Protocol, A2A and AG-UI belong to the service you build
   on the kernel; the example service shows one shape and authenticates nothing (its `X-Tenant-Id` header is not auth).
-- **Not yet:** semantic search in the shared long-term store, cron, durable versioned assistants
+- **Not yet:** semantic search in the shared long-term store, durable versioned assistants
   ([in memory](#versioned-assistants) only), background subagents. See the [parity matrix](../../reference/agent-platform-parity) for where each went. (Encryption at rest is
-  [here](durable-checkpointers#encrypting-what-the-store-holds): wrap the store, its queue and its long-term store
+  [here](checkpoint-encryption): wrap the store, its queue and its long-term store
   on every instance, with the same keys.)
 
 ## See also

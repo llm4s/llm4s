@@ -386,6 +386,26 @@ class GraphRAGSpec extends AnyFunSuite with Matchers with LoneElement {
     prompt should include("finance themes and relationships")
   }
 
+  test("the Hybrid prompt writes its scores with a point and ASCII digits, whatever the default locale is") {
+    val store = new InMemoryGraphStore()
+    store.upsertNode(Node("alice", "Person", Map("name" -> ujson.Str("Alice")))).isRight shouldBe true
+    val vectorResults =
+      Seq(HybridSearchResult("c0", "Alice signed the audit.", 0.9, metadata = Map("entityId" -> "alice")))
+    // German writes 0,9000; Marathi writes its own digits
+    for (tag <- Seq("de-DE", "mr-IN")) withClue(tag) {
+      val llm      = new RecordingLLM()
+      val previous = java.util.Locale.getDefault
+      try {
+        java.util.Locale.setDefault(java.util.Locale.forLanguageTag(tag))
+        new GraphRAG(store, llm).hybridSearch("Who signed the audit?", vectorResults).isRight shouldBe true
+      } finally java.util.Locale.setDefault(previous)
+
+      val prompt = llm.promptsFor("hybrid vector and graph evidence").loneElement
+      prompt should include("(c0, score=0.9000)")
+      (prompt should include).regex("""\(score=[0-9]\.[0-9]{4} vector=[0-9]\.[0-9]{4} graph=[0-9]\.[0-9]{4}\)""")
+    }
+  }
+
   test("each Hybrid hit is scored from the vector results that seed or mention it, so the weights change the order") {
     val vectorResults = Seq(
       HybridSearchResult("c0", "A short note.", 0.2, metadata = Map("entityId" -> "alice")),

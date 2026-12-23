@@ -5,7 +5,7 @@ metadata:
     - "llm4s"
     - "llm"
     - "ai"
-  guide: "https://llm4s.org/guide/quarkus"
+  guide: "https://llm4s.org/1.1/guide/quarkus/"
   categories:
     - "ai"
   status: "experimental"

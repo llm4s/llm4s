@@ -4,7 +4,7 @@ import org.llm4s.error.ConfigurationError
 import org.llm4s.security.Secret
 import org.llm4s.types.Result
 import org.llm4s.llmconnect.config.LangfuseConfig
-import org.llm4s.llmconnect.utils.CodePointBoundary
+import org.llm4s.util.CodePointBoundary
 import org.llm4s.trace.{ LangfuseBatchSender, LangfuseHttpApiCaller, LangfuseOtlp, TraceContext }
 import org.llm4s.trace.LangfuseOtlp.{ Observation, ObservationType, TraceAttributes }
 import org.slf4j.LoggerFactory
@@ -335,7 +335,7 @@ object RAGASLangfuseObserver {
         .toRight(
           ConfigurationError(
             s"RAGASLangfuseObserver needs a Langfuse $name key: set llm4s.tracing.langfuse.${name}Key " +
-              s"(LANGFUSE_${name.toUpperCase}_KEY)"
+              s"(LANGFUSE_${name.toUpperCase(java.util.Locale.ROOT)}_KEY)"
           )
         )
     for {

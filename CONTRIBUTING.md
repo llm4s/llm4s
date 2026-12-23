@@ -20,7 +20,7 @@ If you forget, sign off your most recent commit with:
 git commit --amend -s --no-edit
 ```
 
-Pull requests are checked for DCO sign-off automatically in CI. The [Legal and IP FAQ](https://llm4s.org/reference/legal-faq) explains what the sign-off certifies and what the project has not decided.
+Pull requests are checked for DCO sign-off automatically in CI. The [Legal and IP FAQ](https://llm4s.org/1.1/reference/legal-faq/) explains what the sign-off certifies and what the project has not decided.
 
 ## Getting Started as a Contributor
 
@@ -184,7 +184,7 @@ and `scripts/check-workflow-security.sh` (Quick Checks) holds a pull request to 
 
 See [CLAUDE.md](CLAUDE.md) for detailed guidelines. Key points:
 
-- **Naming:** Types `PascalCase`, values `camelCase`, constants `SCREAMING_SNAKE_CASE`
+- **Naming:** Types `PascalCase`, values `camelCase`, constants `PascalCase` (an external identifier keeps its spelling, as in `TokenizerId.CL100K_BASE`)
 - **Error handling:** Use `Result[A]`, not exceptions
 - **Configuration:** Only at app edge (samples, CLIs, tests) - never in core code
 - **Type safety:** Use newtypes for domain values (`ApiKey`, `ModelName`)
@@ -324,7 +324,7 @@ Together, Fireworks, xAI, vLLM, LM Studio and others. If that works, a recipe in
 whole contribution.
 
 Write a dialect only when the provider needs something the generic path
-[does not do](docs/guide/providers.md#what-the-generic-path-does-and-does-not-do): reasoning
+[does not do](docs/reference/providers/openai-compatible.md#what-the-generic-path-does-and-does-not-do): reasoning
 parameters, reading its thinking or reasoning tokens, a different message or `response_format`
 encoding, a different system role, tool-call ids in its own format, or refusing a field the
 standard format sends.
@@ -491,18 +491,31 @@ sbt scalafmtAll       # Format code
   table, cited issues, ...) and lists the ones that failed. `--model FILE` adds the checks that read the build model
   (`sbt "dumpBuildModel FILE"`), `--online` the state of each cited issue. The code blocks need sbt:
   `sbt "samples/Test/compile; testDocs"`.
-- **Issue links:** a page that links an llm4s issue says in its front matter how it cites it:
-  `cites_open_issues` ("tracked in", "not yet"), `cites_closed_issues` ("added in") or `cites_issues` (a pointer
-  whose state the text does not rely on; `cites_issues: all` for a release post, a migration guide or an RFC).
-  `scripts/check-cited-issues.sh` fails an undeclared link, and weekly CI fails a page whose open issue has closed.
+- **Issue links:** a page that says something is not done yet links its issue and lists it in `cites_open_issues`.
+  The pull request that closes an issue updates every page that lists it; CI fails that pull request otherwise. Other
+  issue links need no declaration.
 - **Description:** every page has a `description` of 50 to 170 characters (`scripts/check-doc-seo.sh`).
+- **Type, module, since** (`scripts/check-doc-front-matter.sh`, #3779):
+  - `type:` on every page, by what the page does: `start` (nothing to a first call), `tutorial` (one app, one
+    storyline), `guide` (explains a feature or module), `recipe` (one task, under ~150 lines), `reference` (looked
+    up), `upgrade` (a breaking change or deprecation), `evaluate` (helps a team decide to adopt), `project` (for
+    people changing LLM4S) or `community` (people, events, news posts).
+  - `module:` names the published artifact(s) the page documents, `llm4s-rag` or `[llm4s-rag, llm4s-rag-testkit]`,
+    from `docs/_data/modules.yml`; every published module is some page's. A hub page that only mentions modules has none.
+  - `since: X.Y.Z` is the release that first shipped what the page documents; leave it out for anything 1.0.0 had.
+    A page about a new, unreleased module needs it. The new site labels a page "New in X.Y" while its `since` is newer
+    than the release the version documents.
+  - `nav_order` is an integer. A page has at most 800 lines, and a group of `site/ia/page-map.json` at most 12
+    pages: `scripts/doc-long-pages.txt` and `scripts/doc-nav-groups.txt` list today's exceptions, and only shrink. A
+    group's number there is a ceiling, not a count, and `*` marks a collection (Cookbook, Upgrading) with none, so
+    a new recipe or release page does not edit the list.
 
 ### Checked code blocks
 
 The fenced ```` ```scala ```` blocks of the pages listed in `DocSnippets.pages` (`project/DocSnippets.scala`)
 compile as test sources of `samples`, so `sbt samples/Test/compile` (and `sbt test`) fails when a snippet no longer
 matches the code. Which pages are checked, and the order to convert the rest in, is on the
-[conversion plan](https://llm4s.org/contribute/doc-snippets-plan) (`docs/contribute/doc-snippets-plan.md`).
+[conversion plan](https://llm4s.org/1.1/contribute/doc-snippets-plan/) (`docs/contribute/doc-snippets-plan.md`).
 
 - **Add a page:** add its path, relative to `docs/`, to `DocSnippets.pages`, then run `sbt samples/Test/compile`
   and fix what fails. A block that uses an API that no longer exists is a documentation bug: rewrite it to the

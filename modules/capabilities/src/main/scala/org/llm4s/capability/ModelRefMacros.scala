@@ -33,7 +33,7 @@ private[capability] object ModelRefMacros {
 
   private def qualifiedId(metadata: ModelMetadata): String =
     val id = metadata.modelId.asString
-    if (id.toLowerCase.startsWith(metadata.provider.asString + "/")) id
+    if (id.toLowerCase(java.util.Locale.ROOT).startsWith(metadata.provider.asString + "/")) id
     else s"${metadata.provider.asString}/$id"
 
   /**
@@ -91,7 +91,7 @@ private[capability] object ModelRefMacros {
   /** The known id nearest to `written` by edit distance, when it is near enough to be a typo of it. */
   private def closest(written: String, ids: List[String]): Option[String] =
     ids
-      .map(id => (distance(written.toLowerCase, id.toLowerCase), id))
+      .map(id => (distance(written.toLowerCase(java.util.Locale.ROOT), id.toLowerCase(java.util.Locale.ROOT)), id))
       .minOption
       .collect { case (d, id) if d <= math.max(2, written.length / 4) => id }
 

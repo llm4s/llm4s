@@ -27,6 +27,8 @@ import scala.util.chaining._
  *   # (docs/getting-started/configuration.md#embeddings-configuration)
  *   export EMBEDDING_MODEL=ollama/nomic-embed-text
  *   sbt "samples/runMain org.llm4s.samples.rag.RAGBuilderExample"
+ *
+ * @needs provider for its last part only: a configured provider and an embedding model (`EMBEDDING_MODEL`)
  */
 object RAGBuilderExample extends App {
   private val logger = LoggerFactory.getLogger(getClass)

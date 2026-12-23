@@ -1,9 +1,10 @@
 ---
 layout: landing
 title: News
-nav_order: 8.6
+nav_order: 12
 permalink: /news/
 description: "LLM4S news: a post for each release with what is new and how to upgrade, plus community news. Follow it with the Atom feed."
+type: community
 ---
 
 <section class="lp-hero lp-hero--page" aria-labelledby="news-hero">

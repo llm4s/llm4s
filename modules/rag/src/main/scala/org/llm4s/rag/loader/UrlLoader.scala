@@ -196,7 +196,9 @@ object UrlLoader {
     resp: PinnedHttpClient.Response,
     contentType: String
   ): org.llm4s.types.Result[String] = {
-    val mime = contentType.toLowerCase(java.util.Locale.ROOT).split(";").head.trim
+    // the text before the first `;`: `split(";").head` throws on a header with no media type (`;`), as `split` drops
+    // the empty strings it would hold (#3936)
+    val mime = contentType.toLowerCase(java.util.Locale.ROOT).takeWhile(_ != ';').trim
     // text, JSON, XML and every structured `+json` / `+xml` type (ld+json, rss+xml, atom+xml) is decoded and returned
     // as it is; only a binary format goes to the extractor, whose parser-less fallback cannot read these
     val isText = mime.isEmpty || mime.startsWith("text/") || mime == "application/json" || mime == "application/xml" ||

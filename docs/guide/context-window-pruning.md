@@ -3,9 +3,11 @@ layout: page
 title: Context Window Pruning
 description: "Keep a long conversation inside the model's context window with LLM4S pruning strategies: oldest first, middle out, recent turns and adaptive."
 search_title: "Context window pruning for LLM conversations in Scala"
-nav_order: 211
+nav_order: 3
 parent: Agents
 grand_parent: User Guide
+type: guide
+module: llm4s-agent
 ---
 
 # Context Window Pruning Strategies
@@ -661,3 +663,6 @@ val config = ContextWindowConfig(
 
 Choose **AdaptiveWindowing**, built from the model registry, when the model changes between deployments. Choose
 **OldestFirst** with a `maxTokens` for everything else.
+
+Pruning drops whole messages. To keep more of what the old turns said, compact tool output and condense old history
+into digests before anything is dropped, with [Context management](context-management).

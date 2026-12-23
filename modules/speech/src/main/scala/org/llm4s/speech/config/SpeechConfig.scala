@@ -50,10 +50,13 @@ final case class TTSConfig(
  */
 object TTSConfig {
 
-  /** OpenAI: the base URL [[SpeechConfigLoader.tts]] uses when `llm4s.speech.openai.baseUrl` is not set. */
+  /** OpenAI: the base URL [[SpeechConfigLoader.tts]] uses when `llm4s.speech.openai.baseUrl` is not set or blank. */
   val DEFAULT_OPENAI_BASE_URL: String = "https://api.openai.com"
 
-  /** ElevenLabs: the base URL [[SpeechConfigLoader.tts]] uses when `llm4s.speech.elevenlabs.baseUrl` is not set. */
+  /**
+   * ElevenLabs: the base URL [[SpeechConfigLoader.tts]] uses when `llm4s.speech.elevenlabs.baseUrl` is not set or
+   * blank.
+   */
   val DEFAULT_ELEVENLABS_BASE_URL: String = "https://api.elevenlabs.io"
 
   /**
@@ -113,7 +116,7 @@ final case class STTConfig(
  */
 object STTConfig {
 
-  /** OpenAI: the base URL [[SpeechConfigLoader.stt]] uses when `llm4s.speech.openai.baseUrl` is not set. */
+  /** OpenAI: the base URL [[SpeechConfigLoader.stt]] uses when `llm4s.speech.openai.baseUrl` is not set or blank. */
   val DEFAULT_OPENAI_BASE_URL: String = "https://api.openai.com"
 
   /**

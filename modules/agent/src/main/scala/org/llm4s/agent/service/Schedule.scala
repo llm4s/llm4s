@@ -81,6 +81,11 @@ enum MissedFirings:
  *  - `nextFireAt`: the next fire time no instance has claimed yet; each claim moves it on.
  *
  * `paused` is set with [[withPaused]]: a paused schedule is never due and never claimed.
+ *
+ * `webhook` names the endpoint each firing's entry tells when it closes (decision 7, #2447): copied onto the firing's
+ * submission, so a firing that makes no entry (skipped, abandoned, refused) sends none. `RunScheduler.create` and
+ * `update` refuse a name the submitter's resolver does not know for the schedule's tenant, as `RunSubmitter.submit`
+ * does; only the name is stored.
  */
 @Experimental
 final case class Schedule private (
@@ -93,22 +98,25 @@ final case class Schedule private (
   input: QueuedInput,
   busy: BusyThreadPolicy,
   missed: MissedFirings,
+  webhook: Option[WebhookName],
   paused: Boolean,
   revision: Long,
   createdAt: Option[Instant],
   updatedAt: Option[Instant],
   nextFireAt: Option[Instant]
 ):
-  def withAgentId(a: AgentId): Schedule           = copy(agentId = a)
-  def withCron(c: CronExpression): Schedule       = copy(cron = c)
-  def withZone(z: ZoneId): Schedule               = copy(zone = z)
-  def withTarget(t: ScheduleTarget): Schedule     = copy(target = t)
-  def withInput(i: QueuedInput): Schedule         = copy(input = i)
-  def withBusy(b: BusyThreadPolicy): Schedule     = copy(busy = b)
-  def withMissed(m: MissedFirings): Schedule      = copy(missed = m)
-  def withTenantId(t: TenantId): Schedule         = copy(tenantId = Some(t))
-  def withTenantId(t: Option[TenantId]): Schedule = copy(tenantId = t)
-  def withPaused(p: Boolean): Schedule            = copy(paused = p)
+  def withAgentId(a: AgentId): Schedule             = copy(agentId = a)
+  def withCron(c: CronExpression): Schedule         = copy(cron = c)
+  def withZone(z: ZoneId): Schedule                 = copy(zone = z)
+  def withTarget(t: ScheduleTarget): Schedule       = copy(target = t)
+  def withInput(i: QueuedInput): Schedule           = copy(input = i)
+  def withBusy(b: BusyThreadPolicy): Schedule       = copy(busy = b)
+  def withMissed(m: MissedFirings): Schedule        = copy(missed = m)
+  def withWebhook(w: WebhookName): Schedule         = copy(webhook = Some(w))
+  def withWebhook(w: Option[WebhookName]): Schedule = copy(webhook = w)
+  def withTenantId(t: TenantId): Schedule           = copy(tenantId = Some(t))
+  def withTenantId(t: Option[TenantId]): Schedule   = copy(tenantId = t)
+  def withPaused(p: Boolean): Schedule              = copy(paused = p)
 
   /** This schedule as a store holds it: its revision, times and next fire time the store's. */
   private[llm4s] def stored(
@@ -130,7 +138,7 @@ object Schedule:
 
   /**
    * A schedule not yet stored: revision 0, no times. By default each firing runs on a fresh thread kept for 7 days,
-   * in UTC, as no tenant, a busy thread refusing it and a missed fire time run once, late.
+   * in UTC, as no tenant, a busy thread refusing it, a missed fire time run once, late, and no webhook told of it.
    */
   def apply(
     id: ScheduleId,
@@ -141,9 +149,10 @@ object Schedule:
     tenantId: Option[TenantId] = None,
     zone: ZoneId = ZoneOffset.UTC,
     busy: BusyThreadPolicy = BusyThreadPolicy.Reject,
-    missed: MissedFirings = MissedFirings.FireOnce
+    missed: MissedFirings = MissedFirings.FireOnce,
+    webhook: Option[WebhookName] = None
   ): Schedule =
-    new Schedule(id, tenantId, agentId, cron, zone, target, input, busy, missed, false, 0L, None, None, None)
+    new Schedule(id, tenantId, agentId, cron, zone, target, input, busy, missed, webhook, false, 0L, None, None, None)
 
   /**
    * Why `schedule` cannot be created or saved, empty when it can (decision 4 and the review of slice C3): its input

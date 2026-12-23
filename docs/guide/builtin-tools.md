@@ -3,10 +3,11 @@ layout: page
 title: Built-in Tools
 description: "Ready-made agent tools in LLM4S: calculator, date and time, UUID, JSON, files, HTTP, shell and web search, with the bundles and their configuration."
 search_title: "Built-in agent tools in LLM4S: files, HTTP, web search"
-parent: Agents
-nav_order: 212
+parent: Tools and MCP
+nav_order: 1
 grand_parent: User Guide
-cites_closed_issues: [1723, 1734, 1766, 1807]
+type: guide
+module: llm4s-agent-tools
 ---
 
 # Built-in Tools
@@ -140,7 +141,7 @@ a call without it comes back as a `Left` naming it. The others have defaults.
 The built-in file tools read text files on the host, and write them in the development bundle. They do not edit a
 file in place, delete, move, search or read bytes, and they will not gain those features in 1.x. An agent that needs
 them uses the workspace: `llm4s-workspace-client` keeps the files in a container, and the harness file tools of
-`llm4s-agent` work on them through `WorkspaceFileBackend` ([Workspace Sandbox](agents/#workspace-sandbox)).
+`llm4s-agent` work on them through `WorkspaceFileBackend` ([Workspace Sandbox](agents/harness#workspace-sandbox)).
 
 | Feature | Built-in file tools (`llm4s-agent-tools`) | Workspace (`llm4s-workspace-client`) |
 |---------|-------------------------------------------|--------------------------------------|
@@ -358,11 +359,11 @@ sandbox.
 | `maxOutputSize` | 20,000 characters of stdout and of stderr each |
 | `environment` | none: extra variables, set on top of the environment the command receives |
 | `inheritedEnvironment` | `PATH`, `LANG`, `LC_ALL`, `TERM`, `TZ` and `SystemRoot` (those that exist); `development()` passes the whole environment |
-| `pathPolicy` | none: the file-like arguments of a command are not checked (`readOnly()` refuses `/proc`, `/sys` and `/dev`) |
+| `pathPolicy` | none: the file-like arguments of a command are not checked (`readOnly()` refuses `/proc`, `/sys` and `/dev`, off Windows) |
 
 `ShellConfig.readOnly()` allows `ls`, `cat`, `head`, `tail`, `pwd`, `echo`, `wc`, `date`, `whoami`, `which` and
-`file`, with `/proc`, `/sys` and `/dev` refused as arguments (`ShellConfig.ReadOnlyBlockedPaths`), so
-`cat /proc/<pid>/environ` cannot read the JVM's environment. `ShellConfig.readOnlyWithin(policy)` is the same list with the working directory and every file-like argument
+`file`, with `/proc`, `/sys` and `/dev` refused as arguments off Windows (`ShellConfig.ReadOnlyBlockedPaths`), so
+`cat /proc/<pid>/environ` cannot read the JVM's environment. Windows has no such paths, so there the list is empty (#4035). `ShellConfig.readOnlyWithin(policy)` is the same list with the working directory and every file-like argument
 held to a `FileConfig` by its `isPathAllowed` (the rule above, with a `..` after a link read both the POSIX and the
 Windows way).
 

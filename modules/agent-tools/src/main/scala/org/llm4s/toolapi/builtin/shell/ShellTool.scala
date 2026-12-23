@@ -105,6 +105,12 @@ object ShellResult {
  */
 object ShellTool {
 
+  /**
+   * The clock a command's `executionTime` is measured on: the monotonic one, since a wall-clock step (an NTP
+   * correction, a resumed VM) would distort a duration (#4033).
+   */
+  private[builtin] def nowNanos(): Long = System.nanoTime()
+
   private def createSchema = Schema
     .`object`[Map[String, Any]]("Shell command parameters")
     .withProperty(
@@ -642,7 +648,7 @@ object ShellTool {
     originalCommand: String,
     config: ShellConfig
   ): Either[String, ShellResult] = {
-    val startTime = System.currentTimeMillis()
+    val startTime = nowNanos()
 
     Try {
       val processBuilder = new ProcessBuilder(tokens: _*)
@@ -681,7 +687,7 @@ object ShellTool {
               exitCode = f.exitCode,
               stdout = f.stdout,
               stderr = f.stderr,
-              executionTime = (System.currentTimeMillis() - startTime).millis,
+              executionTime = ((nowNanos() - startTime) / 1_000_000L).millis,
               truncated = f.truncated,
               timedOut = f.timedOut
             )

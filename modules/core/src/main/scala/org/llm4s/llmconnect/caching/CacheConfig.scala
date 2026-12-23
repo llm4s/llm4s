@@ -52,7 +52,7 @@ object CacheConfig {
    * Constructs a validated [[CacheConfig]].
    *
    * All constraints are checked together before returning; the resulting
-   * `Left` lists every violation separated by `"; "`.
+   * `Left` is a `ValidationError` on the field `CacheConfig` with one violation per failed constraint.
    *
    * @param similarityThreshold Must be in `[0.0, 1.0]` inclusive; `NaN` is rejected.
    * @param ttl                 Duration must be strictly positive.
@@ -74,7 +74,7 @@ object CacheConfig {
       if (maxSize <= 0) Some("maxSize must be positive") else None
     ).flatten
 
-    if (errors.nonEmpty) Left(ValidationError(errors.mkString("; "), "CacheConfig"))
+    if (errors.nonEmpty) Left(ValidationError("CacheConfig", errors))
     else Right(new CacheConfig(similarityThreshold, ttl, maxSize))
   }
 }

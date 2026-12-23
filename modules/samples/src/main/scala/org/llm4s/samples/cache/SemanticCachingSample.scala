@@ -33,6 +33,8 @@ import scala.util.Using
  *   (docs/getting-started/configuration.md#running-the-samples)
  *
  * Run with: sbt "samples/runMain org.llm4s.samples.cache.SemanticCachingSample"
+ *
+ * @needs api-key `OPENAI_API_KEY`, with an OpenAI section selected with `LLM4S_PROVIDER`
  */
 object SemanticCachingSample extends App {
   private val logger = LoggerFactory.getLogger(getClass)

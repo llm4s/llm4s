@@ -1,14 +1,12 @@
 package org.llm4s.agent.graph
 
-import java.nio.charset.StandardCharsets
-import java.security.MessageDigest
 import java.util.concurrent.locks.ReentrantLock
 import scala.jdk.CollectionConverters.*
 
 /** The hex SHA-256 of a string's UTF-8 bytes. */
 private[graph] object Sha256:
   def hex(text: String): String =
-    org.llm4s.util.Hex.of(MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8)))
+    org.llm4s.util.Hex.sha256(text)
 
 /**
  * One node's cache of results by input, bounded and least-recently-used. `ticker` is a monotonic

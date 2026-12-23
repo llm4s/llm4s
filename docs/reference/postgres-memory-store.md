@@ -5,6 +5,8 @@ description: "PostgresMemoryStore for LLM4S agents: durable memories with metada
 search_title: "Postgres memory store for LLM agents in Scala"
 nav_order: 10
 parent: Reference
+type: reference
+module: llm4s-memory-postgres
 ---
 
 # Postgres Memory Store
@@ -115,7 +117,7 @@ def memories(pool: DataSource) =
 
 Store calls are blocking JDBC; from effectful code run them on the blocking pool (`IO.blocking`, `Sync[F].blocking`,
 `ZIO.attemptBlocking`). The vector-store guide's
-[Sharing your application's connection pool](../guide/vector-store.html#sharing-your-applications-connection-pool)
+[Sharing your application's connection pool](../guide/vector-store-pgvector#sharing-your-applications-connection-pool)
 section has a complete doobie example inside a cats-effect `Resource`.
 
 ### Tenants

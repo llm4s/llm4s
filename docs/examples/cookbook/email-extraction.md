@@ -6,6 +6,7 @@ search_title: "Extract structured data from an email with an LLM in Scala"
 parent: Cookbook
 grand_parent: Examples
 nav_order: 2
+type: recipe
 ---
 
 # Extract structured data from an email

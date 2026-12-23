@@ -6,6 +6,8 @@ description: "Use LLM4S in direct style on JDK 21 virtual threads: plain Result 
 search_title: "LLM4S in direct style: Ox, virtual threads, Flow streaming"
 nav_order: 505
 grand_parent: User Guide
+type: guide
+module: llm4s-ox
 ---
 
 # Direct Style and Ox

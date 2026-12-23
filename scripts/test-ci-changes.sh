@@ -189,6 +189,7 @@ expect 'a guide a consumer checks' 'docs consumers'                      "touchp
 expect 'a ScalaDoc script'     'docs'                                    "touchp scripts/check-scaladoc-warnings.sh"
 expect 'a changelog fragment'  'none'                                    "touchp changelog.d/core/1.md"
 expect 'another script'        'none'                                    "touchp scripts/check-doc-seo.sh"
+expect 'the docs site v2'      'none'                                    "touchp site/convert/src/convert.ts"
 expect 'a consumer script'     'consumers'                               "touchp scripts/check-bom-consumers.sh"
 expect 'another workflow'      'none'                                    "touchp .github/workflows/pages.yml"
 expect 'an unknown kind of file: every module, so every module-based job' 'code windows consumers spring performance other' \

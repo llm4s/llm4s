@@ -9,6 +9,7 @@ import java.nio.file.{ Files, Paths }
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.{ ConcurrentHashMap, Executors, ScheduledExecutorService, TimeUnit }
 import scala.concurrent.{ ExecutionContext, Future }
+import scala.concurrent.duration._
 import scala.util.{ Failure, Success, Try }
 
 /**
@@ -115,7 +116,7 @@ object RunnerMain extends cask.MainRoutes {
         logger.error(msg)
         throw new IllegalArgumentException(msg)
     }
-  private val idleExit = new IdleExit(idleTimeout, System.currentTimeMillis())
+  private val idleExit = new IdleExit(idleTimeout, monotonicMillis())
   private val exiting  = new java.util.concurrent.atomic.AtomicBoolean(false)
 
   // Initialize workspace interface
@@ -177,6 +178,10 @@ object RunnerMain extends cask.MainRoutes {
   // Constants
   private val HeartbeatTimeoutMs            = 30000L // 30 seconds timeout
   private val HeartbeatCheckIntervalSeconds = 10L
+
+  // Heartbeat and idle times are measured on this clock, not the wall clock, so a clock change (an NTP step, a host
+  // resuming from sleep) neither times out live connections nor holds off a timeout, as the client's side does.
+  private def monotonicMillis(): Long = System.nanoTime() / 1000000L
   // Max captured output size per stream for final ExecuteCommandResponse payload
   private val MaxOutputSize = 1024L * 1024L // 1MB per stream
 
@@ -201,7 +206,7 @@ object RunnerMain extends cask.MainRoutes {
     // each inbound message bounded by what a write of the largest file allowed can take (#3413)
     RunnerAccess.guard(token, request)(BoundedWebSocket(maxInboundMessage) { channel =>
       logger.info(s"WebSocket connection opened")
-      connections.put(channel, new AtomicLong(System.currentTimeMillis()))
+      connections.put(channel, new AtomicLong(monotonicMillis()))
 
       cask.WsActor {
         case cask.Ws.Text(message) =>
@@ -240,7 +245,7 @@ object RunnerMain extends cask.MainRoutes {
     logger.debug(s"Received WebSocket message: $message")
 
     // Update heartbeat timestamp for this connection
-    Option(connections.get(channel)).foreach(_.set(System.currentTimeMillis()))
+    Option(connections.get(channel)).foreach(_.set(monotonicMillis()))
 
     Try(read[WebSocketMessage](message)) match {
       case Success(msg) => handleMessage(channel, msg)
@@ -422,19 +427,12 @@ object RunnerMain extends cask.MainRoutes {
     }
   }
 
-  private def toErrorResponse(commandId: String)(e: Throwable): WorkspaceAgentErrorResponse =
-    e match {
-      case ex: WorkspaceAgentException => WorkspaceAgentErrorResponse(commandId, ex.error, ex.code, ex.details)
-      // any other failure `Try` caught, an `Error` such as a StackOverflowError among them: the command still gets
-      // its response (#3063), never a silence the client waits out
-      case ex =>
-        WorkspaceAgentErrorResponse(
-          commandId,
-          Option(ex.getMessage).getOrElse("Execution failed"),
-          "EXECUTION_FAILED",
-          Some(ex.getStackTrace.mkString("\n"))
-        )
-    }
+  private def toErrorResponse(commandId: String)(e: Throwable): WorkspaceAgentErrorResponse = {
+    // an unexpected failure's stack trace is the operator's, in the runner's log: the response reaches the model (#3926)
+    if (!e.isInstanceOf[WorkspaceAgentException])
+      logger.error(s"Command $commandId failed unexpectedly: ${e.getMessage}", e)
+    WorkspaceAgentInterfaceImpl.errorResponse(commandId, e)
+  }
 
   /**
    * Handle ExecuteCommand with true streaming - sends StreamingOutputMessage chunks for stdout/stderr and a final
@@ -485,7 +483,7 @@ object RunnerMain extends cask.MainRoutes {
   private def startHeartbeatMonitor(): Unit =
     heartbeatExecutor.scheduleAtFixedRate(
       () => {
-        val currentTime = System.currentTimeMillis()
+        val currentTime = monotonicMillis()
         val iterator    = connections.entrySet().iterator()
 
         while (iterator.hasNext) {
@@ -503,7 +501,7 @@ object RunnerMain extends cask.MainRoutes {
           }
         }
 
-        if (idleExit.observe(connections.size(), System.currentTimeMillis()) && exiting.compareAndSet(false, true)) {
+        if (idleExit.observe(connections.size(), monotonicMillis()) && exiting.compareAndSet(false, true)) {
           logger.warn(s"No client has been connected for ${idleTimeout.fold("ever")(_.toString)}: exiting (#3053)")
           // on a thread of its own: exit runs the shutdown hook, which waits for this executor to finish
           new Thread(() => System.exit(0), "llm4s-runner-idle-exit").start()
@@ -562,14 +560,8 @@ object RunnerMain extends cask.MainRoutes {
     workspaceInterface.deleteScratch()
     clientEarlyCancels.clear()
 
-    Try {
-      heartbeatExecutor.shutdown()
-      if (!heartbeatExecutor.awaitTermination(5, TimeUnit.SECONDS)) heartbeatExecutor.shutdownNow()
-    }.recover { case _: InterruptedException => heartbeatExecutor.shutdownNow() }
-
-    Try {
-      executor.shutdown()
-      if (!executor.awaitTermination(5, TimeUnit.SECONDS)) executor.shutdownNow()
-    }.recover { case _: InterruptedException => executor.shutdownNow() }
+    // each waited for up to 5 seconds, then stopped; on an interrupted thread too, the interrupt kept (#4031)
+    PoolStop.stop(heartbeatExecutor, 5.seconds)
+    PoolStop.stop(executor, 5.seconds)
   }
 }

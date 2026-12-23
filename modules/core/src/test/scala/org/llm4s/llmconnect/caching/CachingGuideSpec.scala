@@ -1,5 +1,6 @@
 package org.llm4s.llmconnect.caching
 
+import org.llm4s.error.ValidationError
 import org.llm4s.types.ProviderModelTypes.ModelName
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.config.EmbeddingModelConfig
@@ -222,6 +223,19 @@ class CachingGuideSpec extends AnyWordSpec with Matchers with EitherValues with 
       message should include("maxSize must be positive")
     }
 
+    "name CacheConfig as the field and give each violated constraint as its own violation (#4077)" in {
+      CacheConfig.create(1.5, 0.seconds, 0) match {
+        case Left(error: ValidationError) =>
+          error.field shouldBe "CacheConfig"
+          error.violations shouldBe List(
+            "similarityThreshold must be between 0.0 and 1.0",
+            "ttl must be positive",
+            "maxSize must be positive"
+          )
+        case other => fail(s"expected a ValidationError, got $other")
+      }
+    }
+
     "reject a NaN or infinite similarityThreshold" in {
       CacheConfig.create(Double.NaN, 1.second).left.value.message should include(
         "similarityThreshold must be between 0.0 and 1.0"
@@ -375,12 +389,13 @@ class CachingGuideSpec extends AnyWordSpec with Matchers with EitherValues with 
       embedder.calls.get shouldBe 0
     }
 
-    "match on user and system messages only: assistant text is not compared" in {
+    "bypass the cache for a conversation with an assistant turn: its text is not compared" in {
       val embedder = new FakeEmbeddingClient(Map("thinking" -> Seq(1.0, 0.0, 0.0), "other" -> Seq(0.0, 1.0, 0.0)))
       val (client, llm, _, _, _) = fixture(embedder = embedder)
       client.complete(Conversation(Seq(UserMessage("what is 2+2"), AssistantMessage("thinking"), UserMessage("and?"))))
       client.complete(Conversation(Seq(UserMessage("what is 2+2"), AssistantMessage("other"), UserMessage("and?"))))
-      llm.calls.get shouldBe 1
+      llm.calls.get shouldBe 2
+      embedder.calls.get shouldBe 0
     }
 
     "evict the least recently used entry beyond maxSize" in {

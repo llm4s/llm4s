@@ -19,6 +19,13 @@ class StreamFlowSpec extends AnyFlatSpec with Matchers with TimeLimitedTests {
   override def timeLimit: Span               = Span(2, Minutes)
   override val defaultTestSignaler: Signaler = ThreadSignaler
 
+  // The outcome is recorded before the provider's thread has finished exiting, so wait for it, with a bound (#3944)
+  private def providerThreadEnded(recording: Recording): Boolean =
+    recording.thread.get().forall { thread =>
+      thread.join(DeadlineSeconds * 1000L)
+      !thread.isAlive
+    }
+
   "streamFlow" should "deliver the provider's chunks in order" in {
     val client = ScriptedLLMClient.sequence(Reply.text("abcdef")).withChunkSize(1)
     client.streamFlow(conversation).textDeltas.runToList() shouldBe List("a", "b", "c", "d", "e", "f")
@@ -49,7 +56,7 @@ class StreamFlowSpec extends AnyFlatSpec with Matchers with TimeLimitedTests {
       case Some(Left(_: CancelledError)) => succeed
       case other                         => fail(s"the provider call was not cancelled: $other")
     }
-    recording.thread.get().exists(_.isAlive) shouldBe false
+    providerThreadEnded(recording) shouldBe true
   }
 
   it should "interrupt the provider call when the consumer's scope ends" in {
@@ -64,7 +71,7 @@ class StreamFlowSpec extends AnyFlatSpec with Matchers with TimeLimitedTests {
       case Some(Left(_: CancelledError)) => succeed
       case other                         => fail(s"the provider call was not cancelled: $other")
     }
-    recording.thread.get().exists(_.isAlive) shouldBe false
+    providerThreadEnded(recording) shouldBe true
   }
 
   it should "refuse every later chunk at once when the provider ignores the interrupt" in {

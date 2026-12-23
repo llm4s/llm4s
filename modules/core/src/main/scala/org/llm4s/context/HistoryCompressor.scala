@@ -3,6 +3,7 @@ package org.llm4s.context
 import org.llm4s.annotation.Experimental
 import org.llm4s.llmconnect.model._
 import org.llm4s.types.{ Result, SemanticBlockId }
+import org.llm4s.util.CodePointBoundary
 import org.slf4j.LoggerFactory
 import scala.util.matching.Regex
 
@@ -131,8 +132,9 @@ object HistoryCompressor {
     val recentMessages: Seq[Message] =
       (keptOlder ++ recent).flatMap(_.messages)
 
-    // If multiple digest messages exceed cap, consolidate them into one within cap.
-    val digestTotalTokens = digestMessages.map(tokenCounter.countMessage).sum
+    // If the digests exceed the cap, consolidate them into one within it. The cap is measured on the digests'
+    // own text, as consolidateDigests measures it, not on the marker, notice and tags every digest is wrapped in.
+    val digestTotalTokens = olderDigests.map(d => tokenCounter.countMessage(SystemMessage(d.content))).sum
     val finalDigestMsgs: Seq[Message] =
       if (digestTotalTokens <= capTokens) digestMessages
       else {
@@ -200,15 +202,15 @@ object HistoryCompressor {
 
     // Add constraints and decisions
     if (info.constraints.nonEmpty) {
-      builder.append(s"Rules[${info.constraints.head.take(50)}...] ")
+      builder.append(s"Rules[${CodePointBoundary.take(info.constraints.head, 50)}...] ")
     }
     if (info.decisions.nonEmpty) {
-      builder.append(s"Decision[${info.decisions.head.take(50)}...] ")
+      builder.append(s"Decision[${CodePointBoundary.take(info.decisions.head, 50)}...] ")
     }
 
     // Add errors and status codes
     if (info.errors.nonEmpty) {
-      builder.append(s"Error[${info.errors.head.take(40)}...] ")
+      builder.append(s"Error[${CodePointBoundary.take(info.errors.head, 40)}...] ")
     }
     if (info.statusCodes.nonEmpty) {
       builder.append(s"Status[${info.statusCodes.mkString(",")}] ")
@@ -219,7 +221,7 @@ object HistoryCompressor {
       builder.append(s"Tools[${info.toolUsage.length} used] ")
     }
     if (info.outcomes.nonEmpty) {
-      builder.append(s"Result[${info.outcomes.head.take(40)}...] ")
+      builder.append(s"Result[${CodePointBoundary.take(info.outcomes.head, 40)}...] ")
     }
 
     // Add URLs if present
@@ -241,7 +243,7 @@ object HistoryCompressor {
 
     val truncated =
       if (consolidatedContent.length > targetTokens * 4) // ~4 chars per token
-        consolidatedContent.take(targetTokens * 4) + "..."
+        CodePointBoundary.take(consolidatedContent, targetTokens * 4) + "..."
       else
         consolidatedContent
 
@@ -249,6 +251,15 @@ object HistoryCompressor {
       content = truncated,
       originalTokens = digests.map(_.originalTokens).sum
     )
+  }
+
+  /**
+   * The first `max` characters of `text` for a human-readable preview, cut with `CodePointBoundary.take` so an
+   * emoji is never split, and followed by `...` only when something was cut (#4078).
+   */
+  private[context] def preview(text: String, max: Int = 50): String = {
+    val kept = CodePointBoundary.take(text, max)
+    if (kept.length < text.length) kept + "..." else kept
   }
 }
 

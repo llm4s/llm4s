@@ -4,8 +4,10 @@ title: Modular RAG Example
 description: "A modular RAG example for LLM4S: ingestion, retrieval and generation as separate modules, how to run the sample and use your own document folder."
 search_title: "Modular RAG example in Scala with LLM4S"
 parent: RAG and Data
-nav_order: 307
+nav_order: 308
 grand_parent: User Guide
+type: guide
+module: llm4s-rag
 ---
 
 # Modular RAG Example

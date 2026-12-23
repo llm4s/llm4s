@@ -119,6 +119,61 @@ class ServiceRuntimeSpec extends AnyFlatSpec with TestTimeLimit with Matchers wi
     receiver.stop()
   }
 
+  // ---- the scheduler (#2446, slice C5) ----
+
+  private def example(cron: String = "0 9 * * MON-FRI") =
+    ExampleSchedule(
+      org.llm4s.agent.service.ScheduleId.of("example").toOption.get,
+      org.llm4s.agent.service.CronExpression.parse(cron).toOption.get,
+      java.time.ZoneId.of("Europe/London"),
+      "Scheduled check-in",
+      2.hours
+    )
+
+  "ServiceRuntime with a schedule" should "create it at start, naming the webhook, and take an existing one as done" in {
+    val receiver = new Receiver
+    val endpoint = org.llm4s.agent.service.WebhookEndpoint
+      .of(receiver.url, org.llm4s.security.Secret(SecretText), allowPrivateAddresses = true)
+      .toOption
+      .get
+    val name   = org.llm4s.agent.service.WebhookName.of("default").toOption.get
+    val memory = new InMemoryCheckpointer()
+    val store = CheckpointStore
+      .unmanaged("memory", memory)
+      .withRunQueue(memory.runQueue)
+      .withWebhookOutbox(memory.webhookOutbox)
+      .withScheduleStore(memory.scheduleStore)
+    val config = AgentServiceConfig.default.copy(webhook = Some(name -> endpoint), schedule = Some(example()))
+    val first  = ServiceRuntime.over(store, config).toOption.get
+    first.scheduler shouldBe defined
+    val stored = memory.scheduleStore.schedule(None, example().id).toOption.get
+    stored.webhook shouldBe Some(name)
+    stored.cron shouldBe example().cron
+    stored.zone shouldBe example().zone
+    stored.target shouldBe org.llm4s.agent.service.ScheduleTarget.FreshThread(Some(2.hours))
+    stored.agentId shouldBe config.agentId
+    stored.input shouldBe org.llm4s.agent.service.QueuedInput.query("Scheduled check-in")
+
+    // a second instance, or a restart, over the same store: the schedule exists, which is not an error
+    val second = ServiceRuntime.over(store, config.copy(schedule = Some(example("0 10 * * *")))).toOption.get
+    memory.scheduleStore.schedule(None, example().id).toOption.get.revision shouldBe stored.revision
+    second.start()
+    second.close()
+    first.close()
+    receiver.stop()
+  }
+
+  it should "refuse a schedule its store cannot keep, and name no webhook when none is configured" in {
+    val memory   = new InMemoryCheckpointer()
+    val noKeeper = CheckpointStore.unmanaged("memory", memory).withRunQueue(memory.runQueue)
+    ServiceRuntime.over(noKeeper, AgentServiceConfig.default.copy(schedule = Some(example()))).isLeft shouldBe true
+    val store = noKeeper.withScheduleStore(memory.scheduleStore)
+    // no webhook configured: a schedule never names one the service could not deliver
+    val fine = ServiceRuntime.over(store, AgentServiceConfig.default.copy(schedule = Some(example()))).toOption.get
+    memory.scheduleStore.schedule(None, example().id).toOption.get.webhook shouldBe None
+    fine.close()
+  }
+
   it should "refuse a run naming a webhook when none is configured" in {
     val memory  = new InMemoryCheckpointer()
     val store   = CheckpointStore.unmanaged("memory", memory).withRunQueue(memory.runQueue)

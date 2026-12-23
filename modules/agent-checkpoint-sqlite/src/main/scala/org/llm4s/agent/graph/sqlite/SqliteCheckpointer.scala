@@ -3,7 +3,7 @@ package org.llm4s.agent.graph.sqlite
 import org.llm4s.agent.graph.*
 import org.llm4s.error.{ CancelledError, LLMError, ProcessingError, ValidationError }
 import org.llm4s.types.Result
-import org.llm4s.util.{ DurationRounding, PrivateSqliteFile }
+import org.llm4s.util.{ Deadlines, DurationRounding, PrivateSqliteFile }
 
 import java.nio.file.Path
 import java.sql.{ Connection, DriverManager, PreparedStatement, ResultSet }
@@ -1298,10 +1298,10 @@ object SqliteCheckpointer:
    * not passed; any other failure, or a busy one past the deadline, is thrown as it was.
    */
   @scala.annotation.tailrec
-  private def retryingBusy[A](deadline: Long, onBusy: () => Unit, pauseMillis: Long = 1)(body: => A): A =
+  private[sqlite] def retryingBusy[A](deadline: Long, onBusy: () => Unit, pauseMillis: Long = 1)(body: => A): A =
     Try(body) match
       case scala.util.Success(value) => value
-      case scala.util.Failure(e) if isBusy(e) && System.nanoTime() < deadline =>
+      case scala.util.Failure(e) if isBusy(e) && !Deadlines.passed(deadline) =>
         onBusy()
         Thread.sleep(pauseMillis + java.util.concurrent.ThreadLocalRandom.current().nextLong(pauseMillis + 1))
         retryingBusy(deadline, onBusy, math.min(pauseMillis * 2, 25L))(body)

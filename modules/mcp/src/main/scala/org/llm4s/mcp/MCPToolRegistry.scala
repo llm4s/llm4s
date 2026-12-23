@@ -9,8 +9,7 @@ import org.slf4j.LoggerFactory
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.locks.ReentrantLock
 import scala.concurrent.duration._
-import scala.jdk.CollectionConverters._
-import scala.util.Try
+import scala.util.{ Try, Using }
 
 import scala.util.chaining.scalaUtilChainingOps
 
@@ -94,7 +93,8 @@ class MCPToolRegistry(
   private val toolPins: ConcurrentHashMap[String, MCPClientImpl.ToolPins] = new ConcurrentHashMap()
 
   /** The clock the cache TTL and the failure backoff read; a spec replaces it. */
-  private[mcp] def nowMillis(): Long = System.currentTimeMillis()
+  // Monotonic (#4033): a tool list's age and a server's backoff are differences, which a wall-clock jump would distort
+  private[mcp] def nowMillis(): Long = System.nanoTime() / 1_000_000L
 
   logger.info(s"Initializing MCPToolRegistry with ${mcpServers.size} MCP servers and ${localTools.size} local tools")
   if (!initializeOnStartup) {
@@ -257,16 +257,15 @@ class MCPToolRegistry(
    * Runs `body` holding `server`'s refresh lock; `None`, with the interrupt flag set again, when the wait is
    * interrupted (the caller then reports a cancellation, as for an interrupted refresh).
    */
-  private def withServerLock[A](server: MCPServerConfig)(body: => A): Option[A] = {
+  private[mcp] def withServerLock[A](server: MCPServerConfig)(body: => A): Option[A] = {
     val lock = refreshLocks.computeIfAbsent(server.name, _ => new ReentrantLock())
     CancelledError.catchInterrupt(lock.lockInterruptibly()) match {
       case Left(_) =>
         Thread.currentThread().interrupt()
         None
       case Right(()) =>
-        val outcome = Try(body)
-        lock.unlock()
-        Some(outcome.get)
+        // released whatever `body` throws, a fatal error included: a lock left held blocks every later lookup (#3992)
+        Using.resource(new AutoCloseable { def close(): Unit = lock.unlock() })(_ => Some(body))
     }
   }
 
@@ -298,7 +297,7 @@ class MCPToolRegistry(
         logger.trace("{}", ex.getStackTrace)
         SimpleError(ex.getMessage): LLMError
       }
-      raw <- client.getTools()
+      raw <- asking(server, client)(client.getTools())
     } yield {
       logger.debug(s"Successfully refreshed ${raw.size} tools from server ${server.name}")
       val tools = raw.map(tool => followingReconnects(server, tool))
@@ -388,13 +387,39 @@ class MCPToolRegistry(
    * internal client map.  After this call the registry still holds its local
    * tools; MCP tools will be re-fetched (creating new connections) on the
    * next lookup.
+   *
+   * Each server is closed under its refresh lock, so a refresh in flight finishes first (it is bounded by the
+   * server's `timeout`) and no client it created is left open; a server's failure backoff is cleared with its
+   * client. A wait that is interrupted closes the client all the same, and leaves the interrupt flag set (#3992).
+   * A refresh includes `initialize` and each `tools/list` page, so a close may wait several timeouts.
    */
   def closeMCPClients(): Unit = {
     logger.info(s"Closing ${mcpClients.size} MCP clients")
-    mcpClients.values.asScala.foreach(_.close())
-    mcpClients.clear()
-    failures.clear()
+    inParallel(mcpServers)(closeClientOf): Unit
     logger.info("All MCP clients closed")
+  }
+
+  /**
+   * The answer of `client`, closed again if the registry has let go of it meanwhile: an interrupted close does not wait
+   * for a refresh or a health check, whose call connects a client that was closed anew.
+   */
+  private def asking[A](server: MCPServerConfig, client: MCPClient)(answer: => A): A = {
+    val answered = answer
+    if (mcpClients.get(server.name) ne client) Try(client.close()): Unit
+    answered
+  }
+
+  private def closeClientOf(server: MCPServerConfig): Unit = {
+    def close(): Unit = {
+      Option(mcpClients.remove(server.name)).foreach { client =>
+        Try(client.close()).failed.foreach(e =>
+          logger.warn(s"Error closing the MCP client for ${server.name}: ${e.getMessage}")
+        )
+      }
+      failures.remove(server.name): Unit
+    }
+    // an interrupted wait closes the client without the lock: a connection left open at shutdown is worse than the race
+    if (withServerLock(server)(close()).isEmpty) close()
   }
 
   private[mcp] def createAndInitializeClient(server: MCPServerConfig): ValidatedNel[String, MCPServerConfig] = {
@@ -402,7 +427,7 @@ class MCPToolRegistry(
     // so a server that had died since reported healthy.
     val status: Either[String, MCPServerConfig] = for {
       mcpClient <- Try(getOrCreateClient(server)).toEither.leftMap(_.getMessage)
-      _         <- mcpClient.ping().left.map(_.message)
+      _         <- asking(server, mcpClient)(mcpClient.ping()).left.map(_.message)
     } yield server
     status.tap { x =>
       x.fold(
@@ -423,12 +448,16 @@ class MCPToolRegistry(
    * `MCPServerConfig.name`, with `true` meaning the server responded
    * successfully and `false` meaning it did not (connection refused,
    * timeout, protocol mismatch, a server that has died, etc.).
+   * A server is checked under its refresh lock, so not beside a refresh or a close of the same server; a wait for
+   * the lock that is interrupted reports `false` (#3992).
    *
    * @return map from server name to health status; keys match `mcpServers.map(_.name)`
    */
   def healthCheck(): Map[String, Boolean] = {
     logger.info("Performing health check on all MCP servers")
-    val results = inParallel(mcpServers)(server => server.name -> createAndInitializeClient(server).isValid).toMap
+    val results = inParallel(mcpServers) { server =>
+      server.name -> withServerLock(server)(createAndInitializeClient(server).isValid).getOrElse(false)
+    }.toMap
 
     val healthyCount = results.values.count(identity)
     logger.info(s"Health check completed: $healthyCount/${mcpServers.size} servers healthy")

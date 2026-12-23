@@ -1,5 +1,6 @@
 package org.llm4s.rag.loader.internal
 
+import org.llm4s.http.UrlAuthority
 import org.llm4s.rag.loader.UrlPolicy
 
 import java.net.URI
@@ -105,6 +106,12 @@ object RobotsTxtParser {
   // Cache TTL: 1 hour
   private val cacheTtlMs = 3600000L
 
+  /**
+   * The clock an entry's age is read on, in milliseconds: the monotonic one, since only the difference is read and a
+   * wall-clock step (an NTP correction, a resumed VM) would expire every entry early or keep one for years (#4033).
+   */
+  private[loader] def nowMillis(): Long = System.nanoTime() / 1_000_000L
+
   private def cacheKey(parsed: ParsedUrl): String = {
     val portPart = if (parsed.port == -1) "" else s":${parsed.port}"
     s"${parsed.scheme}://${parsed.host}$portPart"
@@ -191,7 +198,7 @@ object RobotsTxtParser {
     timeout: FiniteDuration,
     policy: UrlPolicy
   ): Either[String, Seq[RobotsGroup]] = {
-    val now = System.currentTimeMillis()
+    val now = nowMillis()
     val key = cacheKey(parsed)
 
     cache.get(key) match {
@@ -221,7 +228,8 @@ object RobotsTxtParser {
     timeout: FiniteDuration,
     policy: UrlPolicy
   ): Fetched =
-    Try(new URI(parsed.scheme, null, parsed.host, parsed.port, "/robots.txt", null, null)).toOption match {
+    // Parsed from its text: the constructor that takes the host by itself refuses a name with an underscore (#4200)
+    Try(new URI(s"${cacheKey(parsed)}/robots.txt")).toOption match {
       case None => Fetched.Groups(Seq.empty)
       // Asked first, so a custom policy's refusal is recognised whatever error it returns.
       case Some(uri) if policy.resolve(uri).isLeft => Fetched.Refused
@@ -238,10 +246,11 @@ object RobotsTxtParser {
 
   private def parseUrl(url: String): Option[ParsedUrl] =
     Try {
-      val uri    = new URI(url)
-      val scheme = Option(uri.getScheme).getOrElse("https").toLowerCase
-      val host   = Option(uri.getHost).map(_.toLowerCase).getOrElse("")
-      ParsedUrl(scheme, host, uri.getPort, pathAndQuery(uri))
+      val uri       = new URI(url)
+      val authority = UrlAuthority.of(uri)
+      val scheme    = Option(uri.getScheme).getOrElse("https").toLowerCase(java.util.Locale.ROOT)
+      val host      = authority.map(_.host.toLowerCase(java.util.Locale.ROOT)).getOrElse("")
+      ParsedUrl(scheme, host, authority.fold(-1)(_.port), pathAndQuery(uri))
     }.toOption.filter(_.host.nonEmpty)
 
   /** A `Crawl-delay` value: seconds, possibly fractional. Negative, non-finite or unparseable values are ignored. */
@@ -277,7 +286,7 @@ object RobotsTxtParser {
       if (trimmed.nonEmpty) {
         val parts = trimmed.split(":", 2).map(_.trim)
         if (parts.length == 2) {
-          val directive = parts(0).toLowerCase
+          val directive = parts(0).toLowerCase(java.util.Locale.ROOT)
           val value     = parts(1)
 
           directive match {
@@ -321,10 +330,10 @@ object RobotsTxtParser {
    * prefix of it, else the `*` groups.
    */
   private def selectRules(groups: Seq[RobotsGroup], targetUserAgent: String): RobotsTxt = {
-    val targetLower = targetUserAgent.toLowerCase
+    val targetLower = targetUserAgent.toLowerCase(java.util.Locale.ROOT)
 
     def score(group: RobotsGroup): Option[Int] = group.userAgents.flatMap { ua =>
-      val uaLower = ua.toLowerCase
+      val uaLower = ua.toLowerCase(java.util.Locale.ROOT)
       if (uaLower == "*") Some(0)
       else if (targetLower.startsWith(uaLower)) Some(uaLower.length)
       else None

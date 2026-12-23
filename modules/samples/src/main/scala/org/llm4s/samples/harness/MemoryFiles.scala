@@ -6,7 +6,6 @@ import org.llm4s.types.Result
 
 import java.nio.ByteBuffer
 import java.nio.file.Path
-import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import scala.jdk.CollectionConverters._
 
@@ -25,9 +24,8 @@ final class MemoryFiles(dir: Path) extends AutoCloseable {
    */
   def fileOf(tenant: Option[TenantId]): Path =
     dir.resolve(tenant.fold("memory.db") { t =>
-      val units  = t.value.foldLeft(ByteBuffer.allocate(t.value.length * 2))((b, c) => b.putChar(c))
-      val digest = MessageDigest.getInstance("SHA-256").digest(units.array())
-      s"memory-${digest.map(b => f"${b & 0xff}%02x").mkString}.db"
+      val units = t.value.foldLeft(ByteBuffer.allocate(t.value.length * 2))((b, c) => b.putChar(c))
+      s"memory-${org.llm4s.util.Hex.sha256(units.array())}.db"
     })
 
   /** `tenant`'s store, opened on first use; the resolver a `SemanticMemoryMiddleware` takes. */

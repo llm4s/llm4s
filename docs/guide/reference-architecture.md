@@ -3,10 +3,10 @@ layout: page
 title: Reference Architecture
 description: "Deploy LLM4S behind an AI gateway: secret injection, egress policy, failover, quotas and spend, with tested Kubernetes manifests."
 search_title: "LLM4S enterprise reference architecture"
-parent: Operations
-nav_order: 702
+parent: Production
+nav_order: 2
 grand_parent: User Guide
-cites_closed_issues: [2115, 2273, 2313]
+type: guide
 ---
 
 # Enterprise Reference Architecture
@@ -106,7 +106,7 @@ What the gateway receives, on every chat request:
 
 `registryProvider` tells LLM4S which [model registry](../reference/model-metadata) entry gives the context window, since a
 gateway's host says nothing about the model behind it
-([details](providers#where-the-context-window-comes-from)). Without it, the window is 8192 tokens.
+([details](../reference/providers/openai-compatible#where-the-context-window-comes-from)). Without it, the window is 8192 tokens.
 
 The overlay's gateway is a LiteLLM proxy whose `config.yaml` maps the model name and reads its keys from the
 environment ([`litellm-config.yaml`](https://github.com/llm4s/llm4s/blob/main/deploy/overlays/enterprise/litellm-config.yaml)).
@@ -135,7 +135,7 @@ llm4s.providers {
   azure-private {
     provider       = "azure"
     endpoint       = "https://contoso-llm.openai.azure.com"   # resolves to the private endpoint inside the VNet
-    model          = "gpt-4o"                                 # the deployment name
+    model          = "gpt-5.6-terra"                          # the deployment name
     authentication = "entra-id"                               # managed identity: no key at all (llm4s-azure-identity)
   }
 
@@ -150,7 +150,7 @@ llm4s.providers {
 ```
 
 Bedrock takes its credentials from the AWS default chain (an IRSA role in Kubernetes) and Azure from
-[Microsoft Entra ID](providers#azure-openai-with-microsoft-entra-id), so neither section holds a key. In this
+[Microsoft Entra ID](../reference/providers/azure#azure-openai-with-microsoft-entra-id), so neither section holds a key. In this
 picture the gateway's controls (per-tenant quotas, the central audit log) are yours to provide in the app; the rest
 of this page still applies.
 

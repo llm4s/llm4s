@@ -293,7 +293,8 @@ final case class SyncFailure(documentId: Option[String], error: LLMError)
  * @param updated Existing documents updated
  * @param deleted Documents removed
  * @param unchanged Documents with no changes
- * @param failed Documents that failed (#3002): their previous version, if any, stays as it was
+ * @param failed Documents that failed (#3002). After a sync, their previous version, if any, stays as it was; a refresh
+ *               clears the index first, so no previous version is kept
  * @param failures what failed, one entry per failure, each also logged at WARN
  */
 final case class SyncStats(

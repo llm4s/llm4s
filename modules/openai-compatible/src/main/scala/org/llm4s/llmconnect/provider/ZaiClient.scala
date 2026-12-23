@@ -280,13 +280,13 @@ private[llm4s] object ZaiDialect extends OpenAICompatibleDialect:
   private[provider] enum Family:
     case ForcedThinking, Effort, Toggle, Unknown
 
-  private val ForcedThinkingModel = """glm-5\.3(?:-.*)?""".r
+  private val ForcedThinkingModel = """glm-5\.[34](?:-.*)?""".r
   private val EffortModel         = """glm-5\.2(?:-.*)?""".r
   private val ToggleModel         = """glm-(?:5|5\.1|4\.[567]v?)(?:-.*)?""".r
 
   /** The family of a configured model id, matched case-insensitively. */
   private[provider] def family(model: String): Family =
-    model.toLowerCase match {
+    model.toLowerCase(java.util.Locale.ROOT) match {
       case ForcedThinkingModel() => Family.ForcedThinking
       case EffortModel()         => Family.Effort
       case ToggleModel()         => Family.Toggle

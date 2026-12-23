@@ -6,6 +6,7 @@ grand_parent: Tutorials
 nav_order: 3
 description: "Support assistant tutorial, part 3: typed tools that look up an order and the refund policy, and an LLM4S agent that calls them before it answers."
 search_title: "Support assistant tutorial 3: tools and an agent in Scala"
+type: tutorial
 ---
 
 # Part 3: tools and an agent

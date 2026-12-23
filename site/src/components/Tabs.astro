@@ -1,0 +1,60 @@
+---
+// The top-level tabs (#3782): Learn / Guides / Reference / Upgrade / Evaluate / Project, from starlight-sidebar-topics'
+// route data (ia/topics.ts builds the topics). Drawn in the header on wide screens; on narrow ones the same list opens
+// the mobile menu (Sidebar.astro).
+const topics = Astro.locals.starlightSidebarTopics?.topics ?? [];
+const { class: className } = Astro.props;
+---
+
+<nav class:list={['llm4s-tabs', className]} aria-label="Documentation sections">
+  <ul>
+    {
+      topics.map((t) => (
+        <li>
+          <a href={t.link} aria-current={t.isCurrent ? 'true' : undefined}>
+            {t.label}
+          </a>
+        </li>
+      ))
+    }
+  </ul>
+</nav>
+
+<style>
+  .llm4s-tabs ul {
+    display: flex;
+    gap: 0.25rem;
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .llm4s-tabs a {
+    display: block;
+    padding: 0.35rem 0.65rem;
+    border-radius: 0.375rem;
+    color: var(--sl-color-gray-2);
+    font-size: var(--sl-text-sm);
+    font-weight: 500;
+    text-decoration: none;
+    white-space: nowrap;
+  }
+  .llm4s-tabs a:hover {
+    color: var(--sl-color-white);
+    background: var(--sl-color-gray-6);
+  }
+  .llm4s-tabs a[aria-current='true'] {
+    color: var(--sl-color-text-accent);
+    background: var(--sl-color-accent-low);
+    font-weight: 600;
+  }
+  /* In the mobile menu: one tab per row. */
+  .llm4s-tabs.stacked ul {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.25rem;
+  }
+  .llm4s-tabs.stacked a {
+    text-align: center;
+    border: 1px solid var(--sl-color-gray-5);
+  }
+</style>

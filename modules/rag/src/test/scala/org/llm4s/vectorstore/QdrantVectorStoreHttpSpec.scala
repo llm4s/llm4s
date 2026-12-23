@@ -6,6 +6,8 @@ import org.scalamock.scalatest.MockFactory
 import org.llm4s.http.{ HttpResponse, StubbedHttpCalls }
 import org.llm4s.security.Secret
 
+import scala.concurrent.duration.FiniteDuration
+
 /**
  * Unit tests for QdrantVectorStore HTTP methods.
  *
@@ -890,5 +892,48 @@ class QdrantVectorStoreHttpSpec extends AnyFlatSpec with Matchers with MockFacto
     val result = store.get("test-1")
     result.isLeft shouldBe true
     // Should fail during JSON parsing in handleResponse
+  }
+
+  // ============================================================
+  // Collection creation (#4094)
+  // ============================================================
+
+  "upsert creating the collection" should "succeed when a concurrent write created it first (409)" in {
+    val mockClient = createMockClient()
+    val store      = createStore(mockClient)
+
+    // the check saw no collection, but another write created it before this create arrived
+    (mockClient.onPut _)
+      .when(collectionsUrl, *, *, *)
+      .returns(Right(httpResponse(409, """{"status":{"error":"Collection already exists"}}""")))
+    (mockClient.onPut _)
+      .when(s"$pointsUrl?wait=true", *, *, *)
+      .returns(Right(httpResponse(200, """{"result": "ok"}""")))
+
+    store.upsert(VectorRecord("test-1", Array(0.1f, 0.2f, 0.3f), Some("Test content"))) shouldBe Right(())
+
+    // the sequence index is still ensured after the 409
+    (mockClient.onPut _).verify(s"$collectionsUrl/index?wait=true", *, *, *)
+  }
+
+  it should "return a failed existence check as itself, without trying to create the collection" in {
+    val mockClient = createMockClient()
+    // the constructor's check is the first GET; every later one fails with a 503
+    var gets = 0
+    (mockClient.onGet _).when(collectionsUrl, *, *, *).onCall {
+      (_: String, _: Map[String, String], _: Map[String, String], _: FiniteDuration) =>
+        gets += 1
+        Right(if (gets == 1) httpResponse(404, "Not found") else httpResponse(503, "Service Unavailable"))
+    }
+    val store = QdrantVectorStore(testConfig, mockClient) match {
+      case Right(created) => created
+      case Left(err)      => fail(s"Failed to create store: ${err.formatted}")
+    }
+
+    val result = store.upsert(VectorRecord("test-1", Array(0.1f, 0.2f, 0.3f), Some("Test content")))
+
+    result.isLeft shouldBe true
+    result.left.map(error => error.formatted should include("503"))
+    (mockClient.onPut _).verify(*, *, *, *).never()
   }
 }

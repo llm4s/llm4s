@@ -117,6 +117,16 @@ class FileToolsSpec extends AnyFlatSpec with Matchers with EitherValues {
     }
   }
 
+  it should "number the lines it reads in ASCII digits, whatever digits the default locale writes" in {
+    val previous = java.util.Locale.getDefault
+    java.util.Locale.setDefault(java.util.Locale.forLanguageTag("mr-IN")) // Marathi: %d writes १२ for 12
+    val out = scala.util.Try(
+      sequential(StateFileBackend(), Seq(write("/a.txt", "one\ntwo\nthree"), read("/a.txt", "limit" -> ujson.Num(2))))
+    )
+    java.util.Locale.setDefault(previous)
+    out.get(1) shouldBe "     1\tone\n     2\ttwo\n(lines 1-2 of 3; continue with offset=3)"
+  }
+
   it should "refuse an absent or ambiguous old_string, and replace every occurrence on request" in {
     val out = sequential(
       StateFileBackend(),
@@ -301,7 +311,7 @@ class FileToolsSpec extends AnyFlatSpec with Matchers with EitherValues {
   "The guide's file tools example" should "compile and run as written" in {
     import org.llm4s.agent.graph.tool.ToolSet
     val client = ScriptedLLMClient.of(batch(write("/a.txt", "x")), CompletionFixture.simple("done"))
-    // as in docs/guide/agents/index.md, "Harness File Tools"
+    // as in docs/guide/agents/harness.md, "Harness File Tools"
     val built = for {
       tools <- ToolSet.of(FileTools(StateFileBackend(), FileToolLimits(maxResultChars = 20000))*)
       agent <- Agent.builder("coder", client).withToolSet(tools).build()

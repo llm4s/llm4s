@@ -430,7 +430,7 @@ class DoctorSpec extends AnyWordSpec with Matchers with OptionValues {
       )
       val check = DoctorCheck.fail("Default provider", message)
       check.detail shouldBe "No default provider configured under llm4s.defaultProvider\n" +
-        "See https://llm4s.org/getting-started/troubleshooting#no-default-provider"
+        "See https://llm4s.org/1.1/getting-started/troubleshooting/#no-default-provider"
     }
   }
 

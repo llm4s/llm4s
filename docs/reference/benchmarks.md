@@ -5,6 +5,7 @@ description: "How to run the LLM4S JMH benchmarks for token counting, context co
 search_title: "LLM4S JMH benchmarks: how to run them"
 parent: Reference
 nav_order: 18
+type: project
 ---
 
 # Running the JMH Benchmarks

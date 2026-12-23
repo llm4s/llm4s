@@ -5,6 +5,8 @@ import org.llm4s.chunking.{ ChunkMetadata, ChunkerFactory, DocumentChunk, Docume
 import org.llm4s.error.Safety
 import org.llm4s.error.{ ConfigurationError, LLMError, ProcessingError, ValidationError }
 import org.llm4s.security.Secret
+import org.llm4s.knowledgegraph.{ DocumentProvenance, Edge }
+import org.llm4s.knowledgegraph.extraction.{ DocumentSource, MultiDocumentGraphBuilder, SourceTrackedGraph }
 import org.llm4s.knowledgegraph.graphrag.{ GraphCommunityHierarchy, GraphRAG, GraphRAGAnswer, GraphRAGMode }
 import org.llm4s.llmconnect.{ EmbeddingClient, LLMClient }
 import org.llm4s.llmconnect.config.{ EmbeddingModelConfig, EmbeddingProviderConfig }
@@ -25,6 +27,7 @@ import org.slf4j.LoggerFactory
 
 import java.io.{ Closeable, File }
 import java.nio.file.Path
+import java.util.concurrent.atomic.AtomicReference
 import scala.concurrent.{ ExecutionContext, Future }
 
 /**
@@ -80,10 +83,30 @@ final class RAG private (
   private val llmClient: Option[LLMClient],
   private val tracer: Option[Tracing],
   private val registry: DocumentRegistry,
-  private val graphRAG: Option[GraphRAG],
+  // builds a GraphRAG engine over the configured graph store; a fresh one reads the graph again (#2980)
+  private val newGraphRAG: Option[() => GraphRAG],
   // closes the stores this pipeline built, never one the caller supplied (#3023)
   private val closeOwnedStores: () => Unit
 ) extends Closeable {
+
+  // The GraphRAG engine queries use. It caches the graph and its communities on first use, so it is replaced by a
+  // fresh one whenever this pipeline changes the graph, and by refreshGraph (#2980).
+  private val graphEngine = new AtomicReference[Option[GraphRAG]](newGraphRAG.map(_()))
+
+  private def graphRAG: Option[GraphRAG] = graphEngine.get()
+
+  // What ingest extracts the graph with: only with withGraphExtraction, a graph store and an LLM client (#2980)
+  private lazy val graphBuilder: Option[MultiDocumentGraphBuilder] =
+    for {
+      extraction <- config.graphExtraction
+      store      <- config.graphStore
+      client     <- llmClient
+    } yield new MultiDocumentGraphBuilder(client, extraction, Some(store))
+
+  // Serialises this pipeline's writes to the graph store: each reads the stored graph, then writes what it changed.
+  // shortcut: held across a document's model calls (replaceDocument extracts and writes in one call), so extraction is
+  // one document at a time; upgrade when the builder can write an already-extracted document.
+  private val graphLock = new Object
 
   // Traced embedding client
   private lazy val tracedEmbeddingClient: EmbeddingClient = tracer match {
@@ -180,6 +203,10 @@ final class RAG private (
    * atomic across the two stores, so concurrent re-ingests of the SAME document id are not supported: serialise
    * them in the caller. Different documents may be ingested concurrently.
    *
+   * With `RAGConfig.withGraphExtraction`, the document's entities and relations are then extracted into the graph
+   * store, replacing what an earlier version of it contributed (#2980); a failed extraction is the `Left`, with the
+   * chunks already indexed.
+   *
    * @param content The text content to ingest
    * @param documentId Unique identifier for this document
    * @param metadata Additional metadata
@@ -190,7 +217,10 @@ final class RAG private (
     documentId: String,
     metadata: Map[String, String] = Map.empty
   ): Result[Int] =
-    indexChunks(documentId, chunk(content), metadata).map(_.size)
+    for {
+      chunks <- indexChunks(documentId, chunk(content), metadata)
+      _      <- extractGraph(documentId, content)
+    } yield chunks.size
 
   /**
    * Split text into chunks with this pipeline's chunker and chunking config: the chunks [[ingestText]] and
@@ -325,7 +355,7 @@ final class RAG private (
   def ingest(loader: DocumentLoader): Result[LoadStats] =
     plainIngestAllowed("ingest").flatMap(_ => ingestResults(loader.load()))
 
-  private def ingestResults(results: Iterator[LoadResult]): Result[LoadStats] = {
+  private def ingestResults(results: Iterator[LoadResult], failOnRegister: Boolean = false): Result[LoadStats] = {
     case class State(
       totalAttempted: Int = 0,
       successful: Int = 0,
@@ -340,10 +370,10 @@ final class RAG private (
       val newTotal = state.totalAttempted + 1
       result match {
         case LoadResult.Success(doc) =>
-          if (config.loadingConfig.skipEmptyDocuments && doc.content.trim.isEmpty) {
+          if (config.loadingConfig.skipEmptyDocuments && doc.isEmpty) {
             state.copy(totalAttempted = newTotal, skipped = state.skipped + 1)
           } else {
-            ingestDocument(doc) match {
+            ingestDocument(doc, failOnRegister = failOnRegister) match {
               case Right(_) =>
                 state.copy(totalAttempted = newTotal, successful = state.successful + 1)
               case Left(error) =>
@@ -476,6 +506,8 @@ final class RAG private (
     val failures                       = Vector.newBuilder[SyncFailure]
     var listingError: Option[LLMError] = None
     val results                        = loader.loadChanged(isCurrent)
+    // read once, and only if a document is unchanged
+    lazy val owned = registry.documentIds(sourceId)
 
     // Process documents from the loader, stopping at a listing failure
     while (listingError.isEmpty && results.hasNext) results.next() match {
@@ -483,7 +515,7 @@ final class RAG private (
         listingError = Some(error)
 
       case LoadResult.Success(doc) =>
-        if (config.loadingConfig.skipEmptyDocuments && doc.content.trim.isEmpty) {
+        if (config.loadingConfig.skipEmptyDocuments && doc.isEmpty) {
           // Skip empty
         } else {
           seenIds += doc.id
@@ -505,9 +537,10 @@ final class RAG private (
                 case Some(failure) => failures += failure
               }
 
-            case Right(Some(_)) =>
-              // Unchanged
+            case Right(Some(existingVersion)) =>
+              // Unchanged: nothing to ingest, but the document now belongs to this source (#3920)
               unchanged += 1
+              failures ++= claimUnchanged(doc.id, Some(existingVersion), sourceId, owned, "sync")
 
             case Left(error) =>
               // Registry error: the document was listed, so it is kept, and the failure reported (#3002)
@@ -519,6 +552,7 @@ final class RAG private (
         // Already at the version the loader listed, so not read (#3027): listed, so kept by the deletion pass
         seenIds += documentId
         unchanged += 1
+        failures ++= claimUnchanged(documentId, None, sourceId, owned, "sync")
 
       case failure: LoadResult.Failure =>
         // Listed but unreadable: not ingested, and not deleted by the deletion pass
@@ -586,7 +620,7 @@ final class RAG private (
       registry.documentIds(sourceId) match {
         case Right(registeredIds) =>
           val outcomes = (registeredIds -- seenIds -- keptIds).toSeq.sorted.map { id =>
-            deleteDocumentChunks(id).flatMap(_ => registry.unregister(id)) match {
+            deleteDocumentChunks(id).flatMap(_ => removeFromGraph(id)).flatMap(_ => registry.unregister(id)) match {
               case Right(_)    => None
               case Left(error) => Some(RAG.syncFailure(operation, Some(id), error))
             }
@@ -599,6 +633,30 @@ final class RAG private (
       }
     }
   }
+
+  /**
+   * Moves an unchanged document to `sourceId`, the source that listed it last, so that only this source's sync deletes
+   * it (#3920). `owned` is what the source held when the sync began: a document in it is left alone, so a sync of one
+   * source writes nothing here, and the document itself is never read (#3027). `version` is the registered one, looked
+   * up when the caller does not have it. An unreadable `owned` moves nothing: the deletion pass reports that error.
+   */
+  private def claimUnchanged(
+    docId: String,
+    version: Option[DocumentVersion],
+    sourceId: String,
+    owned: Result[Set[String]],
+    operation: String
+  ): Option[SyncFailure] =
+    owned match {
+      case Right(ids) if !ids.contains(docId) =>
+        version
+          .fold(registry.getVersion(docId))(v => Right(Some(v)))
+          .flatMap(_.fold[Result[Unit]](Right(()))(registry.register(docId, _, sourceId)))
+          .left
+          .toOption
+          .map(RAG.syncFailure(operation, Some(docId), _))
+      case _ => None
+    }
 
   /**
    * Ingests `doc` and registers `version` for it; the failure, logged, when either fails (#3002). A document that
@@ -638,8 +696,16 @@ final class RAG private (
    * index is cleared counts that document as failed (or, with `failFast`, is returned as the
    * `Left`), and the index then holds what was ingested before it.
    *
+   * Without `failFast`, every document that failed to read or to index is reported in the returned
+   * [[org.llm4s.rag.loader.SyncStats SyncStats]] (`failed` and `failures`) (#3939). Unlike [[sync]], which keeps an
+   * unreadable document's indexed version, refresh drops it from the index and counts it as failed. Its failure names
+   * the loader's `documentId`, or the source when the loader gives none.
+   * A document that was indexed but whose version could not be registered is reported as failed too, and is not
+   * counted as added: the next [[sync]] ingests it again.
+   *
    * @param loader The document loader to refresh from
-   * @return Sync statistics (all as "added"), or the loader's error with the index untouched
+   * @return Sync statistics (every ingested document as "added", the failures in `failed` and `failures`), or the
+   *         loader's error with the index untouched
    */
   def refresh(loader: DocumentLoader): Result[SyncStats] =
     for {
@@ -647,8 +713,19 @@ final class RAG private (
       results <- readForRefresh(loader)
       _       <- registry.clear()
       _       <- clearStores()
-      stats   <- ingestResults(results.iterator)
-    } yield SyncStats(added = stats.successful, updated = 0, deleted = 0, unchanged = 0)
+      stats <- ingestResults(
+        results.iterator.filterNot(_.isInstanceOf[LoadResult.Failure]),
+        failOnRegister = true
+      )
+    } yield RAG.syncStats(
+      added = stats.successful,
+      updated = 0,
+      deleted = 0,
+      unchanged = 0,
+      failures = results.collect { case failure: LoadResult.Failure =>
+        RAG.syncFailure("refresh", failure.documentId.orElse(Some(failure.source)), failure.error)
+      } ++ stats.errors.map { case (docId, error) => RAG.syncFailure("refresh", Some(docId), error) }
+    )
 
   /**
    * Read the whole loader before [[refresh]] clears anything, stopping at the first result that
@@ -683,15 +760,18 @@ final class RAG private (
   /**
    * Delete a specific document and its chunks.
    *
-   * Limitation: a document's chunks are named `<docId>-chunk-<n>` and the stores delete by prefix, so deleting
-   * `a` also deletes the chunks of a document whose id itself looks like `a-chunk-<n>` (for example `a-chunk-1`,
-   * whose chunks are `a-chunk-1-chunk-0`, ...). Avoid document ids of that shape. Re-ingesting a document is not
-   * affected: it replaces chunks by their exact ids.
+   * Only the document's own chunks go, found by their exact ids (`<docId>-chunk-0` and on): a document whose id
+   * merely starts with `<docId>-chunk-`, such as `a-chunk-1` when deleting `a`, keeps its chunks (#4187).
    *
    * With a [[org.llm4s.rag.permissions.SearchIndex SearchIndex]] configured it also deletes the document from every
    * collection [[ingestWithPermissions]] wrote it to (`SearchIndex.deleteDocumentFromAllCollections`), whose chunks
    * are named differently. It returns `Right` only once both kinds are gone; if either delete fails it returns that
    * error, and the document stays registered so that the delete can be retried.
+   *
+   * With a graph store it also removes the document from the graph by the provenance its elements record
+   * (`GraphStore.removeDocument`, #2980): an entity or relation only this document contributed is deleted, one other
+   * documents also contributed keeps them, and an element with no recorded provenance is never touched. GraphRAG
+   * then reads the graph afresh.
    *
    * @param docId Document ID to delete
    * @return Unit on success
@@ -700,6 +780,7 @@ final class RAG private (
     for {
       _ <- deleteDocumentChunks(docId)
       _ <- config.searchIndex.fold[Result[Long]](Right(0L))(_.deleteDocumentFromAllCollections(docId))
+      _ <- removeFromGraph(docId)
       _ <- registry.unregister(docId)
     } yield ()
 
@@ -765,7 +846,7 @@ final class RAG private (
       Future {
         result match {
           case LoadResult.Success(doc) =>
-            if (config.loadingConfig.skipEmptyDocuments && doc.content.trim.isEmpty) {
+            if (config.loadingConfig.skipEmptyDocuments && doc.isEmpty) {
               ("skipped", None)
             } else {
               ingestDocument(doc) match {
@@ -866,7 +947,8 @@ final class RAG private (
     readFailures: Seq[LoadResult.Failure],
     unchangedIds: Seq[String]
   )(implicit ec: ExecutionContext): Future[Result[SyncStats]] = {
-    val batchSize = config.loadingConfig.batchSize
+    // at least 1: LoadingConfig's constructor and copy take any Int, and grouped(0) throws (#4045)
+    val batchSize = math.max(1, config.loadingConfig.batchSize)
 
     // Sealed trait for change detection results
     sealed trait ChangeType
@@ -877,10 +959,10 @@ final class RAG private (
     case class KeptDoc(error: org.llm4s.error.LLMError) extends ChangeType
     case class ProcessDoc(doc: Document, change: ChangeType)
 
-    // Parallel change detection using Futures
-    val changeDetectionFutures: Seq[Future[Option[ProcessDoc]]] = docs.map { doc =>
+    // One document's change detection, started when called
+    def detect(doc: Document): Future[Option[ProcessDoc]] =
       Future {
-        if (config.loadingConfig.skipEmptyDocuments && doc.content.trim.isEmpty) {
+        if (config.loadingConfig.skipEmptyDocuments && doc.isEmpty) {
           None
         } else {
           val docVersion = doc.version.getOrElse(DocumentVersion.fromContent(doc.content))
@@ -900,17 +982,14 @@ final class RAG private (
         // A throw is kept and reported the same way: the document stays in seenIds, so the deletion step leaves it
         Some(ProcessDoc(doc, KeptDoc(org.llm4s.error.Safety.fromThrowable(ex))))
       }
-    }
 
-    // Process change detection in batches
-    val batches = changeDetectionFutures.grouped(batchSize).toSeq
-
-    batches
-      .foldLeft(Future.successful(Seq.empty[ProcessDoc])) { case (accFuture, batchFutures) =>
-        for {
-          acc          <- accFuture
-          batchResults <- Future.sequence(batchFutures)
-        } yield acc ++ batchResults.flatten
+    // At most `batchSize` documents' change detection at once: each batch's futures are created only after the
+    // previous batch has finished (#4045), as ingestAsync's groups are (#3003). Before, every document's future was
+    // created up front and only then grouped, so all of them ran at once and the batches bounded nothing.
+    docs
+      .grouped(batchSize)
+      .foldLeft(Future.successful(Seq.empty[ProcessDoc])) { (accFuture, batch) =>
+        accFuture.flatMap(acc => Future.sequence(batch.map(detect)).map(acc ++ _.flatten))
       }
       .map { changeResults =>
         // Apply changes sequentially to avoid conflicts
@@ -920,6 +999,9 @@ final class RAG private (
         var unchanged = unchangedIds.size
         val seenIds   = scala.collection.mutable.Set[String]() ++= unchangedIds
         val failures  = Vector.newBuilder[SyncFailure]
+        // read once, and only if a document is unchanged
+        lazy val owned = registry.documentIds(sourceId)
+        unchangedIds.foreach(id => failures ++= claimUnchanged(id, None, sourceId, owned, "syncAsync"))
 
         changeResults.foreach {
           case ProcessDoc(doc, NewDoc) =>
@@ -942,6 +1024,7 @@ final class RAG private (
           case ProcessDoc(doc, UnchangedDoc) =>
             seenIds += doc.id
             unchanged += 1
+            failures ++= claimUnchanged(doc.id, None, sourceId, owned, "syncAsync")
 
           case ProcessDoc(doc, KeptDoc(error)) =>
             seenIds += doc.id
@@ -967,7 +1050,16 @@ final class RAG private (
   def refreshAsync(loader: DocumentLoader)(implicit ec: ExecutionContext): Future[Result[SyncStats]] =
     Future(refresh(loader)).recover { case ex => Left(org.llm4s.error.Safety.fromThrowable(ex)) }
 
-  private def ingestDocument(doc: Document, sourceId: String = DocumentRegistry.DefaultSourceId): Result[Int] = {
+  /**
+   * Chunk, embed and index `doc`, and register its version when versioning is on. A failed registration is ignored
+   * unless `failOnRegister` is set, which makes it the `Left`: the document is then indexed but not registered, as
+   * [[sync]] treats it (the next sync ingests it again).
+   */
+  private def ingestDocument(
+    doc: Document,
+    sourceId: String = DocumentRegistry.DefaultSourceId,
+    failOnRegister: Boolean = false
+  ): Result[Int] = {
     // Choose chunker based on hints if configured
     // A hint never replaces a configured semantic chunker, and a semantic hint gets the embedding-backed chunker,
     // not the sentence chunker ChunkerFactory.create falls back to (#3003).
@@ -989,28 +1081,145 @@ final class RAG private (
     }
 
     val chunks = effectiveChunker.chunk(doc.content, effectiveConfig)
-    val result = indexChunks(doc.id, chunks, doc.metadata).map(_.size)
+    val result = indexChunks(doc.id, chunks, doc.metadata).flatMap(indexed =>
+      extractGraph(doc.id, doc.content).map(_ => indexed.size)
+    )
 
     // Register version if enabled - only once it is indexed: a document that failed keeps its previous
     // version, and registering the new one would make the next sync skip it as unchanged.
     if (config.loadingConfig.enableVersioning && result.isRight) {
-      val version = doc.version.getOrElse(DocumentVersion.fromContent(doc.content))
-      registry.register(doc.id, version, sourceId)
+      val version    = doc.version.getOrElse(DocumentVersion.fromContent(doc.content))
+      val registered = registry.register(doc.id, version, sourceId)
+      if (failOnRegister) registered.flatMap(_ => result) else result
+    } else {
+      result
     }
-
-    result
   }
 
   private def deleteDocumentChunks(docId: String): Result[Unit] =
-    // Chunks are named "docId-chunk-N". The prefix must include the "-chunk-" separator: a bare
-    // docId prefix would also match every other document whose id merely starts with it
-    // ("doc-1" would take "doc-10" and "doc-1-appendix" with it).
-    for {
-      _ <- hybridSearcher.vectorStore.deleteByPrefix(s"$docId-chunk-")
-      _ <- hybridSearcher.keywordIndex.deleteByPrefix(s"$docId-chunk-")
-    } yield ()
+    // Chunks are named "docId-chunk-N". Deleting them by that prefix would also take the chunks of another document
+    // whose id itself starts with it: deleting "a" would remove "a-chunk-1-chunk-0", a chunk of the document
+    // "a-chunk-1" (#4187). So the document's own chunk ids are read back and deleted exactly.
+    //
+    // A document is found again by its chunk 0 in the vector store, and a delete that fails is retried by the caller
+    // (the document stays registered). So the keyword index goes first, and chunk 0 goes last in the vector store:
+    // whichever step fails, the document is still found and the next attempt finishes the job.
+    storedChunkIds(docId).flatMap { ids =>
+      if (ids.isEmpty) Right(())
+      else
+        for {
+          _ <- hybridSearcher.keywordIndex.deleteBatch(ids)
+          _ <- if (ids.size > 1) hybridSearcher.vectorStore.deleteBatch(ids.tail) else Right(())
+          _ <- hybridSearcher.vectorStore.delete(ids.head)
+        } yield ()
+    }
+
+  /**
+   * The ids of the chunks of `docId` the vector store holds, `docId-chunk-0` on, or none when it holds the document
+   * under no id.
+   *
+   * Chunk indices run `0 until n` with no gaps, so a document is stored exactly when its chunk 0 is, and its `n`
+   * chunks are the ones carrying `docId` in their metadata, the same way `storedVersion` counts them. The ids are
+   * exact, so the chunks of another document whose id starts with `docId-chunk-` are not among them.
+   */
+  private def storedChunkIds(docId: String): Result[Seq[String]] =
+    hybridSearcher.vectorStore.get(chunkId(docId, 0)).flatMap {
+      case None => Right(Seq.empty[String])
+      case Some(_) =>
+        hybridSearcher.vectorStore
+          .count(Some(MetadataFilter.Equals("docId", docId)))
+          .map(stored => (0 until math.max(stored, 1L).toInt).map(chunkId(docId, _)))
+    }
 
   private def chunkId(docId: String, index: Int): String = s"$docId-chunk-$index"
+
+  // ========== Graph lifecycle (#2980) ==========
+
+  /**
+   * With `withGraphExtraction`, extracts the document's entities and relations into the graph store in place of what
+   * an earlier version of it contributed (`MultiDocumentGraphBuilder.replaceDocument`), each element recording the
+   * document in its provenance. With entity linking on, the new version is linked against the whole stored graph,
+   * read once per document. A document with no text is only taken out of the graph. Without graph extraction this
+   * does nothing.
+   */
+  private def extractGraph(docId: String, text: String): Result[Unit] =
+    (graphBuilder, config.graphStore) match {
+      case (Some(builder), Some(store)) =>
+        graphLock.synchronized {
+          def linkAgainst: Result[Option[SourceTrackedGraph]] =
+            if (config.graphExtraction.exists(_.enableEntityLinking))
+              store.loadAll().map(g => Some(SourceTrackedGraph.fromStamped(g)))
+            else Right(None)
+          val written =
+            if (text.trim.isEmpty) store.removeDocument(docId).map(_ => ())
+            else
+              linkAgainst
+                .flatMap(existing => builder.replaceDocument(text, DocumentSource(docId), existing))
+                .map(_ => ())
+          // even a failure may have changed the store part way
+          invalidateGraph()
+          written
+        }
+      case _ => Right(())
+    }
+
+  /**
+   * Removes a document from the graph store by provenance (`GraphStore.removeDocument`): what only it contributed is
+   * deleted, and shared elements lose it. GraphRAG reads the graph afresh when anything changed. No graph store, or a
+   * blank id, changes nothing.
+   */
+  private def removeFromGraph(docId: String): Result[Unit] =
+    config.graphStore match {
+      case Some(store) if docId.trim.nonEmpty =>
+        graphLock.synchronized {
+          val removal = store.removeDocument(docId)
+          if (removal.forall(!_.isEmpty)) invalidateGraph()
+          removal.map(_ => ())
+        }
+      case _ => Right(())
+    }
+
+  /**
+   * Deletes every node and edge of the graph store that records provenance: everything ingest extracted, and anything
+   * else written with document provenance. Elements with none, written outside the document lifecycle, are kept, but
+   * an edge between them and a deleted node goes with the node.
+   */
+  private def clearGraph(): Result[Unit] =
+    config.graphStore.fold[Result[Unit]](Right(())) { store =>
+      graphLock.synchronized {
+        // A loop, not recursion through flatMap: a graph may have any number of pages
+        @scala.annotation.tailrec
+        def scan(
+          after: Option[String],
+          nodes: Vector[String],
+          edges: Vector[Edge]
+        ): Result[(Vector[String], Vector[Edge])] =
+          store.loadPage(RAG.GraphScanPageSize, after) match {
+            case Left(error) => Left(error)
+            case Right(page) =>
+              val tracked = page.graph.nodes.values.filter(n => DocumentProvenance.isTracked(n.properties)).map(_.id)
+              val trackedEdges = page.graph.edges.filter(e => DocumentProvenance.isTracked(e.properties))
+              page.next match {
+                case None         => Right((nodes ++ tracked, edges ++ trackedEdges))
+                case Some(cursor) => scan(Some(cursor), nodes ++ tracked, edges ++ trackedEdges)
+              }
+          }
+        def each[A](items: Seq[A])(f: A => Result[Unit]): Result[Unit] =
+          items.foldLeft[Result[Unit]](Right(()))((acc, a) => acc.flatMap(_ => f(a)))
+        val cleared = for {
+          found <- scan(None, Vector.empty, Vector.empty)
+          (nodeIds, edges) = found
+          _ <- each(edges.distinctBy(_.key))(e => store.deleteEdge(e.source, e.target, e.relationship))
+          _ <- each(nodeIds.distinct)(store.deleteNode)
+        } yield ()
+        invalidateGraph()
+        cleared
+      }
+    }
+
+  /** Replaces the GraphRAG engine with a fresh one, whose first query reads the graph store again. */
+  private def invalidateGraph(): Unit =
+    newGraphRAG.foreach(build => graphEngine.set(Some(build())))
 
   // ========== Query API ==========
 
@@ -1328,6 +1537,23 @@ final class RAG private (
   /** Check if GraphRAG is available for this pipeline. */
   def hasGraphRAG: Boolean = graphRAG.isDefined
 
+  /**
+   * Makes GraphRAG read the graph store afresh (#2980). GraphRAG caches the graph and its communities on the first
+   * query; this pipeline's own changes to the graph (graph extraction at ingest, [[deleteDocument]], sync's deletions,
+   * [[clear]]) already drop that cache, so call this after writing to the graph store some other way. The next
+   * GraphRAG query then reloads the graph and detects and summarises its communities again.
+   *
+   * @return a `ConfigurationError` when GraphRAG is not configured
+   */
+  def refreshGraph(): Result[Unit] =
+    if (newGraphRAG.isEmpty)
+      Left(
+        ConfigurationError(
+          "GraphRAG not configured. Use .withGraphStore(graphStore) and .withLLM(client) when building RAG."
+        )
+      )
+    else Right(invalidateGraph())
+
   // ========== Permission-Aware API ==========
 
   /** Access the permission-based search index (if configured) */
@@ -1461,11 +1687,11 @@ final class RAG private (
       case fused =>
         // The keyword leg first: an index without keyword search fails, as a configuration error, before embedding.
         // Any other failure of one leg is handled by the configured LegFailurePolicy (#2995).
-        keyword(topK * 2) match {
+        keyword(HybridFusion.candidates(topK)) match {
           case Left(e: ConfigurationError) => Left(e)
           case keywordResults =>
             HybridLegs
-              .combine(vector(topK * 2), keywordResults, config.legFailurePolicy)
+              .combine(vector(HybridFusion.candidates(topK)), keywordResults, config.legFailurePolicy)
               .map { case (vectorResults, keywordResults) =>
                 HybridFusion.fuse(fused, vectorResults, keywordResults, topK)
               }
@@ -1876,13 +2102,16 @@ final class RAG private (
   // ========== Lifecycle API ==========
 
   /**
-   * Clear all indexed data.
+   * Clear all indexed data, and the document registry with it, so that the next [[sync]] indexes every document again.
    *
    * On a RAG with a [[org.llm4s.rag.permissions.SearchIndex SearchIndex]] it returns a `ConfigurationError` and
    * deletes nothing: with a `PgSearchIndex` the pipeline's vector store is the index's own table, so clearing it
    * would delete every collection's documents, outside the permission API. Clear a collection with
    * `searchIndex.clearCollection(path)`, delete a document everywhere with [[deleteDocument]], or reset the whole
    * index with `searchIndex.dropSchema()` and `initializeSchema()`.
+   *
+   * With a graph store it also deletes every graph element that records document provenance, as ingest's graph
+   * extraction writes them (#2980); elements written without provenance are kept.
    */
   def clear(): Result[Unit] =
     config.searchIndex match {
@@ -1895,13 +2124,15 @@ final class RAG private (
               "initializeSchema() to reset the whole index."
           )
         )
-      case None => clearStores()
+      // the registry first, as refresh does: left behind, it makes the next sync find every document unchanged (#3914)
+      case None => registry.clear().flatMap(_ => clearStores())
     }
 
   private def clearStores(): Result[Unit] =
     for {
       _ <- hybridSearcher.vectorStore.clear()
       _ <- hybridSearcher.keywordIndex.clear()
+      _ <- clearGraph()
     } yield ()
 
   /**
@@ -2291,6 +2522,9 @@ object RAG {
 
   private val logger = LoggerFactory.getLogger(classOf[RAG])
 
+  /** The nodes read per page while `RAG.clear` looks for the graph elements that record provenance (#2980). */
+  private val GraphScanPageSize: Int = 1000
+
   /** A sync failure, logged at WARN as it is recorded (#3002). */
   private def syncFailure(operation: String, documentId: Option[String], error: LLMError): SyncFailure = {
     logger.warn(s"$operation: ${documentId.fold("the deletion pass")(id => s"document $id")} failed: ${error.message}")
@@ -2431,18 +2665,39 @@ object RAG {
   ): Result[RAG] =
     assemble(config, embeddingClient, embeddingModel, resolveRerankerConfig, None)
 
+  /** Not part of the API: the above with the Cohere reranker supplied, so a test can watch it close (#3997). */
+  private[rag] def buildWithEmbeddings(
+    config: RAGConfig,
+    embeddingClient: EmbeddingClient,
+    embeddingModel: EmbeddingModelConfig,
+    resolveRerankerConfig: () => Result[Option[RerankProviderConfig]],
+    cohereReranker: RerankProviderConfig => Reranker
+  ): Result[RAG] =
+    assemble(config, embeddingClient, embeddingModel, resolveRerankerConfig, None, cohereReranker)
+
+  private val defaultCohereReranker: RerankProviderConfig => Reranker = cfg => RerankerFactory.cohere(cfg)
+
   private def assemble(
     config: RAGConfig,
     embeddingClient: EmbeddingClient,
     embeddingModelConfig: EmbeddingModelConfig,
     resolveRerankerConfig: () => Result[Option[RerankProviderConfig]],
-    existingSearcher: Option[HybridSearcher]
+    existingSearcher: Option[HybridSearcher],
+    cohereReranker: RerankProviderConfig => Reranker = defaultCohereReranker
   ): Result[RAG] = {
     val chunker = createChunker(config, embeddingClient, embeddingModelConfig)
     // a test's searcher is the pipeline's to close, as before
     existingSearcher.fold(createBackend(config))(s => Right(Backend(s, () => s.close()))).flatMap { backend =>
       // a later step that fails closes the stores this build opened, rather than leaking its pool (#3003)
-      assembleWith(config, embeddingClient, embeddingModelConfig, resolveRerankerConfig, chunker, backend).left
+      assembleWith(
+        config,
+        embeddingClient,
+        embeddingModelConfig,
+        resolveRerankerConfig,
+        chunker,
+        backend,
+        cohereReranker
+      ).left
         .map { error =>
           if (existingSearcher.isEmpty) scala.util.Try(backend.closeOwned())
           error
@@ -2456,12 +2711,28 @@ object RAG {
     embeddingModelConfig: EmbeddingModelConfig,
     resolveRerankerConfig: () => Result[Option[RerankProviderConfig]],
     chunker: DocumentChunker,
-    backend: Backend
+    backend: Backend,
+    cohereReranker: RerankProviderConfig => Reranker
+  ): Result[RAG] =
+    createReranker(config, resolveRerankerConfig, cohereReranker).flatMap { reranker =>
+      // a later step that fails closes the reranker's HTTP client too, since no RAG is returned to close it (#3997)
+      assembleAround(config, embeddingClient, embeddingModelConfig, chunker, backend, reranker).left.map { error =>
+        reranker.foreach(r => scala.util.Try(r.close()))
+        error
+      }
+    }
+
+  private def assembleAround(
+    config: RAGConfig,
+    embeddingClient: EmbeddingClient,
+    embeddingModelConfig: EmbeddingModelConfig,
+    chunker: DocumentChunker,
+    backend: Backend,
+    reranker: Option[Reranker]
   ): Result[RAG] =
     for {
-      reranker <- createReranker(config, resolveRerankerConfig)
-      registry <- createRegistry(config)
-      graphRAG <- createGraphRAG(config)
+      registry    <- createRegistry(config)
+      newGraphRAG <- createGraphRAG(config)
       rag = new RAG(
         config = config,
         embeddingClient = embeddingClient,
@@ -2472,7 +2743,7 @@ object RAG {
         llmClient = config.llmClient,
         tracer = config.tracer,
         registry = registry,
-        graphRAG = graphRAG,
+        newGraphRAG = newGraphRAG,
         closeOwnedStores = backend.closeOwned
       )
       // Process any pre-configured document loaders
@@ -2503,14 +2774,30 @@ object RAG {
   private def createRegistry(config: RAGConfig): Result[DocumentRegistry] =
     Right(config.documentRegistry.getOrElse(InMemoryDocumentRegistry()))
 
-  private def createGraphRAG(config: RAGConfig): Result[Option[GraphRAG]] =
+  /** How the pipeline builds its GraphRAG engine; it builds a fresh one each time the graph changes (#2980). */
+  private def createGraphRAG(config: RAGConfig): Result[Option[() => GraphRAG]] =
     config.graphStore match {
-      case None => Right(None)
+      case None =>
+        if (config.graphExtraction.isDefined)
+          Left(
+            ConfigurationError(
+              "Graph extraction needs a graph store to write to. Use .withGraphStore(graphStore) with " +
+                ".withGraphExtraction(...)."
+            )
+          )
+        else Right(None)
+      case Some(_) if config.graphExtraction.isDefined && config.searchIndex.isDefined =>
+        Left(
+          ConfigurationError(
+            "Graph extraction is not available on a RAG built with .withSearchIndex: GraphRAG does not yet filter " +
+              "the graph by collection or principal, so it is refused on a permissioned pipeline (#2980)."
+          )
+        )
       case Some(store) =>
         config.llmClient match {
           case Some(client) =>
             // An invalid GraphRAGConfig fails the build, not the first query (#2982)
-            config.graphRAGConfig.validate.map(graphConfig => Some(new GraphRAG(store, client, graphConfig)))
+            config.graphRAGConfig.validate.map(graphConfig => Some(() => new GraphRAG(store, client, graphConfig)))
           case None =>
             Left(
               ConfigurationError(
@@ -2710,6 +2997,33 @@ object RAG {
       case None       => KeywordIndex.inMemory()
     }
 
+  /**
+   * `built`, with `store` closed when it failed: a build that fails after it opened the store returns no `RAG`
+   * to close it, so its connection pool and threads would stay open (#4101). A close that throws does not hide
+   * the build's error.
+   */
+  private[rag] def closingOnFailure[A](store: VectorStore, built: Result[A]): Result[A] =
+    built.left.map { error =>
+      scala.util.Try(store.close())
+      error
+    }
+
+  /**
+   * Opens the keyword index for a pgvector build and joins it with `vectorStore`. `vectorStore` is closed when the
+   * keyword index fails to open (#4101).
+   */
+  private[rag] def hybridSearcherWithKeywordIndex(
+    vectorStore: VectorStore,
+    config: RAGConfig
+  ): Result[HybridSearcher] =
+    closingOnFailure(
+      vectorStore,
+      config.keywordIndexPath match {
+        case Some(path) => SQLiteKeywordIndex(path)
+        case None       => KeywordIndex.inMemory()
+      }
+    ).map(keywordIndex => HybridSearcher(vectorStore, keywordIndex, config.fusionStrategy))
+
   private def createBackendSearcher(config: RAGConfig): Result[HybridSearcher] =
     config.pgVectorConnectionString match {
       case Some(connStr) =>
@@ -2730,13 +3044,9 @@ object RAG {
             )
           case None =>
             // pgvector + SQLite keyword index (existing behavior)
-            for {
-              vectorStore <- PgVectorStore(connStr, user, password, vectorTable)
-              keywordIndex <- config.keywordIndexPath match {
-                case Some(path) => SQLiteKeywordIndex(path)
-                case None       => KeywordIndex.inMemory()
-              }
-            } yield HybridSearcher(vectorStore, keywordIndex, config.fusionStrategy)
+            PgVectorStore(connStr, user, password, vectorTable).flatMap { vectorStore =>
+              hybridSearcherWithKeywordIndex(vectorStore, config)
+            }
         }
       case None =>
         (config.vectorStorePath, config.keywordIndexPath) match {
@@ -2751,7 +3061,8 @@ object RAG {
 
   private def createReranker(
     config: RAGConfig,
-    resolveRerankerConfig: () => Result[Option[RerankProviderConfig]]
+    resolveRerankerConfig: () => Result[Option[RerankProviderConfig]],
+    cohereReranker: RerankProviderConfig => Reranker
   ): Result[Option[Reranker]] =
     config.rerankingStrategy match {
       case RerankingStrategy.None =>
@@ -2760,7 +3071,7 @@ object RAG {
         resolveRerankerConfig().flatMap {
           case Some(cfg) =>
             // the strategy's model, as withCohereReranking(model) asked, not the resolved config's (#3003)
-            Right(Some(RerankerFactory.cohere(cfg.withModel(model))))
+            Right(Some(cohereReranker(cfg.withModel(model))))
           case None =>
             Left(
               ConfigurationError(

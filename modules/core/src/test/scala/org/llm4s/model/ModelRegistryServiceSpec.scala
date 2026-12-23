@@ -8,6 +8,8 @@ import org.scalatest.matchers.should.Matchers
 
 import java.net.URLEncoder
 import java.nio.file.Files
+import scala.concurrent.duration.DurationInt
+import scala.util.Using
 
 class ModelRegistryServiceSpec extends AnyFlatSpec with Matchers:
 
@@ -62,6 +64,16 @@ class ModelRegistryServiceSpec extends AnyFlatSpec with Matchers:
         metadata.provider shouldBe ProviderId("anthropic")
         metadata.mode shouldBe ModelMode.Chat
         metadata.contextWindow shouldBe Some(200000)
+
+  // LiteLLM lists these two as `alias_of` entries, which the registry does not resolve
+  it should "apply embedded overrides so the Perplexity decider aliases keep their provider and price" in:
+    Seq("perplexity/pplx-decider-latest", "perplexity/pplx-decider-flash-latest").foreach { id =>
+      val metadata = defaultServiceResult().flatMap(_.lookup(ModelName(id)))
+      withClue(id) {
+        metadata.map(_.provider) shouldBe Right(ProviderId("perplexity"))
+        metadata.map(_.pricing.inputCostPerToken.isDefined) shouldBe Right(true)
+      }
+    }
 
   it should "load a registry service from a configured URL" in:
     val json =
@@ -254,6 +266,20 @@ class ModelRegistryServiceSpec extends AnyFlatSpec with Matchers:
 
     ModelRegistryService.fromUrl(dataUrl).isLeft shouldBe true
 
+  it should "fail with the URL, not hang, when the registry host accepts the connection and never answers (#4014)" in:
+    Using.resource(new java.net.ServerSocket(0, 50, java.net.InetAddress.getLoopbackAddress)) { server =>
+      val url = s"http://127.0.0.1:${server.getLocalPort}/registry.json"
+      val read = scala.concurrent.Future(ModelRegistryService.readUrl(url, 2.seconds, 200.millis))(
+        scala.concurrent.ExecutionContext.global
+      )
+      val result = scala.concurrent.Await.result(read, 20.seconds)
+      result.left.toOption.map(_.message).getOrElse("") should (include(url).and(include("timed out")))
+    }
+
+  it should "give fromUrl a connect and a read timeout (#4014)" in:
+    ModelRegistryService.UrlConnectTimeout shouldBe 10.seconds
+    ModelRegistryService.UrlReadTimeout shouldBe 30.seconds
+
   it should "let override entries take precedence when merging the embedded overrides" in:
     val base =
       ujson.read("""{ "gemini/gemini-1.5-flash": { "litellm_provider": "gemini", "mode": "embedding" } }""").obj
@@ -411,6 +437,44 @@ class ModelRegistryServiceSpec extends AnyFlatSpec with Matchers:
     val service = defaultService()
     for id <- List("claude-opus-4-6", "claude-sonnet-4-6", "claude-3-7-sonnet-latest") do
       service.lookup(ModelName(id)).toOption.get.capabilities.supportsBudgetThinking shouldBe None
+
+  // Haiku 4.5 predates the adaptive-thinking family: it takes a manual thinking budget but rejects `effort` and
+  // `thinking.type: "adaptive"` (#3763). It does still support extended thinking itself, so `supports_reasoning`
+  // is left at litellm's `true`: Bedrock's `takesThinking` reads `supports_reasoning`
+  // (`BedrockClaudeRules.takesThinking`), so flipping it would drop thinking there. The three flags that actually
+  // distinguish the effort-based and adaptive-thinking models from Haiku 4.5 are patched instead.
+  it should "mark every Haiku 4.5 route on the vendor's own providers as budget-thinking only, not effort- or adaptive-thinking" in:
+    val service = defaultService()
+    val raw = ujson
+      .read(
+        scala.io.Source
+          .fromInputStream(getClass.getResourceAsStream(ModelRegistryConfig.DefaultResourcePath), "UTF-8")
+          .mkString
+      )
+      .obj
+    val routes = Set("anthropic", "bedrock_converse", "azure_ai", "vertex_ai-anthropic_models", "databricks")
+    val members = raw.collect {
+      case (id, entry)
+          if id.contains("claude-haiku-4-5") &&
+            (entry.obj.get("litellm_provider").exists(p => routes.contains(p.str)) ||
+              id.matches("bedrock/us-gov-(east|west)-1/anthropic\\..*")) =>
+        id
+    }.toList
+    members should not be empty
+    (members should contain).allOf(
+      "claude-haiku-4-5",
+      "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+      "vertex_ai/claude-haiku-4-5",
+      "bedrock/us-gov-east-1/anthropic.claude-haiku-4-5-20251001-v1:0"
+    )
+    for id <- members do
+      withClue(id) {
+        val capabilities = service.lookup(ModelName(id)).toOption.get.capabilities
+        capabilities.supportsReasoning shouldBe Some(true)
+        capabilities.supportsOutputConfig shouldBe Some(false)
+        capabilities.supportsAdaptiveThinking shouldBe Some(false)
+        capabilities.supportsBudgetThinking shouldBe Some(true)
+      }
 
   it should "read the embedded effort metadata" in:
     val sonnet = defaultService().lookup(ModelName("claude-sonnet-4-6")).toOption.get.capabilities

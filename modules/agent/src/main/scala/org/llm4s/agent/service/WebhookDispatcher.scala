@@ -20,9 +20,9 @@ import org.slf4j.LoggerFactory
 import java.time.{ Clock, ZoneOffset }
 import java.net.InetAddress
 import java.util.concurrent.{ CompletableFuture, CountDownLatch, Semaphore, ThreadLocalRandom, TimeUnit }
-import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.atomic.{ AtomicBoolean, AtomicReference }
 import scala.concurrent.duration.*
-import scala.util.Try
+import scala.util.{ Failure, Success, Try }
 
 /**
  * Sends the deliveries of a [[WebhookOutbox]] (#2447, run-completion webhooks design, Decisions 2 and 5): it takes due
@@ -116,6 +116,9 @@ final class WebhookDispatcher private[service] (
   @volatile private[service] var lookup: String => Result[Seq[InetAddress]] =
     url => NetworkSecurity.validateUrl(url, Set.empty, Set("https"))
 
+  /** How often settled deliveries are reclaimed, and the longest a reclaim that threw waits; a seam for tests. */
+  @volatile private[service] var reclaimEvery: FiniteDuration = ReclaimEvery
+
   // ---- life ----
 
   /** Starts taking and sending deliveries, and the reclaim and depth schedule. Once only. */
@@ -132,20 +135,29 @@ final class WebhookDispatcher private[service] (
    * dispatcher never started or already stopped; a stopped dispatcher does not start again. The client the dispatcher
    * made itself is closed (a test's scripted client stays open). On JDK 21 and later, closing the JDK client waits for
    * its exchanges in flight, so a shutdown can run past the attempt timeout plus a second, by up to the attempt
-   * timeout again.
+   * timeout again. Called on an interrupted thread, it stops the same way and returns with the interrupt still set.
    */
   def shutdown(): Unit =
     if state.compareAndSet(State.NotStarted, State.Stopped) then closeOwned()
     else if state.compareAndSet(State.Running, State.Stopped) then
+      // Taken off the thread and set again on return: left on it, a wait threw it out of the stop (Try does not catch
+      // InterruptedException), and the client the dispatcher made was never closed.
+      val interrupted = new AtomicBoolean(Thread.interrupted())
+      def keeping[A](waiting: => A, instead: A): A =
+        CancelledError.catchInterrupt(waiting).fold(_ => { interrupted.set(true); instead }, identity)
       stopping.countDown()
-      threads.get.foreach(t => Try(t.join(java.time.Duration.ofNanos(settings.pollInterval.toNanos + OneSecond))))
-      val waited = Try(
-        permits.tryAcquire(settings.concurrency, settings.attemptTimeout.toNanos + OneSecond, TimeUnit.NANOSECONDS)
-      ).getOrElse(false)
+      threads.get.foreach(t =>
+        keeping(t.join(java.time.Duration.ofNanos(settings.pollInterval.toNanos + OneSecond)), false)
+      )
+      val waited = keeping(
+        permits.tryAcquire(settings.concurrency, settings.attemptTimeout.toNanos + OneSecond, TimeUnit.NANOSECONDS),
+        false
+      )
       if waited then permits.release(settings.concurrency)
       else logger.info(s"Webhook dispatcher $holder stopped with attempts in flight; their leases will expire")
       closeOwned()
       logger.info(s"Webhook dispatcher $holder stopped")
+      if interrupted.get then Thread.currentThread().interrupt()
 
   private def closeOwned(): Unit =
     if owned then
@@ -207,21 +219,28 @@ final class WebhookDispatcher private[service] (
     )
 
   private def housekeepingLoop(): Unit =
-    var lastReclaim = Option.empty[Long]
+    var nextReclaim = System.nanoTime()
+    var failed      = 0 // reclaims in a row that threw
     while stopping.getCount > 0 do
       // a third-party outbox's reclaim or depth read that throws is logged, each on its own, so one that keeps
-      // throwing never stops the other; after a throw the loop goes on after a poll interval, and a reclaim that threw
-      // is tried again then
-      val reclaimed = Try {
-        if lastReclaim.forall(at => System.nanoTime() - at >= ReclaimEvery.toNanos) then
-          val at = System.nanoTime()
-          reclaimOnce().left.foreach(e => logger.warn(s"Webhook dispatcher $holder could not reclaim: ${e.message}"))
-          lastReclaim = Some(at)
+      // throwing never stops the other. A depth read that threw is tried again after a poll interval, a reclaim that
+      // threw after a backoff (`reclaimBackoff`), so an outbox that is down is not called and logged each poll interval
+      val now       = System.nanoTime()
+      val reclaimed = Option.when(now - nextReclaim >= 0)(Try(reclaimOnce()))
+      val sampled   = Try(if meter.enabled then sampleDepth())
+      reclaimed.foreach {
+        case Success(result) =>
+          result.left.foreach(e => logger.warn(s"Webhook dispatcher $holder could not reclaim: ${e.message}"))
+          failed = 0
+          nextReclaim = now + reclaimEvery.toNanos
+        case Failure(t) =>
+          failed += 1
+          nextReclaim = now + reclaimBackoff(settings.pollInterval, reclaimEvery, failed).toNanos
+          logger.warn(s"Webhook dispatcher $holder: a reclaim failed ($failed in a row): $t", t)
       }
-      val sampled = Try(if meter.enabled then sampleDepth())
-      reclaimed.failed.foreach(t => logger.warn(s"Webhook dispatcher $holder: a reclaim failed: $t", t))
       sampled.failed.foreach(t => logger.warn(s"Webhook dispatcher $holder: a depth read failed: $t", t))
-      pause(if reclaimed.isFailure || sampled.isFailure then settings.pollInterval else HousekeepingEvery)
+      val idle = if sampled.isFailure then settings.pollInterval else HousekeepingEvery
+      pause(idle.min((nextReclaim - System.nanoTime()).max(0L).nanos))
 
   private def pause(d: FiniteDuration): Unit = Try(stopping.await(d.toNanos, TimeUnit.NANOSECONDS)): Unit
 
@@ -416,6 +435,14 @@ object WebhookDispatcher:
   /** How often the dispatcher reclaims settled deliveries past their lifetime. */
   private val ReclaimEvery: FiniteDuration = 10.minutes
 
+  /**
+   * How long the housekeeping loop waits after its `failed`th reclaim in a row that threw (from 1) before trying again:
+   * `pollInterval` doubled per failure after the first, capped at `cap`, the reclaim interval.
+   */
+  private[service] def reclaimBackoff(pollInterval: FiniteDuration, cap: FiniteDuration, failed: Int): FiniteDuration =
+    val doublings = math.min(math.max(failed - 1, 0), 40)
+    math.min(pollInterval.toNanos.toDouble * math.pow(2, doublings.toDouble), cap.toNanos.toDouble).toLong.nanos
+
   /** How many settled deliveries one reclaim call removes at most. */
   private val ReclaimPage: Int = 500
 
@@ -428,8 +455,8 @@ object WebhookDispatcher:
   private val MaxLookupWait: FiniteDuration = 10.seconds
 
   /**
-   * The default of the `http` parameter, meaning "make a client of your own", so the dispatcher knows the client is its
-   * to close. Never sent through.
+   * What the public constructor passes as the `private[service]` constructor's `http`, meaning "make a client of your
+   * own", so the dispatcher knows the client is its to close. Never sent through.
    */
   private[service] object OwnClient extends Llm4sHttpClient:
     def send(request: HttpRequest): Result[StreamingHttpResponse] =

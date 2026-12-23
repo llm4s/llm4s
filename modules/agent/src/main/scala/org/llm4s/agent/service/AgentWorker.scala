@@ -182,7 +182,8 @@ final class AgentWorker private (
    * is released by its runtime as it exits, so another worker recovers it at once without overlapping its side
    * effects. A run that has not exited by then keeps its claim and lease: renewing the lease stops here, the claim's
    * renewal stops when the process exits, and both expire after their ttl, as after a crash. Returns at once, with
-   * an empty report, on a worker never started or already stopped.
+   * an empty report, on a worker never started or already stopped. Called on an interrupted thread, or interrupted
+   * while it waits, it still drains as above and returns with the interrupt set.
    */
   def shutdown(): DrainReport =
     if state.compareAndSet(WorkerState.NotStarted, WorkerState.Stopped) then
@@ -190,17 +191,25 @@ final class AgentWorker private (
     else if !state.compareAndSet(WorkerState.Running, WorkerState.Draining) then
       DrainReport(Vector.empty, Vector.empty, Vector.empty)
     else
+      // Taken off the thread and set again on return: left on it, a wait threw it out of the drain (Try does
+      // not catch InterruptedException), leaving the worker Draining with its runs running.
+      val interrupted = new AtomicBoolean(Thread.interrupted())
       withLock(launching)(stopping.countDown())
       // the slots running as the drain began, read before a run that ends meanwhile removes its own
       val running = slots.values.asScala.toVector
       // the loop's take in flight lands before the slots are read again; the sweep's page is bounded by the store
-      threads.get.foreach(t => Try(t.join(java.time.Duration.ofNanos((settings.pollInterval + lease.ttl).toNanos))))
+      threads.get.foreach { t =>
+        CancelledError
+          .catchInterrupt(t.join(java.time.Duration.ofNanos((settings.pollInterval + lease.ttl).toNanos)))
+          .left
+          .foreach(_ => interrupted.set(true))
+      }
       val graceEnd         = System.nanoTime() + settings.drainGrace.toNanos
       val draining         = (running ++ slots.values.asScala).distinctBy(_.entryId)
-      val (finished, late) = draining.partition(s => awaitLatch(s.ended, graceEnd))
+      val (finished, late) = draining.partition(s => awaitLatch(s.ended, graceEnd, interrupted))
       late.foreach(_.cancelForDrain())
       val exitEnd             = System.nanoTime() + settings.exitTimeout.toNanos
-      val (exited, abandoned) = late.partition(s => awaitLatch(s.ended, exitEnd))
+      val (exited, abandoned) = late.partition(s => awaitLatch(s.ended, exitEnd, interrupted))
       // renewal stops: the leases of runs that did not exit expire after their ttl, as after a crash
       abandoned.foreach { s =>
         s.renewing.set(false)
@@ -212,6 +221,7 @@ final class AgentWorker private (
       state.set(WorkerState.Stopped)
       val report = DrainReport(finished.map(_.entryId), exited.map(_.entryId), abandoned.map(_.entryId))
       meter.drained(report)
+      if interrupted.get then Thread.currentThread().interrupt()
       report
 
   /** Where the worker is in its life. */
@@ -1180,7 +1190,10 @@ object AgentWorker:
         )
       )
 
-  private def awaitLatch(latch: CountDownLatch, deadline: Long): Boolean =
-    Try(latch.await(math.max(0L, deadline - System.nanoTime()), TimeUnit.NANOSECONDS)).getOrElse(false)
+  /** Whether `latch` opened by `deadline`; an interrupt ends the wait early and is recorded in `interrupted`. */
+  private def awaitLatch(latch: CountDownLatch, deadline: Long, interrupted: AtomicBoolean): Boolean =
+    CancelledError
+      .catchInterrupt(latch.await(math.max(0L, deadline - System.nanoTime()), TimeUnit.NANOSECONDS))
+      .fold(_ => { interrupted.set(true); latch.getCount == 0 }, identity)
 
   private def latestOf(a: Instant, b: Instant): Instant = if a.isAfter(b) then a else b

@@ -2,11 +2,12 @@ package org.llm4s.agent.guardrails.rag
 
 import org.llm4s.annotation.Experimental
 import org.llm4s.agent.graph.middleware.ModelContext
-import org.llm4s.agent.guardrails.GuardrailAction
+import org.llm4s.agent.guardrails.{ GuardrailAction, JudgeFence }
 import org.llm4s.error.ValidationError
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model._
 import org.llm4s.types.Result
+import org.llm4s.util.Margin.margin
 import org.slf4j.LoggerFactory
 
 import java.util.Locale
@@ -138,8 +139,8 @@ class SourceAttributionGuardrail(
           ValidationError.invalid(
             "source_attribution",
             s"Response does not properly attribute sources. " +
-              s"Attribution score: ${"%.2f".format(result.attributionScore)} " +
-              s"(required: ${"%.2f".format(minAttributionScore)}).${uncitedInfo}"
+              s"Attribution score: ${"%.2f".formatLocal(Locale.ROOT, result.attributionScore)} " +
+              s"(required: ${"%.2f".formatLocal(Locale.ROOT, minAttributionScore)}).${uncitedInfo}"
           )
         )
 
@@ -158,7 +159,7 @@ class SourceAttributionGuardrail(
   private def warnNotAttributed(result: SourceAttributionResult, outcome: String): Unit =
     logger.warn(
       s"$name: response does not properly attribute sources (attribution score " +
-        s"${"%.2f".format(result.attributionScore)}, required ${"%.2f".format(minAttributionScore)}, " +
+        s"${"%.2f".formatLocal(Locale.ROOT, result.attributionScore)}, required ${"%.2f".formatLocal(Locale.ROOT, minAttributionScore)}, " +
         s"${result.uncitedClaims.size} uncited claim(s)) - $outcome"
     )
 
@@ -170,8 +171,9 @@ class SourceAttributionGuardrail(
     context: RAGContext,
     client: LLMClient
   ): Result[SourceAttributionResult] = {
-    val systemPrompt = buildSystemPrompt()
-    val userPrompt   = buildUserPrompt(output, context)
+    val fence        = JudgeFence.around((output +: context.sources) ++ context.retrievedChunks)
+    val systemPrompt = buildSystemPrompt() + "\n\n" + fence.notice
+    val userPrompt   = buildUserPrompt(output, context, fence)
 
     val conversation = Conversation(
       Seq(
@@ -214,11 +216,11 @@ class SourceAttributionGuardrail(
       |- Use phrases like "according to...", "the source states...", "[Source: ...]"
       |- Clearly connect claims to source material""".stripMargin
 
-  private def buildUserPrompt(output: String, context: RAGContext): String = {
+  private def buildUserPrompt(output: String, context: RAGContext, fence: JudgeFence): String = {
     val sourcesInfo = if (context.sources.nonEmpty) {
       val sourceList = context.sources.zipWithIndex
         .map { case (src, i) =>
-          s"  ${i + 1}. $src"
+          s"  ${i + 1}.\n${fence.wrap(src)}"
         }
         .mkString("\n")
       s"Available sources:\n$sourceList"
@@ -228,21 +230,19 @@ class SourceAttributionGuardrail(
 
     val chunksPreview = context.retrievedChunks.zipWithIndex
       .map { case (chunk, i) =>
-        s"[Chunk ${i + 1}]: ${chunk.take(200)}${if (chunk.length > 200) "..." else ""}"
+        s"[Chunk ${i + 1}]:\n${fence.wrap(JudgeFence.excerpt(chunk, 200))}"
       }
       .mkString("\n")
 
-    s"""$sourcesInfo
+    margin"""$sourcesInfo
        |
        |Source content preview:
        |$chunksPreview
        |
        |Response to evaluate:
-       |\"\"\"
-       |$output
-       |\"\"\"
+       |${fence.wrap(output)}
        |
-       |Evaluate whether this response properly attributes information to the sources.""".stripMargin
+       |Evaluate whether this response properly attributes information to the sources."""
   }
 
   /**

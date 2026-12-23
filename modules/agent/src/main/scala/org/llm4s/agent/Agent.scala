@@ -1,10 +1,11 @@
 package org.llm4s.agent
 
+import org.llm4s.agent.graph.tool.{ ClientToolSpec, ClientTools }
 import org.llm4s.annotation.{ Experimental, Stable }
 import org.llm4s.agent.delegation.{ ChildRef, DelegatedAnswers, DelegatedRequest, DelegationPlan }
 import org.llm4s.agent.graph.*
 import org.llm4s.agent.graph.middleware.GuardrailBlocked
-import org.llm4s.agent.graph.toolloop.{ AgentInput, LoopKeys, SettledTurn, ToolLoop, TurnOutput }
+import org.llm4s.agent.graph.toolloop.{ AgentInput, Compensations, LoopKeys, SettledTurn, ToolLoop, TurnOutput }
 import org.llm4s.error.{ CancelledError, ValidationError }
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model.{ Message, SystemMessage, UserMessage }
@@ -55,8 +56,51 @@ final class Agent private[agent] (
   interruptAfter: Set[NodeId] = Set.empty,
   retention: Option[RetentionPolicy] = None,
   childRetention: Option[Int] = None,
-  delegationPlan: DelegationPlan = DelegationPlan.empty
+  delegationPlan: DelegationPlan = DelegationPlan.empty,
+  clientTools: ClientTools = ClientTools.none
 ):
+
+  /**
+   * This agent, offering `tools` on each run it starts, resumes or recovers (RFC 0017): tools a request's caller
+   * declares and runs itself, such as an AG-UI front end's. It shares the graph, the runtime and everything else with
+   * this one, so it costs no `build()`: make one per request. `tools` replace any given before.
+   *
+   * A call to one suspends the run, listed in [[Suspension.clientCalls]] - after the tool-call middleware, so an
+   * approval comes first - and [[resume]] takes a [[org.llm4s.agent.graph.tool.ClientToolResult ClientToolResult]] as
+   * its answer, through an agent with or without the tools, and an approval of the call can come through either. A run
+   * whose tools share a name with each other or with anything the handoff family offers, have a schema keyword the
+   * agent's validator does not support, or that no agent built [[AgentBuilder.withClientToolSupport]] can offer, is
+   * refused with a `ValidationError` before it starts.
+   * Nothing of `tools` is stored: a run made through an agent without them has none, and records a call the model made
+   * to one as an unknown tool. A subagent is never offered them.
+   */
+  @Experimental
+  def withClientTools(tools: Vector[ClientToolSpec]): Agent = offeringTools(ClientTools.of(tools))
+
+  /**
+   * [[withClientTools]], for `llm4s-agent-agui`: refused here rather than when a run starts, and, when `lenient`, with
+   * the schema keywords the agent's validator does not support let through unchecked.
+   */
+  private[agent] def checkingClientTools(tools: Vector[ClientToolSpec], lenient: Boolean): Result[Agent] =
+    loop.offerable(tools, lenient).map(_ => offeringTools(ClientTools.of(tools, lenient)))
+
+  private def offeringTools(tools: ClientTools): Agent =
+    new Agent(
+      id,
+      toolLoop,
+      runtime,
+      tracing,
+      interruptBefore,
+      interruptAfter,
+      retention,
+      childRetention,
+      delegationPlan,
+      tools
+    )
+
+  /** Runs `begin` unless the run may not offer this agent's client tools; before any thread is claimed. */
+  private def offering[A](begin: => Result[A]): Result[A] =
+    loop.offerable(clientTools.specs, clientTools.lenient).flatMap(_ => begin)
 
   /**
    * What this agent's subagents run with (design 4.45): for each, its tools (own or granted), middleware, ancestors'
@@ -262,8 +306,12 @@ final class Agent private[agent] (
 
   /** [[recover]], returning at once with the running turn - to cancel it, or to await its result. */
   def startRecover(threadId: ThreadId, config: RunConfig = RunConfig()): Result[AgentRun] =
-    holdingContent(threadId, config)(
-      runtime.recover(threadId, loop.graph, configured(config)).map(agentRun(_, None, drain = false))
+    offering(
+      holdingContent(threadId, config)(
+        runtime
+          .recoverOffering(threadId, loop.graph, configured(config), None, clientTools)
+          .map(agentRun(_, None, drain = false))
+      )
     )
 
   /**
@@ -310,8 +358,115 @@ final class Agent private[agent] (
         RunOutcome.Failed(Agent.AbandonedKind, Agent.AbandonedMessage),
         Agent.AbandonedMessage,
         settled,
-        amend = state => SettledTurn.closing(state, s"${settled.runId.value}/abandoned", reason)
+        amend = state => SettledTurn.closing(state, s"${settled.runId.value}/abandoned", reason),
+        // a run that stopped at its input cleared nothing: the turn before's records must not pass for its own
+        unstarted = Compensations.cleared
       )
+
+  /**
+   * Undoes the side effects of `threadId`'s latest turn ([[https://github.com/llm4s/llm4s/issues/2454 #2454]]): runs
+   * the compensation of each call the turn recorded - a successful call of a tool that declares one
+   * (`AgentToolSpec.withCompensation`, `ToolFunction.withCompensation`) - newest call first, and returns the turn's
+   * records, in the order the calls committed, each with its [[org.llm4s.agent.graph.toolloop.CompensationStatus]].
+   *
+   * Nothing compensates on its own: the caller decides, since the runtime cannot tell a failure that will be
+   * recovered from one that will not, nor a blocked turn the caller accepts from one it rolls back. The usual moments:
+   *
+   *  - a turn a guardrail blocked after a tool ran (`AgentStatus.Blocked`): the block retracts the turn's state and
+   *    messages, but not its external effects; the turn's records stay, so this undoes them;
+   *  - a run that failed or was cancelled: [[abandon]] it first, which settles the turn without running anything,
+   *    then compensate. A thread with an incomplete run is refused (`ValidationError`), since [[recover]] may still
+   *    continue it, and a suspended one is `GraphError.PendingInterrupts`;
+   *  - a turn that completed but should not stand, or a thread being rewound with `GraphRuntime.fork`: a fork
+   *    copies the records as they are at its checkpoint and changes nothing, and an undo of the same call from the
+   *    source and the fork sends the same key.
+   *
+   * Each compensation's outcome is committed to the thread as soon as it returns (`GraphRuntime.updateState`, with
+   * its `StateUpdated` event), so a call compensated is never compensated again, by this runtime or another sharing
+   * the store. A process that dies between an undo and its commit runs that undo again at the next call, with the
+   * same key (`ToolCompensation.idempotencyKey`): compensations run at least once, as tools do. A compensation that
+   * fails - returns `Left`, throws, or whose tool this agent no longer has or no longer declares one for - is
+   * recorded `Failed` and stops the pass,
+   * so no earlier call is undone while a later one still stands; the next call runs it again. An interrupt stops the
+   * pass with `CancelledError`, recording nothing for the compensation it cut short.
+   *
+   * The records are the latest turn's only: a new turn clears them, so compensate before the thread's next turn.
+   * A turn refused at its input - an admission's block, a `beforeAgent` `Left`, a blank query - clears them too, so
+   * compensating after it undoes nothing, never the turn before it. A run that failed at its input before its turn
+   * was stored (a cancel, an unavailable guardrail) committed nothing, so [[abandon]] clears them in its place:
+   * abandon then compensate undoes nothing of the turn before.
+   * An agent none of whose tools declares a compensation has no journal in its graph: a thread that holds records
+   * does not restore into it, for this call as for [[run]] (a `Left` naming the state key `compensations`), until a
+   * turn on an agent that has such a tool, or the abandon of a run that stopped at its input, has cleared them.
+   * A subagent's calls are recorded in its child thread, which this refuses: its parent's compensate does not undo
+   * them. A `Failed` record stores the compensation's error message in the thread as given.
+   * A thread with nothing recorded returns its records unchanged; one that does not exist is
+   * `GraphError.NothingToRecover`, another tenant's `GraphError.TenantMismatch`, a child thread a
+   * `ValidationError`. Do not start a turn on the thread meanwhile: an update that finds it moved on is refused
+   * (`GraphError.CheckpointConflict` or `GraphError.ThreadBusy`), after the compensation it would have recorded ran.
+   */
+  @Experimental
+  def compensate(
+    threadId: ThreadId,
+    config: RunConfig = RunConfig()
+  ): Result[Vector[org.llm4s.agent.graph.toolloop.CompensationRecord]] =
+    import org.llm4s.agent.graph.toolloop.{ CompensationRecord, CompensationStatus, CompensationUpdate }
+    val settled = configured(config)
+    def latest: Result[Checkpoint] =
+      runtime
+        .history(threadId, None, 1, settled)
+        .flatMap(
+          _.headOption.toRight(GraphError.NothingToRecover(threadId.value))
+        )
+    def records(checkpoint: Checkpoint): Result[Vector[CompensationRecord]] =
+      // without the key in the graph, a thread that holds no journal has nothing to read; one that holds a journal
+      // does not restore into this agent, and says so, rather than be answered as if it had no records
+      if !loop.compensates && !checkpoint.snapshot.state.contains(Compensations.journal.id.value) then
+        Right(Vector.empty)
+      else loop.graph.restore(checkpoint.snapshot).flatMap(_.state.get(Compensations.journal))
+    def atRest(checkpoint: Checkpoint): Result[Unit] =
+      checkpoint.status match
+        case CheckpointStatus.Completed | CheckpointStatus.Failed if checkpoint.origin.isEmpty => Right(())
+        case CheckpointStatus.Completed | CheckpointStatus.Failed =>
+          Left(ValidationError("threadId", s"'${threadId.value}' is a child thread: compensate its parent's turn"))
+        case CheckpointStatus.Suspended =>
+          Left(GraphError.PendingInterrupts(threadId.value, checkpoint.snapshot.parked.map(_.interruptId).toList))
+        case CheckpointStatus.Running =>
+          Left(
+            ValidationError(
+              "threadId",
+              s"'${threadId.value}' has an incomplete run: abandon it before compensating its turn, or recover it"
+            )
+          )
+    // the newest pending or failed record, its compensation run, and its outcome committed; until none is left
+    def pass(checkpoint: Checkpoint): Result[Vector[CompensationRecord]] =
+      records(checkpoint).flatMap { journal =>
+        journal.reverseIterator.find(_.status != CompensationStatus.Compensated) match
+          case None => Right(journal)
+          case Some(record) =>
+            val undone = loop
+              .toolOf(record.agent, record.tool)
+              .fold[Result[Unit]](
+                Left(ValidationError("compensation", s"agent '${record.agent.value}' has no tool '${record.tool}'"))
+              )(tool => Compensations.undo(tool, record))
+            undone match
+              case Left(cancelled: CancelledError) => Left(cancelled)
+              case outcome =>
+                val status =
+                  outcome.fold(e => CompensationStatus.Failed(e.message), _ => CompensationStatus.Compensated)
+                val update =
+                  StateUpdate.update(Compensations.journal, CompensationUpdate.Settled(record.idempotencyKey, status))
+                runtime.updateState(threadId, loop.graph, checkpoint.id, update, None, settled).flatMap { next =>
+                  status match
+                    case CompensationStatus.Compensated => pass(next)
+                    case _                              => records(next)
+                }
+      }
+    for
+      checkpoint <- latest
+      _          <- atRest(checkpoint)
+      done       <- pass(checkpoint)
+    yield done
 
   /**
    * Answers some of `threadId`'s pending approvals, questions and breakpoints - built with
@@ -338,9 +493,11 @@ final class Agent private[agent] (
     answers: Map[InterruptId, ujson.Value],
     config: RunConfig = RunConfig()
   ): Result[AgentRun] =
-    routed(threadId, answers, config).flatMap(grouped =>
+    offering(routed(threadId, answers, config)).flatMap(grouped =>
       holdingContent(threadId, config)(
-        runtime.resume(threadId, loop.graph, grouped, configured(config)).map(agentRun(_, None, drain = false))
+        runtime
+          .resumeOffering(threadId, loop.graph, grouped, configured(config), None, clientTools)
+          .map(agentRun(_, None, drain = false))
       )
     )
 
@@ -518,11 +675,11 @@ final class Agent private[agent] (
     config: RunConfig,
     listening: Listening
   ): Result[AgentRun] =
-    routed(threadId, answers, config).flatMap { grouped =>
+    offering(routed(threadId, answers, config)).flatMap { grouped =>
       val (observer, scope) = observed(config, listening)
       holdingContent(threadId, config)(
         runtime
-          .resume(threadId, loop.graph, grouped, configured(config), observer = Some(observer))
+          .resumeOffering(threadId, loop.graph, grouped, configured(config), Some(observer), clientTools)
           .map(agentRun(_, Some(scope), listening.drain))
       )
     }
@@ -543,12 +700,14 @@ final class Agent private[agent] (
     else begin.flatMap(Agent.awaitBlocking)
 
   private def recoverWith(threadId: ThreadId, config: RunConfig, listening: Listening): Result[AgentRun] =
-    val (observer, scope) = observed(config, listening)
-    holdingContent(threadId, config)(
-      runtime
-        .recover(threadId, loop.graph, configured(config), observer = Some(observer))
-        .map(agentRun(_, Some(scope), listening.drain))
-    )
+    offering {
+      val (observer, scope) = observed(config, listening)
+      holdingContent(threadId, config)(
+        runtime
+          .recoverOffering(threadId, loop.graph, configured(config), Some(observer), clientTools)
+          .map(agentRun(_, Some(scope), listening.drain))
+      )
+    }
 
   private def startWith(
     threadId: ThreadId,
@@ -595,6 +754,7 @@ final class Agent private[agent] (
     // a refused input stores nothing it carried: neither the history it would import nor its media
     val withoutRefused = if input.refusedBy.isDefined then input.withMedia(Vector.empty) else input
     for
+      _        <- loop.offerable(clientTools.specs, clientTools.lenient)
       _        <- if history.isEmpty then Right(()) else importable(history)
       admitted <- admitting(threadId, withoutRefused.withHistory(history), config)
       watching = listening.map(observed(config, _))
@@ -603,7 +763,7 @@ final class Agent private[agent] (
         if history.isEmpty then
           holdingContent(threadId, config)(
             runtime
-              .start(threadId, loop.graph, admitted.input, configured(config), observer = observer)
+              .startOffering(threadId, loop.graph, admitted.input, configured(config), observer, clientTools)
               .map(agentRun(_, watching.map(_._2), listening.exists(_.drain), refused = admitted.refused))
           )
         else
@@ -618,7 +778,8 @@ final class Agent private[agent] (
                     admitted.input,
                     configured(config),
                     Agent.notNew,
-                    observer
+                    observer,
+                    clientTools = clientTools
                   )
                   .map(agentRun(_, watching.map(_._2), listening.exists(_.drain)))
               )
@@ -721,7 +882,8 @@ final class Agent private[agent] (
    * [[start]] on `threadId` only if the thread is new, checked atomically at admission: an existing thread is
    * `GraphError.ThreadExists`, no run started. For `BoundAgent.run` on a caller-chosen thread (#2077), which must
    * never start a second turn on a thread another caller has created since its read, and which records the run's
-   * identity on the thread with `record`, written with its first checkpoint (#2086).
+   * identity on the thread with `record`, written with its first checkpoint (#2086). It offers no client tools (RFC
+   * 0017): a `BoundAgent` is made by `TypedAgent.bind`, which gives its agent none, as a subagent has none.
    */
   private[agent] def startNew(
     threadId: ThreadId,
@@ -778,7 +940,8 @@ final class Agent private[agent] (
       message,
       configured(config),
       amend = state => SettledTurn.closing(state, s"${config.runId.value}/settled", result),
-      owns = checkpoint => runs.contains(RunId(checkpoint.runId))
+      owns = checkpoint => runs.contains(RunId(checkpoint.runId)),
+      unstarted = Compensations.cleared
     )
 
   /** An observer whose listener is `listening`'s scoped to the run `config` starts, calling its `onEnd` at the scope's end. */

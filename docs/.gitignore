@@ -1,11 +1,2 @@
-.jekyll-cache/
-.sass-cache/
-.jekyll-metadata
-
-.bundle/
-vendor/
-
-_site/
-
 # Generated during CI build
 scaladoc/

@@ -98,7 +98,7 @@ import re
 import shlex
 import sys
 
-SKIP_DIRS = ("docs/migrations/", "docs/design/", "docs/_data/", "docs/_site/", "docs/superpowers/")
+SKIP_DIRS = ("docs/migrations/", "docs/design/", "docs/_data/", "docs/superpowers/")
 SKIP_FILES = {"docs/reference/migration.md", "docs/reference/release.md", "CHANGELOG.md"}
 UNDOCUMENTED_MODULE_PREFIXES = ("modules/relocations/",)   # coordinate-forwarding stubs
 IGNORE_MARKER = "doc-support: ignore"

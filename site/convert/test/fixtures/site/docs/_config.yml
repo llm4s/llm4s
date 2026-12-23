@@ -1,0 +1,20 @@
+title: LLM4S
+url: "https://llm4s.org"
+baseurl: ""
+discord_invite: https://discord.gg/example
+defaults:
+  - scope:
+      path: ""
+    values:
+      image:
+        path: /image_assets/social/default.png
+        width: 1200
+        height: 630
+        alt: "The default card"
+  - scope:
+      path: "guide"
+    values:
+      image:
+        path: /image_assets/social/guide.png
+exclude:
+  - design/

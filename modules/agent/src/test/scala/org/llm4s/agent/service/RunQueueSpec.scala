@@ -351,6 +351,34 @@ class RunQueueSpec extends AnyFlatSpec with TestTimeLimit with Matchers with Eit
     EntryId.parse("x").left.value shouldBe a[ValidationError]
   }
 
+  it should "default to a thousand open entries per thread and 4 MiB of input (#3095)" in {
+    RunQueueSettings.default.maxOpenPerThread shouldBe 1000
+    RunQueueSettings.default.maxInputBytes shouldBe 4L * 1024 * 1024
+  }
+
+  it should "change only maxOpenPerThread or maxInputBytes with their setters (#3095)" in {
+    val lease    = LeasePolicy(9.seconds, 3.seconds)
+    val settings = RunQueueSettings(2, 1.hour, lease, 5, 99L)
+    settings.withMaxOpenPerThread(7) shouldBe RunQueueSettings(2, 1.hour, lease, 7, 99L)
+    settings.withMaxInputBytes(123L) shouldBe RunQueueSettings(2, 1.hour, lease, 5, 123L)
+  }
+
+  it should "refuse a maxOpenPerThread or maxInputBytes below 1, naming every problem at once (#3095)" in {
+    RunQueueSettings.of(maxOpenPerThread = 0).left.value shouldBe a[ValidationError]
+    RunQueueSettings.of(maxInputBytes = 0L).left.value shouldBe a[ValidationError]
+    RunQueueSettings.of(maxOpenPerThread = 1, maxInputBytes = 1L).value shouldBe
+      RunQueueSettings(maxOpenPerThread = 1, maxInputBytes = 1L)
+
+    val all = RunQueueSettings.of(maxAttempts = 0, maxOpenPerThread = 0, maxInputBytes = 0L).left.value
+    all shouldBe a[ValidationError]
+    all.message should (include("maxAttempts").and(include("maxOpenPerThread")).and(include("maxInputBytes")))
+
+    an[IllegalArgumentException] should be thrownBy RunQueueSettings(maxOpenPerThread = 0)
+    an[IllegalArgumentException] should be thrownBy RunQueueSettings(maxInputBytes = 0L)
+    an[IllegalArgumentException] should be thrownBy RunQueueSettings.default.withMaxOpenPerThread(0)
+    an[IllegalArgumentException] should be thrownBy RunQueueSettings.default.withMaxInputBytes(0L)
+  }
+
   "RunQueueConfigLoader" should "load llm4s.agent.queue with reference.conf's defaults" in {
     RunQueueConfigLoader.load(ConfigSource.default).value shouldBe RunQueueSettings.default
   }

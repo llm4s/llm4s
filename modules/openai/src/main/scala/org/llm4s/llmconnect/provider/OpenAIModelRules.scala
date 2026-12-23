@@ -39,7 +39,7 @@ private[llm4s] object OpenAIModelRules {
    * (`gpt-5.6-luna`, `gpt-6-luna`, `gpt-6.1-terra`), bare, prefixed or as a fine-tune's base.
    */
   def requiresMaxCompletionTokens(modelId: String): Boolean =
-    isOSeriesModel(modelId) || GptFiveOrLater.findFirstIn(modelId.toLowerCase).isDefined
+    isOSeriesModel(modelId) || GptFiveOrLater.findFirstIn(modelId.toLowerCase(java.util.Locale.ROOT)).isDefined
 
   /** `gpt-5` to `gpt-9`, with or without the hyphen, not followed by another digit (so not Azure's `gpt-35-turbo`). */
   private val GptFiveOrLater = "gpt-?[5-9](?!\\d)".r
@@ -69,7 +69,7 @@ private[llm4s] object OpenAIModelRules {
    * snapshot, a router prefix (`openai/`) and a fine-tune are judged by the model named.
    */
   def toolsOnChatCompletions(modelId: String): ToolCalls = {
-    val name = OpenAIReasoning.baseModel(modelId).trim.toLowerCase.split('/').last
+    val name = OpenAIReasoning.baseModel(modelId).trim.toLowerCase(java.util.Locale.ROOT).split('/').last
     if (ToolsOnlyWithoutReasoning.matches(name)) ToolCalls.OnlyWithoutReasoning else ToolCalls.Unrestricted
   }
 
@@ -105,7 +105,7 @@ private[llm4s] object OpenAIModelRules {
 
   /** An o-series reasoning model, by name, bare or vendor-prefixed (`openai/o1`). */
   def isOSeriesModel(modelId: String): Boolean = {
-    val normalized = modelId.toLowerCase
+    val normalized = modelId.toLowerCase(java.util.Locale.ROOT)
     normalized.startsWith("o1") || normalized.startsWith("o3") ||
     normalized.contains("/o1") || normalized.contains("/o3")
   }

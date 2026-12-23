@@ -56,7 +56,7 @@ object Versions {
   val catsEffect = "3.5.7"
   val fs2        = "3.11.0"
 
-  // doobie, Test scope in the unpublished samples only, for the compiled doobie snippet of docs/guide/vector-store.md
+  // doobie, Test scope in the unpublished samples only, for the compiled doobie snippet of docs/guide/vector-store-pgvector.md
   // (#2300). 1.0.0-RC5 is the last release built on the cats-effect above and on HikariCP 5.1.0 (RC8 takes HikariCP 6).
   val doobie = "1.0.0-RC5"
 

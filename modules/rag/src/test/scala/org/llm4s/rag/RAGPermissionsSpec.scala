@@ -871,6 +871,18 @@ class RAGPermissionsSpec extends AnyFlatSpec with Matchers {
     } finally rag.close()
   }
 
+  it should "fuse every match at a topK past half of Int.MaxValue, as at a small topK" in {
+    // each leg fetches 2 * topK candidates: at Int.MaxValue that wrapped to -2, and the query found nothing
+    val index = new MockSearchIndex()
+    twoDocuments(index)
+    val rag = permissionRag(index)
+    try {
+      val results =
+        rag.queryWithPermissions(UserAuthorization.Admin, CollectionPattern.All, "banana", Some(Int.MaxValue))
+      results.map(_.flatMap(_.metadata.get("docId"))) shouldBe Right(Seq("banana", "apple"))
+    } finally rag.close()
+  }
+
   it should "use weighted fusion when configured" in {
     val index = new MockSearchIndex()
     twoDocuments(index)

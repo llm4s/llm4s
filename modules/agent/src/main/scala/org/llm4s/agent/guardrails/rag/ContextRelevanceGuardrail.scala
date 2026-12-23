@@ -2,13 +2,16 @@ package org.llm4s.agent.guardrails.rag
 
 import org.llm4s.annotation.Experimental
 import org.llm4s.agent.graph.middleware.ModelContext
-import org.llm4s.agent.guardrails.GuardrailAction
+import org.llm4s.agent.guardrails.{ GuardrailAction, JudgeFence }
 import org.llm4s.error.ValidationError
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model._
 import org.llm4s.types.Result
 import org.slf4j.LoggerFactory
 
+import java.util.Locale
+
+import org.llm4s.util.Margin.margin
 import org.llm4s.util.Redaction
 
 /**
@@ -153,9 +156,9 @@ class ContextRelevanceGuardrail(
           ValidationError.invalid(
             "context_relevance",
             s"Retrieved context not sufficiently relevant to query. " +
-              s"Overall score: ${"%.2f".format(result.overallScore)}, " +
+              s"Overall score: ${"%.2f".formatLocal(Locale.ROOT, result.overallScore)}, " +
               s"Relevant chunks: ${result.relevantChunkCount}/${result.chunkScores.size} " +
-              s"(${"%.0f".format(relevantRatio * 100)}% < ${"%.0f".format(minRelevantRatio * 100)}% required)"
+              s"(${"%.0f".formatLocal(Locale.ROOT, relevantRatio * 100)}% < ${"%.0f".formatLocal(Locale.ROOT, minRelevantRatio * 100)}% required)"
           )
         )
 
@@ -172,17 +175,19 @@ class ContextRelevanceGuardrail(
   // The scores and counts only: what the chunks say is not logged
   private def warnNotRelevant(result: ContextRelevanceResult, relevantRatio: Double, outcome: String): Unit =
     logger.warn(
-      s"$name: retrieved context not sufficiently relevant (overall score ${"%.2f".format(result.overallScore)}, " +
+      s"$name: retrieved context not sufficiently relevant (overall score ${"%.2f".formatLocal(Locale.ROOT, result.overallScore)}, " +
         s"relevant chunks ${result.relevantChunkCount}/${result.chunkScores.size}, " +
-        s"${"%.0f".format(relevantRatio * 100)}% < ${"%.0f".format(minRelevantRatio * 100)}% required) - $outcome"
+        s"${"%.0f".formatLocal(Locale.ROOT, relevantRatio * 100)}% < ${"%.0f"
+            .formatLocal(Locale.ROOT, minRelevantRatio * 100)}% required) - $outcome"
     )
 
   /**
    * Evaluate the relevance of each chunk to the query.
    */
   private def evaluateRelevance(context: RAGContext, client: LLMClient): Result[ContextRelevanceResult] = {
-    val systemPrompt = buildSystemPrompt()
-    val userPrompt   = buildUserPrompt(context)
+    val fence        = JudgeFence.around(context.query +: context.retrievedChunks)
+    val systemPrompt = buildSystemPrompt() + "\n\n" + fence.notice
+    val userPrompt   = buildUserPrompt(context, fence)
 
     val conversation = Conversation(
       Seq(
@@ -218,19 +223,20 @@ class ContextRelevanceGuardrail(
       |- 0.1-0.3: Tangentially related but not useful
       |- 0.0: Completely irrelevant to the query""".stripMargin
 
-  private def buildUserPrompt(context: RAGContext): String = {
+  private def buildUserPrompt(context: RAGContext, fence: JudgeFence): String = {
     val chunksFormatted = context.retrievedChunks.zipWithIndex
       .map { case (chunk, i) =>
-        s"[Chunk ${i + 1}]\n${chunk.take(500)}${if (chunk.length > 500) "..." else ""}"
+        s"[Chunk ${i + 1}]\n${fence.wrap(JudgeFence.excerpt(chunk, 500))}"
       }
       .mkString("\n\n")
 
-    s"""User Query: ${context.query}
+    margin"""User Query:
+       |${fence.wrap(context.query)}
        |
        |Retrieved Chunks:
        |$chunksFormatted
        |
-       |Evaluate the relevance of each chunk to the user's query.""".stripMargin
+       |Evaluate the relevance of each chunk to the user's query."""
   }
 
   /**

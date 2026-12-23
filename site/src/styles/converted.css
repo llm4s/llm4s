@@ -1,0 +1,43 @@
+/* The classes the converter (convert/src/kramdown.ts) writes for just-the-docs constructs. The scaffold (#3782) owns
+   the theme and may restyle them; it should keep the class names. */
+
+/* A page's lead paragraph: just-the-docs' `{: .fs-6 .fw-300 }`. */
+.sl-markdown-content .lead {
+  font-size: var(--sl-text-lg);
+  font-weight: 300;
+}
+
+/* `{: .label .label-<colour> }`: a badge. */
+.sl-markdown-content .badge {
+  display: inline-block;
+  padding: 0.1em 0.5em;
+  border-radius: 0.25rem;
+  font-size: var(--sl-text-xs);
+  font-weight: 600;
+  text-transform: uppercase;
+  background: var(--sl-color-gray-5);
+  color: var(--sl-color-white);
+}
+.sl-markdown-content .badge-success { background: var(--sl-color-green-low); color: var(--sl-color-green-high); }
+.sl-markdown-content .badge-note { background: var(--sl-color-blue-low); color: var(--sl-color-blue-high); }
+.sl-markdown-content .badge-caution { background: var(--sl-color-orange-low); color: var(--sl-color-orange-high); }
+.sl-markdown-content .badge-danger { background: var(--sl-color-red-low); color: var(--sl-color-red-high); }
+
+/* `[Go](x){: .btn .btn-primary }`: a link drawn as a button. */
+.sl-markdown-content a.btn {
+  display: inline-block;
+  padding: 0.4rem 1rem;
+  border: 1px solid var(--sl-color-accent);
+  border-radius: 999rem;
+  text-decoration: none;
+}
+.sl-markdown-content a.btn-primary {
+  background: var(--sl-color-accent);
+  color: var(--sl-color-black);
+}
+
+/* A news post's date and tags. */
+.sl-markdown-content .post-meta {
+  color: var(--sl-color-gray-3);
+  font-size: var(--sl-text-sm);
+}

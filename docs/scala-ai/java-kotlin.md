@@ -5,6 +5,7 @@ parent: Scala AI
 nav_order: 4
 description: "Use LLM4S from Java and Kotlin: the llm4s-java-api facade, the Kotlin coroutine API, Maven and Gradle coordinates, Spring Boot and Quarkus."
 search_title: "An LLM library for Java and Kotlin on the JVM"
+type: evaluate
 ---
 
 # An LLM library for Java and Kotlin

@@ -5,7 +5,7 @@
 
 ## Build, Test, and Development Commands
 - Compile: `sbt compile`. Run examples via `sbt "samples/runMain org.llm4s.samples.basic.BasicLLMCallingExample"`.
-- Tests: `sbt test` for the full build or module-specific runs (e.g., `sbt core/test`).
+- Tests: `sbt test` runs only what changed (sbt 2 is incremental), `sbt testFull` every suite, and `sbt core/test` one module.
 - Pipeline: `sbt buildAll` compiles and tests; slower but mirrors CI.
 - Formatting/linting: `sbt scalafmtAll` is required; `sbt scalafixAll` is available for extra hygiene.
 - Dev hook: `./hooks/install.sh` installs a pre-commit that runs scalafmt, compile, and tests.
@@ -16,17 +16,16 @@
 - Scalafix enforces this across every module's `src/main/scala`: uses of `ConfigFactory`, `ConfigSource.default`, `sys.env`, or `System.getenv` are blocked (except inside `org.llm4s.config`, which opts out with a `// scalafix:off` marker). Tests and runnable mains are exempt.
 
 ## Coding Style & Naming Conventions
-- `.scalafmt.conf` enforces two-space indents, aligned imports/params, and trailing commas; run scalafmt instead of hand-formatting.
+- `.scalafmt.conf` enforces two-space indents and aligned imports/params, and leaves trailing commas as written; run scalafmt instead of hand-formatting.
 - Favor immutability, pure functions, and explicit types at module boundaries. Keep logging consistent with existing `org.slf4j` usage.
-- Naming: types `PascalCase`, members `camelCase`, constants `SCREAMING_SNAKE_CASE`. Tests end with `Spec` or `Test` to match neighboring suites.
+- Naming: types `PascalCase`, members `camelCase`, constants `PascalCase` (an external identifier keeps its spelling, as in `TokenizerId.CL100K_BASE`). Tests end with `Spec` or `Test` to match neighboring suites.
 
 ## Testing Guidelines
 - Scalatest is primary; Scalamock is available. Integration suites often mix in `ScalaFutures` or `BeforeAndAfterAll`.
 - Place tests under `src/test/scala`, mirroring the package of the code under test.
-- Keep version-specific tests inside the owning module only when Scala-version behavior genuinely differs.
 - Typical flow: `sbt test` for quick checks or `sbt buildAll` before PR. Coverage (when needed): `sbt "coverage; test; coverageReport"`.
 - Tests that measure how cost scales with input size (`LinearTime.assertLinear`) are tagged `taggedAs(PerformanceTest)` (`org.llm4s.testutil`): `sbt test` and coverage exclude them and `sbt testPerformance` runs them, in the modules `performanceTestProjects` in `build.sbt` lists (core and agent; a new one joins that list). Keep one untagged ~1 MB hang-guard test per such spec.
-- Suites needing an external service live in `modules/it` and must declare a tier by class annotation (`@Local`, `@Docker`, `@Workspace`, `@Ollama`, `@Cloud` from `org.llm4s.it.tags`); `sbt it/itTierCheck` fails the build if one does not. Run a tier with `sbt testIntegration` / `testWorkspace` / `testOllama` / `testSmoke`, and gate on `Tier.require` rather than `assume` so `LLM4S_IT_STRICT=true` runs turn a missing service into a failure.
+- Suites needing an external service live in `modules/it` and must declare a tier by class annotation (`@Local`, `@Docker`, `@Workspace`, `@McpReference`, `@Ollama`, `@Cloud` from `org.llm4s.it.tags`); `sbt it/itTierCheck` fails the build if one does not. Run a tier with `sbt testIntegration` / `testWorkspace` / `testMcpReference` / `testOllama` / `testSmoke`, and gate on `Tier.require` rather than `assume` so `LLM4S_IT_STRICT=true` runs turn a missing service into a failure.
 
 ## Issue Templates
 - We provide structured GitHub templates to streamline contributions and improve issue quality.

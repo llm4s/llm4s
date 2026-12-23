@@ -49,7 +49,7 @@ class RAGConfigSpec extends AnyFlatSpec with Matchers {
   "RAGConfig.production" should "use SQLite storage" in {
     val config = RAGConfig.production("./data/rag.db")
     config.vectorStorePath shouldBe Some("./data/rag.db")
-    config.keywordIndexPath shouldBe Some("./data/rag-fts.db")
+    config.keywordIndexPath shouldBe Some(new java.io.File("./data", "rag-fts.db").getPath)
   }
 
   // ==========================================================================
@@ -197,7 +197,19 @@ class RAGConfigSpec extends AnyFlatSpec with Matchers {
   "RAGConfig.withSQLite" should "set both paths" in {
     val config = RAGConfig().withSQLite("./data/vectors.db")
     config.vectorStorePath shouldBe Some("./data/vectors.db")
-    config.keywordIndexPath shouldBe Some("./data/vectors-fts.db")
+    config.keywordIndexPath shouldBe Some(new java.io.File("./data", "vectors-fts.db").getPath)
+  }
+
+  it should "keep the keyword index out of the vector file for a non-.db extension" in {
+    val config = RAGConfig().withSQLite("rag.sqlite")
+    config.vectorStorePath shouldBe Some("rag.sqlite")
+    config.keywordIndexPath shouldBe Some("rag-fts.sqlite")
+  }
+
+  it should "leave a .db in a directory name alone" in {
+    val config = RAGConfig().withSQLite("dir.db/rag.db")
+    config.vectorStorePath shouldBe Some("dir.db/rag.db")
+    config.keywordIndexPath shouldBe Some(new java.io.File("dir.db", "rag-fts.db").getPath)
   }
 
   "RAGConfig.inMemory" should "clear storage paths" in {

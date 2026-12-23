@@ -30,7 +30,9 @@ import scala.util.{ Failure, Success, Try }
  */
 final private[runner] class WebSocketCommandExecutor(
   workspace: WorkspaceAgentInterfaceImpl,
-  maxOutputSize: Long
+  maxOutputSize: Long,
+  // timeouts and durations are read from this clock; a process's start is System.nanoTime, which it must follow
+  ticker: () => Long = () => System.nanoTime()
 )(implicit ec: ExecutionContext) {
 
   private val logger = LoggerFactory.getLogger(getClass)
@@ -62,11 +64,11 @@ final private[runner] class WebSocketCommandExecutor(
     connected: () => Boolean = () => true,
     cancelledEarly: EarlyCancellations = new EarlyCancellations()
   ): Unit = {
-    val startTime = System.currentTimeMillis()
+    val startTime = ticker()
 
     def fail(error: String, code: String, details: Option[String]): Unit = {
       send(ResponseMessage(WorkspaceAgentErrorResponse(cmd.commandId, error, code, details)))
-      send(CommandCompletedMessage(cmd.commandId, 1, (System.currentTimeMillis() - startTime).millis))
+      send(CommandCompletedMessage(cmd.commandId, 1, elapsed(startTime)))
     }
 
     workspace.prepareCommand(cmd.command, cmd.workingDirectory, cmd.timeout, cmd.environment) match {
@@ -85,7 +87,7 @@ final private[runner] class WebSocketCommandExecutor(
         } else if (cancelledEarly.remove(cmd.commandId) || !connected()) {
           // cancelled, or its connection closed, before it started: it never starts (exit 143)
           discard()
-          send(CommandCompletedMessage(cmd.commandId, 143, (System.currentTimeMillis() - startTime).millis))
+          send(CommandCompletedMessage(cmd.commandId, 143, elapsed(startTime)))
         } else
           // the registry waits at the gate (bounded), starts the process and tracks it until it exits, whatever
           // happens from here: nothing below holds or drops the process itself
@@ -99,7 +101,7 @@ final private[runner] class WebSocketCommandExecutor(
             case Left(notStarted) if notStarted.code == ProcessRegistry.NotStarted =>
               // cancelled, or its connection closed, while it waited at the gate: it never started (exit 143)
               discard()
-              send(CommandCompletedMessage(cmd.commandId, 143, (System.currentTimeMillis() - startTime).millis))
+              send(CommandCompletedMessage(cmd.commandId, 143, elapsed(startTime)))
             case Left(refused) =>
               discard()
               fail(refused.error, refused.code, refused.details)
@@ -124,6 +126,9 @@ final private[runner] class WebSocketCommandExecutor(
 
   /** The runner's process registry: the workspace's. */
   private[runner] def registry: ProcessRegistry = workspace.processes
+
+  /** The time since `startNanos`, a reading of `ticker`, in whole milliseconds. */
+  private def elapsed(startNanos: Long): FiniteDuration = (math.max(0L, ticker() - startNanos) / 1000000L).millis
 
   /**
    * Cancel one of this client's running commands. Cancellation is acknowledged as completion, exit code 143.
@@ -160,8 +165,7 @@ final private[runner] class WebSocketCommandExecutor(
         // acknowledged only once it is gone, its whole tree; one that survives the kill is reported by its exit watcher
         // as a failure
         if (gone && running.completionSent.compareAndSet(false, true)) {
-          val durationMs = System.currentTimeMillis() - running.startTimeMs
-          send(CommandCompletedMessage(commandId, 143, durationMs.millis))
+          send(CommandCompletedMessage(commandId, 143, elapsed(running.startNanos)))
         }
 
       case Left(kept) =>
@@ -181,7 +185,7 @@ final private[runner] class WebSocketCommandExecutor(
     fail: (String, String, Option[String]) => Unit
   ): Unit = {
     val process           = running.process
-    val startTime         = running.startTimeMs
+    val startTime         = running.startNanos
     val stdoutDone        = Promise[Unit]()
     val stderrDone        = Promise[Unit]()
     val exitDone          = Promise[Unit]()
@@ -238,11 +242,11 @@ final private[runner] class WebSocketCommandExecutor(
       val exitCode =
         try {
           // The caller's timeout, else the sandbox's default, as on the direct path.
-          val deadlineMs = startTime + prepared.timeout.toMillis
-          var finished   = false
-          var timedOut   = false
+          val deadline = startTime + prepared.timeout.toNanos
+          var finished = false
+          var timedOut = false
           while (!finished && !running.cancelled.get())
-            if (System.currentTimeMillis() >= deadlineMs) {
+            if (ticker() - deadline >= 0) {
               timedOut = true
               finished = true
             } else {
@@ -293,7 +297,7 @@ final private[runner] class WebSocketCommandExecutor(
             )
           )
         )
-        send(CommandCompletedMessage(cmd.commandId, -1, (System.currentTimeMillis() - startTime).millis))
+        send(CommandCompletedMessage(cmd.commandId, -1, elapsed(startTime)))
       }
       exitCodePromise.trySuccess(exitCode)
     }
@@ -333,7 +337,7 @@ final private[runner] class WebSocketCommandExecutor(
                 if (running.completionSent.compareAndSet(false, true))
                   fail(s"The command could not be confined, so it was not run: $reason", "SANDBOX_UNAVAILABLE", None)
               case None =>
-                val durationMs = System.currentTimeMillis() - startTime
+                val duration = elapsed(startTime)
                 val effectiveExitCode =
                   if (running.cancelled.get()) 143
                   else if (commandTimedOut.get()) -1
@@ -358,13 +362,13 @@ final private[runner] class WebSocketCommandExecutor(
                       stderr = stderrWithMarker,
                       exitCode = effectiveExitCode,
                       isOutputTruncated = isOutputTruncated,
-                      duration = durationMs.millis,
+                      duration = duration,
                       outOfMemory = outOfMemory
                     )
                   )
                 )
                 if (running.completionSent.compareAndSet(false, true)) {
-                  send(CommandCompletedMessage(cmd.commandId, effectiveExitCode, durationMs.millis))
+                  send(CommandCompletedMessage(cmd.commandId, effectiveExitCode, duration))
                 }
             }
           case Failure(ex) =>

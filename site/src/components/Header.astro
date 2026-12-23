@@ -1,0 +1,92 @@
+---
+// Starlight's Header (#3782), with the llm4s mark, the top-level tabs and the version menu. It overrides Header, not
+// SocialIcons: Starlight draws SocialIcons in the mobile menu too, which showed the spike's menu twice (#3780). Below
+// 72rem the tabs move into the mobile menu or the top of the sidebar (Sidebar.astro); below 50rem so does the version
+// menu, as Starlight moves the social icons and the theme menu there.
+import config from 'virtual:starlight/user-config';
+import Search from 'virtual:starlight/components/Search';
+import SocialIcons from 'virtual:starlight/components/SocialIcons';
+import ThemeSelect from 'virtual:starlight/components/ThemeSelect';
+import Tabs from './Tabs.astro';
+import VersionMenu from './VersionMenu.astro';
+
+const { siteTitle, siteTitleHref } = Astro.locals.starlightRoute;
+const shouldRenderSearch = config.pagefind || config.components.Search !== '@astrojs/starlight/components/Search.astro';
+const mark = `${import.meta.env.BASE_URL.replace(/\/?$/, '/')}site/llm4s-mark.png`;
+---
+
+<div class="header">
+  <a href={siteTitleHref} class="site-title">
+    <img src={mark} alt="" width="139" height="96" />
+    <span translate="no">{siteTitle}</span>
+  </a>
+  <Tabs class="header-tabs" />
+  <div class="search print:hidden">{shouldRenderSearch && <Search />}</div>
+  <div class="right-group print:hidden">
+    <VersionMenu />
+    <div class="social-icons"><SocialIcons /></div>
+    <ThemeSelect />
+  </div>
+</div>
+
+<style>
+  .header {
+    display: flex;
+    align-items: center;
+    gap: var(--sl-nav-gap);
+    height: 100%;
+  }
+  .site-title {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-shrink: 0;
+    font-size: var(--sl-text-h4);
+    font-weight: 700;
+    letter-spacing: 0.01em;
+    color: var(--sl-color-white);
+    text-decoration: none;
+    white-space: nowrap;
+  }
+  .site-title img {
+    height: 1.75rem;
+    width: auto;
+  }
+  .search {
+    display: flex;
+    flex: 1;
+    justify-content: flex-end;
+  }
+  .right-group,
+  .social-icons {
+    display: none;
+    gap: 1rem;
+    align-items: center;
+  }
+  /* The class is set on Tabs' own element, outside this component's scope. */
+  .header :global(.header-tabs) {
+    display: none;
+  }
+  @media (min-width: 50rem) {
+    .search {
+      justify-content: flex-start;
+    }
+    .right-group,
+    .social-icons {
+      display: flex;
+    }
+    .social-icons::after {
+      content: '';
+      height: 2rem;
+      border-inline-end: 1px solid var(--sl-color-gray-5);
+    }
+  }
+  @media (min-width: 72rem) {
+    .header :global(.header-tabs) {
+      display: block;
+    }
+    .search {
+      justify-content: flex-end;
+    }
+  }
+</style>

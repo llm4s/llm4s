@@ -63,7 +63,7 @@ final private[sqlite] class SqliteRunQueue(store: SqliteCheckpointer, clock: Clo
             if submission.policy != BusyThreadPolicy.Interrupt then Right(Vector.empty)
             else
               sequence(queued.filter(r => r.interrupt && r.attempts == 0).map { r =>
-                closeRow(c, r.id, EntryOutcome.Interrupted(Some(EntryId.unsafe(id))), now).map(_ => r.id)
+                closeRow(c, r.id, EntryOutcome.Interrupted(Some(EntryId.unsafe(id))), now)
               })
           closing.flatMap(interrupted => inserted(c, submission, id, now, scope, queued, interrupted))
   }
@@ -76,7 +76,7 @@ final private[sqlite] class SqliteRunQueue(store: SqliteCheckpointer, clock: Clo
     now: Long,
     scope: String,
     queued: Vector[Light],
-    interrupted: Vector[Long]
+    interrupted: Vector[Raw]
   ): Result[Ticket] =
     if submission.policy == BusyThreadPolicy.Interrupt then
       // an entry that has started is asked to stop at its next safe point for this one, unless it is cancelled
@@ -106,7 +106,7 @@ final private[sqlite] class SqliteRunQueue(store: SqliteCheckpointer, clock: Clo
       submission.webhook.map(_.value)
     )
     val position = positionOf(c, rowOf(c, id).get)
-    sequence(interrupted.map(i => view(c, rowOf(c, i).get))).map { closed =>
+    sequence(interrupted.map(view(c, _))).map { closed =>
       Ticket(EntryId.unsafe(id), submission.threadId, Some(position), existing = false, closed)
     }
 
@@ -308,7 +308,7 @@ final private[sqlite] class SqliteRunQueue(store: SqliteCheckpointer, clock: Clo
           candidates.filterNot((_, thread, tenant, _) => claimed(c, ThreadId(thread), tenant.map(TenantId(_))))
         sequence(untaken.map { (id, _, _, agent) =>
           closeRow(c, id, RunQueue.untakenOutcome(AgentId.unsafe(agent), age), epochNanos(now))
-        }).flatMap(_ => sequence(untaken.map((id, _, _, _) => view(c, rowOf(c, id).get))))
+        }).flatMap(closed => sequence(closed.map(view(c, _))))
       }
 
   /** `lease`'s entry, if `lease` is its current lease and it is open. */
@@ -453,7 +453,7 @@ final private[sqlite] class SqliteRunQueue(store: SqliteCheckpointer, clock: Clo
         else if used then Left(runIdUsed(row.threadId, runId))
         else if row.threadDeleted then
           closeRow(c, row.id, EntryOutcome.Cancelled(CancelReason.ThreadDeleted), epochNanos(clock.instant()))
-            .flatMap(_ => view(c, rowOf(c, row.id).get))
+            .flatMap(view(c, _))
             .map(e => Some(AttemptStart.ThreadDeleted(e)))
         else if row.attempts >= row.maxAttempts then view(c, row).map(e => Some(AttemptStart.Exhausted(e)))
         else
@@ -479,33 +479,20 @@ final private[sqlite] class SqliteRunQueue(store: SqliteCheckpointer, clock: Clo
     .flatMap(_.toRight(QueueError.LeaseLost(lease.entryId, lease.token, None)))
 
   def close(lease: Lease, outcome: EntryOutcome): Result[QueueEntry] = store.writing("queue.close") { c =>
-    leased(c, lease).flatMap { row =>
-      closeRow(c, row.id, outcome, epochNanos(clock.instant())).flatMap(_ => view(c, rowOf(c, row.id).get))
-    }
+    leased(c, lease).flatMap(row => closeRow(c, row.id, outcome, epochNanos(clock.instant())).flatMap(view(c, _)))
   }
 
   /**
-   * Closes entry `id`; an `Interrupt` entry that never started withdraws the stop it asked of its thread's other open
-   * entries (#3094), so a cancelled or superseded interruption stops nothing. An entry whose submission named a webhook
-   * has its delivery written here, in the closing transaction (#2447): the close never commits without it.
+   * Closes entry `id` and answers its closed row; an `Interrupt` entry that never started withdraws the stop it asked
+   * of its thread's other open entries (#3094), so a cancelled or superseded interruption stops nothing. An entry whose
+   * submission named a webhook has its delivery written here, in the closing transaction (#2447): the close never
+   * commits without it.
+   *
+   * The caller has found the entry open in this same write transaction; the update does not check it again. That is
+   * enough because a write transaction holds the file's lock from its start (`BEGIN IMMEDIATE`), so nothing closes the
+   * entry in between. Closing a closed entry would replace its outcome, or fail on its delivery if it has one.
    */
-  private def closeRow(c: Connection, id: Long, outcome: EntryOutcome, at: Long): Result[Unit] =
-    query(
-      c,
-      "SELECT thread_id FROM llm4s_checkpoint_queue_entries WHERE entry_id = ? AND is_interrupt = 1 AND attempt_count = 0",
-      id
-    )(_.getString(1)).headOption.foreach { thread =>
-      val asked = query(
-        c,
-        """SELECT entry_id, stop_json FROM llm4s_checkpoint_queue_entries
-          |WHERE thread_id = ? AND state = 'open' AND entry_id <> ? AND stop_json IS NOT NULL""".stripMargin,
-        thread,
-        id
-      )(r => r.getLong(1) -> Option(r.getString(2)))
-      asked.filter((_, stop) => DecodedEntry.interruptsFor(stop, EntryId.unsafe(id))).foreach { (sibling, _) =>
-        update(c, "UPDATE llm4s_checkpoint_queue_entries SET stop_json = NULL WHERE entry_id = ?", sibling)
-      }
-    }
+  private def closeRow(c: Connection, id: Long, outcome: EntryOutcome, at: Long): Result[Raw] =
     update(
       c,
       """UPDATE llm4s_checkpoint_queue_entries
@@ -518,14 +505,26 @@ final private[sqlite] class SqliteRunQueue(store: SqliteCheckpointer, clock: Clo
       at,
       id
     )
-    query(c, "SELECT webhook FROM llm4s_checkpoint_queue_entries WHERE entry_id = ?", id)(r =>
-      Option(r.getString(1))
-    ).headOption.flatten match
-      case None => Right(())
-      case Some(_) =>
-        rowOf(c, id) match
-          case None      => Right(())
-          case Some(row) => view(c, row).map(SqliteWebhookOutbox.write(c, _))
+    // read once, after the update: what the delivery copies is the closed entry, and the close changes neither the
+    // thread, the policy nor the attempts the withdrawal is decided by
+    val row = rowOf(c, id).get
+    if row.interrupt && row.attempts == 0 then
+      val asked = query(
+        c,
+        """SELECT entry_id, stop_json FROM llm4s_checkpoint_queue_entries
+          |WHERE thread_id = ? AND state = 'open' AND entry_id <> ? AND stop_json IS NOT NULL""".stripMargin,
+        row.threadId,
+        id
+      )(r => r.getLong(1) -> Option(r.getString(2)))
+      asked.filter((_, stop) => DecodedEntry.interruptsFor(stop, EntryId.unsafe(id))).foreach { (sibling, _) =>
+        update(c, "UPDATE llm4s_checkpoint_queue_entries SET stop_json = NULL WHERE entry_id = ?", sibling)
+      }
+    if row.webhook.isEmpty then Right(row)
+    else
+      view(c, row).map { entry =>
+        SqliteWebhookOutbox.write(c, entry)
+        row
+      }
 
   def reclaim(ticketLifetime: FiniteDuration, limit: Int): Result[Int] =
     if limit <= 0 then Right(0)

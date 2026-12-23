@@ -195,7 +195,7 @@ private[postgres] object PostgresWebhookOutbox:
         entry.agentId.value,
         entry.tenantId.map(_.value),
         webhook.value,
-        ujson.write(WebhookPayload.of(DeliveryId.unsafe(id), entry)),
+        ujson.write(WebhookPayload.of(DeliveryId.unsafe(id), entry), escapeUnicode = true),
         entry.trace.map(_.traceParent),
         closedAt,
         closedAt

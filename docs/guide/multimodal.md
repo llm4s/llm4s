@@ -3,9 +3,11 @@ layout: page
 title: Multimodal content
 description: "Send images, documents and audio to a model in a user message or tool result with LLM4S, and check provider support before the request goes out."
 search_title: "Send images and documents to LLMs in Scala"
-parent: Core
+parent: Calling Models
 nav_order: 108
 grand_parent: User Guide
+type: guide
+module: llm4s-core
 ---
 
 # Multimodal content: images, documents and audio

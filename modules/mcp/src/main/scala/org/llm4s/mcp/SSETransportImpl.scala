@@ -4,7 +4,7 @@ package org.llm4s.mcp
 import org.llm4s.error.{ CancelledError, LLMError, SimpleError, TimeoutError }
 import org.llm4s.http.{ HttpFailures, HttpMethod, HttpRequest, Llm4sHttpClient, StreamingHttpResponse }
 import org.llm4s.types.Result
-import org.llm4s.util.{ DurationRounding, Redaction }
+import org.llm4s.util.{ Deadlines, DurationRounding, Redaction }
 import org.slf4j.LoggerFactory
 import upickle.default._
 
@@ -55,13 +55,16 @@ class SSETransportImpl(
 
   private val logger                      = LoggerFactory.getLogger(getClass)
   private val requestId                   = new AtomicLong(0)
-  private val httpClient: Llm4sHttpClient = http.httpClient.getOrElse(Llm4sHttpClient.create())
-  private val ownsClient                  = http.httpClient.isEmpty
+  private val owned                       = TransportHttpClient.of(http)
+  private val httpClient: Llm4sHttpClient = owned.client
 
-  private val connectLock                               = new Object
-  @volatile private var stream: Option[EventStream]     = None
-  @volatile private var hadStream                       = false
-  @volatile private var handshakeNeeded                 = false
+  private val connectLock                           = new Object
+  @volatile private var stream: Option[EventStream] = None
+  @volatile private var hadStream                   = false
+  @volatile private var handshakeNeeded             = false
+  @volatile private var closed                      = false
+  // The stream whose endpoint event is awaited: a close ends it, without waiting for `connectLock`, which is held then
+  @volatile private var opening: Option[EventStream]    = None
   @volatile private var protocolVersion: Option[String] = None
 
   logger.info(s"SSETransport($name) initialized for URL: ${HttpFailures.safeEndpoint(url)} with timeout: $timeout")
@@ -74,7 +77,14 @@ class SSETransportImpl(
   /** One open event stream: one session, with its endpoint, its reader thread and the requests waiting on it. */
   final private class EventStream(response: StreamingHttpResponse) {
     private val body =
-      new BoundedResponseBody(response.body, Deadline.now + SSETransportImpl.StreamLifetime, timeout, url)
+      new BoundedResponseBody(
+        response.body,
+        Deadline.now + SSETransportImpl.StreamLifetime,
+        timeout,
+        url,
+        "GET",
+        "mcp.sse"
+      )
     val endpoint = new CompletableFuture[String]()
     val pending  = new ConcurrentHashMap[String, CompletableFuture[ujson.Value]]()
 
@@ -95,10 +105,7 @@ class SSETransportImpl(
     def close(): Unit = {
       closing = true
       body.close()
-      Try(reader.join(1000)).failed.foreach {
-        case _: InterruptedException => Thread.currentThread().interrupt()
-        case _                       => ()
-      }
+      MCPTransportImpl.joinKeepingInterrupt(reader, 1000)
       end("Transport closing")
     }
 
@@ -158,7 +165,7 @@ class SSETransportImpl(
               val answer = JsonRpcReplies.answerToServerRequest(id, method).render()
               // Posted off the reader thread, which must keep reading the stream the server may be writing to
               val _ = Thread.ofVirtual().name(s"SSETransport-$name-answer").start { () =>
-                post(this, answer, Deadline.now + timeout).left.foreach { error =>
+                post(this, answer, Deadlines.after(timeout)).left.foreach { error =>
                   logger.warn(s"SSETransport($name) could not answer the server's $method: ${error.message}")
                 }
               }
@@ -175,6 +182,8 @@ class SSETransportImpl(
       }
   }
 
+  private def refused: LLMError = SimpleError("SSE transport error: the transport is closed")
+
   /**
    * The open stream, opened if there is none or it has ended; serialised, so concurrent first calls open one. A new
    * stream after an earlier one is a new session: anything but `initialize` is refused there until the handshake has
@@ -183,18 +192,23 @@ class SSETransportImpl(
   private def streamFor(request: Option[JsonRpcRequest], deadline: Deadline): Result[EventStream] =
     connectLock.synchronized {
       val open = stream match {
+        case _ if closed         => Left(refused)
         case Some(s) if !s.ended => Right(s)
         case previous =>
           previous.foreach(_.close())
           stream = None
-          openStream(deadline).map { s =>
+          owned.handshake(openStream(deadline)).flatMap { s =>
             stream = Some(s)
             if (hadStream) {
               logger.warn(s"SSETransport($name) reopened the event stream: a new session, which needs the handshake")
               handshakeNeeded = true
             }
             hadStream = true
-            s
+            // `close` may have looked for a stream before this one was there
+            if (closed) {
+              s.close()
+              Left(refused)
+            } else Right(s)
           }
       }
       open.flatMap { s =>
@@ -231,7 +245,10 @@ class SSETransportImpl(
             )
           )
         }
-      case Right(response) if !response.header("content-type").exists(_.toLowerCase.contains("text/event-stream")) =>
+      case Right(response)
+          if !response
+            .header("content-type")
+            .exists(_.toLowerCase(java.util.Locale.ROOT).contains("text/event-stream")) =>
         Try(response.body.close())
         Left(
           SimpleError(
@@ -241,7 +258,11 @@ class SSETransportImpl(
         )
       case Right(response) =>
         val s = new EventStream(response)
-        await(s.endpoint, deadline) match {
+        opening = Some(s)
+        if (closed) s.close()
+        val named = await(s.endpoint, deadline)
+        opening = None
+        named match {
           case Right(_) =>
             logger.info(s"SSETransport($name) established an MCP session")
             Right(s)
@@ -264,7 +285,8 @@ class SSETransportImpl(
    * status matters.
    */
   private def readBounded(response: StreamingHttpResponse, deadline: Deadline): Result[String] = {
-    val body = new BoundedResponseBody(response.body, deadline, timeout, url, PayloadLog.MaxChars * 4)
+    val body =
+      new BoundedResponseBody(response.body, deadline, timeout, url, "POST", "mcp.sse", PayloadLog.MaxChars * 4)
     try
       body.readAll() match {
         case Left(cancelled: CancelledError) => Left(cancelled)
@@ -343,9 +365,12 @@ class SSETransportImpl(
    * `Left(CancelledError)` with the flag set and leaves nothing pending.
    */
   override def sendRequest(request: JsonRpcRequest): Result[JsonRpcResponse] =
+    if (request.method == "initialize") owned.handshake(exchange(request)) else exchange(request)
+
+  private def exchange(request: JsonRpcRequest): Result[JsonRpcResponse] =
     CancelledError.attempt("mcp.sse.request") {
       logger.debug(s"SSETransport($name) sending request: method=${request.method}, id=${request.id}")
-      val deadline = Deadline.now + timeout
+      val deadline = Deadlines.after(timeout)
       streamFor(Some(request), deadline).flatMap { s =>
         val reply = new CompletableFuture[ujson.Value]()
         s.pending.put(request.id, reply)
@@ -394,9 +419,13 @@ class SSETransportImpl(
 
   /** POSTs `notification` to the session's endpoint, opening the stream first if need be. */
   override def sendNotification(notification: JsonRpcNotification): Result[Unit] =
+    if (notification.method == MCPTransportImpl.Initialized) owned.handshake(postNotification(notification))
+    else postNotification(notification)
+
+  private def postNotification(notification: JsonRpcNotification): Result[Unit] =
     CancelledError.attempt("mcp.sse.notification") {
       logger.debug(s"SSETransport($name) sending notification: method=${notification.method}")
-      val deadline = Deadline.now + timeout
+      val deadline = Deadlines.after(timeout)
       streamFor(None, deadline).flatMap(s => post(s, write(notification), deadline)).left.map {
         case cancelled: CancelledError => cancelled
         case error =>
@@ -405,18 +434,15 @@ class SSETransportImpl(
       }
     }
 
-  /** Closes the event stream, which ends the session, fails any call still waiting, and closes an owned client. */
+  /**
+   * Closes the event stream, which ends the session, fails any call still waiting, and closes an owned client. A message
+   * sent on the transport from now on is refused.
+   */
   override def close(): Unit = {
     logger.info(s"SSETransport($name) closing connection to ${HttpFailures.safeEndpoint(url)}")
-    val open = connectLock.synchronized {
-      val s = stream
-      stream = None
-      hadStream = false
-      handshakeNeeded = false
-      s
-    }
-    open.foreach(_.close())
-    if (ownsClient) httpClient.close()
+    closed = true
+    (opening.toSeq ++ stream).distinct.foreach(_.close())
+    owned.close()
   }
 
   // Generates unique request IDs
@@ -445,8 +471,12 @@ private[mcp] object SSETransportImpl {
     Try(URI.create(url).resolve(data.trim)).toEither.left
       .map(_ => "the endpoint event is not a URL")
       .flatMap { target =>
-        val base           = URI.create(url)
-        def origin(u: URI) = (Option(u.getScheme).map(_.toLowerCase), Option(u.getHost).map(_.toLowerCase), port(u))
+        val base = URI.create(url)
+        def origin(u: URI) = (
+          Option(u.getScheme).map(_.toLowerCase(java.util.Locale.ROOT)),
+          Option(u.getHost).map(_.toLowerCase(java.util.Locale.ROOT)),
+          port(u)
+        )
         if (origin(target) == origin(base)) Right(target.toString)
         else Left(s"the endpoint event names another origin than ${HttpFailures.safeEndpoint(url)}; refused")
       }

@@ -1,6 +1,7 @@
 package org.llm4s.llmconnect.provider
 
 import org.llm4s.types.ProviderModelTypes.{ BaseUrl, ModelName, ProviderId }
+import org.llm4s.error.RateLimitError
 import org.llm4s.security.Secret
 import ch.qos.logback.classic.{ Level, Logger => LBLogger }
 import org.llm4s.http.{ HttpResponse, MockHttpClient, StubbedHttpCalls }
@@ -140,12 +141,24 @@ class JinaEmbeddingProviderSpec extends AnyFlatSpec with Matchers with MockFacto
     err.context("provider") shouldBe "jina"
   }
 
-  it should "be code 429 on HTTP 429 (rate limit)" in {
-    val err =
-      JinaEmbeddingProvider.forTest(cfg, new MockHttpClient(httpErr(429, "slow down"))).embed(req).left.toOption.get
-
-    err.code shouldBe Some("429")
-    err.message should include("Rate limit exceeded")
+  it should "return a retryable RateLimitError with a valid Retry-After delay on HTTP 429" in {
+    val cases = Seq(
+      Map("Retry-After" -> Seq("30"))   -> Some(30.seconds),
+      Map.empty[String, Seq[String]]    -> None,
+      Map("Retry-After" -> Seq("soon")) -> None
+    )
+    cases.foreach { case (headers, delay) =>
+      val http = new MockHttpClient(HttpResponse(429, "slow down", headers))
+      withClue(s"$headers: ") {
+        JinaEmbeddingProvider.forTest(cfg, http).embed(req) match {
+          case Left(error: RateLimitError) =>
+            error.provider shouldBe ProviderId("jina")
+            error.isRetryable shouldBe true
+            error.retryAfter shouldBe delay
+          case other => fail(s"expected a RateLimitError, got $other")
+        }
+      }
+    }
   }
 
   it should "be the status code on any other HTTP failure" in {
@@ -178,9 +191,9 @@ class JinaEmbeddingProviderSpec extends AnyFlatSpec with Matchers with MockFacto
     JinaEmbeddingProvider.forTest(cfg, http).embed(req) shouldBe Left(refused)
   }
 
-  "errors" should "redact credentials echoed in the body of a 401, a 429 or any other failure (#1674)" in {
+  "errors" should "redact credentials echoed in the body of a non-rate-limit HTTP failure (#1674)" in {
     for {
-      status <- Seq(401, 429, 500)
+      status <- Seq(401, 500)
       reply  <- Seq(EchoedCredentials.Text, EchoedCredentials.JsonError)
     } withClue(s"HTTP $status: ") {
       val err =

@@ -299,6 +299,22 @@ class XaiClientSpec extends AnyFlatSpec with Matchers with EitherValues {
     XaiDialect.isReasoningModel("grok-2-vision-latest") shouldBe false
   }
 
+  it should "classify an upper-case model id independently of the default locale (#3602)" in {
+    // Under a Turkish default locale "GROK-3-MINI".toLowerCase is "grok-3-mını" (dotless i), which is
+    // neither the low/high family nor a reasoning model, and "-NON-REASONING" no longer reads as
+    // "non-reasoning". No finally (scalafix NoKeywordFinally): Try runs the body, then the locale
+    // is restored before .get rethrows.
+    val previous = java.util.Locale.getDefault
+    val outcome = scala.util.Try {
+      java.util.Locale.setDefault(java.util.Locale.forLanguageTag("tr-TR"))
+      XaiDialect.family("GROK-3-MINI") shouldBe XaiDialect.Family.LowHigh
+      XaiDialect.isReasoningModel("GROK-3-MINI") shouldBe true
+      XaiDialect.isReasoningModel("GROK-4-1-FAST-NON-REASONING") shouldBe false
+    }
+    java.util.Locale.setDefault(previous)
+    outcome.get
+  }
+
   // ---- construction ----
 
   "XaiClient.apply" should "refuse a blank API key, and build a client from a valid config" in {

@@ -50,7 +50,7 @@ final class OpenAISTTClient(config: STTConfig, httpClient: Llm4sHttpClient = Llm
       case other =>
         // Raw PCM (what the TTS clients return) gets a WAV header; a WAV is rewritten as one (#3143).
         AudioDecoding
-          .uploadBytes(other)
+          .uploadBytes(other, OpenAISTTClient.MaxUploadBytes)
           .flatMap(b => OpenAISTTClient.requireUploadSize(b.length.toLong).map(_ => b))
           .flatMap { bytes =>
             WavFileGenerator.managedTempWavFile("llm4s-openai-stt-").use { tmp =>

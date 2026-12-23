@@ -3,6 +3,7 @@ package org.llm4s.vectorstore.redis
 import org.llm4s.error.ConfigurationError
 import org.llm4s.security.Secret
 import org.llm4s.types.Result
+import org.llm4s.util.DurationRounding
 
 import scala.concurrent.duration.*
 
@@ -87,7 +88,9 @@ final case class RedisConfig private (
     else if (keyPrefix.exists(p => p.isEmpty || p.exists(_.isControl))) bad("keyPrefix is empty")
     else if (dimensions.exists(d => d < 1 || d > RedisConfig.MaxDimensions))
       bad(s"dimensions must be between 1 and ${RedisConfig.MaxDimensions}, got ${dimensions.getOrElse(0)}")
-    else if (timeout <= Duration.Zero || timeout.toMillis > Int.MaxValue) bad("timeout must be positive")
+    else if (timeout <= Duration.Zero) bad(s"timeout must be positive, got $timeout")
+    else if (DurationRounding.ceilMillis(timeout) > Int.MaxValue)
+      bad(s"timeout must be at most ${Int.MaxValue} milliseconds, got $timeout")
     else Right(this)
   }
 

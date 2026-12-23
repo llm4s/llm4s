@@ -210,6 +210,48 @@ class RAGPipelineCorrectnessSpec extends AnyFlatSpec with Matchers with EitherVa
     pipeline.close()
   }
 
+  /** A registry that records how many version lookups run at once. */
+  final private class CountingRegistry extends InMemoryDocumentRegistry {
+    val running = new AtomicInteger(0)
+    val peak    = new AtomicInteger(0)
+    override def getVersion(docId: String): Result[Option[DocumentVersion]] = {
+      peak.accumulateAndGet(running.incrementAndGet(), math.max)
+      Thread.sleep(20)
+      running.decrementAndGet()
+      super.getVersion(docId)
+    }
+  }
+
+  private def syncAsyncWith(loading: LoadingConfig, registry: DocumentRegistry, docs: Int): Result[SyncStats] = {
+    val provider = new RecordingProvider
+    val pipeline =
+      rag(provider, RAGConfig.default.copy(loadingConfig = loading).withDocumentRegistry(registry))
+    val pool               = java.util.concurrent.Executors.newFixedThreadPool(8)
+    given ExecutionContext = ExecutionContext.fromExecutor(pool)
+    try
+      Await.result(
+        pipeline.syncAsync(loader((1 to docs).map(i => Document(s"d$i", s"document number $i"))*)),
+        30.seconds
+      )
+    finally {
+      pool.shutdown()
+      pipeline.close()
+    }
+  }
+
+  "syncAsync" should "detect changes in at most batchSize documents at once (#4045)" in {
+    val registry = new CountingRegistry
+    syncAsyncWith(LoadingConfig.default.withBatchSize(2), registry, docs = 8).value.added shouldBe 8
+    // each batch's lookups start only after the previous batch ended; before, all eight ran together
+    registry.peak.get should be <= 2
+  }
+
+  it should "read a batchSize below 1 as 1, not throw (#4045)" in {
+    val registry = new CountingRegistry
+    syncAsyncWith(LoadingConfig.default.copy(batchSize = 0), registry, docs = 3).value.added shouldBe 3
+    registry.peak.get shouldBe 1
+  }
+
   "A restricted collection config" should "refuse an empty principal set, which would mean public (#3014)" in {
     an[IllegalArgumentException] should be thrownBy CollectionConfig.restrictedLeaf(
       CollectionPath.unsafe("x"),

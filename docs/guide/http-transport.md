@@ -3,10 +3,11 @@ layout: page
 title: Your HTTP Client
 description: "Send the provider clients' requests through the sttp backend your service already has, and test a provider call against sttp's stub backend."
 search_title: "Use your own sttp backend as the LLM4S HTTP transport"
-parent: Core
-nav_order: 112
+parent: Calling Models
+nav_order: 113
 grand_parent: User Guide
-cites_closed_issues: [2341]
+type: guide
+module: llm4s-sttp
 ---
 
 # Your HTTP client

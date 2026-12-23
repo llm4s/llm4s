@@ -938,9 +938,17 @@ class DocumentLoaderSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAl
     Document("id", "content").isEmpty shouldBe false
   }
 
+  it should "return true for content made only of Unicode blank spaces" in {
+    Document("id", "\u00A0\u2007\u202F\u3000").isEmpty shouldBe true
+  }
+
   "Document.nonEmpty" should "return true for non-empty content" in {
     Document("id", "").nonEmpty shouldBe false
     Document("id", "content").nonEmpty shouldBe true
+  }
+
+  it should "return true for content with a non-blank character after a Unicode blank space" in {
+    Document("id", "\u00A0x").nonEmpty shouldBe true
   }
 
   // ========== Additional LoadStats Tests ==========

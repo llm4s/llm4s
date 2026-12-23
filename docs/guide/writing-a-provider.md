@@ -3,10 +3,10 @@ layout: page
 title: Writing a Provider
 description: "Publish your own LLM4S provider module, a chat client or embedding provider, against llm4s-core without changing LLM4S itself."
 search_title: "Write a custom LLM provider module for LLM4S"
-parent: Core
-nav_order: 115
-grand_parent: User Guide
-cites_closed_issues: [1493, 1818]
+parent: Contribute
+nav_order: 9
+type: guide
+module: llm4s-provider-testkit
 ---
 
 # Writing a Provider

@@ -82,7 +82,7 @@ object StoreIndex:
    */
   private[llm4s] def digest(text: String): String =
     val bytes = ujson.write(ujson.Str(text), escapeUnicode = true).getBytes(java.nio.charset.StandardCharsets.US_ASCII)
-    java.security.MessageDigest.getInstance("SHA-256").digest(bytes).map(b => f"${b & 0xff}%02x").mkString
+    org.llm4s.util.Hex.sha256(bytes)
 
   /** A stored item's vector: the digest of the text it embeds, the model that embedded it, and the vector. */
   final private[llm4s] case class Indexed(digest: String, model: String, vector: Array[Float]):

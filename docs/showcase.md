@@ -1,9 +1,10 @@
 ---
 layout: landing
 title: Showcase
-nav_order: 8.7
+nav_order: 13
 permalink: /showcase/
 description: "Open-source projects built with LLM4S: from the LLM4S organisation and from the community."
+type: community
 ---
 
 <section class="lp-hero lp-hero--page" aria-labelledby="showcase-hero">

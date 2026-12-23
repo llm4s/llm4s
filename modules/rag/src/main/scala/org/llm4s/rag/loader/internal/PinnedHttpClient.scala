@@ -1,8 +1,9 @@
 package org.llm4s.rag.loader.internal
 
 import org.llm4s.error.NetworkError
+import org.llm4s.http.UrlAuthority
 import org.llm4s.rag.loader.UrlPolicy
-import org.llm4s.util.{ DurationRounding, Redaction }
+import org.llm4s.util.{ Deadlines, DurationRounding, Redaction }
 
 import java.io.{ BufferedInputStream, ByteArrayOutputStream, InputStream }
 import java.net.{ InetAddress, InetSocketAddress, Socket, URI }
@@ -53,7 +54,7 @@ private[loader] object PinnedHttpClient {
    * per-read `timeout`, so a server sending a byte just inside each read timeout cannot hold the loader forever
    * (#3012).
    */
-  def defaultDeadline(timeout: FiniteDuration): FiniteDuration = timeout * 4
+  def defaultDeadline(timeout: FiniteDuration): FiniteDuration = Deadlines.scaled(timeout, 4)
 
   /**
    * `GET url`, following up to `maxRedirects` redirects, each checked by `policy` before it is requested.
@@ -143,9 +144,10 @@ private[loader] object PinnedHttpClient {
 
   private[internal] object Origin {
     def of(uri: URI): Origin = {
-      val s    = PinnedHttpClient.scheme(uri)
-      val host = Option(uri.getHost).getOrElse("").stripSuffix(".").toLowerCase(Locale.ROOT)
-      val port = if (uri.getPort != -1) uri.getPort else if (s == "https") 443 else 80
+      val s         = PinnedHttpClient.scheme(uri)
+      val authority = UrlAuthority.of(uri)
+      val host      = authority.fold("")(_.host).stripSuffix(".").toLowerCase(Locale.ROOT)
+      val port      = authority.map(_.port).filter(_ != -1).getOrElse(if (s == "https") 443 else 80)
       Origin(s, host, port)
     }
   }
@@ -164,11 +166,13 @@ private[loader] object PinnedHttpClient {
     acceptContentType: String => Boolean
   ): Either[NetworkError, Response] = {
     val scheme = uri.getScheme.toLowerCase(Locale.ROOT)
-    val host   = uri.getHost.stripPrefix("[").stripSuffix("]")
-    val port   = if (uri.getPort == -1) if (scheme == "https") 443 else 80 else uri.getPort
     val millis = DurationRounding.ceilMillisInt(timeout)
 
     for {
+      authority <- UrlAuthority.of(uri).toRight(http("URL has no host"))
+      host = authority.host.stripPrefix("[").stripSuffix("]")
+      port = if (authority.port == -1) if (scheme == "https") 443 else 80 else authority.port
+      _      <- if (scheme == "https") tlsServerName(host) else Right(())
       _      <- validateHeaders(headers)
       socket <- connect(addresses, port, millis)
       resp <- Using(socket) { plain =>
@@ -207,6 +211,25 @@ private[loader] object PinnedHttpClient {
           }
       }
     attempt(addresses.toList, None)
+  }
+
+  /**
+   * Refuses `https` to a host Java's TLS does not take as a server name, before anything is connected. The
+   * certificate is checked against that name, and the check takes none with an underscore (`docs_site`): such a host
+   * is reachable over `http` only.
+   */
+  private def tlsServerName(host: String): Either[NetworkError, Unit] = {
+    val name = host.stripSuffix(".")
+    if (isIpLiteral(name)) Right(())
+    else
+      Try(new SNIHostName(name)).toEither.left
+        .map { e =>
+          http(
+            s"https is not available for host '$host': Java's TLS does not take it as a server name " +
+              s"(${e.getMessage}), so its certificate cannot be checked"
+          )
+        }
+        .map(_ => ())
   }
 
   /** TLS over the connected socket, verifying the certificate against `host` (not the address) and sending its SNI. */
@@ -294,7 +317,7 @@ private[loader] object PinnedHttpClient {
   final private class BoundedInputStream(in: InputStream, deadline: Long, maxBytes: Long) extends InputStream {
     private var count = 0L
     private def check(read: Int): Int = {
-      if (System.nanoTime() > deadline) throw new java.net.SocketTimeoutException("The response took too long")
+      if (Deadlines.passed(deadline)) throw new java.net.SocketTimeoutException("The response took too long")
       if (read > 0) count += read
       // the head counts too: headers and body together stay within the limit, plus room for the head itself
       if (count > maxBytes + MaxLineLength * 4L)

@@ -106,7 +106,9 @@ object InputGuardrail {
   def from(guardrail: Guardrail[String]): InputGuardrail = guardrail match {
     case input: InputGuardrail => input
     case other =>
-      new InputGuardrail {
+      new InputGuardrail with ComposedGuardrail[String] {
+        private[llm4s] def mapMembers(change: Guardrail[String] => Guardrail[String]): Guardrail[String] =
+          from(change(other))
         def validate(value: String): Result[String] = other.validate(value)
         override def validateIn(value: String, context: UsageAccounting): Result[String] =
           other.validateIn(value, context)
@@ -149,7 +151,9 @@ object OutputGuardrail {
   def from(guardrail: Guardrail[String]): OutputGuardrail = guardrail match {
     case output: OutputGuardrail => output
     case other =>
-      new OutputGuardrail {
+      new OutputGuardrail with ComposedGuardrail[String] {
+        private[llm4s] def mapMembers(change: Guardrail[String] => Guardrail[String]): Guardrail[String] =
+          from(change(other))
         def validate(value: String): Result[String] = other.validate(value)
         override def validateIn(value: String, context: UsageAccounting): Result[String] =
           other.validateIn(value, context)

@@ -186,6 +186,46 @@ class JsonSchemaValidatorSpec extends AnyFlatSpec with Matchers {
     errors.head should include("nested.inner")
   }
 
+  "enum keyword" should "accept an allowed value" in {
+    val schema = ujson.Obj("enum" -> ujson.Arr("red", "green"))
+
+    JsonSchemaValidator.validate(ujson.Str("red"), schema) shouldBe Right(())
+  }
+
+  it should "reject a value outside the enum" in {
+    val schema = ujson.Obj("type" -> "string", "enum" -> ujson.Arr("red", "green"))
+
+    val errors = JsonSchemaValidator.validate(ujson.Str("blue"), schema).swap.getOrElse(List.empty)
+
+    errors should have size 1
+    errors.head should include("is not one of")
+  }
+
+  it should "name the path of a nested property" in {
+    val schema = ujson.Obj("properties" -> ujson.Obj("color" -> ujson.Obj("enum" -> ujson.Arr("red"))))
+
+    val errors =
+      JsonSchemaValidator.validate(ujson.Obj("color" -> "blue"), schema).swap.getOrElse(List.empty)
+
+    errors should have size 1
+    errors.head should startWith("color:")
+  }
+
+  it should "treat 1 and 1.0 as the same number" in {
+    val schema = ujson.Obj("enum" -> ujson.Arr(1))
+
+    JsonSchemaValidator.validate(ujson.read("1.0"), schema) shouldBe Right(())
+  }
+
+  it should "accept null only when the enum lists it" in {
+    JsonSchemaValidator.validate(ujson.Null, ujson.Obj("enum" -> ujson.Arr("a", ujson.Null))) shouldBe Right(())
+    JsonSchemaValidator.validate(ujson.Null, ujson.Obj("enum" -> ujson.Arr("a"))).isLeft shouldBe true
+  }
+
+  it should "ignore an enum that is not an array" in {
+    JsonSchemaValidator.validate(ujson.Str("blue"), ujson.Obj("enum" -> "red")) shouldBe Right(())
+  }
+
   "unknown keywords" should "be silently ignored" in {
     val schema = ujson.Obj(
       "type"                 -> ujson.Str("object"),

@@ -527,6 +527,18 @@ final class OpenAIClientWireSpec extends AnyFlatSpec with Matchers with EitherVa
     OpenAIClientTransport.azureServiceVersion("preview").value() shouldBe "preview"
   }
 
+  it should "map a constant name to its wire value independently of the default locale" in {
+    // Under a Turkish default locale "PREVIEW".toLowerCase is "prevıew" (dotless i), which Azure rejects (#3603).
+    // No finally (scalafix NoKeywordFinally): Try runs the body, then the locale is restored before .get rethrows.
+    val previous = java.util.Locale.getDefault
+    val outcome = scala.util.Try {
+      java.util.Locale.setDefault(java.util.Locale.forLanguageTag("tr-TR"))
+      OpenAIClientTransport.azureServiceVersion("V2025_01_01_PREVIEW").value() shouldBe "2025-01-01-preview"
+    }
+    java.util.Locale.setDefault(previous)
+    outcome.get
+  }
+
   "OpenAIClientTransport.azureUrlPathMode" should "choose the unified API only for an /openai/v1 endpoint" in {
     OpenAIClientTransport.azureUrlPathMode("https://r.openai.azure.com") shouldBe AzureUrlPathMode.LEGACY
     OpenAIClientTransport.azureUrlPathMode("https://gw.example.com/") shouldBe AzureUrlPathMode.LEGACY

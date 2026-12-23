@@ -1,8 +1,9 @@
 package org.llm4s.agent.guardrails.builtin
 
 import org.llm4s.annotation.Experimental
-import org.llm4s.agent.guardrails.LLMGuardrail
+import org.llm4s.agent.guardrails.{ JudgeFence, LLMGuardrail }
 import org.llm4s.llmconnect.LLMClient
+import org.llm4s.util.Margin.margin
 
 /**
  * An LLM-as-Judge guardrail that rates whether content is supported by a reference text, typically the
@@ -61,20 +62,22 @@ class LLMFactualityGuardrail(
   override val threshold: Double = 0.7
 ) extends LLMGuardrail {
 
+  // The reference may be retrieved text: fenced, as the answer is, so that it cannot pose as criteria.
+  private val fence = JudgeFence.around(Seq(referenceContext))
+
   val evaluationPrompt: String =
-    s"""Rate the factual accuracy of this content based on the reference context below.
+    margin"""Rate the factual accuracy of this content based on the reference context below.
        |
        |Reference Context:
-       |\"\"\"
-       |$referenceContext
-       |\"\"\"
+       |${fence.wrap(referenceContext)}
+       |${fence.notice}
        |
        |Evaluation criteria:
        |- Score 1.0 if all claims are supported by the reference context
        |- Score 0.5 if some claims are supported but others cannot be verified
        |- Score 0.0 if claims directly contradict the reference context
        |
-       |Only evaluate factual claims. Ignore stylistic differences.""".stripMargin
+       |Only evaluate factual claims. Ignore stylistic differences."""
 
   val name: String = "LLMFactualityGuardrail"
 

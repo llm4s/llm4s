@@ -30,6 +30,15 @@ class WriteFilePolicySpec extends AnyFlatSpec with Matchers with EitherValues wi
 
   private val isWindows = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).startsWith("windows")
 
+  /** Whether the default entry `entry` holds `writable`, both compared by real path. */
+  private def holds(entry: String, writable: Path): Boolean =
+    (for {
+      e <- Try(Paths.get(entry)).toOption.flatMap(e => PathPolicy.realPath(e).toOption)
+      w <- PathPolicy.realPath(writable).toOption
+    } yield w.startsWith(e)).getOrElse(false)
+
+  private val defaults = FileConfig.DefaultBlockedPaths
+
   private def write(config: WriteConfig, path: Path, content: String = "x"): Either[ToolHandlerError, WriteFileResult] =
     WriteFileTool
       .createSafe(config)
@@ -147,5 +156,51 @@ class WriteFilePolicySpec extends AnyFlatSpec with Matchers with EitherValues wi
     assume(!isWindows, "POSIX file names")
     val tooLong = "n" * 300
     write(allowing(dir), dir.resolve(tooLong)).left.value.message should include("Exception")
+  }
+
+  "WriteConfig.blockedPathsKeeping" should "return the read blocklist unchanged when nothing must stay writable" in {
+    WriteConfig.blockedPathsKeeping(Seq.empty) shouldBe defaults
+  }
+
+  it should "drop a default entry that holds a writable directory and keep the rest in order" in {
+    val entry = defaults.find(e => Try(Files.isDirectory(Paths.get(e))).getOrElse(false))
+    assume(entry.isDefined, "no default blocked entry exists as a directory here")
+    val target = Paths.get(entry.get)
+
+    val kept = WriteConfig.blockedPathsKeeping(Seq(target))
+    kept should not contain entry.get
+    defaults.filterNot(holds(_, target)).foreach(e => kept should contain(e))
+    kept shouldBe defaults.filter(kept.contains)
+  }
+
+  it should "drop the entries that hold any of several writable directories" in {
+    val entries = defaults.filter(e => Try(Files.isDirectory(Paths.get(e))).getOrElse(false)).take(2)
+    assume(entries.size == 2, "fewer than two default blocked entries exist as directories here")
+    val dirs = entries.map(Paths.get(_))
+
+    val kept = WriteConfig.blockedPathsKeeping(dirs)
+    entries.foreach(e => kept should not contain e)
+    kept shouldBe defaults.filterNot(e => dirs.exists(holds(e, _)))
+  }
+
+  it should "leave the list unchanged for a directory no default entry holds" in {
+    // the temporary directory is under /var on macOS; the working directory is the fallback there
+    val free = Seq(dir, Paths.get(System.getProperty("user.dir"))).find(d => !defaults.exists(holds(_, d)))
+    assume(free.isDefined, "a default entry holds both the temporary and the working directory here")
+    WriteConfig.blockedPathsKeeping(free.toSeq) shouldBe defaults
+  }
+
+  it should "drop the entry that holds a writable directory not created yet" in {
+    val entry = defaults.find(e => Try(Files.isDirectory(Paths.get(e))).getOrElse(false))
+    assume(entry.isDefined, "no default blocked entry exists as a directory here")
+    val target = Paths.get(entry.get).resolve("llm4s-not-created")
+    Files.exists(target) shouldBe false
+
+    WriteConfig.blockedPathsKeeping(Seq(target)) should not contain entry.get
+  }
+
+  "WriteConfig.DefaultBlockedPaths" should "be the read blocklist kept writable for java.io.tmpdir" in {
+    WriteConfig.DefaultBlockedPaths shouldBe
+      WriteConfig.blockedPathsKeeping(Seq(Paths.get(System.getProperty("java.io.tmpdir"))))
   }
 }

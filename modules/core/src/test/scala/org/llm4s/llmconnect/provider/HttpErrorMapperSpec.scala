@@ -363,6 +363,26 @@ class HttpErrorMapperSpec extends AnyFlatSpec with Matchers {
     HttpErrorMapper.googleRetryDelay("not json") shouldBe None
   }
 
+  it should "ignore a delay longer than a FiniteDuration holds, which wrapped to a negative one (#4041)" in {
+    def delay(d: String) =
+      HttpErrorMapper.googleRetryDelay(
+        googleBody(s"""{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"$d"}""")
+      )
+    delay("9223372036s") shouldBe Some(9223372036L.seconds)
+    delay("9223372036.854775807s") shouldBe Some(FiniteDuration(Long.MaxValue, NANOSECONDS))
+    delay("9223372036.854775808s") shouldBe None
+    delay("9223372037s") shouldBe None
+    delay("9999999999.999999999s") shouldBe None
+  }
+
+  "HttpErrorMapper.toError" should "not ask for an immediate retry when a Google 429's delay is past a FiniteDuration (#4041)" in {
+    val body = googleBody("""{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"9999999999s"}""")
+    HttpErrorMapper
+      .toError(429, body, ProviderId("gemini"), Map.empty)
+      .retryAfter
+      .forall(_ >= Duration.Zero) shouldBe true
+  }
+
   "HttpErrorMapper.googleErrorReasons" should "list the reasons of the body's ErrorInfo entries" in {
     HttpErrorMapper.googleErrorReasons(
       googleBody(
@@ -379,6 +399,20 @@ class HttpErrorMapperSpec extends AnyFlatSpec with Matchers {
       .map(
         _.getClass
       ) shouldBe Some(classOf[ModelNotFoundError])
+  }
+
+  it should "not cut an emoji in half when it shortens a long error detail" in {
+    // The 256-character limit falls between the two halves of the emoji's surrogate pair.
+    val message = "a" * 255 + "\uD83D\uDE00" + "tail"
+    val body    = ujson.Obj("error" -> ujson.Obj("message" -> message)).render()
+    val error   = HttpErrorMapper.toError(400, body, provider, Map.empty)
+    val text    = error.message
+
+    new String(
+      text.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+      java.nio.charset.StandardCharsets.UTF_8
+    ) shouldBe text
+    text should include("a" * 255 + "…[truncated]")
   }
 }
 

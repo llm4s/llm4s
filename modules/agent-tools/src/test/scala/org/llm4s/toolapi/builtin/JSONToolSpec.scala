@@ -311,6 +311,24 @@ class JSONToolSpec extends AnyFlatSpec with Matchers {
     failure(run(ujson.Obj("operation" -> "parse", "json" -> 5))) should include("json")
   }
 
+  it should "report a 'path' of the wrong type by name, not as missing (#4074)" in {
+    Seq[ujson.Value](0, ujson.Arr("data", "users"), true).foreach { path =>
+      val message = failure(run(ujson.Obj("operation" -> "query", "json" -> """{"a":1}""", "path" -> path)))
+      withClue(s"path $path: ") {
+        message should include("'path'")
+        (message should not).include("requires a 'path'")
+      }
+    }
+    failure(run(ujson.Obj("operation" -> "parse", "json" -> "{}", "path" -> 0))) should include("'path'")
+  }
+
+  it should "treat a null 'path' as absent (#4074)" in {
+    failure(run(ujson.Obj("operation" -> "query", "json" -> """{"a":1}""", "path" -> ujson.Null))) should include(
+      "requires a 'path'"
+    )
+    ok(run(ujson.Obj("operation" -> "parse", "json" -> "[1]", "path" -> ujson.Null))).result shouldBe ujson.Arr(1)
+  }
+
   // ---- through the public execute API
 
   it should "return the JSON result through execute for a success" in {

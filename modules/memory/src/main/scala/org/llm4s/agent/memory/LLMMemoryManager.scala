@@ -4,6 +4,7 @@ import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model._
 import org.llm4s.types.Result
 import org.llm4s.util.BoundedJson
+import org.llm4s.util.Margin.margin
 import org.slf4j.LoggerFactory
 import ujson.{ Arr, Num, Obj, Str }
 
@@ -341,12 +342,12 @@ final case class LLMMemoryManager(
       |""".stripMargin + PromptFence.Rule
 
   private def buildEntityExtractionPrompt(text: String): String =
-    s"""Extract entities and factual statements from this text.
+    margin"""Extract entities and factual statements from this text.
        |
        |Text:
        |${PromptFence.untrusted(text)}
        |
-       |Return JSON array only.""".stripMargin
+       |Return JSON array only."""
 
   private def normalizeJsonPayload(raw: String): String =
     raw.trim

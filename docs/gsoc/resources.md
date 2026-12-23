@@ -5,6 +5,7 @@ description: "Resources for students joining LLM4S or applying to Google Summer 
 parent: Google Summer of Code
 nav_order: 2
 permalink: /gsoc/resources/
+type: community
 ---
 
 # Student Resources

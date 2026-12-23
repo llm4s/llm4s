@@ -3,7 +3,8 @@ layout: page
 title: API Reference
 description: "API reference for LLM4S: the Scaladoc, the main entry points with their signatures, and where stability, compatibility and upgrade notes are."
 search_title: "LLM4S API reference and Scaladoc for Scala"
-nav_order: 6
+nav_order: 8
+type: reference
 ---
 
 # API Reference

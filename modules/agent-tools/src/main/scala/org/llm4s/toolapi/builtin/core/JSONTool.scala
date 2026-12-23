@@ -104,8 +104,8 @@ object JSONTool {
       for {
         operation <- extractor.getString("operation")
         json      <- extractor.getString("json")
-        pathOpt = extractor.getString("path").toOption
-        result <- processJSON(operation, json, pathOpt).left.map(ToolHandlerError.failed)
+        pathOpt   <- extractor.getOptionalString("path")
+        result    <- processJSON(operation, json, pathOpt).left.map(ToolHandlerError.failed)
       } yield result
     }.build()
       .map(org.llm4s.toolapi.builtin.BuiltinToolHints.register(_, org.llm4s.toolapi.builtin.BuiltinToolHints.Pure))

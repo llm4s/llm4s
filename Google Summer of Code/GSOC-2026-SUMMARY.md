@@ -485,9 +485,9 @@ Our mentors are experienced developers and researchers passionate about LLMs, Sc
 ### Related Resources
 
 - **Documentation**: [llm4s.org](https://llm4s.org)
-- **API Docs**: [llm4s.org/api](https://llm4s.org/api)
-- **Examples**: [llm4s.org/examples](https://llm4s.org/examples)
-- **Getting Started**: [llm4s.org/getting-started](https://llm4s.org/getting-started)
+- **API Docs**: [llm4s.org/api](https://llm4s.org/1.1/api/)
+- **Examples**: [llm4s.org/examples](https://llm4s.org/1.1/examples/)
+- **Getting Started**: [llm4s.org/getting-started](https://llm4s.org/1.1/getting-started/)
 
 ## Contact & Community
 

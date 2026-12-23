@@ -6,6 +6,7 @@ search_title: "Stream LLM tokens to the terminal in Scala"
 parent: Cookbook
 grand_parent: Examples
 nav_order: 7
+type: recipe
 ---
 
 # Stream tokens to the terminal

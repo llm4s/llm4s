@@ -53,18 +53,25 @@ object DeterministicCompressionExample {
   private def createTokenCounter(): Result[ConversationTokenCounter] =
     ConversationTokenCounter.cl100k()
 
-  private def runCompressionTests(tokenCounter: ConversationTokenCounter): Result[CompressionResults] = {
-    val testFixtures      = getTestFixtures()
-    val subjectiveOptions = Seq(false, true)
+  /**
+   * Runs every fixture with subjective edits off and on, stopping at the first scenario that fails.
+   *
+   * @param newArtifactStore makes the store each scenario externalizes into
+   */
+  private[samples] def runCompressionTests(
+    tokenCounter: ConversationTokenCounter,
+    newArtifactStore: () => ArtifactStore = () => ArtifactStore.inMemory()
+  ): Result[CompressionResults] = {
+    val scenarios = for {
+      (fixtureName, conversation) <- getTestFixtures()
+      enableSubjective            <- Seq(false, true)
+    } yield (s"$fixtureName (subjective=$enableSubjective)", conversation, enableSubjective)
 
-    val results = for {
-      (fixtureName, conversation) <- testFixtures
-      enableSubjective            <- subjectiveOptions
-      testName = s"$fixtureName (subjective=$enableSubjective)"
-      result <- testDeterministicCompression(testName, conversation, tokenCounter, enableSubjective).toOption
-    } yield result
-
-    Right(CompressionResults(results))
+    Result
+      .traverse(scenarios) { case (testName, conversation, enableSubjective) =>
+        testDeterministicCompression(testName, conversation, tokenCounter, enableSubjective, newArtifactStore())
+      }
+      .map(CompressionResults(_))
   }
 
   private def getTestFixtures(): Seq[(String, Conversation)] = Seq(
@@ -79,11 +86,11 @@ object DeterministicCompressionExample {
     testName: String,
     conversation: Conversation,
     tokenCounter: ConversationTokenCounter,
-    enableSubjectiveEdits: Boolean
+    enableSubjectiveEdits: Boolean,
+    artifactStore: ArtifactStore
   ): Result[CompressionResult] = {
     val originalTokens = tokenCounter.countConversation(conversation)
     val targetCap      = (originalTokens * 0.6).toInt // Aim for 60% of original tokens
-    val artifactStore  = ArtifactStore.inMemory()
 
     logger.info(s"Testing '$testName': $originalTokens tokens → target $targetCap tokens")
 

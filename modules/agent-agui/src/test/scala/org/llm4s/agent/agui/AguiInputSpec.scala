@@ -1,9 +1,11 @@
 package org.llm4s.agent.agui
 
 import org.llm4s.agent.graph.ThreadId
+import org.llm4s.agent.graph.tool.{ ClientToolResult, ToolContent }
 import org.llm4s.error.ValidationError
 import org.llm4s.llmconnect.model.*
 import org.llm4s.media.{ MediaSource, MediaType }
+import org.llm4s.testutil.LinearTime
 import org.scalatest.{ EitherValues, LoneElement, OptionValues }
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -232,6 +234,23 @@ class AguiInputSpec extends AnyFlatSpec with Matchers with EitherValues with Opt
     AguiInput.parse(body(q)("protocolVersion" -> 1)).left.value shouldBe a[ValidationError]
   }
 
+  it should "name the full path of a bad field inside a tool call's function or a media part's source" in {
+    def field(messages: ujson.Value*): String =
+      AguiInput.parse(body(messages*)()).left.value.asInstanceOf[ValidationError].field
+    val q                           = user("q")
+    def assistant(call: ujson.Obj)  = ujson.Obj("id" -> "a", "role" -> "assistant", "toolCalls" -> ujson.Arr(call))
+    def call(function: ujson.Value) = ujson.Obj("id" -> "c", "type" -> "function", "function" -> function)
+    def image(source: ujson.Value)  = ujson.Obj("type" -> "image", "source" -> source)
+    def userParts(part: ujson.Obj)  = ujson.Obj("id" -> "u", "role" -> "user", "content" -> ujson.Arr(part))
+
+    field(assistant(call(ujson.Obj("arguments" -> "{}"))), q) shouldBe "messages[0].toolCalls[0].function.name"
+    field(assistant(call(ujson.Obj("name" -> "n"))), q) shouldBe "messages[0].toolCalls[0].function.arguments"
+    field(assistant(call(ujson.Str("f"))), q) shouldBe "messages[0].toolCalls[0].function"
+    field(userParts(image(ujson.Obj("type" -> "url")))) shouldBe "messages[0].content[0].source.value"
+    field(userParts(image(ujson.Obj("value" -> "https://x.test/i.png")))) shouldBe "messages[0].content[0].source.type"
+    field(userParts(image(ujson.Str("s")))) shouldBe "messages[0].content[0].source"
+  }
+
   it should "list an earlier message whose content llm4s does not hold as unseedable by its role, not refuse the input" in {
     // decision 7: earlier messages matter only when they seed a new thread, so one llm4s cannot hold is no error here
     val video =
@@ -252,6 +271,56 @@ class AguiInputSpec extends AnyFlatSpec with Matchers with EitherValues with Opt
     in.unseedable shouldBe Vector("user", "tool", "assistant", "assistant")
     in.seed shouldBe Vector(UserMessage("kept"))
     in.message shouldBe Some(UserMessage("q"))
+  }
+
+  // #4171: a body whose ignored `state` is `arrays` nested arrays around 1; the body object is level 1, so the body
+  // nests arrays + 1 deep
+  private def nestedBody(arrays: Int): String =
+    """{"threadId": "t1", "runId": "run-1", "messages": [{"id": "u", "role": "user", "content": "hi"}], "state": """ +
+      "[" * arrays + "1" + "]" * arrays + "}"
+
+  // #4171: an earlier assistant message whose one call's `arguments` string is `depth` nested arrays around 1
+  private def withArguments(depth: Int): ujson.Obj =
+    val arguments = "[" * depth + "1" + "]" * depth
+    body(
+      ujson.Obj(
+        "id"   -> "a1",
+        "role" -> "assistant",
+        "toolCalls" -> ujson.Arr(
+          ujson
+            .Obj("id" -> "c1", "type" -> "function", "function" -> ujson.Obj("name" -> "n", "arguments" -> arguments))
+        )
+      ),
+      user("q")
+    )()
+
+  it should "refuse a body nested more than 512 levels deep with a ValidationError, without an exception (#4171)" in {
+    Seq(513, 5000).foreach { depth =>
+      val refused = AguiInput.parse(nestedBody(depth - 1)).left.value
+      refused shouldBe a[ValidationError]
+      refused.message should include("512 levels deep")
+    }
+  }
+
+  it should "still accept a body nested exactly 512 levels deep (#4171)" in {
+    AguiInput.parse(nestedBody(511)).value.message shouldBe Some(UserMessage("hi"))
+  }
+
+  it should "refuse toolCalls[].function.arguments nested more than 512 levels deep with a ValidationError (#4171)" in {
+    Seq(513, 5000).foreach { depth =>
+      val refused = AguiInput.parse(withArguments(depth)).left.value
+      refused shouldBe a[ValidationError]
+      refused.message should include("messages[0].toolCalls[0].function.arguments")
+      refused.message should include("512 levels deep")
+    }
+    // the same input as text, where the arguments' brackets sit inside a string and the body itself is shallow
+    AguiInput.parse(ujson.write(withArguments(513))).left.value shouldBe a[ValidationError]
+  }
+
+  it should "still accept toolCalls[].function.arguments nested exactly 512 levels deep (#4171)" in {
+    val in = parsed(withArguments(512))
+    in.seed.loneElement shouldBe a[AssistantMessage]
+    in.unseedable shouldBe empty
   }
 
   it should "take audio from data, and no part from an unknown source or a media type of the wrong kind" in {
@@ -307,5 +376,49 @@ class AguiInputSpec extends AnyFlatSpec with Matchers with EitherValues with Opt
     d.withOutboundBytes(0).outboundBytes shouldBe 1
     d.withMaxResubscribes(-1).maxResubscribes shouldBe 0
     AguiOptions(outboundBytes = -5, maxResubscribes = -2) shouldBe d.withOutboundBytes(1).withMaxResubscribes(0)
+  }
+
+  "tool messages" should "be read in time linear in how many a client sends" in {
+    def tool(i: Int): ujson.Value =
+      ujson.Obj("id" -> s"m$i", "role" -> "tool", "toolCallId" -> s"c$i", "content" -> "x")
+    val said: ujson.Value = ujson.Obj("id" -> "a", "role" -> "assistant", "content" -> "ok")
+    def parsed(messages: Vector[ujson.Value]) =
+      AguiInput.parse(ujson.Obj("threadId" -> "t", "runId" -> "r", "messages" -> ujson.Arr.from(messages))).value
+    // a few megabytes each: every result behind one text, and a text behind each result of a call sent again
+    val many = Vector.tabulate(80000)(tool) :+ said
+    LinearTime.timed("many results, a text behind them")(parsed(many).clientResults should have size 80000)
+    val mixed = many.take(50000) ++ Vector.fill(50000)(Vector(said, tool(0))).flatten
+    LinearTime.timed("a text between results")(parsed(mixed).clientResults should have size 50000)
+  }
+
+  they should "be a result of several parts when their content is" in {
+    val text = ujson.Obj("type" -> "text", "text" -> "a")
+    val url  = ujson.Obj("type" -> "image", "source" -> ujson.Obj("type" -> "url", "value" -> "https://x.test/a.png"))
+    val sent = ujson.Obj("id" -> "m", "role" -> "tool", "toolCallId" -> "c1", "content" -> ujson.Arr(text, url))
+    parsed(body(sent)()).clientResults(ToolCallId("c1")) shouldBe ClientToolResult(
+      ToolContent.Parts(
+        Vector(
+          ContentPart.Text("a"),
+          ContentPart.image(MediaSource.Url(URI.create("https://x.test/a.png")), MediaType.Png).value
+        )
+      )
+    )
+  }
+
+  they should "each be its call's last, wherever in the list it is: an id names one call for good" in {
+    def result(id: String, content: String): ujson.Value =
+      ujson.Obj("id" -> "m", "role" -> "tool", "toolCallId" -> id, "content" -> content)
+    val said: ujson.Value  = ujson.Obj("id" -> "a", "role" -> "assistant", "content" -> "ok")
+    val asked: ujson.Value = ujson.Obj("id" -> "u", "role" -> "user", "content" -> "and?")
+    def taken(messages: ujson.Value*) =
+      AguiInput
+        .parse(ujson.Obj("threadId" -> "t", "runId" -> "r", "messages" -> ujson.Arr.from(messages)))
+        .value
+        .clientResults
+        .map((id, r) => id.asString -> r.content)
+    def text(t: String) = ToolContent.Json(ujson.Str(t))
+    taken(asked, said) shouldBe Map.empty
+    taken(result("c1", "x"), said, asked, result("c2", "y"), said) shouldBe Map("c1" -> text("x"), "c2" -> text("y"))
+    taken(result("c1", "x"), said, result("c1", "z")) shouldBe Map("c1" -> text("z"))
   }
 }

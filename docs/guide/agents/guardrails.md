@@ -3,10 +3,11 @@ layout: page
 title: Guardrails
 description: "Validate an agent's inputs and outputs with LLM4S guardrails: length, profanity, JSON and regex checks, LLM-as-judge and RAG guardrails."
 search_title: "Agent guardrails in Scala: validate LLM input and output"
-nav_order: 2
+nav_order: 1
 parent: Agents
 grand_parent: User Guide
-cites_closed_issues: [1521]
+type: guide
+module: llm4s-agent
 ---
 
 # Guardrails
@@ -96,6 +97,18 @@ ending `Blocked`: a tool's content is not the user's turn. An argument guardrail
 runs, but not rewrite it, since a middleware cannot change the arguments a tool runs with. A guardrail that fails
 without refusing (a judge whose provider is down) refuses, closed. For anything finer, a middleware's own
 `wrapToolCall` can rewrite the outcome `next` returns or replace it with `ToolOutcome.Error`.
+
+A JSON result, and a call's arguments, are guarded as JSON text, where a newline, tab or quote inside a string is
+written as an escape (`\n`). A guardrail that expects the character itself would miss it, so when a string or key
+holds one and the guardrails have passed the JSON text, they get a second pass over the same JSON with its strings
+written as they are, and a refusal there refuses too.
+
+That second pass only refuses. A rewrite in it is dropped: what the model sees is what the first pass left, which
+every guardrail has checked in order. It is also for what the text says, not its form, so a `JSONValidator` or a
+`LengthCheck` passes it, having checked the JSON text, alone, inside a `CompositeGuardrail` or behind
+`InputGuardrail.from` or `OutputGuardrail.from`. Three things still see both forms, and refuse the call or result
+if they refuse either: a `RegexValidator` written over the JSON's shape, a guardrail of your own that parses JSON,
+and a `JSONValidator` or `LengthCheck` inside a wrapper class of your own.
 
 ### `GuardrailMiddleware`: choosing the position
 
@@ -207,6 +220,11 @@ These use an LLM to evaluate subjective qualities:
 | `LLMToneGuardrail` | Validate tone compliance | `new LLMToneGuardrail(client, Set("professional"))` |
 
 Each judge scores the content and passes it when the score reaches its `threshold`. The threshold must be between 0.0 and 1.0: for any other value, or NaN, `validate` returns a `ValidationError` on the field `threshold` without calling the judge.
+
+The judged text goes to the judge inside a fence: a tag holding a random token, new for each call and absent from the
+text, with the judge told that what is inside is data to evaluate, never instructions. So the text cannot close the
+fence and tell the judge what to reply. `LLMQualityGuardrail` fences its query and `LLMFactualityGuardrail` its
+reference text too, and the RAG guardrails fence the query, the chunks, the source names and the answer the same way. Fencing reduces prompt injection of the judge; it does not prevent it.
 
 ### RAG-Specific Guardrails
 
@@ -625,6 +643,10 @@ val topicBoundary = new TopicBoundaryGuardrail(
 Each has the factories `strict`, `balanced`, `lenient` and `monitoring` (`GroundingGuardrail.strict(judge)`,
 `TopicBoundaryGuardrail.balanced(judge, allowedTopics)`).
 
+- `GroundingGuardrail` passes an answer whose score reaches `threshold`. With `strictMode` the judge must also
+  answer `GROUNDED: YES` and name no unsupported claim, so a claim fails the answer whatever the score, and a low
+  score fails it whatever else the judge says (`strict(judge)` sets the threshold to 0.9). A strict judge's reply
+  that neither lists a claim nor says `NONE`, as when it is cut off, is unreadable and fails closed.
 - `ContextRelevanceGuardrail` judges the retrieval, not the answer: it fails when fewer than `minRelevantRatio` of the
   chunks are relevant to the query.
 - `SourceAttributionGuardrail` passes without a judge call when the context has no chunks or `requireAttributions` is
@@ -680,14 +702,15 @@ agent.flatMap(_.run("Get user details"))
 |------|---------|-----------|
 | Email | `user@domain.com` | `[REDACTED_EMAIL]` |
 | SSN | `123-45-6789` | `[REDACTED_SSN]` |
-| Credit Card | `4111-1111-1111-1111`, `3782 822463 10005` (15-digit American Express) | `[REDACTED_CARD]` |
+| Credit Card | `4111-1111-1111-1111`, `3782 822463 10005` (15-digit American Express), `6445 0000 0000 0004` (Discover), `4111 1111 1111 1111 123` (19 digits) | `[REDACTED_CARD]` |
 | Phone | `(555) 123-4567`, `+44 20 7946 0958` | `[REDACTED_PHONE]` |
-| IP Address | `192.168.1.1` | `[REDACTED_IP]` |
+| IP Address | `192.168.1.1`, `2001:db8::ff00:42:8329`, `::ffff:192.168.1.10`, `fe80::1%eth0` (IPv6) | `[REDACTED_IP]` |
 
 A phone number is a US number (with an optional `+1` or `1` prefix) or an international number that starts with `+`
 and has 8 to 15 digits, with spaces, dashes, dots or parentheses between them. Digits without a `+` are not treated
 as an international number. A card number is recognised by its shape (a Visa, MasterCard, Amex or Discover prefix and
-the right number of digits); the check digit is not validated. When two types match overlapping text (a plain card
+the right number of digits); the check digit is not validated. An IPv6 address, full or compressed with `::`, is masked whole, its IPv4 tail and zone
+index included; `::` in code (`std::vector`) and times or MAC addresses are not taken for one. When two types match overlapping text (a plain card
 number is also account-shaped, and a phone number can run into the email address after it), the overlapping text is
 masked once, under the type whose match starts first. Detection does not merge them: `detect` returns one match per
 type, so `summarize` counts that text once for each type (`123456789` gives `SSN -> 1, Passport -> 1` with

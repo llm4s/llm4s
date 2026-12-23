@@ -6,6 +6,8 @@ import org.llm4s.knowledgegraph.storage.{ Direction, GraphStore }
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model.{ CompletionOptions, Conversation, SystemMessage, UserMessage }
 import org.llm4s.types.Result
+import org.llm4s.util.CodePointBoundary
+import org.llm4s.util.Margin.margin
 import org.slf4j.LoggerFactory
 
 /**
@@ -206,16 +208,14 @@ class GraphQAPipeline(
       case other        => other.toString
     }
     if (text.length <= config.maxPropertyChars) text
-    else text.take(math.max(0, config.maxPropertyChars)) + s"... [${text.length - config.maxPropertyChars} more chars]"
+    else {
+      val kept = CodePointBoundary.take(text, config.maxPropertyChars)
+      kept + s"... [${text.length - kept.length} more chars]"
+    }
   }
 
-  /**
-   * Builds a human-readable context string from the query result for the LLM.
-   */
-  private[query] def buildContext(queryResult: GraphQueryResult): String = selectContext(queryResult)._1
-
-  /** The context string and the nodes, edges and paths it shows, after the token budget. */
-  private def selectContext(queryResult: GraphQueryResult): (String, GraphQueryResult) = {
+  /** The human-readable context string for the LLM and the nodes, edges and paths it shows, after the token budget. */
+  private[query] def selectContext(queryResult: GraphQueryResult): (String, GraphQueryResult) = {
     val nodeLines = queryResult.nodes.map { node =>
       // Provenance is not a fact about the entity: it is cited, not shown (#2979)
       val propsStr = DocumentProvenance
@@ -255,12 +255,12 @@ class GraphQAPipeline(
     val pathsSection = if (pathsIn.nonEmpty) s"\nPaths:\n${pathsIn.mkString("\n")}" else ""
 
     val context =
-      s"""Entities:
+      margin"""Entities:
          |${nodesIn.mkString("\n")}
          |
          |Relationships:
          |${edgesIn.mkString("\n")}
-         |$pathsSection""".stripMargin
+         |$pathsSection"""
     // fit keeps a prefix of each list, so the shown elements are the same-length prefixes
     val shown = queryResult.copy(
       nodes = queryResult.nodes.take(nodesIn.size),
@@ -421,7 +421,7 @@ private[query] object GraphQAPipeline {
   /** The nodes read per page while resolving mentions to nodes. */
   val EntityScanPageSize: Int = 1000
 
-  def normalize(s: String): String = s.trim.toLowerCase.replaceAll("\\s+", " ")
+  def normalize(s: String): String = s.trim.toLowerCase(java.util.Locale.ROOT).replaceAll("\\s+", " ")
 
   private val NameKeys = Set("name", "title")
 
@@ -429,8 +429,10 @@ private[query] object GraphQAPipeline {
     s"(^|[^\\p{L}\\p{N}])${java.util.regex.Pattern.quote(phrase)}([^\\p{L}\\p{N}]|$$)".r.findFirstIn(text).isDefined
 
   def matchScore(node: Node, mention: String): Option[Double] = {
-    val strings = node.properties.toSeq.collect { case (k, ujson.Str(v)) => k.toLowerCase -> normalize(v) }
-    val names   = strings.collect { case (k, v) if NameKeys.contains(k) => v }
+    val strings = node.properties.toSeq.collect { case (k, ujson.Str(v)) =>
+      k.toLowerCase(java.util.Locale.ROOT) -> normalize(v)
+    }
+    val names = strings.collect { case (k, v) if NameKeys.contains(k) => v }
     if (names.contains(mention)) Some(1.0)
     else if (strings.exists(_._2 == mention)) Some(0.8)
     else if (names.exists(n => wholeWords(n, mention))) Some(0.7)

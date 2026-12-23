@@ -6,6 +6,7 @@ nav_order: 1
 has_children: true
 description: "Build a customer-support assistant with LLM4S one part at a time, from a first call to tools, RAG, guardrails, tests and an observed HTTP service."
 search_title: "Tutorial: build a support assistant with LLM4S"
+type: tutorial
 ---
 
 # Build a support assistant with LLM4S

@@ -1,8 +1,8 @@
 {"llm4sEvalRun":1,
 "header":{"cacheHits":0,"dataset":{"cases":4,"name":"capitals","version":"8793eb9c6e903bcce7c51f3ba294efcbd9e886950df04020d1535b2d6bf9d4ed"},"labels":{"git":"abc123"},"llm4sVersion":"test","models":["scripted-model"],"outcome":"Complete","repeats":1,"scorers":[{"judge":null,"name":"exact_match","version":"1"},{"judge":null,"name":"length","version":"1"}],"seed":"0","target":{"model":"scripted-model","name":"capitals","options":{"maxTokens":16},"version":"1"}},
 "metrics":[
-{"errors":1,"mean":0.5,"missing":1,"n":2,"name":"exact_match","passRate":0.5},
-{"errors":0,"mean":0.5,"missing":1,"n":3,"name":"length","passRate":null}
+{"errors":1,"mean":0.5,"meanInterval":{"lower":0,"upper":1},"missing":1,"n":2,"name":"exact_match","passRate":0.5,"passRateInterval":{"lower":0.09453120573423074,"upper":0.9054687942657693}},
+{"errors":0,"mean":0.5,"meanInterval":{"lower":0.5,"upper":0.5},"missing":1,"n":3,"name":"length","passRate":null,"passRateInterval":null}
 ],
 "cases":[
 {"cached":[false],"error":null,"exampleId":"fr","outputs":["Paris"],"promptHash":"060f87f5d6bc1ef0dc15b6a3fd84fb9528aafc68c0c3ac884d5beebf139b1f08","scores":{"exact_match":[{"details":{},"judge":null,"passed":true,"reason":null,"value":1}],"length":[{"details":{},"judge":null,"passed":null,"reason":null,"value":0.5}]}},

@@ -2,7 +2,6 @@ package org.llm4s.agent.memory
 
 import org.llm4s.error.{ ConfigurationError, ProcessingError }
 import org.llm4s.types.Result
-import org.llm4s.util.Redaction
 import org.llm4s.vectorstore.SearchScores
 import org.slf4j.LoggerFactory
 
@@ -30,7 +29,7 @@ private[memory] object MemoryEmbeddings {
         acc.flatMap { done =>
           Try(service.embedBatch(chunk))
             .fold(
-              e => Left(ProcessingError(component, s"Embedding failed: ${Redaction.scrubKnown(e.getMessage)}")),
+              e => Left(MemoryErrors.failedScrubbed(component, "Embedding failed")(e)),
               identity
             )
             .flatMap { embeddings =>

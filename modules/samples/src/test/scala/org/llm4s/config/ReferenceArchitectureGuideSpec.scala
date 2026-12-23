@@ -181,7 +181,7 @@ class ReferenceArchitectureGuideSpec extends AnyWordSpec with Matchers with Eith
       load(hocon(1), Some("azure-private")) match
         case azure: AzureConfig =>
           azure.endpoint shouldBe BaseUrl("https://contoso-llm.openai.azure.com")
-          azure.model.asString shouldBe "gpt-4o"
+          azure.model.asString shouldBe "gpt-5.6-terra"
           azure.tokenProvider should not be empty
         case other => fail(s"expected an Azure section, got $other")
 

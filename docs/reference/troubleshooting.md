@@ -5,6 +5,7 @@ description: "Fix common LLM4S problems beyond the first run: Scala version issu
 search_title: "LLM4S troubleshooting and FAQ"
 parent: Reference
 nav_order: 11
+type: reference
 ---
 
 # Troubleshooting / FAQ

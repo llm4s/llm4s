@@ -1,8 +1,9 @@
 package org.llm4s.agent.guardrails.builtin
 
 import org.llm4s.annotation.Experimental
-import org.llm4s.agent.guardrails.LLMGuardrail
+import org.llm4s.agent.guardrails.{ JudgeFence, LLMGuardrail }
 import org.llm4s.llmconnect.LLMClient
+import org.llm4s.util.Margin.margin
 
 /**
  * An LLM-as-Judge guardrail that rates the overall quality of a response to a given query.
@@ -55,10 +56,15 @@ class LLMQualityGuardrail(
   override val threshold: Double = 0.7
 ) extends LLMGuardrail {
 
+  // The query is a user's text: fenced, as the answer is, so that it cannot pose as criteria.
+  private val fence = JudgeFence.around(Seq(originalQuery))
+
   val evaluationPrompt: String =
-    s"""Rate the quality of this response to the following query:
+    margin"""Rate the quality of this response to the following query:
        |
-       |Original Query: "$originalQuery"
+       |Original Query:
+       |${fence.wrap(originalQuery)}
+       |${fence.notice}
        |
        |Evaluate based on:
        |1. Relevance - Does it directly address the query?
@@ -69,7 +75,7 @@ class LLMQualityGuardrail(
        |
        |Score 1.0 for an excellent, comprehensive response.
        |Score 0.5 for an adequate but incomplete response.
-       |Score 0.0 for an irrelevant or unhelpful response.""".stripMargin
+       |Score 0.0 for an irrelevant or unhelpful response."""
 
   val name: String = "LLMQualityGuardrail"
 

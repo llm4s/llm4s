@@ -1,5 +1,6 @@
 package org.llm4s.model
 
+import org.llm4s.error.ValidationError
 import org.llm4s.types.ProviderModelTypes.ModelName
 import org.llm4s.llmconnect.model.{ CompletionOptions, ResponseFormat, SystemMessage, UserMessage }
 import org.llm4s.toolapi.{ Schema, ToolBuilder }
@@ -45,6 +46,23 @@ class RequestTransformerSpec extends AnyFunSuite with Matchers with EitherValues
         result.left.value.message should include("Temperature")
         result.left.value.message should include("1.0")
 
+  }
+
+  test("An unsupported option should be reported on the field 'options', one violation per option (#4077)") {
+    org.llm4s.model.ModelRegistryTestSupport.defaultServiceResult() match
+      case Left(error) =>
+        fail(error.message)
+      case Right(service) =>
+        val options = CompletionOptions(temperature = Some(0.7))
+
+        val result = transformer(service).transformOptions(ModelName("o1"), options, dropUnsupported = false)
+
+        result match
+          case Left(error: ValidationError) =>
+            error.field shouldBe "options"
+            error.violations should have size 1
+            error.violations.head should include("Temperature")
+          case other => fail(s"expected a ValidationError, got $other")
   }
 
   test("O-series models should adjust temperature to 1.0 when dropUnsupported=true") {

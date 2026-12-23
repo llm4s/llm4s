@@ -103,6 +103,34 @@ class WorkspaceAgentInterfaceImplTest
     rangeResponse.returnedLines shouldBe 2
   }
 
+  it should "refuse a file the runner's user cannot read READ_ERROR, without its absolute path (#3926)" in {
+    assume(!isWindowsHost, "POSIX permissions")
+    val file = tempDir.resolve("unreadable.txt")
+    Files.write(file, "secret".getBytes(StandardCharsets.UTF_8))
+    Files.setPosixFilePermissions(file, java.util.Collections.emptySet())
+    assume(!Files.isReadable(file), "the user reads any file (root)")
+    val refusals = Seq(
+      intercept[WorkspaceAgentException](interface.readFile("unreadable.txt")),
+      intercept[WorkspaceAgentException](
+        interface.modifyFile("unreadable.txt", List(ReplaceOperation(startLine = 1, endLine = 1, newContent = "x")))
+      )
+    )
+    refusals.foreach { refused =>
+      refused.code shouldBe "READ_ERROR"
+      refused.details shouldBe None
+      refused.getMessage should include("'unreadable.txt'")
+      (refused.getMessage should not).include(tempDir.toString)
+    }
+  }
+
+  it should "answer an unexpected failure EXECUTION_FAILED with no stack trace (#3926)" in {
+    val response = WorkspaceAgentInterfaceImpl.errorResponse("c-1", new IllegalStateException("boom"))
+    response shouldBe WorkspaceAgentErrorResponse("c-1", "boom", "EXECUTION_FAILED", None)
+    // a refusal keeps the details it was given
+    val refusal = new WorkspaceAgentException("no", "FILE_NOT_FOUND", Some("why"))
+    WorkspaceAgentInterfaceImpl.errorResponse("c-2", refusal).details shouldBe Some("why")
+  }
+
   it should "write file content" in {
     val response = interface.writeFile("new-file.txt", "New content")
 

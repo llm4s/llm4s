@@ -243,11 +243,12 @@ class ReliabilityConfigSpec extends AnyFlatSpec with Matchers {
     RateLimitConfig(enabled = true, requestsPerMinute = 0, burstCapacity = 1).validate.isRight shouldBe true
   }
 
+  private def field(result: org.llm4s.types.Result[Any]): String = result.left.toOption.get match {
+    case e: org.llm4s.error.ValidationError => e.field
+    case other                              => fail(s"not a ValidationError: $other")
+  }
+
   it should "name the field a client cannot run with (#2797)" in {
-    def field(result: org.llm4s.types.Result[Any]): String = result.left.toOption.get match {
-      case e: org.llm4s.error.ValidationError => e.field
-      case other                              => fail(s"not a ValidationError: $other")
-    }
     field(CircuitBreakerConfig(failureThreshold = 0).validate) shouldBe "circuitBreaker.failureThreshold"
     field(CircuitBreakerConfig(successThreshold = 0).validate) shouldBe "circuitBreaker.successThreshold"
     field(CircuitBreakerConfig(recoveryTimeout = -1.second).validate) shouldBe "circuitBreaker.recoveryTimeout"
@@ -260,5 +261,48 @@ class ReliabilityConfigSpec extends AnyFlatSpec with Matchers {
       "rateLimit.burstCapacity"
     // a rate limit that is off is not read, so its numbers are not checked
     config.withRateLimit(RateLimitConfig(enabled = false, burstCapacity = 0)).validate.isRight shouldBe true
+  }
+
+  it should "name the retry policy field a client cannot run with (#4075)" in {
+    val config = ReliabilityConfig.default
+    Seq(
+      RetryPolicy.exponentialBackoff(maxAttempts = 0)                -> "retryPolicy.maxAttempts",
+      RetryPolicy.exponentialBackoff(baseDelay = -1.second)          -> "retryPolicy.baseDelay",
+      RetryPolicy.exponentialBackoff(maxDelay = -1.second)           -> "retryPolicy.maxDelay",
+      RetryPolicy.linearBackoff(maxAttempts = 0)                     -> "retryPolicy.maxAttempts",
+      RetryPolicy.linearBackoff(baseDelay = -1.second)               -> "retryPolicy.baseDelay",
+      RetryPolicy.fixedDelay(maxAttempts = -1)                       -> "retryPolicy.maxAttempts",
+      RetryPolicy.fixedDelay(delay = -1.second)                      -> "retryPolicy.delay",
+      RetryPolicy.custom(attempts = 0, delayFn = (_, _) => 1.second) -> "retryPolicy.maxAttempts"
+    ).foreach { case (policy, expected) =>
+      withClue(expected)(field(config.withRetryPolicy(policy).validate) shouldBe expected)
+    }
+    config.withRetryPolicy(RetryPolicy.fixedDelay(delay = -1.second)).validate shouldBe
+      Left(org.llm4s.error.ValidationError("retryPolicy.delay", "must not be negative, was -1 seconds"))
+    config.withRetryPolicy(RetryPolicy.linearBackoff(maxAttempts = 0)).validate shouldBe
+      Left(org.llm4s.error.ValidationError("retryPolicy.maxAttempts", "must be at least 1, was 0"))
+    // the retry policy is checked first
+    field(
+      config
+        .withRetryPolicy(RetryPolicy.fixedDelay(delay = -1.second))
+        .withCircuitBreaker(CircuitBreakerConfig(failureThreshold = 0))
+        .validate
+    ) shouldBe "retryPolicy.delay"
+  }
+
+  it should "accept every retry policy preset, one attempt and zero delays (#4075)" in {
+    Seq(ReliabilityConfig.default, ReliabilityConfig.conservative, ReliabilityConfig.aggressive)
+      .foreach(config => config.retryPolicy.validate shouldBe Right(config.retryPolicy))
+    Seq(
+      RetryPolicy.exponentialBackoff(),
+      RetryPolicy.linearBackoff(),
+      RetryPolicy.fixedDelay(),
+      RetryPolicy.noRetry,
+      RetryPolicy.exponentialBackoff(maxAttempts = 1, baseDelay = Duration.Zero, maxDelay = Duration.Zero),
+      RetryPolicy.linearBackoff(maxAttempts = 1, baseDelay = Duration.Zero),
+      RetryPolicy.fixedDelay(maxAttempts = 1, delay = Duration.Zero),
+      // the delay function is not called up front, so a negative delay it returns is not refused here
+      RetryPolicy.custom(attempts = 1, delayFn = (_, _) => -1.second)
+    ).foreach(policy => policy.validate shouldBe Right(policy))
   }
 }

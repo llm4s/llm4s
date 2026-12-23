@@ -2,6 +2,7 @@ package org.llm4s.agent.encryption
 
 import org.llm4s.agent.graph.{ TenantId, ThreadId }
 import org.llm4s.agent.harness.{ Namespace, Text }
+import org.llm4s.agent.service.ScheduleId
 import org.llm4s.annotation.Experimental
 import org.llm4s.error.LLMError
 
@@ -26,10 +27,15 @@ object EncryptionError:
     /** The item at `key` of a long-term store's namespace. */
     case Item(namespace: Namespace, key: String)
 
+    /** Schedule `id` of `tenantId`, whose input a schedule store holds (#2446). */
+    case Schedule(tenantId: Option[TenantId], id: ScheduleId)
+
     /** The owner as a message names it: ids the store holds in plain, a long key cut short. */
     def describe: String = this match
       case Thread(threadId)     => s"thread '${threadId.value}'"
       case Item(namespace, key) => s"item '${Text.quoted(key)}' of namespace ${namespace.render}"
+      case Schedule(tenantId, id) =>
+        s"schedule '${id.value}' of ${tenantId.fold("no tenant")(t => s"tenant '${t.value}'")}"
 
   /** A key or key id that cannot be used; `reason` says why without quoting it. */
   final case class InvalidKey(reason: String) extends EncryptionError:

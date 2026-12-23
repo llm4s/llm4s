@@ -6,6 +6,7 @@ description: "One LLM4S program in plain Result, cats-effect, ZIO and Pekko side
 search_title: "LLM4S effect systems: cats-effect, ZIO, Pekko compared"
 nav_order: 501
 grand_parent: User Guide
+type: guide
 ---
 
 # Pick Your Stack

@@ -176,6 +176,8 @@ class StreamableHTTPReplyMatchingSpec extends AnyFlatSpec with Matchers with Eit
         Deadline.now + 5.seconds,
         5.seconds,
         "http://h/mcp",
+        "POST",
+        "mcp.streamable-http",
         max
       )
 
@@ -192,6 +194,8 @@ class StreamableHTTPReplyMatchingSpec extends AnyFlatSpec with Matchers with Eit
         Deadline.now + 5.seconds,
         5.seconds,
         "http://h",
+        "POST",
+        "mcp.streamable-http",
         4
       )
 

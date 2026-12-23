@@ -1,7 +1,5 @@
 package org.llm4s.vectorstore
 
-import java.nio.charset.StandardCharsets
-import java.security.MessageDigest
 import java.util.Locale
 
 /**
@@ -47,10 +45,6 @@ private[llm4s] object PgIdentifiers {
   /** The name PostgreSQL used for `name` before this was fitted: its first [[MaxLength]] bytes. */
   def truncated(name: String): String = name.take(MaxLength)
 
-  private def hash(base: String): String = {
-    val digest = MessageDigest
-      .getInstance("SHA-256")
-      .digest(base.toLowerCase(Locale.ROOT).getBytes(StandardCharsets.UTF_8))
-    digest.take(HashLength / 2).map(b => f"${b & 0xff}%02x").mkString
-  }
+  private def hash(base: String): String =
+    org.llm4s.util.Hex.sha256(base.toLowerCase(Locale.ROOT)).take(HashLength / 2 * 2)
 }

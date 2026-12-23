@@ -204,6 +204,10 @@ flags:
     paths:
       - modules/knowledgegraph-neo4j/src/main/scala
     carryforward: true
+  knowledgegraph-postgres:
+    paths:
+      - modules/knowledgegraph-postgres/src/main/scala
+    carryforward: true
   observability:
     paths:
       - modules/observability/src/main/scala
@@ -247,6 +251,10 @@ flags:
   agent-memory:
     paths:
       - modules/agent-memory/src/main/scala
+    carryforward: true
+  agent-a2a:
+    paths:
+      - modules/agent-a2a/src/main/scala
     carryforward: true
   agent-agui:
     paths:

@@ -6,6 +6,7 @@ import org.llm4s.annotation.Experimental
 import org.llm4s.error.LLMError
 import org.llm4s.syntax.toResult
 import org.llm4s.types.Result
+import org.llm4s.util.CodePointBoundary
 import upickle.default.ReadWriter
 
 import java.time.Instant
@@ -355,9 +356,7 @@ private[llm4s] object Text:
    */
   def quoted(s: String): String =
     if s.length <= QuotedChars then s
-    else
-      val end = if Character.isHighSurrogate(s.charAt(QuotedChars - 1)) then QuotedChars - 1 else QuotedChars
-      s"${s.substring(0, end)}... (${s.length} characters)"
+    else s"${CodePointBoundary.take(s, QuotedChars)}... (${s.length} characters)"
 
   /** The longest pattern `glob` and `grep` take, as core's `RegexSafetyManager` bounds a regex. */
   val MaxPatternChars: Int = 1000

@@ -278,10 +278,13 @@ class JRagAnswerStreamSpec extends AnyFlatSpec with TestTimeLimit with Matchers 
   it should "still let await return when the listener throws a fatal error" in {
     val rag = pipeline(streaming(Seq("x"), answerOf("x")))
     try {
-      val listener = new Recorder((_, event) => if (event.startsWith("sources")) throw new LinkageError("fatal"))
+      val fatal    = new LinkageError("fatal")
+      val raising  = new FatalListenerError(fatal)
+      val listener = new Recorder((_, event) => if (event.startsWith("sources")) raising.raise())
       val result   = stream(rag, listener).await()
       result.getError().getKind shouldBe LlmErrorKind.VALIDATION
       result.getError().getMessage should include("failed fatally")
+      (raising.awaitDeath() should be).theSameInstanceAs(fatal)
     } finally rag.close()
   }
 

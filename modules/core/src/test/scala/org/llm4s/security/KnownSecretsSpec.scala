@@ -154,4 +154,67 @@ class KnownSecretsSpec extends AnyFlatSpec with Matchers {
     (0 to KnownSecrets.Cap).foreach(i => KnownSecrets.register(f"token-$i%08d", KnownSecrets.Kind.Token))
     KnownSecrets.scrub("client-id-0123456789", P) shouldBe P
   }
+
+  "KnownSecrets.registerHeaders" should "register an Authorization value whole and without its auth scheme" in
+    KnownSecrets.isolated {
+      KnownSecrets.registerHeaders(Seq("Authorization" -> "Bearer abc123def456"))
+      KnownSecrets.size shouldBe 2
+      KnownSecrets.scrub("sent Bearer abc123def456", P) shouldBe s"sent $P"
+      // a provider may echo the token without the scheme
+      KnownSecrets.scrub("echoed abc123def456 back", P) shouldBe s"echoed $P back"
+    }
+
+  it should "register the credential after a Basic scheme too" in KnownSecrets.isolated {
+    KnownSecrets.registerHeaders(Seq("Proxy-Authorization" -> "Basic dXNlcjpwYXNzd29yZA=="))
+    KnownSecrets.size shouldBe 2
+    KnownSecrets.scrub("echoed dXNlcjpwYXNzd29yZA== back", P) shouldBe s"echoed $P back"
+  }
+
+  it should "register a credential header whatever the case of its name" in KnownSecrets.isolated {
+    KnownSecrets.registerHeaders(
+      Seq(
+        "X-Api-Key" -> "key-0123456789",
+        "x-api-key" -> "lower-0123456789",
+        "X-API-KEY" -> "upper-0123456789"
+      )
+    )
+    KnownSecrets.size shouldBe 3
+    KnownSecrets.scrub("key-0123456789 lower-0123456789 upper-0123456789", P) shouldBe s"$P $P $P"
+  }
+
+  it should "not register the value of a header that names no credential" in KnownSecrets.isolated {
+    KnownSecrets.registerHeaders(Seq("X-Api-Key" -> "key-0123456789"))
+    KnownSecrets.size shouldBe 1
+    KnownSecrets.registerHeaders(Seq("Content-Type" -> "application/json-long", "User-Agent" -> "llm4s-client/1.0.0"))
+    KnownSecrets.size shouldBe 1
+    KnownSecrets.scrub("application/json-long from llm4s-client/1.0.0", P) shouldBe
+      "application/json-long from llm4s-client/1.0.0"
+  }
+
+  it should "ignore a null and a blank value without an exception" in KnownSecrets.isolated {
+    KnownSecrets.registerHeaders(Seq(("Authorization", null), ("X-Api-Key", "   ")))
+    KnownSecrets.size shouldBe 0
+  }
+
+  it should "refuse a credential under 8 characters after the scheme, and still register the whole value" in
+    KnownSecrets.isolated {
+      KnownSecrets.registerHeaders(Seq("Authorization" -> "Bearer abc"))
+      KnownSecrets.size shouldBe 1
+      KnownSecrets.refusedCount shouldBe 1
+      KnownSecrets.scrub("sent Bearer abc", P) shouldBe s"sent $P"
+      KnownSecrets.scrub("key abc", P) shouldBe "key abc"
+    }
+
+  it should "register a value with leading and trailing spaces trimmed" in KnownSecrets.isolated {
+    KnownSecrets.registerHeaders(Seq("X-Api-Key" -> "  key-0123456789  "))
+    KnownSecrets.size shouldBe 1
+    KnownSecrets.scrub("[key-0123456789]", P) shouldBe s"[$P]"
+  }
+
+  it should "not split a value whose first word is not an auth scheme" in KnownSecrets.isolated {
+    KnownSecrets.registerHeaders(Seq("X-Api-Key" -> "key-0123456789 tail-0123456789"))
+    KnownSecrets.size shouldBe 1
+    KnownSecrets.scrub("sent key-0123456789 tail-0123456789", P) shouldBe s"sent $P"
+    KnownSecrets.scrub("tail-0123456789", P) shouldBe "tail-0123456789"
+  }
 }

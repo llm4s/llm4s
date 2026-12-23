@@ -26,6 +26,7 @@ has "front matter: description" "$WORK/fm" 'description: "What is new in LLM4S 0
 ! grep -q '^image:' "$WORK/fm"; expect "front matter: no image, so the post gets the default share card and its alt" 0 $?
 has "front matter: release tag" "$WORK/fm" 'tags: [release]'
 has "front matter: version" "$WORK/fm" 'version: 0.5.1'
+has "front matter: type, as every page declares (#3779)" "$WORK/fm" 'type: community'
 [ "$(head -1 "$POST")" = "---" ]; expect "front matter opens the file" 0 $?
 
 has "dependency line for llm4s-core" "$POST" '"org.llm4s" %% "llm4s-core"   % "0.5.1",'

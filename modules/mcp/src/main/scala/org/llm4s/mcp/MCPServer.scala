@@ -4,7 +4,7 @@ import com.sun.net.httpserver.{ HttpExchange, HttpHandler, HttpServer }
 import org.llm4s.error.CancelledError
 import org.llm4s.security.Secret
 import org.llm4s.toolapi.{ ToolFunction, ToolHintSource, ToolRegistry }
-import org.llm4s.util.DurationRounding
+import org.llm4s.util.{ BoundedJson, DurationRounding }
 import org.slf4j.LoggerFactory
 
 import java.net.InetSocketAddress
@@ -207,31 +207,41 @@ class MCPServer(
   /**
    * Stops the server.
    *
+   * Called on an interrupted thread, it stops at once, without waiting for in-flight exchanges, and returns with the
+   * interrupt still set.
+   *
    * @param delay the longest to wait for in-flight exchanges to finish before closing; the
    *              underlying `HttpServer` counts it in whole seconds, so it is rounded up
    */
   def stop(delay: FiniteDuration = Duration.Zero): Unit = synchronized {
+    // Taken off the thread while stopping and set again after: left on it, it was lost, or thrown out of stop() before
+    // the server was down. An interrupted caller does not wait for in-flight exchanges.
+    var interrupted = Thread.interrupted()
     server.foreach { s =>
       logger.info("Stopping MCPServer...")
-      // Close all open SSE connections gracefully
-      sseConnections.values().forEach(conn => Try(conn.queue.put(None)))
+      // Close all open SSE connections gracefully (unbounded queues: offer neither blocks nor throws)
+      sseConnections.values().forEach(conn => conn.queue.offer(None): Unit)
       sseConnections.clear()
-      s.stop(DurationRounding.ceilSecondsInt(delay))
+      s.stop(if (interrupted) 0 else DurationRounding.ceilSecondsInt(delay))
       if (executorService != null) {
         executorService.shutdown()
-        Try {
-          if (!executorService.awaitTermination(delay.toMillis + 5000L, TimeUnit.MILLISECONDS)) {
-            executorService.shutdownNow()
-          }
-        }.recover { case _: InterruptedException => executorService.shutdownNow() }
+        val finished =
+          !interrupted && CancelledError
+            .catchInterrupt(executorService.awaitTermination(delay.toMillis + 5000L, TimeUnit.MILLISECONDS))
+            .fold(_ => { interrupted = true; false }, identity)
+        if (!finished) executorService.shutdownNow(): Unit
         executorService = null
       }
       server = None
     }
+    if (interrupted) Thread.currentThread().interrupt()
   }
 
-  /** The clock sessions expire by; a spec replaces it. */
-  private[mcp] def nowMillis(): Long = System.currentTimeMillis()
+  /**
+   * The clock sessions expire by, in milliseconds; a spec replaces it. Monotonic (#4033): only differences are read, and
+   * the wall clock may jump, which would expire every session at once or keep an idle one past its timeout.
+   */
+  private[mcp] def nowMillis(): Long = System.nanoTime() / 1_000_000L
 
   // HTTP session store for the Streamable HTTP transport: a session expires after it has gone unused for
   // sessionIdleTimeout, and at most maxSessions are kept, the one unused for longest giving way (#3081)
@@ -481,9 +491,13 @@ class MCPServer(
         send(errorReply(ujson.Null, MCPErrorCodes.INVALID_REQUEST, "Payload too large"))
         loop()
       case MCPServer.Line.Text(text) =>
-        if (text.trim.nonEmpty) Try(ujson.read(text)) match {
-          case Failure(_) => send(errorReply(ujson.Null, MCPErrorCodes.PARSE_ERROR, "Parse error"))
-          case Success(json) =>
+        // a line nested deeper than BoundedJson.MaxDepth is valid JSON, but an invalid request: refused unparsed, so
+        // nothing that handles it later overflows the stack (#4139)
+        if (text.trim.nonEmpty) BoundedJson.read(text) match {
+          case Left(BoundedJson.TooDeep()) =>
+            send(errorReply(ujson.Null, MCPErrorCodes.INVALID_REQUEST, tooDeepMessage))
+          case Left(_) => send(errorReply(ujson.Null, MCPErrorCodes.PARSE_ERROR, "Parse error"))
+          case Right(json) =>
             classify(json) match {
               case Incoming.Request(request, id) if request.method == "tools/call" =>
                 // registered before it runs, so a cancel read next is never lost
@@ -565,6 +579,10 @@ class MCPServer(
     }
     ujson.write(reply)
   }
+
+  /** The `Invalid Request` message for a request nested deeper than [[BoundedJson.MaxDepth]] (#4139). */
+  private val tooDeepMessage =
+    s"Request nests JSON more than ${BoundedJson.MaxDepth} levels deep"
 
   private def errorReply(id: ujson.Value, code: Int, message: String): String =
     renderReply(id, JsonRpcResponse(id = idText(id), error = Some(JsonRpcError(code, message, None))))
@@ -809,10 +827,8 @@ class MCPServer(
               // 404, as for a Streamable HTTP session: the client opens a new stream (#3081)
               sendErrorResponse(exchange, 404, "Unknown SSE session")
             case Some(conn) =>
-              val result = for {
-                bodyStr <- readBodyWithLimit(exchange, MaxPayloadSize)
-                json    <- Try(ujson.read(bodyStr))
-              } yield (bodyStr, json)
+              val result =
+                readBodyWithLimit(exchange, MaxPayloadSize).map(bodyStr => (bodyStr, BoundedJson.read(bodyStr)))
 
               result match {
                 case Failure(e) if Option(e.getMessage).contains("Payload too large") =>
@@ -820,7 +836,10 @@ class MCPServer(
                 case Failure(e) =>
                   logger.error(s"SSE($sid) bad request: ${e.getMessage}")
                   sendErrorResponse(exchange, 400, "Bad request")
-                case Success((_, json)) =>
+                // nested deeper than BoundedJson.MaxDepth: refused as a bad request, as malformed JSON is (#4139)
+                case Success((_, Left(_))) =>
+                  sendErrorResponse(exchange, 400, "Bad request")
+                case Success((_, Right(json))) =>
                   classify(json) match {
                     case Incoming.Request(request, id) =>
                       logger.debug(s"SSE request: ${request.method} (id=${request.id})")
@@ -877,13 +896,28 @@ class MCPServer(
         return
       }
 
-      val result = for {
-        bodyStr <- readBodyWithLimit(exchange, MaxPayloadSize)
-        json    <- Try(ujson.read(bodyStr))
-      } yield (bodyStr, json)
+      val result = readBodyWithLimit(exchange, MaxPayloadSize).map(bodyStr => (bodyStr, BoundedJson.read(bodyStr)))
 
       result match {
-        case Success((_, json)) =>
+        // nested deeper than BoundedJson.MaxDepth: valid JSON, but an invalid request, refused unparsed (#4139)
+        case Success((_, Left(BoundedJson.TooDeep()))) =>
+          sendResponse(
+            exchange,
+            400,
+            "application/json",
+            errorReply(ujson.Null, MCPErrorCodes.INVALID_REQUEST, tooDeepMessage)
+          )
+
+        case Success((_, Left(e))) =>
+          logger.error(s"Failed to parse JSON: ${e.message}")
+          sendResponse(
+            exchange,
+            400,
+            "application/json",
+            errorReply(ujson.Null, MCPErrorCodes.PARSE_ERROR, "Parse error")
+          )
+
+        case Success((_, Right(json))) =>
           classify(json) match {
             case Incoming.Request(request, id) =>
               logger.debug(s"Request: ${request.method} (id: ${request.id})")
@@ -908,7 +942,7 @@ class MCPServer(
           sendErrorResponse(exchange, 413, "Payload too large")
 
         case Failure(e) =>
-          logger.error(s"Failed to parse JSON: ${e.getMessage}")
+          logger.error(s"Failed to read the request body: ${e.getMessage}")
           sendResponse(
             exchange,
             400,
@@ -1192,5 +1226,7 @@ object MCPServer {
 
   /** Whether a `Content-Type` header declares JSON: `application/json`, with any parameters. */
   private[mcp] def isJson(contentType: String): Boolean =
-    Option(contentType).exists(_.split(';')(0).trim.equalsIgnoreCase("application/json"))
+    // the text before the first `;`: `split(';')(0)` throws on a header with no media type (`;`), as `split` drops the
+    // empty strings it would hold, and the request was answered 500 instead of 415 (#3937)
+    Option(contentType).exists(_.takeWhile(_ != ';').trim.equalsIgnoreCase("application/json"))
 }

@@ -3,10 +3,11 @@ layout: page
 title: Reliable LLM Calling
 description: "Wrap any LLM4S client in ReliableClient: retry policies, a circuit breaker, deadlines, local rate limiting and metrics for provider calls."
 search_title: "Retries and circuit breakers for LLM calls in Scala"
-parent: Core
+parent: Calling Models
 nav_order: 104
 grand_parent: User Guide
-cites_issues: [3210]
+type: guide
+module: llm4s-core
 ---
 
 # Reliable LLM Calling
@@ -55,7 +56,8 @@ every one ([#3210](https://github.com/llm4s/llm4s/issues/3210)).
 - **Linear Backoff**: `2s → 4s → 6s → 8s → ...`
 - **Fixed Delay**: `3s → 3s → 3s → ...`
 - **Custom Logic**: User-defined delay functions
-- **Server-Aware**: Respects `Retry-After` headers from providers
+- **Server-Aware**: Respects `Retry-After` headers from providers, up to two minutes (or the policy's own longest
+  delay, if that is longer); a longer one is not waited: the call returns the error, with its `retryAfter`
 
 **Retryable Errors:**
 - `RateLimitError` - 429 responses (uses server retry delay if provided)
@@ -72,7 +74,8 @@ every one ([#3210](https://github.com/llm4s/llm4s/issues/3210)).
 
 **1. Closed (Normal Operation)**
 - All requests pass through
-- Failures are counted
+- Failures are counted. A request the provider refused for what it is (`ValidationError`, `ContextLengthError`,
+  `ModelNotFoundError`, a 400, 413 or 422 `ServiceError`, `ContentFilteredError`) is not a failure
 - Transitions to Open after N consecutive failures
 
 **2. Open (Failing Fast)**
@@ -85,6 +88,8 @@ every one ([#3210](https://github.com/llm4s/llm4s/issues/3210)).
 - Allows limited requests to test service health
 - Success → back to Closed
 - Failure → back to Open
+- Only the probe's outcome counts: a call sent before the circuit opened that ends while it is half-open neither
+  closes nor reopens it
 
 **Benefits:**
 - Prevents resource exhaustion from calling dead services
@@ -95,7 +100,8 @@ every one ([#3210](https://github.com/llm4s/llm4s/issues/3210)).
 
 - Tracks elapsed time across all retry attempts
 - Checked before each attempt and before each wait: no retry starts once it has passed
-- Returns `TimeoutError` with context about attempts made
+- Returns `TimeoutError` with context about attempts made; a rate limit, or an error with a `retryAfter`, whose wait
+  does not fit is returned as itself
 - Does not interrupt an attempt in flight: a call hung inside the provider client is bounded by that client's own
   timeout (`llm4s.providers.<name>.timeouts`), not by the deadline
 
@@ -1122,7 +1128,7 @@ def resetCircuitBreaker(): Unit         // testing / emergencies only
 2. Monitor circuit breaker transitions in production.
 3. Tune retry attempts from the failure rates you observe.
 4. Set deadlines that suit each use case.
-5. Send the metrics to your backend: see [Monitoring](observability/#metrics).
+5. Send the metrics to your backend: see [Monitoring](observability/metrics).
 
 See also the [source](https://github.com/llm4s/llm4s/tree/main/modules/core/src/main/scala/org/llm4s/reliability)
 and the [Providers](providers) guide.

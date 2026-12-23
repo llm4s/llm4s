@@ -10,7 +10,7 @@ import org.llm4s.types.Result
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
-import java.util.{ Optional, OptionalInt }
+import java.util.{ Optional, OptionalDouble, OptionalInt }
 import scala.collection.mutable.ArrayBuffer
 import scala.jdk.CollectionConverters._
 import java.time.Instant
@@ -100,19 +100,17 @@ class JCompletionOptionsSpec extends AnyFlatSpec with TestTimeLimit with Matcher
   "the Optional setters" should "set a present value and clear an empty one" in {
     val set = CompletionOptionsCheck.throughOptionals()
     sent(set) shouldBe CompletionOptions(
+      temperature = Some(0.3),
+      topP = Some(0.8),
+      presencePenalty = Some(0.1),
+      frequencyPenalty = Some(-0.1),
       maxTokens = Some(256),
       reasoning = Some(ReasoningEffort.Low),
       thinking = Some(Thinking.Adaptive),
       serviceTier = Some(ServiceTier.Priority)
     )
     sent(CompletionOptionsCheck.cleared(set)) shouldBe CompletionOptions()
-    sent(CompletionOptionsCheck.cleared(CompletionOptionsCheck.everySetting())) shouldBe
-      CompletionOptions(
-        temperature = Some(0.2),
-        topP = Some(0.9),
-        presencePenalty = Some(0.5),
-        frequencyPenalty = Some(-0.5)
-      )
+    sent(CompletionOptionsCheck.cleared(CompletionOptionsCheck.everySetting())) shouldBe CompletionOptions()
   }
 
   "every reasoning level" should "map to core's level of the same name, and back" in {
@@ -181,7 +179,11 @@ class JCompletionOptionsSpec extends AnyFlatSpec with TestTimeLimit with Matcher
       "presencePenalty"  -> (() => b.presencePenalty(Double.NaN)),
       "frequencyPenalty" -> (() => b.frequencyPenalty(Double.NegativeInfinity)),
       "maxTokens"        -> (() => b.maxTokens(0)),
-      "maxTokens"        -> (() => b.maxTokens(OptionalInt.of(-1)))
+      "maxTokens"        -> (() => b.maxTokens(OptionalInt.of(-1))),
+      "temperature"      -> (() => b.temperature(OptionalDouble.of(-0.1))),
+      "topP"             -> (() => b.topP(OptionalDouble.of(1.1))),
+      "presencePenalty"  -> (() => b.presencePenalty(OptionalDouble.of(Double.NaN))),
+      "frequencyPenalty" -> (() => b.frequencyPenalty(OptionalDouble.of(Double.PositiveInfinity)))
     )
     rejected.foreach { (name, set) =>
       withClue(name)(intercept[IllegalArgumentException](set()).getMessage should startWith(s"$name must be"))
@@ -194,6 +196,10 @@ class JCompletionOptionsSpec extends AnyFlatSpec with TestTimeLimit with Matcher
     intercept[NullPointerException](b.reasoning(null: JReasoningEffort))
     intercept[NullPointerException](b.reasoning(null: Optional[JReasoningEffort]))
     intercept[NullPointerException](b.maxTokens(null: OptionalInt))
+    intercept[NullPointerException](b.temperature(null: OptionalDouble))
+    intercept[NullPointerException](b.topP(null: OptionalDouble))
+    intercept[NullPointerException](b.presencePenalty(null: OptionalDouble))
+    intercept[NullPointerException](b.frequencyPenalty(null: OptionalDouble))
     intercept[NullPointerException](b.thinking(null: JThinking))
     intercept[NullPointerException](b.thinking(null: Optional[JThinking]))
   }

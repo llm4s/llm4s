@@ -327,6 +327,20 @@ class CohereEmbeddingProviderSpec extends AnyFlatSpec with Matchers {
     }
   }
 
+  it should "carry no delay, and not throw, when Retry-After is longer than a FiniteDuration holds (#4041)" in {
+    // 9223372036 seconds is the longest a FiniteDuration holds; one more, and `.seconds` threw out of embed
+    embed(new MockHttpClient(HttpResponse(429, "slow down", Map("retry-after" -> Seq("9223372036")))), Seq("a")) match {
+      case Left(e: RateLimitError) => e.retryAfter shouldBe Some(9223372036L.seconds)
+      case other                   => fail(s"expected a RateLimitError, got $other")
+    }
+    Seq("9223372037", "99999999999", Long.MaxValue.toString).foreach { v =>
+      embed(new MockHttpClient(HttpResponse(429, "slow down", Map("retry-after" -> Seq(v)))), Seq("a")) match {
+        case Left(e: RateLimitError) => withClue(v)(e.retryAfter shouldBe None)
+        case other                   => fail(s"expected a RateLimitError, got $other")
+      }
+    }
+  }
+
   it should "carry no delay when Retry-After is absent, zero, negative, or an HTTP date" in {
     val headers = Seq(Map.empty[String, Seq[String]]) ++
       Seq("0", "-5", "Wed, 21 Oct 2026 07:28:00 GMT", "soon").map(v => Map("retry-after" -> Seq(v)))

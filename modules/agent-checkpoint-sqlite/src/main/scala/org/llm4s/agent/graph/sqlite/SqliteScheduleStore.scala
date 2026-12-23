@@ -31,6 +31,9 @@ final private[sqlite] class SqliteScheduleStore(store: SqliteCheckpointer, clock
   /** The store's clock, through the store's guard: like every other call, a `StoreClosed` once it is closed. */
   def now: Result[Instant] = store.reading("schedules.now")(_ => Right(clock.instant()))
 
+  /** When the warning that a `due` read ended at its bound is logged, so that it is not on every tick. */
+  private val heldBack = new HeldBackWarning
+
   // ---- schedules ----
 
   def create(schedule: Schedule, nextFireAt: Instant, maxPerTenant: Int): Result[Schedule] =
@@ -75,8 +78,8 @@ final private[sqlite] class SqliteScheduleStore(store: SqliteCheckpointer, clock
           SqliteCheckpointer.update(
             c,
             """UPDATE llm4s_checkpoint_schedules SET agent_id = ?, cron = ?, zone = ?, thread_id = ?, keep_for_micros = ?,
-              |  input_json = ?, busy_policy = ?, missed_policy = ?, late_after_micros = ?, paused = ?, revision = ?,
-              |  updated_nanos = ?, next_fire_nanos = ?
+              |  input_json = ?, busy_policy = ?, missed_policy = ?, late_after_micros = ?, webhook = ?, paused = ?,
+              |  revision = ?, updated_nanos = ?, next_fire_nanos = ?
               |WHERE key_scope = ? AND schedule_id = ?""".stripMargin,
             (written(schedule) ++ Vector(
               current.revision + 1L,
@@ -150,7 +153,7 @@ final private[sqlite] class SqliteScheduleStore(store: SqliteCheckpointer, clock
 
   def due(redriveAfter: FiniteDuration, limit: Int): Result[DueSchedules] = store.reading("schedules.due") { c =>
     val at                      = clock.instant()
-    val (schedules, unreadable) = dueRows(c, epochNanos(at), bounded(limit))
+    val (schedules, unreadable) = dueRows(c, at, bounded(limit))
     val unsettled = query(
       c,
       s"""SELECT $FiringColumns FROM llm4s_checkpoint_schedule_firings
@@ -164,15 +167,21 @@ final private[sqlite] class SqliteScheduleStore(store: SqliteCheckpointer, clock
 
   /**
    * The due rows, read in pages of `limit` in the due order, each page after the last row of the one before, until
-   * `limit` of them read back or none are left. A row that does not read back goes to `unreadable` (up to `limit` of
-   * them) and never counts against `limit`: the SQL's LIMIT sizes a page, never the answer, so rows that cannot be
-   * read never keep a readable schedule behind them from firing.
+   * `limit` of them read back, none are left, or [[ScheduleStore.DuePages]] pages are read. A row that does not read
+   * back goes to `unreadable` (up to `limit` of them) and never counts against `limit`: the SQL's LIMIT sizes a page,
+   * never the answer, so rows that cannot be read never keep a readable schedule behind them from firing, until the
+   * bound ends the read: then the schedules behind them wait for those rows to be deleted or repaired, and a warning
+   * says so ([[warnBounded]]).
    */
-  private def dueRows(c: Connection, at: Long, limit: Int): (Vector[Schedule], Vector[UnreadableSchedule]) =
+  private def dueRows(c: Connection, now: Instant, limit: Int): (Vector[Schedule], Vector[UnreadableSchedule]) =
+    val at = epochNanos(now)
     @tailrec def from(
       after: Option[Raw],
       read: Vector[Schedule],
-      unread: Vector[UnreadableSchedule]
+      unread: Vector[UnreadableSchedule],
+      // whose the unreadable rows are, those past the `limit` that `unread` lists included
+      scopes: Set[String],
+      pages: Int
     ): (Vector[Schedule], Vector[UnreadableSchedule]) =
       val rows = after match
         case None => query(c, s"$DueSelect ORDER BY $DueOrder LIMIT ?", at, limit)(raw)
@@ -186,17 +195,42 @@ final private[sqlite] class SqliteScheduleStore(store: SqliteCheckpointer, clock
             last.id,
             limit
           )(raw)
-      val (r, u) = rows.foldLeft((read, unread)) { case ((r, u), row) =>
-        if r.size >= limit then (r, u)
+      val (r, u, s) = rows.foldLeft((read, unread, scopes)) { case ((r, u, s), row) =>
+        if r.size >= limit then (r, u, s)
         else
           readBack(row) match
-            case Right(schedule) => (r :+ schedule, u)
+            case Right(schedule) => (r :+ schedule, u, s)
             case Left(problem) if u.size < limit =>
-              (r, u :+ UnreadableSchedule(tenantOf(row.scope), ScheduleId.unsafe(row.id), problem))
-            case Left(_) => (r, u)
+              (r, u :+ UnreadableSchedule(tenantOf(row.scope), ScheduleId.unsafe(row.id), problem), s + row.scope)
+            case Left(_) => (r, u, s + row.scope)
       }
-      if r.size >= limit || rows.size < limit then (r, u) else from(rows.lastOption, r, u)
-    if limit == 0 then (Vector.empty, Vector.empty) else from(None, Vector.empty, Vector.empty)
+      if r.size >= limit || rows.size < limit then (r, u)
+      else if pages >= ScheduleStore.DuePages then
+        warnBounded(now, pages, limit, r.size, s.map(tenantOf))
+        (r, u)
+      else from(rows.lastOption, r, u, s, pages + 1)
+    if limit == 0 then (Vector.empty, Vector.empty) else from(None, Vector.empty, Vector.empty, Set.empty, 1)
+
+  /**
+   * Warns, when [[HeldBackWarning]] says to, that the bound ended a read that came up short: `pages` full pages of
+   * `limit` rows held only `readable` schedules that can be read, so due schedules behind the unreadable rows, which
+   * are `tenants`', are not firing. Counts and tenants only: never a row's content or input.
+   */
+  private def warnBounded(
+    now: Instant,
+    pages: Int,
+    limit: Int,
+    readable: Int,
+    tenants: Set[Option[TenantId]]
+  ): Unit =
+    heldBack.warn(tenants, now)(whose =>
+      SqliteScheduleStore.logger.warn(
+        s"Stopped reading due schedules after $pages pages of $limit rows, the most one read takes, with $readable " +
+          s"that can be read and ${pages * limit - readable} that cannot, of $whose: due schedules behind them are " +
+          s"not firing until the unreadable rows, reported in `unreadable` ($limit at most per call), are deleted or " +
+          s"repaired. ${HeldBackWarning.Again}"
+      )
+    )
 
   /** The schedule `row` holds, or why it cannot be read back; never logged, as the caller counts it. */
   private def readBack(row: Raw): Either[String, Schedule] =
@@ -388,6 +422,8 @@ final private[sqlite] class SqliteScheduleStore(store: SqliteCheckpointer, clock
 
 private[sqlite] object SqliteScheduleStore:
 
+  private val logger = org.slf4j.LoggerFactory.getLogger(classOf[SqliteScheduleStore])
+
   /** The columns of a schedule's row, in the order [[raw]] reads and [[fields]] (then the four times) writes them. */
   val Columns: String =
     """key_scope, schedule_id, tenant_id, agent_id, cron, zone, thread_id, keep_for_micros, input_json, busy_policy,
@@ -403,9 +439,6 @@ private[sqlite] object SqliteScheduleStore:
   val FiringColumns: String =
     """key_scope, schedule_id, fire_nanos, agent_id, thread_id, claimed_nanos, missed, outcome_json, settled_nanos,
       |delete_thread_nanos""".stripMargin.replace("\n", " ")
-
-  /** The webhook column's value: no schedule carries one before #2447's slice H1. */
-  val WebhookSlot: None.type = None
 
   /** The scope a schedule id is unique in, as the run queue scopes submission keys: `t:` and the tenant, or `-`. */
   def keyScope(tenantId: Option[TenantId]): String = SqliteRunQueue.keyScope(tenantId)
@@ -435,14 +468,12 @@ private[sqlite] object SqliteScheduleStore:
       s.busy.toString,
       missed,
       lateAfter,
-      WebhookSlot,
+      s.webhook.map(_.value),
       if s.paused then 1 else 0
     )
 
-  /** The columns an update writes, as its `SET` lists them: agent to late-after, then paused. */
-  def written(s: Schedule): Vector[Any] =
-    val all = fields(s)
-    all.slice(3, 12) :+ all(13)
+  /** The columns an update writes, as its `SET` lists them: agent to paused. */
+  def written(s: Schedule): Vector[Any] = fields(s).drop(3)
 
   final case class Raw(
     scope: String,
@@ -457,6 +488,7 @@ private[sqlite] object SqliteScheduleStore:
     busy: String,
     missed: String,
     lateAfterMicros: Option[Long],
+    webhook: Option[String],
     paused: Boolean,
     revision: Long,
     created: Long,
@@ -479,6 +511,7 @@ private[sqlite] object SqliteScheduleStore:
       r.getString(10),
       r.getString(11),
       long(12),
+      Option(r.getString(13)),
       r.getInt(14) == 1,
       r.getLong(15),
       r.getLong(16),
@@ -504,6 +537,7 @@ private[sqlite] object SqliteScheduleStore:
       row.busy,
       row.missed,
       row.lateAfterMicros,
+      row.webhook,
       row.paused,
       row.revision,
       SqliteCheckpointer.fromEpochNanos(row.created),

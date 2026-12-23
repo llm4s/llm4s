@@ -14,6 +14,14 @@ import org.slf4j.LoggerFactory
 import pureconfig.ConfigSource
 import scala.util.Try
 
+/**
+ * Checks the claims in a text against Exa web search results, using the configured model to extract the claims and
+ * judge each one against what the search found.
+ *
+ * The text is `llm4s.samples.cookbook.hallucinationDetector.text` in the samples' `application.conf`.
+ *
+ * @needs api-key `EXA_API_KEY` for Exa search, and a configured provider
+ */
 object HallucinationDetector {
   private val logger = LoggerFactory.getLogger(getClass)
 

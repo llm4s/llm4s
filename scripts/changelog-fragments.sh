@@ -18,7 +18,8 @@
 #
 # `check` validates every fragment: Quick Checks and scripts/check-docs.sh run it. `assemble` appends each area's
 # fragments, in issue order, to the end of that area's list under [Unreleased] (adding the heading in its place if
-# the list is missing), and each breaking line to `### Breaking changes`, then deletes the fragments; the release
+# the list is missing), and each breaking line to `### Breaking changes` (those that touch a frozen module first, then
+# the rest, each by area and issue: `touches_frozen`), then deletes the fragments; the release
 # checklist (docs/reference/release.md) runs it before renaming [Unreleased]. scripts/test-changelog-fragments.sh
 # tests both on sample fragments.
 #
@@ -159,6 +160,50 @@ def parse(path, issue):
     return breaking, entries
 
 
+# ---- the breaking lines: those that touch a frozen module first, then the rest by area, each in issue order
+FROZEN_MODULES = {"llm4s-core", "llm4s-agent", "llm4s-openai", "llm4s-openai-compatible", "llm4s-anthropic",
+                  "llm4s-gemini", "llm4s-ollama"}
+FROZEN_LABEL = "**Frozen modules**"
+OTHER_LABEL = "**Beta and Experimental modules**"
+TIER = r"(?:beta|experimental)"
+
+
+def touches_frozen(line):
+    """A line touches a frozen module when, before its first `: `, it names one that no Beta or Experimental marks:
+    `Beta` just before the name, or a parenthesis holding the word between it and the next module's name."""
+    prefix = line.split(": ", 1)[0]
+    names = list(re.finditer(r"`(llm4s-[a-z0-9-]+)`", prefix))
+    for i, m in enumerate(names):
+        if m.group(1) not in FROZEN_MODULES:
+            continue
+        after = prefix[m.end():names[i + 1].start() if i + 1 < len(names) else len(prefix)]
+        if re.search(r"\b" + TIER + r"\s*$", prefix[:m.start()], re.I) or re.search(r"\([^)]*\b" + TIER, after, re.I):
+            continue
+        return True
+    return False
+
+
+def grouped_breaking(existing, new_lines):
+    """The block's lead text, then its bullets and the new ones: frozen-module lines first, then the rest by area; lines
+    already there keep their order ahead of new lines of their group. Both labels appear when both groups do."""
+    kept = [l for l in existing.split("\n") if l.strip() not in (FROZEN_LABEL, OTHER_LABEL)]
+    chunks = re.split(r"(?m)^(?=- )", "\n".join(kept))
+    lead = chunks[0].strip("\n") if chunks and not chunks[0].startswith("- ") else ""
+    old = [c.strip("\n") for c in chunks if c.startswith("- ")]
+    area_index = {d: i for i, (d, _) in enumerate(AREAS)}
+    keyed = [((0 if touches_frozen(b[2:]) else 1, -1, i), b) for i, b in enumerate(old)]
+    keyed += [((0 if touches_frozen(l[2:]) else 1, area_index[d], n), l) for n, d, l in new_lines]
+    keyed.sort(key=lambda k: k[0])
+    frozen = [b for k, b in keyed if k[0] == 0]
+    other = [b for k, b in keyed if k[0] == 1]
+    parts = [lead] if lead else []
+    if frozen and other:
+        parts += [FROZEN_LABEL, "\n".join(frozen), OTHER_LABEL, "\n".join(other)]
+    else:
+        parts.append("\n".join(frozen + other))
+    return "\n\n".join(parts)
+
+
 # ---- collect and validate
 fragments = {d: [] for d in AREA_DIRS}
 breaking_lines = []
@@ -179,7 +224,7 @@ if frag_dir.is_dir():
         breaking, entries = parse(path, issue)
         fragments[parts[0]].append((issue, path, entries))
         if breaking:
-            breaking_lines.append((issue, "- " + breaking))
+            breaking_lines.append((issue, parts[0], "- " + breaking))
 
 if errors:
     for e in errors:
@@ -215,7 +260,9 @@ for b in blocks:
     title = b.split("\n", 1)[0][4:].strip()
     by_title[title] = b.strip("\n").split("\n", 1)[1].strip("\n") if "\n" in b.strip("\n") else ""
 
-additions = {BREAKING: [line for _, line in sorted(breaking_lines)]}
+additions = {BREAKING: []}
+if breaking_lines:
+    by_title[BREAKING] = grouped_breaking(by_title.get(BREAKING, ""), breaking_lines)
 for d, title in AREAS:
     additions[title] = [e for _, _, entries in sorted(fragments[d], key=lambda f: f[0]) for e in entries]
 

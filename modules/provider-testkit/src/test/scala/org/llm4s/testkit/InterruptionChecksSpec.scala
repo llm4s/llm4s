@@ -14,6 +14,7 @@ import org.scalatest.matchers.should.Matchers
 import scala.concurrent.duration.*
 import scala.util.Try
 import java.time.Instant
+import java.util.concurrent.atomic.AtomicReference
 
 class InterruptionChecksSpec extends AnyFlatSpec with Matchers with ProviderModuleChecks:
 
@@ -110,9 +111,15 @@ class InterruptionChecksSpec extends AnyFlatSpec with Matchers with ProviderModu
   }
 
   it should "say so when an interrupted client throws" in {
-    failureOf(assertCancelsWhenInterrupted(Misbehaving(() => throw new IllegalStateException("boom")))) should include(
-      "threw instead of returning a Result"
-    )
+    val boom   = new IllegalStateException("boom")
+    val thrown = new AtomicReference[Throwable]()
+    val client = Misbehaving { () =>
+      // The throw ends the check's worker thread: record it there rather than print it to stderr (#3908)
+      Thread.currentThread().setUncaughtExceptionHandler((_, e) => thrown.set(e))
+      throw boom
+    }
+    failureOf(assertCancelsWhenInterrupted(client)) should include("threw instead of returning a Result")
+    (thrown.get should be).theSameInstanceAs(boom)
   }
 
   "assertCancelsStreamWhenInterrupted" should "say so when no chunk arrives before the server stalls" in {

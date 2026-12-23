@@ -33,6 +33,7 @@ import scala.concurrent.duration.{ Duration, FiniteDuration }
  * @param timeout how long one run of the tool may take; see [[withTimeout]]
  * @param resourcesOf what a call touches, from its decoded arguments; see [[withResources]]
  * @param locksOf the locks a call holds, from its decoded arguments, when the tool declares any; see [[withLocks]]
+ * @param compensation how to undo a successful call's side effect, when the tool declares it; see [[withCompensation]]
  */
 @Experimental
 final case class AgentToolSpec[A] private (
@@ -44,7 +45,8 @@ final case class AgentToolSpec[A] private (
   hints: ToolHints,
   timeout: Option[FiniteDuration],
   resourcesOf: A => Vector[ToolResource],
-  locksOf: Option[A => Set[LockKey]]
+  locksOf: Option[A => Set[LockKey]],
+  compensation: Option[(A, ToolCompensation) => Result[Unit]]
 )(using val codec: ReadWriter[A]):
 
   /**
@@ -119,12 +121,30 @@ final case class AgentToolSpec[A] private (
   /** Declares the locks a call holds as the function-taking `withLocks` does, or with `None` declares none. */
   def withLocks(locks: Option[A => Set[LockKey]]): AgentToolSpec[A] = copy(locksOf = locks)(using codec)
 
+  /**
+   * Declares how to undo a successful call's side effect (#2454), replacing any earlier compensation: `compensate`
+   * receives the call's decoded arguments and its [[ToolCompensation]] - the call, its arguments and result as JSON,
+   * and the undo's own idempotency key - and returns `Left` when the undo failed.
+   *
+   * The loop records each call of the tool that succeeds in the thread, with the call's commit, and `Agent.compensate`
+   * runs the records of the thread's latest turn, newest first; nothing runs them on its own. A compensation runs at
+   * least once: one with an external side effect passes `compensation.idempotencyKey` to the system it calls.
+   */
+  def withCompensation(compensate: (A, ToolCompensation) => Result[Unit]): AgentToolSpec[A] =
+    withCompensation(Some(compensate))
+
+  /** Declares the compensation as the function-taking `withCompensation` does, or with `None` declares none. */
+  def withCompensation(compensate: Option[(A, ToolCompensation) => Result[Unit]]): AgentToolSpec[A] =
+    copy(compensation = compensate)(using codec)
+
   /** The resource a call of this tool touches when it declares none: invoking the tool. */
   def defaultResource: ToolResource = ToolResource(Operation.Invoke, name)
 
   /** Declares the question this tool asks and the answer it takes; only [[AgentTool.Asking]] calls it. */
-  private[tool] def withQuestion[Q: ReadWriter, Ans: ReadWriter]: AgentToolSpec[A] =
-    copy(question = Some(ToolQuestion(summon[ReadWriter[Q]], summon[ReadWriter[Ans]])))(using codec)
+  private[tool] def withQuestion[Q: ReadWriter, Ans: ReadWriter](
+    answerSchema: Option[SchemaDefinition[Ans]]
+  ): AgentToolSpec[A] =
+    copy(question = Some(ToolQuestion(summon[ReadWriter[Q]], summon[ReadWriter[Ans]], answerSchema)))(using codec)
 
   /**
    * The schema arguments are validated against, `schema.toJsonSchema(strict = false)`, rendered
@@ -182,6 +202,7 @@ object AgentToolSpec:
       ToolHints.default,
       None,
       InvokeResource[A](name),
+      None,
       None
     )
 
@@ -222,9 +243,32 @@ final private[agent] class CallTimeout:
   override def equals(other: Any): Boolean = other.isInstanceOf[CallTimeout]
   override def hashCode: Int               = 0
 
-/** The codecs of a tool's question and of the answer it takes. */
+/**
+ * The codecs of a tool's question and of the answer it takes, and the JSON Schema of that answer when the tool declares
+ * one (RFC 0016): a description for whoever answers, kept with the pending question as
+ * [[org.llm4s.agent.graph.toolloop.ToolQuestionRequest.answerSchema]], never a check of the answer, which `answerCodec`
+ * decodes. Built with `ToolQuestion(...)`.
+ */
 @Experimental
-final case class ToolQuestion[Q, Ans](questionCodec: ReadWriter[Q], answerCodec: ReadWriter[Ans])
+final case class ToolQuestion[Q, Ans] private (
+  questionCodec: ReadWriter[Q],
+  answerCodec: ReadWriter[Ans],
+  answerSchema: Option[SchemaDefinition[Ans]]
+):
+  def withAnswerSchema(schema: SchemaDefinition[Ans]): ToolQuestion[Q, Ans]         = withAnswerSchema(Some(schema))
+  def withAnswerSchema(schema: Option[SchemaDefinition[Ans]]): ToolQuestion[Q, Ans] = copy(answerSchema = schema)
+
+@Experimental
+object ToolQuestion:
+  def apply[Q, Ans](questionCodec: ReadWriter[Q], answerCodec: ReadWriter[Ans]): ToolQuestion[Q, Ans] =
+    new ToolQuestion(questionCodec, answerCodec, None)
+
+  def apply[Q, Ans](
+    questionCodec: ReadWriter[Q],
+    answerCodec: ReadWriter[Ans],
+    answerSchema: Option[SchemaDefinition[Ans]]
+  ): ToolQuestion[Q, Ans] =
+    new ToolQuestion(questionCodec, answerCodec, answerSchema)
 
 /**
  * What a tool call knows: the run, the call's id, the call's [[org.llm4s.toolapi.IdempotencyKey IdempotencyKey]], the thread state
@@ -433,6 +477,22 @@ object AgentTool:
     new FromToolFunction(tool, hints)
 
   /**
+   * As `fromToolFunction(tool)`, with `compensate` as the undo of a successful call (#2454; see
+   * [[AgentToolSpec.withCompensation]]): it receives the call, its arguments and its JSON result as a
+   * [[ToolCompensation]], and returns `Left` when the undo failed.
+   */
+  def fromToolFunction(tool: ToolFunction[?], compensate: ToolCompensation => Result[Unit]): AgentTool[ujson.Value] =
+    new FromToolFunction(tool, ToolHints.default, Some(compensate))
+
+  /** As `fromToolFunction(tool, hints)`, with `compensate` as the undo of a successful call. */
+  def fromToolFunction(
+    tool: ToolFunction[?],
+    hints: ToolHints,
+    compensate: ToolCompensation => Result[Unit]
+  ): AgentTool[ujson.Value] =
+    new FromToolFunction(tool, hints, Some(compensate))
+
+  /**
    * `tool` with each run bounded by `timeout` ([[AgentToolSpec.withTimeout]]) when its spec declares no timeout of its
    * own, and `tool` itself when it does. The bounded tool writes the same keys, and asks and takes the same questions.
    */
@@ -461,8 +521,11 @@ object AgentTool:
     tool.resumeErased(args, question, answer, context)
 
   /** Keeps the original function, so [[ToolSet.toolFunctions]] hands it back unchanged. */
-  final private[tool] class FromToolFunction(val function: ToolFunction[?], hints: ToolHints = ToolHints.default)
-      extends AgentTool[ujson.Value]:
+  final private[tool] class FromToolFunction(
+    val function: ToolFunction[?],
+    hints: ToolHints = ToolHints.default,
+    compensation: Option[ToolCompensation => Result[Unit]] = None
+  ) extends AgentTool[ujson.Value]:
     val spec: AgentToolSpec[ujson.Value] = AgentToolSpec
       .unchecked[ujson.Value](
         function.name,
@@ -470,6 +533,8 @@ object AgentTool:
         function.schema.asInstanceOf[SchemaDefinition[ujson.Value]]
       )
       .withHints(hints)
+      // the undo given with the function, which receives the call as JSON, as the function does (#2454)
+      .withCompensation(compensation.map(undo => (_: ujson.Value, call: ToolCompensation) => undo(call)))
 
     // the call's id and idempotency key reach the handler as `SafeParameterExtractor.call` (#1740)
     def execute(args: ujson.Value, context: ToolContext): ToolOutcome =
@@ -481,9 +546,22 @@ object AgentTool:
    * A tool that asks questions of type `Q` and takes answers of type `Ans`. Its spec is `base`
    * with that question declared, so the loop encodes `Ask(q)` and decodes the answer with these
    * codecs, then calls `resume`.
+   *
+   * `answerSchema`, when given, tells whoever is asked what an answer looks like: the pending question carries it
+   * ([[ToolQuestion]]), and an AG-UI front end gets it as the interrupt's `responseSchema`. Keep it in step with `Ans`.
    */
-  abstract class Asking[A, Q: ReadWriter, Ans: ReadWriter](base: AgentToolSpec[A]) extends AgentTool[A]:
-    final val spec: AgentToolSpec[A] = base.withQuestion[Q, Ans]
+  abstract class Asking[A, Q: ReadWriter, Ans: ReadWriter](
+    base: AgentToolSpec[A],
+    answerSchema: Option[SchemaDefinition[Ans]]
+  ) extends AgentTool[A]:
+
+    /** A tool that declares no schema of its answer. */
+    def this(base: AgentToolSpec[A]) = this(base, None)
+
+    /** A tool whose answer has the schema `answerSchema`. */
+    def this(base: AgentToolSpec[A], answerSchema: SchemaDefinition[Ans]) = this(base, Some(answerSchema))
+
+    final val spec: AgentToolSpec[A] = base.withQuestion[Q, Ans](answerSchema)
 
     /** Continues the call `args` after `question` was answered with `answer`. */
     def resume(args: A, question: Q, answer: Ans, context: ToolContext): ToolOutcome

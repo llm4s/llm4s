@@ -104,12 +104,6 @@ class ContentPartSpec extends AnyFlatSpec with Matchers with EitherValues {
     ContentPart.text(Vector(image)) shouldBe ""
   }
 
-  "mapText" should "rewrite each text part in place and keep the media beside it" in {
-    val image = ContentPart.image(png, MediaType.Png).value
-    ContentPart.mapText(Vector(ContentPart.Text("a"), image, ContentPart.Text("b"), image))(_.toUpperCase) shouldBe
-      Vector(ContentPart.Text("A"), image, ContentPart.Text("B"), image)
-  }
-
   "estimatedTokens" should "give media a cost, erring high, and text none" in {
     ContentPart.estimatedTokens(ContentPart.Text("hello")) shouldBe 0
     ContentPart.estimatedTokens(

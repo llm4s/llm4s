@@ -1,5 +1,6 @@
 package org.llm4s.agent.graph
 
+import org.llm4s.error.ValidationError
 import org.scalatest.EitherValues
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -22,6 +23,27 @@ class RetentionSweepSpec extends AnyFlatSpec with Matchers with EitherValues {
     SweepPolicy.keepAll.withTombstoneAge(1.day).withTombstoneAge(None).tombstoneAge shouldBe None
     SweepPolicy.keepAll.withRetention(RetentionPolicy(maxCheckpoints = Some(2))).retention.maxCheckpoints shouldBe
       Some(2)
+  }
+
+  it should "remove no thread by default, set threadAge through its setters and refuse a non-positive one" in {
+    SweepPolicy.keepAll.threadAge shouldBe None
+
+    val base = SweepPolicy(RetentionPolicy(maxCheckpoints = Some(2)), Some(7.days), 50)
+    base.withThreadAge(90.days) shouldBe SweepPolicy(base.retention, Some(7.days), 50, Some(90.days))
+    base.withThreadAge(90.days).withThreadAge(None) shouldBe base
+
+    Seq(Duration.Zero, -1.second).foreach { age =>
+      val error = SweepPolicy.of(threadAge = Some(age)).left.value
+      error shouldBe a[ValidationError]
+      error.message should include("threadAge")
+    }
+    SweepPolicy.of(threadAge = Some(1.second)).value.threadAge shouldBe Some(1.second)
+
+    val all = SweepPolicy.of(batchSize = 0, tombstoneAge = Some(0.seconds), threadAge = Some(0.seconds)).left.value
+    all.message should (include("batchSize").and(include("tombstoneAge")).and(include("threadAge")))
+
+    an[IllegalArgumentException] should be thrownBy SweepPolicy(threadAge = Some(0.seconds))
+    an[IllegalArgumentException] should be thrownBy SweepPolicy.keepAll.withThreadAge(0.seconds)
   }
 
   "SweepGuard.of" should "answer only for the threads it is asked about" in {

@@ -253,7 +253,7 @@ class DatasetManager {
               .iterator()
               .asScala
               .filter(p => Files.isRegularFile(p))
-              .filter(p => extensions.exists(ext => p.toString.toLowerCase.endsWith(ext)))
+              .filter(p => extensions.exists(ext => p.toString.toLowerCase(java.util.Locale.ROOT).endsWith(ext)))
               .map { p =>
                 val filename = dir.relativize(p).toString
                 val content  = new String(Files.readAllBytes(p), java.nio.charset.StandardCharsets.UTF_8)
@@ -271,7 +271,7 @@ class DatasetManager {
    * Detect dataset format from file.
    */
   private def detectFormat(path: Path): DatasetFormat = {
-    val filename = path.getFileName.toString.toLowerCase
+    val filename = path.getFileName.toString.toLowerCase(java.util.Locale.ROOT)
 
     if (filename.endsWith(".jsonl")) {
       DatasetFormat.RAGBench
@@ -295,7 +295,7 @@ class DatasetManager {
       }.getOrElse {
         // Try full JSON parse
         Try {
-          val content = new String(Files.readAllBytes(path))
+          val content = new String(Files.readAllBytes(path), java.nio.charset.StandardCharsets.UTF_8)
           val json    = ujson.read(content)
 
           if (json.arrOpt.exists(_.nonEmpty)) {

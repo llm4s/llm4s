@@ -1,11 +1,12 @@
 ---
 layout: page
 title: Scala AI
-nav_order: 1.7
+nav_order: 3
 has_children: true
 permalink: /scala-ai/
 description: "Short answers to what Scala and JVM developers ask about LLM4S: a Scala LLM framework, AI agents, RAG, Java and Kotlin, and multi-provider calls."
 search_title: "AI and LLMs in Scala and on the JVM"
+type: evaluate
 ---
 
 # AI and LLMs in Scala and on the JVM

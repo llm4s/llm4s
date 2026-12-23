@@ -3,9 +3,11 @@ layout: page
 title: Human Review
 description: "Pause an LLM4S agent for a person: approve a tool call, answer a question, review an answer or inspect a step, then resume the run."
 search_title: "Human-in-the-loop agents in Scala: approvals and review"
-nav_order: 7
+nav_order: 5
 parent: Agents
 grand_parent: User Guide
+type: guide
+module: llm4s-agent
 ---
 
 # Human Review
@@ -29,15 +31,16 @@ The examples assume an `LLMClient` named `client`, a `ToolRegistry` named `tools
 
 ---
 
-## Five ways a turn waits
+## Six ways a turn waits {#five-ways-a-turn-waits}
 
 A turn that waits for a person ends `AgentStatus.Suspended`. Everything it waits for is an
-*interrupt* with its own `InterruptId`, in one of five lists:
+*interrupt* with its own `InterruptId`, in one of six lists:
 
 | List | Raised by | Answer with |
 |---|---|---|
 | `approvals` | a tool's `ToolOutcome.NeedsApproval`, or a tool wrapper such as `ApprovalMiddleware` | `result.approve(id)`, `reject(id, reason)`, `edit(id, arguments)` |
 | `questions` | a tool extending `AgentTool.Asking[A, Q, Ans]` | `result.reply(id, answer)`, the tool's `Ans` |
+| `clientCalls` | a call to a tool the run's caller declared and runs itself ([client tools](agent-tools#let-the-caller-run-a-tool)) | `result.reply(id, ClientToolResult(content))` |
 | `middlewareQuestions` | a middleware extending `AgentMiddleware.Asking[Q, Ans]` | `result.reply(id, answer)`, the middleware's `Ans` |
 | `breakpoints` | a static breakpoint on one of the agent's nodes | `result.proceed(id)` |
 | `delegated` | a [subagent](delegation#approvals-and-questions-through-the-parent)'s own interrupt, under a composite id `<parent interrupt>~<child interrupt>` | the helper for the child's interrupt: `approve`, `reject`, `edit`, `reply` or `proceed` |
@@ -243,4 +246,4 @@ for a question; `middleware()` for a middleware question; `node()` and `phase()`
 `BreakpointPhase`, `BEFORE` or `AFTER`) for a breakpoint. `Answer.proceed(id)` continues a breakpoint;
 `Answer.reply(id, json)` answers either kind of question. An agent with breakpoints or asking
 middleware is built with `Agent.builder` and wrapped with `Llm4s.wrapAgent`. See
-[Suspended turns from Java and Kotlin](index#suspended-turns-from-java-and-kotlin).
+[Suspended turns from Java and Kotlin](runs-and-results#suspended-turns-from-java-and-kotlin).

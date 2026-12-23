@@ -3,7 +3,7 @@ package org.llm4s.mcp
 
 import org.llm4s.error.{ CancelledError, SimpleError, TimeoutError }
 import org.llm4s.types.Result
-import org.llm4s.util.DurationRounding
+import org.llm4s.util.{ Deadlines, DurationRounding }
 import org.slf4j.{ Logger, LoggerFactory }
 import upickle.default._
 
@@ -118,7 +118,7 @@ private[mcp] object StdioTransportImpl {
     if (survivors.nonEmpty)
       logger.debug(s"StdioTransport($name) stopping ${survivors.size} process(es) the server started")
     survivors.foreach(handle => Try(handle.destroy()))
-    val deadline = Deadline.now + grace
+    val deadline = Deadlines.after(grace)
     (if (exited) survivors else process.toHandle +: survivors).foreach { handle =>
       if (!waitFor(handle, deadline.timeLeft)) {
         logger.debug(s"StdioTransport($name) killing process ${handle.pid()}, still running after termination")
@@ -191,6 +191,7 @@ class StdioTransportImpl(
   @volatile private var child: Option[Child] = None
   @volatile private var hasRun               = false
   @volatile private var handshakeNeeded      = false
+  private var closed                         = false // guarded by startLock
 
   logger.info(s"StdioTransport($name) initialized with command: ${command.mkString(" ")}")
 
@@ -243,7 +244,7 @@ class StdioTransportImpl(
 
     /** What has been collected of the server's stderr, bounded, for an error; waits briefly for its last words. */
     def stderrText(): String = {
-      if (!process.isAlive) joinQuietly(stderrThread, 1000)
+      if (!process.isAlive) MCPTransportImpl.joinKeepingInterrupt(stderrThread, 1000)
       val text = stderrLock.synchronized(stderrBuffer.toString)
       PayloadLog.preview(StdioTransportImpl.lastLines(text, PayloadLog.MaxChars)).trim
     }
@@ -264,10 +265,10 @@ class StdioTransportImpl(
       // that another thread is blocked in waits for that thread.
       Seq(readerThread -> process.getInputStream, stderrThread -> process.getErrorStream).foreach {
         case (thread, stream) =>
-          joinQuietly(thread, 1000)
+          MCPTransportImpl.joinKeepingInterrupt(thread, 1000)
           if (thread.isAlive) {
             Try(stream.close())
-            joinQuietly(thread, 1000)
+            MCPTransportImpl.joinKeepingInterrupt(thread, 1000)
           }
       }
       // A thread still blocked in a read (a grandchild that escaped the tree holds the pipe open) is abandoned: it is a
@@ -386,21 +387,16 @@ class StdioTransportImpl(
     }
   }
 
-  // Waits up to `millis` for `thread` to end, keeping an interrupt of this thread set
-  private def joinQuietly(thread: Thread, millis: Long): Unit =
-    Try(thread.join(millis)).failed.foreach {
-      case _: InterruptedException => Thread.currentThread().interrupt()
-      case _                       => ()
-    }
-
   /**
    * The running process for `message`, started if there is none or the last one has exited; serialised, so two calls
    * that find the server gone start one process between them (#3077). `request` is checked against the handshake
    * gate: a restarted server gets `initialize` first, and any other request is refused unsent with
    * [[MCPSessionLost]], so the client can run the handshake and retry it without the server having run it twice.
+   * After [[close]] none is started: nobody would stop it.
    */
   private def childFor(request: Option[JsonRpcRequest]): Result[Child] = startLock.synchronized {
     val running = child match {
+      case _ if closed        => Left(SimpleError("Stdio transport error: the transport is closed"))
       case Some(c) if c.alive => Right(c)
       case previous =>
         previous.foreach(_.stop())
@@ -558,14 +554,13 @@ class StdioTransportImpl(
       }
     }
 
-  /** Stops the server and every process it started, and fails any call still waiting. */
+  /** Stops the server and every process it started, and fails any call still waiting, or made from now on. */
   override def close(): Unit = {
     logger.info(s"StdioTransport($name) closing process and streams")
     val stopped = startLock.synchronized {
       val c = child
       child = None
-      hasRun = false
-      handshakeNeeded = false
+      closed = true
       c
     }
     stopped.foreach(_.stop())

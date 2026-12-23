@@ -3,9 +3,11 @@ layout: page
 title: Graphs
 description: "Build your own workflow on the LLM4S graph runtime: typed state keys, nodes, routes, joins, supersteps, budgets, interrupts and recovery."
 search_title: "Custom agent graphs in Scala with GraphBuilder"
-nav_order: 9.5
+nav_order: 9
 parent: Agents
 grand_parent: User Guide
+type: guide
+module: llm4s-agent
 ---
 
 # Graphs
@@ -222,7 +224,7 @@ the run is admitted; the run itself executes on a virtual thread. `handle.await(
 - `RunResult.Failed(state, error)`, with the last committed state.
 
 `runtime.history(threadId)` lists the thread's checkpoints, newest first. `fork` and `updateState` are covered in
-[checkpoint history, fork and updateState](durable-checkpointers#checkpoint-history-fork-and-updatestate).
+[checkpoint history, fork and updateState](checkpoint-history#checkpoint-history-fork-and-updatestate).
 
 ### Budgets
 
@@ -416,6 +418,8 @@ blocking `agent.run`.
 
 - [Several agents in one graph](../../examples/cookbook/multi-agent-graph): specialists in parallel and an editor
   behind a static join, runnable with no API key
+- [`OfflineGraphRuntimeExample`](/examples/#offline-graph-runtime): this page's word count, a retried and cached
+  node and `toMermaid`, runnable with no API key
 - [Human review](human-review): breakpoints and approvals
 - [Durable checkpointers](durable-checkpointers): stores, recovery after a crash, history, fork and retention
 - [Streaming events](streaming): event types, replay and subscriptions across runtimes

@@ -105,6 +105,18 @@ class RedisQueriesSpec extends AnyFlatSpec with Matchers {
     RedisVectorStore.isIndexMissing("Syntax error") shouldBe false
   }
 
+  it should "recognise them under a Turkish default locale, where I lower-cases to a dotless i (#3982)" in {
+    val previous = java.util.Locale.getDefault
+    try {
+      java.util.Locale.setDefault(java.util.Locale.forLanguageTag("tr"))
+      RedisVectorStore.isIndexMissing("Unknown Index name") shouldBe true
+      RedisVectorStore.isIndexMissing("UNKNOWN INDEX NAME") shouldBe true
+      RedisVectorStore.isIndexMissing("llm4s-vectors: NO SUCH INDEX") shouldBe true
+      RedisVectorStore.isIndexMissing("INDEX WITH NAME 'x' NOT FOUND IN DATABASE 0") shouldBe true
+      RedisVectorStore.isIndexMissing("Syntax error") shouldBe false
+    } finally java.util.Locale.setDefault(previous)
+  }
+
   "dimensionIn" should "find the size in Redis's and Valkey's FT.INFO replies" in {
     RedisVectorStore.dimensionIn(FakeRedis.info(384)) shouldBe Some(384)
     val valkey = RedisReply.Arr(

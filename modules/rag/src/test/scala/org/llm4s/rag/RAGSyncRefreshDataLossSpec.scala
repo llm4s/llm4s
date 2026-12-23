@@ -29,8 +29,25 @@ class RAGSyncRefreshDataLossSpec extends AnyFlatSpec with Matchers {
       Right(EmbeddingResponse(embeddings = request.input.map(t => Seq(0.1, 0.2, (t.hashCode.abs % 100) / 100.0))))
   }
 
+  /** Embeds like the mock, except that a document whose text holds "BAD" cannot be embedded (an indexing failure). */
+  private class FailingOnBadProvider extends MockEmbeddingProvider {
+    override def embed(request: EmbeddingRequest): Result[EmbeddingResponse] =
+      if (request.input.exists(_.contains("BAD"))) Left(ProcessingError("embed", "embedding service failed"))
+      else super.embed(request)
+  }
+
+  /** A registry that cannot register "doc-2" (a registration failure after the document is indexed). */
+  private class FailingRegistry extends InMemoryDocumentRegistry {
+    override def register(docId: String, version: DocumentVersion, sourceId: String): Result[Unit] =
+      if (docId == "doc-2") Left(ProcessingError("register", "registry unavailable"))
+      else super.register(docId, version, sourceId)
+  }
+
   private def withRag[A](config: RAGConfig = RAGConfig.default)(f: RAG => A): A =
     Using.resource(RAG.buildWithClient(config, EmbeddingClient(new MockEmbeddingProvider)).toOption.get)(f)
+
+  private def withFailingRag[A](f: RAG => A): A =
+    Using.resource(RAG.buildWithClient(RAGConfig.default, EmbeddingClient(new FailingOnBadProvider)).toOption.get)(f)
 
   private val failFast = RAGConfig.default.copy(loadingConfig = LoadingConfig(failFast = true))
 
@@ -134,7 +151,69 @@ class RAGSyncRefreshDataLossSpec extends AnyFlatSpec with Matchers {
           )
         )
 
-        result shouldBe Right(SyncStats(added = 1, updated = 0, deleted = 0, unchanged = 0))
+        // The unreadable document is reported, not silently dropped (#3939)
+        val stats = result.toOption.get
+        (stats.added, stats.updated, stats.deleted, stats.unchanged) shouldBe ((1, 0, 0, 0))
+        stats.failed shouldBe 1
+        stats.hasFailures shouldBe true
+        stats.failures.map(_.documentId) shouldBe Seq(Some("docs/doc-2.txt"))
+        stats.failures.map(_.error) shouldBe Seq(readError)
+      }
+
+    it should "name an unreadable document by the loader's documentId when it gives one" in
+      withRag() { rag =>
+        val stats = refresh(
+          rag,
+          scripted(LoadResult.Failure("docs/doc-2.txt", readError, documentId = Some("doc-2")))
+        ).toOption.get
+
+        stats.failures.map(_.documentId) shouldBe Seq(Some("doc-2"))
+      }
+
+    it should "report a document that fails to index, and still index the others" in
+      withFailingRag { rag =>
+        val result = refresh(
+          rag,
+          scripted(
+            LoadResult.success(doc("doc-1")),
+            LoadResult.success(Document(id = "doc-2", content = "BAD content")),
+            LoadResult.success(doc("doc-3"))
+          )
+        )
+
+        val stats = result.toOption.get
+        stats.added shouldBe 2
+        stats.failed shouldBe 1
+        stats.failures.map(_.documentId) shouldBe Seq(Some("doc-2"))
+      }
+
+    it should "report a document whose version could not be registered, and not count it as added" in {
+      val registry = new FailingRegistry
+      withRag(RAGConfig.default.withDocumentRegistry(registry)) { rag =>
+        val stats = refresh(rag, docs("doc-1", "doc-2", "doc-3")).toOption.get
+
+        stats.added shouldBe 2
+        stats.failed shouldBe 1
+        stats.failures.map(_.documentId) shouldBe Seq(Some("doc-2"))
+        // doc-2 is indexed but unregistered, so the next sync ingests it again
+        registry.getVersion("doc-1").toOption.get should not be empty
+        registry.getVersion("doc-2") shouldBe Right(None)
+      }
+    }
+
+    it should "return a failed version registration as the error under failFast" in {
+      val registry = new FailingRegistry
+      withRag(failFast.withDocumentRegistry(registry)) { rag =>
+        val result = refresh(rag, docs("doc-1", "doc-2", "doc-3"))
+        result.left.toOption.get.message should include("registry unavailable")
+      }
+    }
+
+    it should "report no failures when every document is indexed" in
+      withRag() { rag =>
+        val stats = refresh(rag, docs("doc-1", "doc-2")).toOption.get
+        stats.failed shouldBe 0
+        stats.failures shouldBe empty
       }
   }
 

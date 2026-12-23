@@ -33,6 +33,9 @@ import org.slf4j.LoggerFactory
  *
  * Run with:
  *   sbt "samples/runMain org.llm4s.samples.basic.VertexAIExample"
+ *
+ * @needs api-key Google Cloud credentials (`gcloud auth application-default login`, or a service account) and a
+ *   `vertexai` section selected as the default provider
  */
 object VertexAIExample {
   private val logger = LoggerFactory.getLogger(getClass)

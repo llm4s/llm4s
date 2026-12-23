@@ -143,7 +143,7 @@ class NativeQueryGenerator(llmClient: LLMClient) {
       s"Find all nodes $labelStr $propsStr".trim
 
     case GraphQuery.FindNeighbors(nodeId, direction, relType, maxDepth) =>
-      val dirStr = direction.toString.toLowerCase
+      val dirStr = direction.toString.toLowerCase(java.util.Locale.ROOT)
       val relStr = relType.map(r => s"via '$r' relationships").getOrElse("")
       s"Find $dirStr neighbors of node '$nodeId' $relStr within $maxDepth hops".trim
 

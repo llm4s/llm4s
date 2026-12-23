@@ -80,7 +80,8 @@ object AzureSTTClient {
           Left(
             org.llm4s.error.ValidationError(
               "audio",
-              f"is ${pcm.durationSeconds}%.1f s long; Azure's short-audio endpoint takes at most ${MaxSeconds}%.0f s"
+              "is %.1f s long; Azure's short-audio endpoint takes at most %.0f s"
+                .formatLocal(java.util.Locale.ROOT, pcm.durationSeconds, MaxSeconds)
             )
           )
       // Mixed down and resampled only: silence is kept, so the recording is sent as it was.

@@ -1,0 +1,93 @@
+---
+// The version menu (#3782). It lists this build's own version, then fills itself from /versions.json at run time, so
+// one build serves any set of versions, and a build of an old ref still offers versions published after it. The deploy
+// (#3783) writes /versions.json beside the version folders:
+//
+//   [{ "version": "1.1", "label": "1.1 (latest)", "url": "/1.1/" }, { "version": "next", "label": "next (main)", "url": "/next/" }]
+//
+// `url` is a path on this site or the address of a frozen old build. Choosing a version keeps the reader on the same
+// page when that version has it, and otherwise goes to that version's root.
+import { versionBase, versionName } from '../lib/version';
+---
+
+<llm4s-version-menu data-version={versionName} data-base={versionBase}>
+  <label>
+    <span class="sr-only">Documentation version</span>
+    <select aria-label="Documentation version">
+      <option value="" selected>{versionName}</option>
+    </select>
+  </label>
+</llm4s-version-menu>
+
+<script>
+  interface Version {
+    version: string;
+    label?: string;
+    url: string;
+  }
+
+  /** Where to go in version `v` from `location`: the same page when that version has it, else its root. */
+  async function destination(v: Version, base: string): Promise<string> {
+    const root = new URL(v.url, location.origin);
+    if (root.origin !== location.origin) return root.href;
+    const rest = location.pathname.startsWith(base) ? location.pathname.slice(base.length) : '';
+    if (!rest) return root.href;
+    const same = new URL(rest, root);
+    try {
+      const r = await fetch(same, { method: 'HEAD' });
+      if (r.ok) return same.href + location.hash;
+    } catch {
+      // offline or refused: the root is always there
+    }
+    return root.href;
+  }
+
+  class VersionMenu extends HTMLElement {
+    connectedCallback() {
+      const select = this.querySelector('select')!;
+      const current = this.dataset.version!;
+      const base = this.dataset.base!;
+      let versions: Version[] = [];
+      fetch('/versions.json')
+        .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
+        .then((list: Version[]) => {
+          versions = list;
+          select.replaceChildren(
+            ...list.map((v) => new Option(v.label ?? v.version, v.version, false, v.version === current)),
+          );
+          if (!list.some((v) => v.version === current)) select.prepend(new Option(current, current, true, true));
+        })
+        .catch(() => {
+          // No /versions.json (a local build): the menu shows this version only.
+        });
+      select.addEventListener('change', async () => {
+        const v = versions.find((x) => x.version === select.value);
+        if (!v || v.version === current) return;
+        location.href = await destination(v, base);
+      });
+    }
+  }
+  customElements.define('llm4s-version-menu', VersionMenu);
+</script>
+
+<style>
+  llm4s-version-menu select {
+    appearance: none;
+    background: transparent
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23888' stroke-width='2'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E")
+      no-repeat right 0.35rem center / 0.9rem;
+    border: 1px solid var(--sl-color-gray-5);
+    border-radius: 0.375rem;
+    color: var(--sl-color-gray-1);
+    font-size: var(--sl-text-sm);
+    padding: 0.25rem 1.6rem 0.25rem 0.6rem;
+    cursor: pointer;
+  }
+  llm4s-version-menu select:hover {
+    border-color: var(--sl-color-gray-3);
+  }
+  llm4s-version-menu option {
+    background: var(--sl-color-bg);
+    color: var(--sl-color-text);
+  }
+</style>

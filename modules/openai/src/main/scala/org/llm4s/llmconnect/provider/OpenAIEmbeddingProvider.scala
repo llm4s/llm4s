@@ -5,7 +5,7 @@ import org.llm4s.types.ProviderModelTypes.BaseUrl
 import org.llm4s.annotation.Stable
 import org.llm4s.config.OpenAIConfigKeys
 import org.llm4s.error.{ CancelledError, NetworkError, TimeoutError }
-import org.llm4s.http.{ HttpClientOptions, Llm4sHttpClient }
+import org.llm4s.http.{ HttpClientOptions, HttpHeaders, Llm4sHttpClient }
 import org.llm4s.llmconnect.auth.AccessTokenProvider
 import org.llm4s.security.{ Secret, TokenGenerations }
 import org.llm4s.llmconnect.config.{ EmbeddingProviderConfig, ProviderConfig }
@@ -13,7 +13,7 @@ import org.llm4s.llmconnect.spi.{ EmbeddingBuildContext, EmbeddingConfigSpec, Em
 import org.llm4s.types.ProviderModelTypes.ProviderId
 import org.llm4s.types.Result
 import org.llm4s.llmconnect.model._
-import org.llm4s.error.EmbeddingError
+import org.llm4s.error.{ EmbeddingError, RateLimitError }
 import org.llm4s.util.Redaction
 import org.slf4j.LoggerFactory
 import ujson.{ Arr, Obj, read }
@@ -201,6 +201,10 @@ object OpenAIEmbeddingProvider extends EmbeddingProviderDescriptor {
                   provider = ProviderId("openai")
                 )
               }
+          case 429 =>
+            logger.warn(s"[OpenAIEmbeddingProvider] Rate limit (429): ${Redaction.safeBody(response.body)}")
+            val delay = HttpHeaders.retryAfter(response.headers, java.time.Clock.systemUTC())
+            Left(delay.map(RateLimitError(id, _)).getOrElse(RateLimitError(id)))
           case status =>
             if (status == 401) token.foreach(rejected)
             val body = Redaction.safeBody(response.body)

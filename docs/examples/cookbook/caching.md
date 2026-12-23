@@ -6,6 +6,7 @@ search_title: "Cache repeated LLM calls in Scala"
 parent: Cookbook
 grand_parent: Examples
 nav_order: 9
+type: recipe
 ---
 
 # Cache repeated calls
@@ -24,7 +25,8 @@ three questions, the third a repeat of the first, and the model is called twice.
 ## The program
 
 The whole program, [`CachingRecipe.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/cookbook/CachingRecipe.scala). `script` is the stand-in for a model that answers without a
-network or a key; `demo` runs the recipe and returns what to print.
+network or a key; `demo` runs the recipe and returns what to print. `traverse` is cats-core's, which `llm4s-core` does
+not bring: declare `"org.typelevel" %% "cats-core"` in a build without `llm4s-agent`.
 
 ```scala
 package org.llm4s.samples.cookbook

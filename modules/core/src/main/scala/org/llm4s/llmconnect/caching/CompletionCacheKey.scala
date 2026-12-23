@@ -1,7 +1,6 @@
 package org.llm4s.llmconnect.caching
 
 import org.llm4s.llmconnect.model.{ CompletionOptions, ReasoningEffort, ResponseFormat, Thinking }
-import org.llm4s.toolapi.ToolFunction
 
 /**
  * The part of a request's [[CompletionOptions]] that [[CachingLLMClient]] matches a cached answer on: the fields that
@@ -12,6 +11,10 @@ import org.llm4s.toolapi.ToolFunction
  * provider-side setting such as RFC 0008's `promptCache`, which changes what a call costs and not what it returns,
  * must not split one cached answer into two. [[CompletionCacheKey.Excluded]] names those, and a test fails when
  * `CompletionOptions` gains a field that is in neither list, so each new field is a decision.
+ *
+ * A tool is in the key as the definition the model is sent (its name, description and parameter schema), not as the
+ * `ToolFunction`. That also holds the handler, and a function is equal only to itself: the same tools built again for
+ * the next request would never match, and their handler does not change the answer.
  */
 final private[caching] case class CompletionCacheKey(
   temperature: Option[Double],
@@ -19,7 +22,7 @@ final private[caching] case class CompletionCacheKey(
   maxTokens: Option[Int],
   presencePenalty: Option[Double],
   frequencyPenalty: Option[Double],
-  tools: Seq[ToolFunction[?]],
+  tools: Seq[String],
   reasoning: Option[ReasoningEffort],
   thinking: Option[Thinking],
   responseFormat: Option[ResponseFormat]
@@ -35,7 +38,7 @@ private[caching] object CompletionCacheKey {
       maxTokens = options.maxTokens,
       presencePenalty = options.presencePenalty,
       frequencyPenalty = options.frequencyPenalty,
-      tools = options.tools,
+      tools = options.tools.map(_.toolDefinition(strict = false).render()),
       reasoning = options.reasoning,
       thinking = options.thinking,
       responseFormat = options.responseFormat

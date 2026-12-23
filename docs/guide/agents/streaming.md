@@ -3,10 +3,12 @@ layout: page
 title: Streaming Events
 description: "Watch an LLM4S agent turn as it happens: answer tokens, tool calls and model calls as StreamEvents, with replay and the live-versus-durable rule."
 search_title: "Stream agent events in Scala: tokens and tool calls"
-nav_order: 5
+nav_order: 4
 parent: Agents
 grand_parent: User Guide
-cites_closed_issues: [1920]
+cites_open_issues: [3458]
+type: guide
+module: llm4s-agent
 ---
 
 # Streaming Events
@@ -123,7 +125,7 @@ agent
 | Event | Fields | Sent |
 |---|---|---|
 | `ModelCallStarted` | `agent`, `attempt` | before each attempt of a model call |
-| `TextDelta` | `attempt`, `text` | per chunk of the answer as the model writes it (needs `withStreaming()`); with `withOutput` that is the raw JSON, including the `{"answer": ...}` envelope of a [union answer](index#a-union-as-the-answer). With output guardrails, the answer once, after they pass it ([Guarded answers](#guarded-answers)) |
+| `TextDelta` | `attempt`, `text` | per chunk of the answer as the model writes it (needs `withStreaming()`); with `withOutput` that is the raw JSON, including the `{"answer": ...}` envelope of a [union answer](runs-and-results#a-union-as-the-answer). With output guardrails, the answer once, after they pass it ([Guarded answers](#guarded-answers)) |
 | `ThinkingDelta` | `attempt`, `text` | per chunk of the model's reasoning (needs `withStreaming()`) |
 | `ToolCallStarted` | `toolCallId`, `tool`, `arguments` | after the arguments validate, before middleware runs |
 | `ToolCallResult` | `toolCallId`, `content`, `isError` | when the call's result is recorded |
@@ -291,8 +293,8 @@ events interleave with live ones is the exception: see [Ordering across runtimes
   subscription is live. A store that is told of commits delivers them at once: `InMemoryCheckpointer`,
   shared between runtimes in one process. A store that is not is read every `pollInterval`, 250 ms by
   default; the SQLite store is read this way.
-- Only durable events cross runtimes. Live progress is never stored, so another runtime's
-  `TextDelta`s and other live events never arrive.
+- Only durable events cross runtimes through the store. Live progress is never stored, so another runtime's
+  `TextDelta`s and other live events arrive only through a relay: see [Live events across runtimes](#live-events-across-runtimes).
 - Another runtime's events wait in the store until the listener has room for them, so they never
   make a subscriber lag. The subscription's own runtime's commits are still delivered in their place.
   A commit that finds other runtimes' events not yet read reads them first. If they do not fit, the
@@ -330,10 +332,57 @@ a run that their own runtime started, so they work as before. To follow a thread
 another process, subscribe with `GraphRuntime.subscribe` on a runtime over the same store.
 
 
+### Live events across runtimes
+
+A run queued for a worker executes wherever a worker takes it, so the process that holds the client's connection is
+often not the one running the turn. Give every runtime the same `LiveRelay` and a subscription on any of them gets the
+run's live events too: its text, reasoning and tool calls. Nothing is stored: the relay carries them from runtime to
+runtime as they are sent ([RFC 0015](../../rfcs/0015-live-event-relay)).
+
+```scala
+import org.llm4s.agent.graph.*
+
+// runtimes of one process (a worker and the routes, say): one store and one InMemoryLiveRelay for all of them
+val store  = InMemoryCheckpointer()
+val relay  = new InMemoryLiveRelay()
+val worker = GraphRuntime(store, relay = relay)
+val routes = GraphRuntime(store, relay = relay)
+```
+
+A relay needs the store watch, which brings the other runtimes' durable events: a `GraphRuntime` given a relay and a
+`WatchPolicy` that is not enabled throws `IllegalArgumentException`, and `RuntimeConfigLoader.runtime(checkpointer, relay)`
+returns a `ConfigurationError` naming `llm4s.agent.runtime.watch.enabled`. Between processes the relay is a transport:
+`PostgresLiveRelay` is the next slice ([#3458](https://github.com/llm4s/llm4s/issues/3458)), and any other is a
+`LiveRelay` of your own, checked with `LiveRelayContract` from `llm4s-agent-testkit`. If you write one, know that a
+frame's envelope is plain JSON until sealing is built (slice R2): it carries the message content and the thread and
+tenant ids, so anyone who can read the channel can read them.
+
+What a subscription gets:
+
+- **Each relayed event after the durable events committed before it was sent.** It can come after a durable event
+  committed after it, when that commit arrives first: late, in order, never dropped. That is weaker than for a local
+  run, whose live events also come before the commits after them.
+- **The run's terminal event last.** Once a subscription has some of a run's live events, it holds the run's terminal
+  event until the rest arrive, at most `RelaySettings.holdFor` (2 seconds). Nothing of a run is delivered after its
+  terminal event: what comes later is dropped and counted. The answer is in the run's result and the thread either way.
+- **Lost events as a `LiveGap`** of their count: events dropped on the way, and those a subscription joined too late for.
+  A late local subscription misses earlier events without a word; a relayed run counts its events, so you are told.
+- **Only the thread's current run.** A frame from a run that lost the thread, of another tenant, sent twice, or sent
+  more than `RelaySettings.maxAge` (30 seconds) away from the receiver's clock is refused. Hosts' clocks must agree
+  within that. So is one whose durable event has not come within `maxAge`, not counting the time your listener takes.
+- **Nothing from its own runtime twice.** A runtime knows its own frames and drops them; its subscriptions have those
+  events already.
+
+`Agent.stream*` and `AgentRun.subscribe` follow a run of their own runtime, so a relay changes nothing for them. The
+counts are in the relay's `MetricsCollector`: `llm4s.relay.published`, `llm4s.relay.received`, `llm4s.relay.dropped`
+and `llm4s.relay.rejected` by reason, and `llm4s.relay.outbound.frames`.
+
 ### Ordering across runtimes
 
 Concurrently active subscriptions to a thread that stay caught up see one interleaving of durable and live events within one runtime: every event handed to several of them has the same relative placement for each. That guarantee does not cover a subscription that attaches later, which misses earlier live events, or a slower one, which can lose live events (`LiveGap`) or be disconnected as `Lagging`. Durable `seq` order is preserved for every subscription. The guarantee holds when nothing outside this runtime commits to the thread. A commit made by another runtime or process reaches each subscription through its own store watch, through a hand-over's gap read, or, for a subscription still in
 its initial replay, directly from that replay, so two subscriptions can place it differently; an external commit allows that, but does not necessarily make them differ.
+
+Relayed live events do not change this: they have no `seq` either.
 
 If you need one order across runtimes, order only `StreamEvent.Durable(record)` by `record.seq` (or
 collect those events and sort by `seq`). There is no durable-only subscription option, so filter in the
@@ -413,7 +462,7 @@ ends the stream with the run's error; and cancelling the stream cancels the run 
 has ended, so the thread can be recovered at once. Both take the thread id as a `String`, as fs2 and
 ZIO take a `ThreadId`; `streamResume` and `streamRecover` exist on both. To read what a suspended
 turn waits for (`result.status().pending()`, or `JAgent.pending` and `AgentKt.pending`), or to resume or recover without a stream, see
-[Suspended turns from Java and Kotlin](index#suspended-turns-from-java-and-kotlin).
+[Suspended turns from Java and Kotlin](runs-and-results#suspended-turns-from-java-and-kotlin).
 
 **Java.** `JAgent.stream(threadId, query, listener)` returns an `LlmResult<AgentStream>` at once - a
 failed result for a refused start, and the listener hears nothing. An `AgentStreamListener` gets
@@ -539,9 +588,18 @@ stable carried in the payload, such as the tool call's `IdempotencyKey`, never b
   receives every live event sent after `subscribe` returns, so `GraphRuntime.subscribe` followed by
   `start` sees all of the run's - unless more arrive than its `capacity` holds, while it replays or
   before its listener drains them: those are dropped and reported as a `LiveGap` with their count.
-- **Live events stay in their runtime.** A subscription receives another runtime's durable events,
-  but never its live ones, which are not stored. With a polled store, such as SQLite, another
-  runtime's commits arrive up to `WatchPolicy.pollInterval` after they land.
+- **Live events stay in their runtime without a relay.** A subscription receives another runtime's durable events, but
+  its live ones only through a `LiveRelay` ([above](#live-events-across-runtimes)). With a polled store, such as SQLite,
+  another runtime's commits arrive up to `WatchPolicy.pollInterval` after they land, and a relayed run's live events
+  wait for them. `InMemoryLiveRelay` connects runtimes of one process; between processes you need a transport.
+- **A relayed run's last events can be lost** without a gap when the frame that carries them never arrives: nothing
+  comes after it to count them. (One that finds the queue of a slow subscription full, `inbox_full`, is counted: a
+  `LiveGap` comes before the run's terminal event, unless another runtime has taken the run over since.) A subscription
+  holds a run's terminal event for them only once it has some of the run's live events, so it can get the terminal
+  event first and lose them (counted as `hold_expired`): when a run's live events all come in its last step, when a
+  subscription joins in that step, and when its replay reaches the run's end before it has taken any of them. In that
+  last case it loses all of the run's live events, even if it was made before the run began. The answer is in the run's
+  result and the thread.
 
 See also the [observability guide](../observability/), the
 [migration note](../../reference/migration.html), and

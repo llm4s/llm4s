@@ -4,6 +4,8 @@ import org.llm4s.toolapi._
 import org.llm4s.types.Result
 import upickle.default._
 
+import java.util.Locale
+
 /**
  * A demonstration weather tool for examples and tests: it calls no weather service and returns fixed values for
  * any location (22.5 degrees Celsius or 72.5 Fahrenheit, "sunny"), and its description tells the model so (#3065).
@@ -26,6 +28,9 @@ object WeatherTool {
   // Provide implicit reader/writer
   implicit val weatherResultRW: ReadWriter[WeatherResult] = macroRW
 
+  /** The units the tool answers in, as its schema advertises them. */
+  private val SupportedUnits: Seq[String] = Seq("celsius", "fahrenheit")
+
   // Define weather parameter schema
   val weatherParamsSchema: ObjectSchema[Map[String, Any]] = Schema
     .`object`[Map[String, Any]]("Weather request parameters")
@@ -41,7 +46,7 @@ object WeatherTool {
         "units",
         Schema
           .string("Units the temperature will be returned in.")
-          .withEnum(Seq("celsius", "fahrenheit"))
+          .withEnum(SupportedUnits)
       )
     )
 
@@ -49,7 +54,8 @@ object WeatherTool {
   def weatherHandler(params: SafeParameterExtractor): Either[ToolHandlerError, WeatherResult] =
     for {
       location <- params.getString("location")
-      units    <- params.getString("units")
+      rawUnits <- params.getString("units")
+      units    <- parseUnits(rawUnits).left.map(ToolHandlerError.failed)
     } yield {
       // In a real implementation, this would call an actual weather service
       val temp = if (units == "celsius") 22.5 else 72.5
@@ -60,6 +66,17 @@ object WeatherTool {
         conditions = "sunny"
       )
     }
+
+  /**
+   * The canonical name of the units `value` names, trimmed and without regard to case (`" Celsius "` is
+   * `celsius`), or an error naming the value sent and the supported units (#4070).
+   */
+  private def parseUnits(value: String): Either[String, String] = {
+    val normalized = value.trim.toLowerCase(Locale.ROOT)
+    SupportedUnits
+      .find(_ == normalized)
+      .toRight(s"Unsupported units '$value': supported units are ${SupportedUnits.map(u => s"'$u'").mkString(", ")}")
+  }
 
   /**
    * The weather tool instance, returning a Result for safe error handling.

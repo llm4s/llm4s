@@ -294,7 +294,6 @@ lazy val commonSettings = Seq(
   // `appLogging` adds them to the unpublished applications. `monocle` (imported nowhere) and
   // `fansi` (only core's `assistant` uses it) were dropped from this list at the same time.
   libraryDependencies ++= Seq(
-    Deps.cats,
     Deps.upickle,
     Deps.slf4jApi,
     Deps.scalatest               % Test,
@@ -339,7 +338,7 @@ Global / localCacheDirectory := sys.env
 // A module can ship without a stability tier or an install line, because nothing connects what the
 // build publishes to the docs that name it. See project/PublishedArtifacts.scala.
 @transient lazy val publishedArtifactsCheck = taskKey[Unit](
-  "Fail the build if a published llm4s-* artifact is not named in v1-scope.md and installation.md, or has no POM description of its own"
+  "Fail the build if a published llm4s-* artifact is not named in v1-scope.md and the module catalogue (docs/_data/modules.yml), or has no POM description of its own"
 )
 // The `docs` project's `docs/doc` is the site's one Scaladoc tree, from the sources it borrows (see `docs` below). A
 // published module missing from that list vanishes from the site silently; this fails instead. CI's ScalaDoc job used to
@@ -361,6 +360,12 @@ Global / localCacheDirectory := sys.env
 // committed files differ.
 @transient lazy val generateCompatibilityMatrix = taskKey[Unit](
   "Write docs/_data/capabilities.yml (from the discovered provider descriptors) and docs/_data/tested-versions.yml (from the build)"
+)
+// docs/reference/configuration-keys.md (#3774): every llm4s.* key a module's reference.conf defines, with its type,
+// default, variables, artifact and comment. Quick Checks runs it and fails when the committed page differs; see
+// project/ConfigKeys.scala and scripts/check-config-keys.sh.
+@transient lazy val generateConfigKeys = taskKey[Unit](
+  "Write docs/reference/configuration-keys.md from every module's reference.conf"
 )
 // Every published module's -javadoc.jar is the pointer to https://llm4s.org/scaladoc/. See project/JavadocPointer.scala.
 @transient lazy val javadocJarCheck = taskKey[Unit](
@@ -501,6 +506,7 @@ lazy val llm4s = (project in file("."))
     agentCheckpointSqlite,
     agentCheckpointPostgres,
     agentMemory,
+    agentA2a,
     agentAgui,
     llm4sEffect,
     llm4sZio,
@@ -529,6 +535,7 @@ lazy val llm4s = (project in file("."))
     llm4sTapir,
     llm4sSttp,
     knowledgegraphNeo4j,
+    knowledgegraphPostgres,
     gradleDemo,
     benchmarks,
     // Scala 2.13 Scalafix rules and their testkit projects (#2330); see `scalafixRules` below.
@@ -567,6 +574,12 @@ lazy val llm4s = (project in file("."))
     commands += BuildModel.dumpCommand,
     // `generateCiGraph` writes .github/ci-graph.json, the project graph CI selects tests from (#3184).
     commands += CiGraph.command,
+    // `generateModulesCatalogue` writes docs/_data/modules.yml, the published modules docs/reference/modules.md lists
+    // (#3773); `dumpBuildModel` embeds the same text, and scripts/check-modules-catalogue.sh fails when they differ.
+    commands += ModulesCatalogue.command,
+    // `generateSamplesCatalogue` writes docs/_data/samples.yml, every runnable sample docs/examples/index.md lists
+    // (#3778); `dumpBuildModel` embeds the same text, and scripts/check-samples-catalogue.sh fails when they differ.
+    commands += SamplesCatalogue.command,
     // `sbt testPlatform`: only the tests that exercise platform-specific behaviour, for CI's Windows job.
     // See project/PlatformTests.scala.
     PlatformTests.settings(PerformanceTestTag),
@@ -776,6 +789,27 @@ lazy val llm4s = (project in file("."))
       if (paths.isEmpty) sys.error("pomMetadataCheckFiles needs at least one POM file")
       PomMetadata.check(paths.map(file), streams.value.log)
     },
+    generateConfigKeys / aggregate := false,
+    generateConfigKeys := {
+      val root = (ThisBuild / baseDirectory).value.getCanonicalFile
+      // each module directory, relative to the root, with its artifact (None when it is not published)
+      val projects = Def
+        .task((thisProjectRef.value, baseDirectory.value, moduleName.value, (publish / skip).value))
+        .all(ScopeFilter(inAnyProject))
+        .value
+      val dirOf = projects.map { case (ref, dir, _, _) =>
+        ref -> IO.relativize(root, dir.getCanonicalFile).getOrElse("")
+      }.toMap
+      val modules = projects.map { case (ref, _, artifact, skipped) =>
+        dirOf(ref) -> Option(artifact).filterNot(_ => skipped)
+      }.toMap
+      // each module's in-build dependencies, transitively: their reference.conf files are on its classpath too
+      val deps = buildDependencies.value
+      val dependsOn = projects.map { case (ref, _, _, _) =>
+        dirOf(ref) -> deps.classpathTransitiveRefs(ref).flatMap(dirOf.get).distinct
+      }.toMap
+      ConfigKeys.write(root, modules, dependsOn, streams.value.log)
+    },
     generateCompatibilityMatrix / aggregate := false,
     generateCompatibilityMatrix := {
       CompatibilityMatrix.write((ThisBuild / baseDirectory).value, streams.value.log)
@@ -943,6 +977,7 @@ lazy val llm4sEffect = (project in file("modules/llm4s-effect"))
     // Floor is the measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(65),
     libraryDependencies ++= Seq(
+      Deps.cats,
       Deps.catsEffect,
       Deps.fs2,
       Deps.scalatest % Test
@@ -1120,12 +1155,15 @@ lazy val knowledgegraph = (project in file("modules/knowledgegraph"))
 // `llm4s-eval` (#3431, design docs/design/llm4s-eval.md, RFC 0013): evaluation of prompts, agents and RAG pipelines
 // over a dataset. Experimental, except `org.llm4s.eval.dataset`, which moved here from `llm4s-rag` with its specs,
 // package unchanged, and keeps its Beta tier. Depends on core only; `rag` depends on it, never the reverse, so it
-// never pulls RAG's dependencies onto a prompt or agent user. The optional `llm4s-agent` and ScalaTest dependencies
-// come with the slices that use them. `llm4s-testkit` is test-only: the runner's specs script their model with
-// `ScriptedLLMClient`; no eval type needs a testkit type. `openaiCompatible` is test-only too: `CassetteReplaySpec`
+// never pulls RAG's dependencies onto a prompt or agent user. ScalaTest is optional, for `EvalSuite` only (slice d): a
+// user who extends it has ScalaTest already, and no one else gets it. `llm4s-agent` is optional too, for
+// `org.llm4s.eval.agent` only (`AgentTarget`, `Trajectory`, slice e), as `capabilities` takes `schemaDerivation`: an
+// agent user has it already, and a prompt or RAG user never gets it (nor a Frozen module an Experimental one).
+// `llm4s-testkit` is test-only: the runner's specs script their model with `ScriptedLLMClient`; no eval type needs a
+// testkit type. `openaiCompatible` is test-only too: `CassetteReplaySpec`
 // replays a full run, target and judge, through a real SDK-free provider client over `CassetteHttpClient` (#459).
 lazy val llm4sEval = (project in file("modules/eval"))
-  .dependsOn(core, testkit % Test, openaiCompatible % Test)
+  .dependsOn(core, agent % "optional", testkit % Test, openaiCompatible % Test)
   .settings(
     name := "llm4s-eval",
     commonSettings,
@@ -1133,7 +1171,9 @@ lazy val llm4sEval = (project in file("modules/eval"))
     Compile / mainClass             := None,
     Compile / discoveredMainClasses := Seq.empty,
     libraryDependencies ++= Seq(
-      Deps.ujson
+      Deps.cats,
+      Deps.ujson,
+      Deps.scalatest % "optional"
     )
   )
 
@@ -1366,6 +1406,7 @@ lazy val mcp = (project in file("modules/mcp"))
     Compile / mainClass                       := None,
     Compile / discoveredMainClasses           := Seq.empty,
     libraryDependencies ++= Seq(
+      Deps.cats,
       Deps.ujson,
       Deps.scalatest % Test,
       Deps.scalamock % Test,
@@ -1411,6 +1452,7 @@ lazy val speech = (project in file("modules/speech"))
     Compile / mainClass             := None,
     Compile / discoveredMainClasses := Seq.empty,
     libraryDependencies ++= Seq(
+      Deps.cats,
       // Declared together on purpose - see the note above: JNA is a version pin, not an
       // addition, and removing it downgrades rather than removes.
       Deps.vosk,
@@ -1445,6 +1487,7 @@ lazy val image = (project in file("modules/image"))
     Compile / mainClass             := None,
     Compile / discoveredMainClasses := Seq.empty,
     libraryDependencies ++= Seq(
+      Deps.cats,
       Deps.ujson,
       Deps.scalatest            % Test,
       Deps.scalamock            % Test,
@@ -2102,6 +2145,8 @@ lazy val deployService = (project in file("modules/deploy-service"))
     agentCheckpointSqlite,
     agentCheckpointPostgres,
     observabilityPrometheus,
+    // POST /agui/threads/{threadId} and GET /agui/runs/{entryId}: the AG-UI example routes (#2451, slice U4)
+    agentAgui,
     providerTestkit % Test
   )
   .enablePlugins(JavaAppPackaging, DockerPlugin)
@@ -2160,6 +2205,7 @@ lazy val examplesHttp = (project in file("modules/examples-http"))
     run / fork         := true,
     run / connectInput := true,
     libraryDependencies ++= Seq(
+      Deps.cats,
       Deps.catsEffect,
       Deps.fs2,
       Deps.http4sEmberServer,
@@ -2256,6 +2302,10 @@ lazy val samples = (project in file("modules//samples"))
     secretsAws   % Test,
     // Test scope: docs/reference/doctor.md's `Doctor.run` snippet is compiled (#2283).
     doctor % Test,
+    // Test scope: docs/guide/agents/ag-ui.md's snippets are compiled (#2451).
+    agentAgui % Test,
+    // Test scope: docs/guide/agents/a2a.md's snippet is compiled (#2450).
+    agentA2a % Test,
     // Test scope: docs/guide/reference-architecture.md's gateway policy is compiled and checked against the
     // enterprise overlay's application.conf (#2315), whose gateway section is driven against provider-testkit's
     // local server.
@@ -2265,7 +2315,9 @@ lazy val samples = (project in file("modules//samples"))
     repl % Test,
     // Test scope: docs/guide/agents/durable-checkpointers.md's and multiple-machines.md's Postgres snippets are
     // compiled (#2833).
-    agentCheckpointPostgres % Test
+    agentCheckpointPostgres % Test,
+    // Test scope: docs/guide/knowledge-graph.md's PostgresGraphStore snippets are compiled (#2985).
+    knowledgegraphPostgres % Test
   )
   .settings(
     name := "llm4s-samples",
@@ -2280,6 +2332,7 @@ lazy val samples = (project in file("modules//samples"))
     // Test scope unless noted: `JsonLibrariesGuideSpec` runs the recipes of docs/guide/json-libraries.md against the
     // real libraries. Samples are unpublished, so none of these reaches a user's classpath or a frozen module.
     libraryDependencies ++= Seq(
+      Deps.cats,
       Deps.circeCore  % Test,
       Deps.ujsonCirce % Test,
       Deps.playJson   % Test,
@@ -2458,6 +2511,7 @@ lazy val observability = (project in file("modules/observability"))
   .settings(
     name := "llm4s-observability",
     commonSettings,
+    libraryDependencies += Deps.cats,
     // Measured 94.52% statement coverage (`sbt "coverage; observability/test;
     // observability/coverageReport"`) on the code as carved out of core. Floor is the measured
     // value rounded down to the nearest 5. Never lower it.
@@ -2575,6 +2629,7 @@ lazy val agent = (project in file("modules/agent"))
     Compile / mainClass             := None,
     Compile / discoveredMainClasses := Seq.empty,
     libraryDependencies ++= Seq(
+      Deps.cats,
       Deps.ujson,
       Deps.fansi,
       Deps.ox,
@@ -2695,10 +2750,31 @@ lazy val agentMemory = (project in file("modules/agent-memory"))
     )
   )
 
+// `llm4s-agent-a2a` (#2450, design docs/superpowers/specs/2026-12-05-a2a-protocol-design.md, RFC 0014): an agent as an
+// A2A (Agent2Agent) 1.0 agent over the JSON-RPC binding - the agent card, tasks mapped onto threads, runs and
+// `StreamEvent`s, input-required onto suspensions. Transport-free, like AG-UI's adapter: a server passes request
+// bodies in and writes the replies out. Experimental, its own module so the frozen `llm4s-agent` does not move with
+// the protocol. Test scope: the agent's scripted clients and tools.
+lazy val agentA2a = (project in file("modules/agent-a2a"))
+  .dependsOn(agent % "compile->compile;test->test")
+  .settings(
+    name := "llm4s-agent-a2a",
+    commonSettings,
+    // Measured 94.40% statement coverage (`sbt "coverage; agentA2a/test; agentA2a/coverageReport"`) on its first
+    // version. Floor is the measured value rounded down to the nearest 5. Never lower it.
+    coverageFloor(90),
+    Compile / mainClass             := None,
+    Compile / discoveredMainClasses := Seq.empty,
+    libraryDependencies ++= Seq(
+      Deps.ujson,
+      Deps.scalatest % Test
+    )
+  )
+
 // `llm4s-agent-agui` (#2451, design docs/superpowers/specs/2026-12-01-agui-protocol-design.md, RFC 0012): AG-UI
 // protocol support, so a front end that speaks AG-UI drives an llm4s agent. Experimental, as it follows the protocol
 // in minor releases. Depends on `llm4s-agent` only (ujson comes through it): no HTTP library and no AG-UI SDK, so
-// every server can use it; the route lives in the server (`modules/deploy-service` in a later slice). Test scope:
+// every server can use it; the route lives in the server (`modules/deploy-service` has the example routes). Test scope:
 // the agent's test fixtures, and a JSON Schema validator that checks the events against AG-UI's published 1.0 schema.
 lazy val agentAgui = (project in file("modules/agent-agui"))
   .dependsOn(agent % "compile->compile;test->test")
@@ -2808,6 +2884,33 @@ lazy val knowledgegraphNeo4j = (project in file("modules/knowledgegraph-neo4j"))
     coverageFloor(80)
   )
 
+// `llm4s-knowledgegraph-postgres` (#2985) is a durable `GraphStore` on plain PostgreSQL, in the database pgvector RAG,
+// agent memory and checkpoints already use. Its own module, as every Postgres adapter is, so `llm4s-knowledgegraph`
+// stays free of a JDBC driver; the driver and HikariCP are declared here at the versions the other Postgres modules
+// use. The suites that need a server - the shared `GraphStoreContract` and the schema, atomicity and timeout cases -
+// are in `modules/it` (`@Docker`, against the pgvector service container); this module's own tests are the pure ones
+// (configuration, statements, the transaction wrapper over a scripted connection).
+lazy val knowledgegraphPostgres = (project in file("modules/knowledgegraph-postgres"))
+  .dependsOn(core, knowledgegraph)
+  .settings(
+    name := "llm4s-knowledgegraph-postgres",
+    commonSettings,
+    // Measured 97.67% statement coverage (`sbt "coverage; knowledgegraphPostgres/test;
+    // knowledgegraphPostgres/coverageReport"`) on its first version, over scripted connections; the server-side
+    // behaviour is `modules/it`'s, which this does not count. Floor is the measured value rounded down to the nearest
+    // 5. Never lower it.
+    coverageFloor(95),
+    Test / fork                     := true,
+    Compile / mainClass             := None,
+    Compile / discoveredMainClasses := Seq.empty,
+    libraryDependencies ++= Seq(
+      Deps.postgres,
+      Deps.hikariCP,
+      Deps.ujson,
+      Deps.scalatest % Test
+    )
+  )
+
 // Two OkHttp majors share this classpath, and it is left that way on purpose (#1132).
 // `anthropic-java` and `openai-java` bring `com.squareup.okhttp3:okhttp:4.12.0`; OpenTelemetry's
 // exporter brings `com.squareup.okhttp3:okhttp-jvm:5.x`. The artifact names differ, so nothing
@@ -2856,6 +2959,8 @@ lazy val it = (project in file("modules/it"))
     perplexity,
     jlama,
     knowledgegraphNeo4j,
+    // PostgresGraphStoreContractSpec and PostgresGraphStoreSpec (#2985), @Docker suites against the pgvector service
+    knowledgegraphPostgres,
     workspaceClient,
     observability,
     observabilityPrometheus,
@@ -2907,7 +3012,8 @@ lazy val it = (project in file("modules/it"))
       val dir = (samples / baseDirectory).value / "src" / "main" / "scala" / "org" / "llm4s" / "samples" / "kafka"
       Seq(dir / "Tickets.scala", dir / "TicketPipeline.scala")
     },
-    // The GraphStore contract Neo4jGraphStoreContractSpec passes (#2970), compiled here the same way
+    // The GraphStore contract Neo4jGraphStoreContractSpec (#2970) and PostgresGraphStoreContractSpec (#2985) pass,
+    // compiled here the same way
     Test / unmanagedSources +=
       (knowledgegraph / baseDirectory).value / "src" / "test" / "scala" / "org" / "llm4s" / "knowledgegraph" /
         "storage" / "GraphStoreContract.scala",
@@ -2927,6 +3033,7 @@ lazy val it = (project in file("modules/it"))
     // noticed rather than by quietly running nothing.
     Test / test := (Test / test).dependsOn(itTierCheck).evaluated,
     libraryDependencies ++= Seq(
+      Deps.cats         % Test,
       Deps.scalatest    % Test,
       Deps.fs2Kafka     % Test,
       Deps.kafkaClients % Test
@@ -2999,11 +3106,13 @@ lazy val docs = (project in file("modules/docs"))
     agentCheckpointSqlite,
     agentCheckpointPostgres,
     agentMemory,
+    agentA2a,
     agentAgui,
     agentTools,
     llm4sTapir,
     llm4sSttp,
     knowledgegraphNeo4j,
+    knowledgegraphPostgres,
     llm4sEffect,
     llm4sZio,
     llm4sPekko,
@@ -3079,11 +3188,13 @@ lazy val docs = (project in file("modules/docs"))
       (agentCheckpointSqlite / Compile / sources).value,
       (agentCheckpointPostgres / Compile / sources).value,
       (agentMemory / Compile / sources).value,
+      (agentA2a / Compile / sources).value,
       (agentAgui / Compile / sources).value,
       (agentTools / Compile / sources).value,
       (llm4sTapir / Compile / sources).value,
       (llm4sSttp / Compile / sources).value,
       (knowledgegraphNeo4j / Compile / sources).value,
+      (knowledgegraphPostgres / Compile / sources).value,
       (llm4sEffect / Compile / sources).value,
       (llm4sZio / Compile / sources).value,
       (llm4sPekko / Compile / sources).value,
@@ -3184,6 +3295,7 @@ lazy val javaRag = (project in file("modules/java-rag"))
     Compile / mainClass             := None,
     Compile / discoveredMainClasses := Seq.empty,
     libraryDependencies ++= Seq(
+      Deps.cats      % Test,
       Deps.scalatest % Test
     )
   )
@@ -3600,7 +3712,18 @@ lazy val scalafixOutput = (project in file("modules/scalafix-rules/output"))
     gemini,
     agent,
     memory,
-    memoryPostgres
+    memoryPostgres,
+    agentCheckpointPostgres,
+    jev,
+    secretsAws,
+    secretsVault,
+    knowledgegraph,
+    knowledgegraphNeo4j,
+    mcp,
+    image,
+    speech,
+    observability,
+    workspaceShared
   )
   .settings(scalafixTestLayout)
 
@@ -3645,7 +3768,18 @@ lazy val scalafixInput10 = (project in file("modules/scalafix-rules/input-1.0"))
       "agent",
       "memory",
       "memory-postgres",
-      "agent-tools"
+      "agent-tools",
+      "agent-checkpoint-postgres",
+      "jev",
+      "secrets-aws",
+      "secrets-vault",
+      "knowledgegraph",
+      "knowledgegraph-neo4j",
+      "mcp",
+      "image",
+      "speech",
+      "observability",
+      "workspace-shared"
     ).map(m => "org.llm4s" %% s"llm4s-$m" % scalafix10Llm4s)
   )
 

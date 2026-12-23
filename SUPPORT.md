@@ -6,8 +6,8 @@ Where to go depends on what you need.
 
 - **Discord:** [join the LLM4S server](https://discord.gg/4uvTPn6qww). It is the quickest place for "how do I ...?"
   questions and for talking to the maintainers and other users.
-- **Documentation:** [llm4s.org](https://llm4s.org). Start with [Getting started](https://llm4s.org/getting-started/),
-  then the [User guide](https://llm4s.org/guide/) and the [Reference](https://llm4s.org/reference/).
+- **Documentation:** [llm4s.org](https://llm4s.org). Start with [Getting started](https://llm4s.org/1.1/getting-started/),
+  then the [User guide](https://llm4s.org/1.1/guide/) and the [Reference](https://llm4s.org/1.1/reference/).
 
 ## I found a bug or want a feature
 
@@ -35,10 +35,10 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUC
 
 ## I am evaluating LLM4S for my organisation
 
-The [enterprise evaluation](https://llm4s.org/reference/enterprise-evaluation) page answers the questions an
+The [enterprise evaluation](https://llm4s.org/1.1/reference/enterprise-evaluation/) page answers the questions an
 open-source intake form asks (licence, governance, release and support, security, supply chain, data protection),
 each with a link to its evidence, and lists the known gaps with their issues. Legal and IP questions (licence,
-copyright, DCO, patents, third-party licences) are in the [Legal and IP FAQ](https://llm4s.org/reference/legal-faq).
+copyright, DCO, patents, third-party licences) are in the [Legal and IP FAQ](https://llm4s.org/1.1/reference/legal-faq/).
 
 ## I want to be listed as a user
 

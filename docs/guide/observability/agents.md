@@ -4,8 +4,9 @@ title: Agent tracing and metrics
 description: "Instrument an LLM4S agent service: the trace each run sends to Langfuse or OpenTelemetry, the agent runtime and run queue metrics, usage, cost and alerts."
 search_title: "Trace and monitor LLM agent runs in Scala"
 parent: Monitoring
-grand_parent: Operations
-nav_order: 4
+grand_parent: Production
+nav_order: 5
+type: guide
 ---
 
 # Agent tracing and metrics
@@ -36,7 +37,7 @@ Three independent pieces, each off until you ask for it:
 `llm4s.tracing.mode` (bound to `TRACING_MODE`) selects the backend; core builds `console` (the default) and `noop`
 itself and finds any other mode's backend on the classpath. `Tracing.fromSettings` returns a missing or failing backend
 as an error; whether to run untraced instead (`.getOrElse(new NoOpTracing())`) is the application's choice. The backends' own keys
-are in [Monitoring](index#configuration).
+are in [Monitoring](tracing#configuration).
 
 An agent service that queues its runs ([Running agents on several machines](../agents/multiple-machines)) wires all
 three like this:
@@ -157,7 +158,7 @@ In Langfuse, a top-level run's span also sets the trace itself (`langfuse.trace.
 `agent`, `conversation`) and adds one span per message of the turn under the run (`User Input <n>`,
 `LLM Generation <n>`, `System Message <n>`, or the message's class name). Every Langfuse observation is an
 OpenTelemetry span sent to Langfuse's OTLP endpoint, with its fields as `langfuse.*` attributes (see
-[Monitoring](index#what-gets-captured)).
+[Monitoring](tracing#what-gets-captured)).
 
 A tool call and a model call span their duration: a `chat <model>` span starts when the agent called the client and
 ends when the call's result was recorded, so it covers a `ReliableClient`'s retries of that call. Every other event is
@@ -271,12 +272,12 @@ call is recorded once, when it ends.
 | `llm4s.tokens` (`provider`, `model`, `type` = `input` or `output`) | `llm4s_tokens_total` | both modules |
 | `llm4s.cost.usd` (`provider`, `model`) | `llm4s_cost_usd_total` | both modules |
 | `llm4s.errors` (`provider`, `error_type`) | `llm4s_errors_total` | both modules |
-| `llm4s.retries` (`provider`) | `llm4s_retries_total` | Micrometer only, from `ReliableClient` |
-| `llm4s.circuit.breaker.transitions` (`provider`, `state`) | `llm4s_circuit_breaker_transitions_total` | Micrometer only, from `ReliableClient` |
-| `llm4s.reliability.errors` (`provider`, `error_type`) | `llm4s_reliability_errors_total` | Micrometer only, from `ReliableClient` |
+| `llm4s.retries` (`provider`) | `llm4s_retries_total` | both modules, from `ReliableClient` |
+| `llm4s.circuit.breaker.transitions` (`provider`, `state`) | `llm4s_circuit_breaker_transitions_total` | both modules, from `ReliableClient` |
+| `llm4s.reliability.errors` (`provider`, `error_type`) | `llm4s_reliability_errors_total` | both modules, from `ReliableClient` |
 
 Tag values and the image series are in [Micrometer metrics](micrometer#what-is-recorded); the Prometheus wiring, the
-`/metrics` endpoint and its limits are in [Monitoring](index#metrics).
+`/metrics` endpoint and its limits are in [Monitoring](metrics).
 
 ### Agent runtime and run queue
 
@@ -316,6 +317,11 @@ collector records its webhook deliveries. The names below are Micrometer's; Prom
 | `llm4s.agent.sweep.tombstones.reclaimed` | counter | none | Tombstones reclaimed | worker |
 | `llm4s.agent.sweep.entries.reclaimed` | counter | none | Closed entries past their ticket lifetime reclaimed | worker |
 | `llm4s.agent.worker.drained` | counter | `result` (`finished`, `cancelled`, `abandoned`) | Runs of a draining worker, by how they ended | worker |
+| `llm4s.relay.published` | counter | none | Live events a runtime gave its `LiveRelay` to send | the relay's collector |
+| `llm4s.relay.received` | counter | none | Live events of other runtimes delivered to a subscription | the relay's collector |
+| `llm4s.relay.dropped` | counter | `reason` (`outbound_full`, `send_failed`, `too_large`, `queue_guard`, `inbox_full`, `hold_expired`) | Relayed live events lost | the relay's collector |
+| `llm4s.relay.rejected` | counter | `reason` (`seal`, `tenant`, `replay`, `superseded`, `stale`) | Relayed frames refused; `stale` is one sent more than `maxAge` from the receiver's clock, or whose durable event did not come within `maxAge`, not counting the time the listener takes | the relay's collector |
+| `llm4s.relay.outbound.frames` | gauge | none | Frames waiting in a relay to be sent | the relay's collector |
 | `llm4s.agent.schedule.firings` | counter | `agent`, `outcome` (`submitted`, `skipped_busy`, `skipped_missed`, `abandoned`, `refused`) | Scheduled fire times settled | scheduler |
 | `llm4s.agent.schedule.missed` | counter | `agent` | Fire times passed over after an outage | scheduler |
 | `llm4s.agent.schedule.lateness` | timer, 100 ms to 1 h | `agent` | How late each submitted firing was queued, by the store's clock | scheduler |
@@ -389,7 +395,7 @@ In PromQL over the Prometheus series; thresholds are yours.
 | Subagents hitting limits or blocked | `increase(llm4s_agent_tasks_ended_total{status=~"step_limit_reached\|token_limit_reached\|blocked"}[1h])` | Children cut off or refused |
 | Top-level step limit, token limit or block | `increase(llm4s_agent_runs_ended_total{status=~"step_limit_reached\|token_limit_reached\|blocked"}[1h])` | Turns cut off or refused; the trace's `blocked_by` names the guardrail |
 | Provider errors | `sum by (provider) (rate(llm4s_requests_total{status!="success"}[5m])) / sum by (provider) (rate(llm4s_requests_total[5m]))`, `rate(llm4s_errors_total{error_type="rate_limit"}[5m])` | Per attempt: a retried call counts each try |
-| Retries and open circuits (Micrometer) | `rate(llm4s_retries_total[5m])`, `increase(llm4s_circuit_breaker_transitions_total{state="open"}[10m]) > 0` | `ReliableClient` retrying or refusing calls |
+| Retries and open circuits | `rate(llm4s_retries_total[5m])`, `increase(llm4s_circuit_breaker_transitions_total{state="open"}[10m]) > 0` | `ReliableClient` retrying or refusing calls |
 | Retention sweep failing | `increase(llm4s_agent_sweep_passes_total{result="failed"}[1h]) > 0` | Old threads and entries not reclaimed |
 | Spend | `sum by (model) (increase(llm4s_cost_usd_total[1h]))` | Estimated spend per model |
 
@@ -399,4 +405,4 @@ In PromQL over the Prometheus series; thresholds are yours.
 - [Micrometer metrics](micrometer) and [Provider exchange logging](provider-exchange-logging)
 - [Running agents on several machines](../agents/multiple-machines): the queue, workers, recovery and retention
 - [Streaming events](../agents/streaming): the durable events these traces are built from
-- [Production monitoring](../patterns/production-monitoring) and [Production deployment](../production-deployment)
+- [Monitoring](./) and [Production deployment](../production-deployment)

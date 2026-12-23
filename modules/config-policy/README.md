@@ -102,7 +102,7 @@ The `prod` preset caps each provider at its current models' largest window (open
 1000000, gemini 1048576, deepseek 163840) and keeps an environment-wide fallback of 1048576 for any
 provider without an entry (one added with `withAllowedProviders`, such as `openai-compatible`);
 a model above it needs an explicit per-provider cap. `dev` caps at 1048576. Per-provider recipes are in the
-[providers guide](../../docs/guide/providers.md#openai-compatible-endpoints).
+[OpenAI-compatible endpoints reference](../../docs/reference/providers/openai-compatible.md#config-policy).
 
 ## Run locally
 

@@ -3,10 +3,12 @@ layout: page
 title: Delegation
 description: "Delegate a bounded task to a typed subagent in LLM4S and get back only its typed report: inheritance, bounds, permissions and approvals."
 search_title: "Subagent delegation in Scala with typed reports"
-nav_order: 8
+nav_order: 7
 parent: Agents
 grand_parent: User Guide
 cites_open_issues: [2452]
+type: guide
+module: llm4s-agent
 ---
 
 # Delegation to subagents
@@ -74,6 +76,9 @@ yield result.answer
 A text subagent's report is its answer. A typed subagent answers in `O`'s schema (`AgentBuilder.withOutput`), and its
 report is that answer decoded. The child uses the parent's client and completion options unless `withModel` sets
 others: a model is not a capability, so it is inherited.
+
+[`OfflineSubagentExample`](/examples/#offline-subagent) runs one delegation through `task` from start to end with a
+scripted model and no API key: what the lead is offered, what the child receives and the report that comes back.
 
 ## Inheritance
 

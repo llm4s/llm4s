@@ -191,14 +191,15 @@ private[llm4s] object XaiDialect extends OpenAICompatibleDialect:
 
   /** The family of a configured model id, matched case-insensitively. */
   private[provider] def family(model: String): Family =
-    model.toLowerCase match {
+    model.toLowerCase(java.util.Locale.ROOT) match {
       case EffortModel()  => Family.Effort
       case LowHighModel() => Family.LowHigh
       case _              => Family.Other
     }
 
   /** Whether a [[Family.Effort]] model also takes `xhigh`: Grok 4.6 and later. */
-  private[provider] def takesXHigh(model: String): Boolean = XHighModel.matches(model.toLowerCase)
+  private[provider] def takesXHigh(model: String): Boolean =
+    XHighModel.matches(model.toLowerCase(java.util.Locale.ROOT))
 
   private val ReasoningModel =
     """grok-(?:3-mini|4|4\.[5-9]|4\.20-multi-agent|4\.20(?:-.*)?-reasoning|code-fast)(?:-.*)?""".r
@@ -210,6 +211,6 @@ private[llm4s] object XaiDialect extends OpenAICompatibleDialect:
    * A `-non-reasoning` variant never is.
    */
   private[provider] def isReasoningModel(model: String): Boolean = {
-    val id = model.toLowerCase
+    val id = model.toLowerCase(java.util.Locale.ROOT)
     !id.contains("non-reasoning") && ReasoningModel.matches(id)
   }

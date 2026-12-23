@@ -14,6 +14,8 @@ import org.slf4j.LoggerFactory
  * {{{
  * sbt "samples/runMain org.llm4s.samples.basic.DeepSeekTestExample"
  * }}}
+ *
+ * @needs api-key `DEEPSEEK_API_KEY`, with a `deepseek` section selected as the default provider
  */
 object DeepSeekTestExample {
   private val logger = LoggerFactory.getLogger(getClass)

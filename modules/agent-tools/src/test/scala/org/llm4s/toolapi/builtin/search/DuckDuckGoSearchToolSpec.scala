@@ -333,4 +333,16 @@ class DuckDuckGoSearchToolSpec extends AnyFlatSpec with Matchers {
     error should (include("cancelled").or(include("interrupted")))
     interruptRestored shouldBe false
   }
+
+  it should "search under a timeout as long as a FiniteDuration holds, read as no timeout" in {
+    val body = ujson.Obj("Heading" -> "Scala", "Abstract" -> "Scala is a programming language").render()
+    val result = DuckDuckGoSearchTool.search(
+      "https://api.duckduckgo.com",
+      "scala",
+      DuckDuckGoSearchConfig(timeout = FiniteDuration(Long.MaxValue, NANOSECONDS)),
+      new MockHttpClient(HttpResponse(200, body)),
+      () => ()
+    )
+    result.map(_.abstract_) shouldBe Right("Scala is a programming language")
+  }
 }

@@ -137,4 +137,15 @@ class DerivedToolsSpec extends AnyFlatSpec with Matchers {
     ToolMacros.snakeCase("v2Lookup") shouldBe "v2_lookup"
     ToolMacros.snakeCase("ping") shouldBe "ping"
   }
+
+  it should "be ASCII snake_case under a Turkish default locale, where I lower-cases to a dotless i (#3983)" in {
+    val previous = java.util.Locale.getDefault
+    try {
+      java.util.Locale.setDefault(java.util.Locale.forLanguageTag("tr"))
+      ToolMacros.snakeCase("listItems") shouldBe "list_items"
+      ToolMacros.snakeCase("getId") shouldBe "get_id"
+      ToolMacros.snakeCase("isIdle") shouldBe "is_idle"
+      ToolMacros.ValidName.matches(ToolMacros.snakeCase("listItems")) shouldBe true
+    } finally java.util.Locale.setDefault(previous)
+  }
 }

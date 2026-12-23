@@ -336,7 +336,7 @@ boundary"), so the state snapshot is sent here even with no state view: the view
 | `Suspension` field | `reason` | `toolCallId` | `message` | `responseSchema` | `metadata` |
 |---|---|---|---|---|---|
 | `approvals` | `tool_call` | the call's | the request's `reason` | `{approved: boolean, editedArgs?: object, reason?: string}`, `approved` required | `"ag-ui:tool-execution": "server"`; `llm4s`: tool name |
-| `questions` | `input_required` | the call's | none | none: `ToolQuestion` holds only codecs (`graph/tool/AgentTool.scala:227`), so there is no schema to send; the interrupts page says it should be set, and #3456 gives `ToolQuestion` an optional schema | `llm4s`: `question` (the tool's JSON) |
+| `questions` | `input_required` | the call's | none | the tool's answer schema when it declares one (`AgentTool.Asking(spec, schema)`, #3456, [RFC 0016](../../rfcs/0016-tool-question-answer-schema.md)), else none; the same for a delegated question | `llm4s`: `question` (the tool's JSON) |
 | `middlewareQuestions` | `llm4s:middleware_question` | the call's, for one raised around a tool call | none | none | `llm4s`: the middleware id, `question` |
 | `breakpoints` | `llm4s:breakpoint` | the call's, for a before-call breakpoint | none | none | `llm4s`: node, phase |
 | `delegated` approval | `llm4s:delegated_approval` | none | the child request's `reason` | as for `approvals` | `llm4s`: the child call's id, tool name and arguments, the child's thread and agent, the root `task` call id (`Suspension.taskCalls`); no `ag-ui:tool-execution` marker |
@@ -393,13 +393,55 @@ JSON*: the protocol recommends `approved` / `editedArgs`, and clients build thei
 **Decision.** `AguiStateView` is a function from the thread's latest `Checkpoint` to `Result[Option[ujson.Value]]`,
 `AguiStateView.none` by default. Without a view no state event is sent, except the `{}` snapshot an interrupt ending
 requires (decision 4). Because `RunAgentInput.state` is ignored, that `{}` replaces whatever state the client kept
-locally; the guide says so. With a view, the mapper sends `STATE_SNAPSHOT` after `RUN_STARTED` and, on each
+locally; the guide says so. With a view, the mapper sends `STATE_SNAPSHOT` after `RUN_STARTED` (when the thread has
+a checkpoint before the turn; see "As built" below) and, on each
 durable `CheckpointCommitted` whose record names a checkpoint, has the writer read the newest such checkpoint
 (`GraphRuntime.checkpoint`, coalesced as decision 2's "Buffers" says) and passes it to `AguiMapper.stateDelta`, which sends a
 `STATE_DELTA`: an RFC 6902 diff (`add`, `remove`, `replace` only) written here, or a new `STATE_SNAPSHOT` when the
 patch is larger than the value. `MESSAGES_SNAPSHOT` is sent once, before the terminal event, from the run's closing
 checkpoint, mapping `UserMessage`, `AssistantMessage` (text, `toolCalls` with arguments as a JSON string) and
 `ToolMessage` to their AG-UI roles; system messages are left out.
+
+As built (U3): a run's last commit is its terminal event (`RunCompleted`, `RunSuspended`, `RunFailed`, or
+`RunCancelled`/`RunTimedOut` against the checkpoint it stopped at), which names the closing checkpoint, not a
+`CheckpointCommitted`; both kinds of commit count, and the closing marks the checkpoint it read too, so the last
+state precedes the closing snapshot even when following stopped. The state at a checkpoint is the view of the newest
+checkpoint, from it back through the thread's history, that the view shows: the writer reads a batch's newest mark and
+goes further back only when that one holds an unpassed answer or the view shows nothing for it, as far as the state it
+settled last or the start of the turn. The history, not the parent's id: a hook that refuses an answer retracts its
+turn and deletes the turn's checkpoints, so what comes before its closing is the turn before. So where a client ends depends on the thread and not on how far it lagged, though a slow one skips states
+on the way. An interrupt ending's `STATE_SNAPSHOT`, which replaces the client's state, is resolved by the writer when it
+reaches it, after every mark before it; a reload of a suspended thread and the opening snapshot of its resume find the
+same state the same way, unless the checkpoints that showed it were pruned. When the run sent states and its turn was
+then retracted, and the thread it leaves shows none, the client is sent the newest state of the last turn that was not
+retracted, or `{}` when that cannot be read. A
+read for the state that fails is tried once more. No trailing answer the `afterAgent` hooks (output
+guardrails, a review that asks) have not passed reaches a client event. That is decided from the content, not from
+where the graph is held: a turn's answer is the thread's trailing assistant message with no tool call, and the tool
+loop's `turn` key records whether it passed, since the turn's input resets its outcome to none with the user message
+and the finish, once every hook passed, sets it to `Completed` or `Truncated` with the answer, each in one commit. A
+checkpoint whose trailing answer has neither outcome (and is not the closing of a run a guardrail blocked, which on a
+top-level thread alone writes `RunOutcome.Blocked` or `OutputInvalid` and retracts the turn, so the trailing answer
+is an earlier turn's; a delegated child's settlement can write `OutputInvalid` too, on the child's thread, which this
+stream never reads) is never given to the view; every other `Failed` closing (an abandon, a queue worker's stop or exhausted
+entry, a delegated child's settlement) keeps the answer and is not taken as a pass, and a `MESSAGES_SNAPSHOT` read
+from it leaves out that answer only, the user's message and the turn's tool calls kept. The same holds for the
+result's messages when the closing checkpoint cannot be read: a trailing answer is kept only for `Completed`,
+`Truncated` or `Blocked`. This covers every place a run can stop before the hooks passed: a cancel or a deadline
+while they run (also after a resumed `afterAgent` question), an `afterAgent` or wrapper question, a breakpoint after
+the model step or before the finish; a breakpoint after the finish shows the answer, which passed. A delegated
+subagent's answer stays in the child's thread, which this stream never reads. With `AguiIncomplete.Abandon`, a thread
+whose last run stopped with an unpassed answer is recovered first (`Agent.recover` runs the hooks again, which pass
+or block it), since `Agent.abandon` would keep that answer as the turn's history; if the recovery suspends its
+interrupts are sent (with `strictInterrupts`, `llm4s:resume_required`), the input's message not taken; if it is
+cancelled by an interrupt of the caller (or interrupted though it ended as its own outcome) the request ends
+`cancelled`, and if the client went away nothing more is written; and if it fails the input is refused with
+`llm4s:incomplete_run`. `RUN_STARTED` is written before the recovery, and the view of the state it left is the turn's
+opening `STATE_SNAPSHOT`. So a reload after a dropped connection still runs. Not enforced: an
+unpassed answer a later turn has buried (after the application's own `Agent.abandon`, or a queue worker's
+settlement, kept it as history) is no longer trailing, and shows as an earlier turn. Every other committed checkpoint is read as it arrives. A new thread has no checkpoint before
+the turn, so no `STATE_SNAPSHOT` follows its `RUN_STARTED`; its first view is a `STATE_SNAPSHOT` when the run first
+commits. A user or tool message with media is sent as AG-UI content parts.
 
 **Reasoning.** An agent's state is its messages plus whatever its middleware keeps (todos, files, memory); which of it
 a front end may see is the application's choice, and the safe default is none. A view over the checkpoint puts the
@@ -439,6 +481,21 @@ dependency*: the three operations needed fit in about 100 lines, and the module 
   out run leaves its checkpoint `Running`; the next input meets `AguiOptions.onIncomplete` (decision 7).
 - **A followed queued run** (settled point 1) has durable events only: `RUN_STARTED`, `CUSTOM` and state deltas,
   then the closing snapshot and terminal event, read from the closing checkpoint.
+  As built (U4): `AguiRun.follow(agent, submitter, entryId, scope)` follows a queue entry through
+  `RunSubmitter.follow`, which reads the store and so works from any instance, with no change to `llm4s-agent`. Its
+  `runId` label is the entry id and `RUN_STARTED` carries no llm4s run id (an entry can take several attempts). The
+  terminal event comes from the entry's outcome and closing checkpoint: a cancelled or interrupted entry is
+  `cancelled`, a timed-out run `llm4s:timed_out`, a guardrail block `llm4s:blocked`, other failures `llm4s:failed`,
+  and a `Done` entry the status its checkpoint records, or its pending interrupts. The run belongs to the queue: a
+  client that leaves stops the following, never the run. `RUN_FINISHED` has no `usage`. A `Done` entry whose closing
+  checkpoint was pruned ends without it: completed, `RUN_FINISHED` `success` with no `result` and no
+  `MESSAGES_SNAPSHOT` (an empty one would clear the client's list); suspended, `RUN_ERROR` `llm4s:history_pruned`,
+  since its interrupts cannot be offered and the run did not fail. A suspended entry whose closing checkpoint is kept
+  but is no longer the thread's latest, and whose latest checkpoint no longer holds the same parked interrupts (a
+  later turn answered some or all of them), ends `RUN_ERROR` `llm4s:superseded` (follow-up to #3855); one a state
+  update kept them on is still offered them, and only the interrupts the entry's checkpoint parked are offered. A
+  partial resume by a non-AG-UI caller reads as superseded; AG-UI's own resume refuses partial answers. A store error
+  while reading the thread for that check stays `llm4s:failed`.
 
 **Reasoning.** The content rule is about what is stored; an AG-UI response is a live channel to the caller who asked,
 under the run's tenant, which is what live events already are. Nothing in the mapping needs the log to hold more.
@@ -492,7 +549,10 @@ and takes:
   `Abandon`, so a reload after a dropped connection just works. `Refuse` is the default because abandoning loses the
   option to `recover`, which only the application can judge.
 - **A suspended thread** with no `resume`: the pending interrupts again, or with `strictInterrupts` a `RUN_ERROR`
-  (decision 4).
+  (decision 4). A resume that has started but not committed its first checkpoint still reads as suspended through
+  `Agent.pending`, so input is answered the same way then; a second `resume` is `RUN_ERROR` `llm4s:thread_busy`, and
+  `llm4s:interrupt_not_pending` once that checkpoint is committed; if the commit lands while it is being checked, it
+  can also be `llm4s:failed` (the runtime's `GraphError.NotSuspended`).
 - A `protocolVersion` whose major is not `1` is refused with `RUN_ERROR` `llm4s:unsupported_version`.
 
 A refusal before the run starts is `RUN_STARTED` then `RUN_ERROR`, so a client always sees a run open and close.

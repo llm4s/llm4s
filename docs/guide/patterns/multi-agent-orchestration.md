@@ -3,9 +3,11 @@ layout: page
 title: Multi-Agent Orchestration
 description: "Choose how several LLM4S agents work together in Scala: handoffs for routing, subagent delegation for bounded tasks, and agent graphs for parallel work."
 search_title: "Multi-agent orchestration patterns for Scala LLM apps"
-parent: Real-World Application Patterns
-grand_parent: Operations
-nav_order: 1
+parent: Agents
+grand_parent: User Guide
+nav_order: 8
+type: guide
+module: llm4s-agent
 ---
 
 # Multi-Agent Orchestration

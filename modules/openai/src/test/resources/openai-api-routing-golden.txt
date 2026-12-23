@@ -76,6 +76,7 @@ gpt-6.2-astra-healthcare
 gpt-6.2-astra-law
 gpt-6.2-sol
 gpt-6.2-sol-healthcare
+gpt-6.3-astra
 gpt-daybreak-blue-latest
 gpt-daybreak-red-latest
 o1-pro

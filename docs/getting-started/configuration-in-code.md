@@ -5,6 +5,8 @@ description: "Configure LLM4S from the config your app already has: a Typesafe C
 search_title: "Configure LLM4S from ciris, zio-config or plain values"
 parent: Getting Started
 nav_order: 8
+type: guide
+module: llm4s-core
 ---
 
 # Configuration in Code

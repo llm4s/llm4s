@@ -6,6 +6,7 @@ grand_parent: Tutorials
 nav_order: 2
 description: "Support assistant tutorial, part 2: classify a customer's message into a typed Ticket case class with a derived JSON schema and completeStructuredOf."
 search_title: "Support assistant tutorial 2: typed LLM answers in Scala"
+type: tutorial
 ---
 
 # Part 2: typed answers

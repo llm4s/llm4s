@@ -82,7 +82,7 @@ class OpenAIImageClient(config: OpenAIConfig, httpClient: HttpClient) extends Im
     } yield (openAIOptions, requestedSize)
 
     validated.flatMap { case (openAIOptions, requestedSize) =>
-      val editUrl = s"${config.baseUrl}/images/edits"
+      val editUrl = ImageUrls.endpoint(config.baseUrl, "/images/edits")
       val parts = scala.collection.mutable.ListBuffer[MultipartPart](
         MultipartPart.FilePart("image", imagePath, imagePath.getFileName.toString),
         MultipartPart.TextField("prompt", prompt),
@@ -223,7 +223,10 @@ class OpenAIImageClient(config: OpenAIConfig, httpClient: HttpClient) extends Im
     }.recover { case ex => Left(ImageErrors.fromThrowable(ex, "openai-image.request")(ImageUnknownError.apply)) }
 
   override def health(): Either[LLMError, ServiceStatus] = config.currentApiKey().flatMap { apiKey =>
-    val healthUrl = s"${config.baseUrl.stripSuffix("/images/generations").stripSuffix("/v1")}/v1/models"
+    // The trailing slashes go first, or `https://api.openai.com/v1/` would keep its `/v1` (#4086).
+    val apiRoot =
+      ImageUrls.withoutTrailingSlashes(config.baseUrl).stripSuffix("/images/generations").stripSuffix("/v1")
+    val healthUrl = ImageUrls.endpoint(apiRoot, "/v1/models")
 
     requireApiKey(apiKey)
       .flatMap { _ =>
@@ -377,7 +380,7 @@ class OpenAIImageClient(config: OpenAIConfig, httpClient: HttpClient) extends Im
     options.outputCompression.foreach(v => requestBody("output_compression") = Num(v.toDouble))
     options.user.foreach(v => requestBody("user") = Str(v))
 
-    val url = s"${config.baseUrl}/images/generations"
+    val url = ImageUrls.endpoint(config.baseUrl, "/images/generations")
 
     httpClient
       .post(

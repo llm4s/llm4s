@@ -33,8 +33,6 @@ import org.llm4s.trace.Tracing
 import org.llm4s.types.Result
 import upickle.default.{ ReadWriter, Reader }
 
-import java.nio.charset.StandardCharsets
-import java.security.MessageDigest
 import scala.annotation.{ tailrec, varargs }
 
 /**
@@ -71,7 +69,8 @@ final class AgentBuilder private (
   private val delegation: Option[DelegationConfig],
   private val inherited: AgentBuilder.Inherited,
   inputGuardrails: Vector[InputGuardrail],
-  outputGuardrails: Vector[OutputGuardrail]
+  outputGuardrails: Vector[OutputGuardrail],
+  private val clientTools: Boolean
 ):
 
   private def copy(
@@ -96,7 +95,8 @@ final class AgentBuilder private (
     delegation: Option[DelegationConfig] = delegation,
     inherited: AgentBuilder.Inherited = inherited,
     inputGuardrails: Vector[InputGuardrail] = inputGuardrails,
-    outputGuardrails: Vector[OutputGuardrail] = outputGuardrails
+    outputGuardrails: Vector[OutputGuardrail] = outputGuardrails,
+    clientTools: Boolean = clientTools
   ): AgentBuilder =
     new AgentBuilder(
       id,
@@ -122,7 +122,8 @@ final class AgentBuilder private (
       delegation,
       inherited,
       inputGuardrails,
-      outputGuardrails
+      outputGuardrails,
+      clientTools
     )
 
   /**
@@ -302,6 +303,20 @@ final class AgentBuilder private (
   @Experimental
   def withDelegation(config: DelegationConfig): AgentBuilder = copy(delegation = Some(config))
 
+  /**
+   * Lets the agent offer its model the client tools a run is given ([[Agent.withClientTools]], RFC 0017): tools the
+   * run's caller declares and runs itself, such as an AG-UI front end's. Without it such a run is refused, unless
+   * another agent of its handoff family has it; an agent without it is never offered them, also after a handoff. A
+   * client's names, descriptions and schemas reach the model's request without passing the input guardrails, so build
+   * an agent with it only when you trust, or have checked, what its clients declare.
+   *
+   * It adds a node to the agent's graph, so treat it as a change of the agent, not a switch. Adding it leaves threads at
+   * rest usable and refuses a suspended one, as any change of the agent does; taking it out again refuses every thread
+   * the agent has written since.
+   */
+  @Experimental
+  def withClientToolSupport(): AgentBuilder = copy(clientTools = true)
+
   /** This builder as a subagent's (design 4.45): its depth, its ancestors' permission rules and its granted tools. */
   private[agent] def inheriting(from: AgentBuilder.Inherited): AgentBuilder = copy(inherited = from)
 
@@ -395,7 +410,14 @@ final class AgentBuilder private (
       agents = compiled.map(_._1)
       root <- AgentId.of(id)
       // the run's spans, and its content to a tracer that captures it (#2950)
-      loop      <- ToolLoop.build(id, AgentBuilder.fingerprint(family), root, agents, tracing)
+      loop <- ToolLoop.build(
+        id,
+        AgentBuilder.fingerprint(family),
+        root,
+        agents,
+        tracing,
+        family.filter(_.clientTools).map(b => AgentId.unsafe(b.id)).toSet
+      )
       installed <- effective
     yield new Agent(
       root,
@@ -694,6 +716,8 @@ final class AgentBuilder private (
           .map(s => ujson.Obj("name" -> s.name, "definition" -> s.toolDefinition.render()))
       )
     if harness.isDefined && effective.isLeft then settings("harness") = "invalid"
+    // only when set, likewise
+    if clientTools then settings("clientTools") = true
     settings
 
 object AgentBuilder:
@@ -739,7 +763,8 @@ object AgentBuilder:
       delegation = None,
       inherited = Inherited.root,
       inputGuardrails = Vector.empty,
-      outputGuardrails = Vector.empty
+      outputGuardrails = Vector.empty,
+      clientTools = false
     )
 
   /** A stand-in for a task tool of `spec`, for a plan's inventory only: it is never run. */
@@ -886,4 +911,4 @@ object AgentBuilder:
    */
   private[agent] def fingerprint(family: Vector[AgentBuilder]): String =
     val canonical = ujson.Arr.from(family.sortBy(_.id).map(_.canonical)).render()
-    org.llm4s.util.Hex.of(MessageDigest.getInstance("SHA-256").digest(canonical.getBytes(StandardCharsets.UTF_8)))
+    org.llm4s.util.Hex.sha256(canonical)

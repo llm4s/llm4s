@@ -5,7 +5,7 @@ import java.util.Locale
 import org.llm4s.error.ContextError
 import org.llm4s.llmconnect.model.{ ContentPart, Message, ToolMessage }
 import org.llm4s.types.{ ArtifactKey, ContentSize, Result }
-import org.llm4s.util.BoundedJson
+import org.llm4s.util.{ BoundedJson, CodePointBoundary }
 import org.slf4j.LoggerFactory
 import ujson._
 
@@ -146,7 +146,7 @@ object ToolOutputCompressor {
     def externalizeEach(artifactStore: ArtifactStore): Result[Vector[ContentPart]] =
       rewriteEach(text => externalizeToolOutput(text, artifactStore, detectContentType(text)))
     def inline: Result[Vector[ContentPart]] =
-      rewriteEach(text => compressInlineContent(text, detectContentType(text)))
+      rewriteEach(text => compressInlineContent(text, detectContentType(text), threshold))
     val binary = texts.size == 1 && detectContentType(texts.head) == "binary"
 
     val rewritten: Option[Result[Vector[ContentPart]]] =
@@ -190,14 +190,23 @@ object ToolOutputCompressor {
     } yield createContentPointer(externalizedInfo)
   }
 
-  private def compressInlineContent(content: String, contentType: String): Result[String] =
+  private def compressInlineContent(content: String, contentType: String, threshold: Long): Result[String] =
     contentType match {
       case "json"          => compressStructuredData(content)
-      case "log" | "trace" => compressLogContent(content)
-      case "error"         => compressErrorContent(content)
+      case "log" | "trace" => compressLogContent(content).flatMap(cutIfUntouched(content, _, threshold))
+      case "error"         => compressErrorContent(content).flatMap(cutIfUntouched(content, _, threshold))
       case "binary"        => Right(content) // never cut: it would be useless, and nothing could restore it
       case _               => compressGenericText(content)
     }
+
+  /**
+   * The log and error compressors keep a log of few lines, or a trace of few frames, whole. Text is classed as a log or
+   * an error by a word it contains ("INFO ", "Exception", ...), so a web page or document that only mentions one would
+   * be kept whole at any size: one the compressor left untouched that is over `threshold` is cut as text instead (#4143).
+   */
+  private def cutIfUntouched(content: String, compressed: String, threshold: Long): Result[String] =
+    if (compressed == content && ContentSize.fromString(content).asBytes > threshold) compressGenericText(content)
+    else Right(compressed)
 
   /** The fewest characters a run of base64 needs before it counts as binary. */
   private val MinBase64Run = 256
@@ -311,28 +320,53 @@ object ToolOutputCompressor {
     val errorHeader = lines.take(3).mkString("\n")
 
     // Find stack trace portion
-    val stackLines =
-      lines.drop(3).filter(line => line.trim.startsWith("at ") || line.contains(".java:") || line.contains(".scala:"))
+    def isFrame(line: String) = line.trim.startsWith("at ") || line.contains(".java:") || line.contains(".scala:")
+    val body                  = lines.drop(3).toVector
+    val frames                = body.indices.filter(i => isFrame(body(i)))
 
-    stackLines.length match {
+    frames.length match {
       case n if n <= 10 => Right(content) // Keep short stacks as-is
       case _ =>
-        val topFrames    = stackLines.take(10)
-        val skippedCount = stackLines.length - 10
+        val topFrames = frames.take(10)
+        // A chained exception's "Caused by:" line names the root cause, usually the most useful line of the trace: each
+        // one is kept wherever it sits, with the frame that throws it, and every kept line stays in its original order
+        // (#4146)
+        val causes       = body.indices.filter(i => body(i).trim.startsWith("Caused by:"))
+        val causeFrames  = causes.map(_ + 1).filter(i => i < body.length && isFrame(body(i)))
+        val keptIndices  = (topFrames ++ causes ++ causeFrames).distinct.sorted
+        val skippedCount = frames.length - keptIndices.count(i => isFrame(body(i)))
+        val marker       = s"... [+$skippedCount additional stack frames] ..."
+        val (head, tail) = keptIndices.span(_ <= topFrames.last)
+        val kept         = head.map(body) ++ (if (skippedCount > 0) marker +: tail.map(body) else tail.map(body))
 
-        Right(s"$errorHeader\n${topFrames.mkString("\n")}\n... [+$skippedCount additional stack frames] ...")
+        Right((errorHeader +: kept).mkString("\n"))
     }
   }
 
+  /**
+   * Text over 1000 characters keeps its start and its end: the first 50 and the last 20 words, with a marker counting
+   * the words left out. With 70 words or fewer the two ends would overlap (minified code, a long token), and when the
+   * words left out are too short to pay for the marker the summary would be longer, so then it keeps the first 500
+   * and the last 200 characters instead, with `[+N characters]` counting the UTF-16 characters between them. Either
+   * way the result is shorter than the input (#3628).
+   */
   private def compressGenericText(content: String): Result[String] =
     content.length match {
       case len if len <= 1000 => Right(content)
       case _ =>
         val words = content.split("\\s+")
-        val summary = words.take(50).mkString(" ") +
-          s" ... [+${words.length - 50} words] ... " +
-          words.takeRight(20).mkString(" ")
-        Right(summary)
+        lazy val byWords =
+          words.take(50).mkString(" ") + s" ... [+${words.length - 70} words] ... " + words.takeRight(20).mkString(" ")
+        if (words.length > 70 && byWords.length < content.length) Right(byWords)
+        else {
+          val headEnd   = CodePointBoundary.floor(content, 500)
+          val tailStart = CodePointBoundary.floor(content, content.length - 200)
+          Right(
+            content.substring(0, headEnd) +
+              s" ... [+${tailStart - headEnd} characters] ... " +
+              content.substring(tailStart)
+          )
+        }
     }
 
   /**
@@ -364,7 +398,9 @@ object ToolOutputCompressor {
         s"Log output with $lineCount lines, $size bytes"
       case "error" =>
         val firstLine = content.split("\n").headOption.getOrElse("Error")
-        s"Error: ${firstLine.take(100)}, $size bytes"
+        // never cut inside an emoji: the summary goes to the model (#4051)
+        val shown = firstLine.substring(0, CodePointBoundary.floor(firstLine, math.min(firstLine.length, 100)))
+        s"Error: $shown, $size bytes"
       case _ =>
         s"${contentType.capitalize} content, $size bytes"
     }

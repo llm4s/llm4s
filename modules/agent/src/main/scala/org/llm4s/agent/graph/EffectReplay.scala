@@ -80,10 +80,7 @@ private[graph] object KeyDigest:
       // each UTF-16 code unit as is: a charset would replace an unpaired surrogate too
       case None => Array(0xff.toByte) ++ text.toArray.flatMap(c => Array((c >> 8).toByte, c.toByte))
 
-  // lower case, like the per-byte `%02x` it replaced, without a String.format per byte (#2633)
-  private val lowerHex = java.util.HexFormat.of()
-
-  def hex(bytes: Array[Byte]): String = lowerHex.formatHex(bytes)
+  def hex(bytes: Array[Byte]): String = org.llm4s.util.Hex.of(bytes)
 
 /**
  * One external effect, the identity its replay evidence is kept under (design §4.24): the SHA-256 of
@@ -147,7 +144,7 @@ object StateCheck:
 
   /** The SHA-256 of `bytes`. */
   def of(bytes: Array[Byte]): StateCheck =
-    "sha256:" + KeyDigest.hex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes))
+    "sha256:" + org.llm4s.util.Hex.sha256(bytes)
 
   /** The SHA-256 of `text`: of its UTF-8 when it is well-formed, else of an encoding no other text shares. */
   def of(text: String): StateCheck = of(KeyDigest.encoded(text))

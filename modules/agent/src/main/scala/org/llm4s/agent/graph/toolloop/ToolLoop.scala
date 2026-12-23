@@ -29,6 +29,8 @@ import org.llm4s.agent.graph.middleware.{
   ToolCallRequest
 }
 import org.llm4s.agent.graph.tool.{
+  ClientTool,
+  ClientToolSpec,
   AgentTool,
   AgentToolSpec,
   CallTimeout,
@@ -52,6 +54,7 @@ import upickle.default.ReadWriter
 
 import java.util.concurrent.atomic.{ AtomicInteger, AtomicReference }
 import scala.concurrent.duration.{ Duration, DurationLong, FiniteDuration }
+import scala.util.chaining.scalaUtilChainingOps
 import scala.util.{ Failure, Success, Try }
 
 /** Who asked for an approval: the tool itself, or a middleware's tool wrapper. All resume at the same approval node. */
@@ -175,25 +178,35 @@ final case class ToolQuestionRequest private (
   approved: Boolean = false,
   answered: Vector[GivenAnswer] = Vector.empty,
   /** The phase of the call that asked: `None` for `execute`, else the asking resume's key (design §4.24). */
-  phase: Option[IdempotencyKey] = None
+  phase: Option[IdempotencyKey] = None,
+  /**
+   * The JSON Schema of the answer, when the asking tool declared one (RFC 0016), rendered when it asked: it describes
+   * the answer for whoever gives it, and checks nothing. Do not mutate it.
+   */
+  answerSchema: Option[ujson.Obj] = None
 ) derives ReadWriter:
   def withAssistantMessageId(id: String): ToolQuestionRequest =
-    ToolQuestionRequest(id, call, question, idempotencyKey, approved, answered, phase)
+    ToolQuestionRequest(id, call, question, idempotencyKey, approved, answered, phase, answerSchema)
   def withCall(c: ToolCall): ToolQuestionRequest =
-    ToolQuestionRequest(assistantMessageId, c, question, idempotencyKey, approved, answered, phase)
+    ToolQuestionRequest(assistantMessageId, c, question, idempotencyKey, approved, answered, phase, answerSchema)
   def withQuestion(q: ujson.Value): ToolQuestionRequest =
-    ToolQuestionRequest(assistantMessageId, call, q, idempotencyKey, approved, answered, phase)
+    ToolQuestionRequest(assistantMessageId, call, q, idempotencyKey, approved, answered, phase, answerSchema)
   def withIdempotencyKey(k: IdempotencyKey): ToolQuestionRequest =
-    ToolQuestionRequest(assistantMessageId, call, question, k, approved, answered, phase)
+    ToolQuestionRequest(assistantMessageId, call, question, k, approved, answered, phase, answerSchema)
   def withApproved(a: Boolean): ToolQuestionRequest =
-    ToolQuestionRequest(assistantMessageId, call, question, idempotencyKey, a, answered, phase)
+    ToolQuestionRequest(assistantMessageId, call, question, idempotencyKey, a, answered, phase, answerSchema)
   def withAnswered(a: Vector[GivenAnswer]): ToolQuestionRequest =
-    ToolQuestionRequest(assistantMessageId, call, question, idempotencyKey, approved, a, phase)
+    ToolQuestionRequest(assistantMessageId, call, question, idempotencyKey, approved, a, phase, answerSchema)
   def withPhase(p: Option[IdempotencyKey]): ToolQuestionRequest =
-    ToolQuestionRequest(assistantMessageId, call, question, idempotencyKey, approved, answered, p)
+    ToolQuestionRequest(assistantMessageId, call, question, idempotencyKey, approved, answered, p, answerSchema)
+  def withAnswerSchema(schema: ujson.Obj): ToolQuestionRequest = withAnswerSchema(Some(schema))
+  def withAnswerSchema(schema: Option[ujson.Obj]): ToolQuestionRequest =
+    ToolQuestionRequest(assistantMessageId, call, question, idempotencyKey, approved, answered, phase, schema)
 
 @Experimental
 object ToolQuestionRequest:
+  // The defaults stay bare: `apply$default$6` and `$7` keep the erased types (`Vector<Nothing$>`, `None$`) that callers
+  // compiled against 1.0 and 1.1 link to, which an ascription would change (RFC 0016).
   def apply(
     assistantMessageId: String,
     call: ToolCall,
@@ -201,9 +214,22 @@ object ToolQuestionRequest:
     idempotencyKey: IdempotencyKey,
     approved: Boolean = false,
     answered: Vector[GivenAnswer] = Vector.empty,
-    phase: Option[IdempotencyKey] = None
+    phase: Option[IdempotencyKey] = None,
+    answerSchema: Option[ujson.Obj] = None
   ): ToolQuestionRequest =
-    new ToolQuestionRequest(assistantMessageId, call, question, idempotencyKey, approved, answered, phase)
+    new ToolQuestionRequest(assistantMessageId, call, question, idempotencyKey, approved, answered, phase, answerSchema)
+
+  /** The `apply` of 1.0 and 1.1, kept for code compiled against them. */
+  def apply(
+    assistantMessageId: String,
+    call: ToolCall,
+    question: ujson.Value,
+    idempotencyKey: IdempotencyKey,
+    approved: Boolean,
+    answered: Vector[GivenAnswer],
+    phase: Option[IdempotencyKey]
+  ): ToolQuestionRequest =
+    new ToolQuestionRequest(assistantMessageId, call, question, idempotencyKey, approved, answered, phase, None)
 
 /** The hook a middleware asked its question from. */
 @Experimental
@@ -531,8 +557,63 @@ final class ToolLoop private (
   continuations: Map[(AgentId, AgentNode), Set[NodeId]],
   modelNodes: Set[NodeId],
   root: AgentId,
-  stacks: Map[AgentId, MiddlewareStack]
+  stacks: Map[AgentId, MiddlewareStack],
+  toolSets: Map[AgentId, ToolSet],
+  compensating: Boolean,
+  /** What each agent's model is offered: its tools, its middleware's and its handoff stand-ins. */
+  offeredSets: Map[AgentId, ToolSet],
+  /** The `ask-client` node of each agent that can offer client tools (RFC 0017). */
+  clientNodes: Map[AgentId, NodeId]
 ):
+
+  /**
+   * Whether a run may offer `specs` (RFC 0017): an agent of the family must be able to, and no tool may share a name
+   * with another of them or with anything any agent of the family offers - a handoff would make it shadow that - or
+   * have a schema keyword an offering agent's validator does not support. The names known are the built agents': a
+   * tool only a `wrapModelCall` middleware adds to a request is not among them. `lenient` lets such a keyword through:
+   * the validator checks what it supports of the schema and leaves the rest.
+   */
+  private[agent] def offerable(specs: Vector[ClientToolSpec], lenient: Boolean = false): Result[Unit] =
+    if specs.isEmpty then Right(())
+    else
+      val names = specs.map(_.name)
+      val noSupport =
+        Option.when(clientNodes.isEmpty)("no agent of the family is built withClientToolSupport()").toVector
+      val duplicates =
+        names.distinct.filter(n => names.count(_ == n) > 1).map(n => s"client tool '$n': duplicate tool name")
+      val family = offeredSets.toVector.sortBy(_._1.value)
+      val taken =
+        for
+          name       <- names.distinct
+          (agent, _) <- family.filter((_, offered) => offered.get(name).isDefined)
+        yield s"client tool '$name': agent '${agent.value}' has a tool of that name"
+      val unsupported =
+        for
+          spec       <- if lenient then Vector.empty else specs
+          (_, tools) <- family.filter((agent, _) => clientNodes.contains(agent))
+          path       <- tools.validator.unsupported(spec.parameters)
+        yield s"client tool '${spec.name}': unsupported schema keyword at ${ClientToolSpec.shownPath(path)}"
+      // a client decides how many there are, so the error lists the first few
+      val listed   = 10
+      val problems = (noSupport ++ duplicates ++ taken ++ unsupported).distinct
+      val more     = Option.when(problems.size > listed)(s"and ${problems.size - listed} more")
+      if problems.isEmpty then Right(())
+      else Left(ValidationError("client tools", (problems.take(listed) ++ more).toList))
+
+  /**
+   * Whether a call to `name` is one a client tool takes (RFC 0017): the family can offer them, and no agent of it
+   * offers a tool of that name - a client tool never shares one. So a call is told without the request that declared
+   * the tool; a name the model made up reads as one too, and its call ends in an error, never with the client.
+   */
+  private[agent] def isClientCall(name: String): Boolean =
+    clientNodes.nonEmpty && !offeredSets.valuesIterator.exists(_.get(name).isDefined)
+
+  /** Whether a tool of the family declares a compensation, so the graph keeps the compensation journal (#2454). */
+  private[agent] def compensates: Boolean = compensating
+
+  /** Agent `agent`'s tool `name`, as its calls run: a middleware's tools included. */
+  private[agent] def toolOf(agent: AgentId, name: String): Option[AgentTool[?]] =
+    toolSets.get(agent).flatMap(_.get(name))
 
   /** Whether the family has a handoff target, whose admission depends on which agent a thread is with. */
   private[agent] def hasTargets: Boolean = stacks.size > 1
@@ -624,6 +705,13 @@ final class ToolLoop private (
    */
   def questions(suspended: RunResult.Suspended): Result[Vector[(InterruptId, ToolQuestionRequest)]] =
     pending[ToolQuestionRequest](suspended, node => askNodes.contains(node) && !delegationNodes.contains(node))
+
+  /** The client-tool calls a suspended run is waiting on (RFC 0017): answered with a `ClientToolResult`. */
+  private[agent] def clientCalls(
+    suspended: RunResult.Suspended
+  ): Result[Vector[(InterruptId, ToolQuestionRequest)]] =
+    val nodes = clientNodes.values.toSet
+    pending[ToolQuestionRequest](suspended, nodes.contains)
 
   /**
    * The `task` calls a suspended run is waiting on because their children suspended (design 4.46): each one's question
@@ -772,6 +860,9 @@ object ToolLoop:
   /** The tool a durable `ToolExecuted` names for a call to a tool the agent does not have. */
   val UnknownTool: String = "<unknown>"
 
+  /** The id of the message that model task `taskId` stores, which its calls name as their `assistantMessageId`. */
+  private[agent] def assistantMessageId(taskId: String): String = s"$taskId/assistant"
+
   /** A pending question, decoded as the asking tool's question type `Q`. */
   def question[Q: ReadWriter](request: ToolQuestionRequest): Result[Q] =
     Try(upickle.default.read[Q](request.question)).toResult
@@ -849,6 +940,16 @@ object ToolLoop:
     root: AgentId,
     agents: Vector[LoopAgent],
     tracing: Option[org.llm4s.trace.Tracing]
+  ): Result[ToolLoop] = build(id, version, root, agents, tracing, Set.empty)
+
+  /** [[build]], the agents in `offering` able to offer a run's client tools (RFC 0017). */
+  private[agent] def build(
+    id: String,
+    version: String,
+    root: AgentId,
+    agents: Vector[LoopAgent],
+    tracing: Option[org.llm4s.trace.Tracing],
+    offering: Set[AgentId]
   ): Result[ToolLoop] =
     for
       _ <- familyValid(root, agents)
@@ -856,7 +957,7 @@ object ToolLoop:
         acc.flatMap(done => prepare(agent).map(done :+ _))
       }
       _    <- boundaryPlacements(root, prepared)
-      loop <- assemble(id, version, root, prepared, tracing)
+      loop <- assemble(id, version, root, prepared, tracing, offering)
     yield loop
 
   /**
@@ -963,7 +1064,8 @@ object ToolLoop:
         DelegationKeys.input.id,
         DelegationKeys.counted.id,
         DelegationKeys.timedOut.id,
-        DelegationKeys.grant.id
+        DelegationKeys.grant.id,
+        Compensations.journal.id
       )
     def touches(keys: Set[StateKey[?, ?]]) = keys.exists(k => owned.contains(k.id))
     val clause =
@@ -992,8 +1094,11 @@ object ToolLoop:
     val approval: ResumeRef[ApprovalRequest, ApprovalDecision],
     val batch: DynamicJoin,
     val askRefs: Map[String, ResumeRef[ToolQuestionRequest, ujson.Value]],
+    /** Where every client call waits for its result, when this agent can offer client tools (RFC 0017). */
+    val askClient: Option[ResumeRef[ToolQuestionRequest, ujson.Value]],
     val askedRefs: Map[(MiddlewareId, MiddlewareHook), AskedRef[?]],
-    familyLocks: Boolean
+    familyLocks: Boolean,
+    familyCompensates: Boolean
   ):
     def agent: LoopAgent             = prepared.agent
     def tools: ToolSet               = prepared.tools
@@ -1011,6 +1116,14 @@ object ToolLoop:
      */
     def queueKey: Option[StateKey[LockSchedule, LockSchedule]] = Option.when(familyLocks)(queue)
 
+    /**
+     * [[Compensations.journal]], when a tool of any agent of the family declares a compensation (#2454); otherwise the
+     * key is not part of the graph, which stays as it was before compensations. Decided for the family, as
+     * [[queueKey]] is.
+     */
+    def journalKey: Option[StateKey[Vector[CompensationRecord], CompensationUpdate]] =
+      Option.when(familyCompensates)(Compensations.journal)
+
     /** What the model node, and a model wrapper's question node, may write. */
     def modelWrites: Set[StateKey[?, ?]] = ToolLoop.modelWrites ++ stack.writes ++ queueKey
 
@@ -1022,7 +1135,7 @@ object ToolLoop:
         LoopKeys.usage,
         DelegationKeys.counted,
         DelegationKeys.timedOut
-      )
+      ) ++ journalKey
 
     /** The keys this agent's tools and middleware may write: what an output Block may have to restore. */
     def harnessWrites: Set[StateKey[?, ?]] = tools.tools.flatMap(_.writes).toSet ++ stack.writes
@@ -1050,13 +1163,23 @@ object ToolLoop:
   private val inputWrites: Set[StateKey[?, ?]] =
     Set(Messages.key, LoopKeys.usage, LoopKeys.activeAgent, LoopKeys.turn, DelegationKeys.counted)
 
-  private def declare(b: GraphBuilder, prepared: Prepared, familyLocks: Boolean): AgentNodes =
+  private def declare(
+    b: GraphBuilder,
+    prepared: Prepared,
+    familyLocks: Boolean,
+    familyCompensates: Boolean,
+    offersClientTools: Boolean
+  ): AgentNodes =
     val prefix  = s"${prepared.agent.id.value}/"
     val collect = b.declare[Unit](s"${prefix}collect")
     val askRefs = prepared.tools.tools
       .filter(_.spec.question.isDefined)
       .map(t => t.spec.name -> b.declareResume[ToolQuestionRequest, ujson.Value](s"${prefix}ask/${t.spec.name}"))
       .toMap
+    // one node for every client call, so the graph never depends on what a client declares; no tool name has a slash,
+    // so it cannot be an `ask/<tool>` node's
+    val askClient =
+      Option.when(offersClientTools)(b.declareResume[ToolQuestionRequest, ujson.Value](s"${prefix}ask-client"))
     // one resume node per asking middleware and hook, so each answer is decoded with that middleware's codec
     val askedRefs = prepared.stack.ordered.flatMap { m =>
       m.declaredQuestion.toVector.flatMap { case codecs: ToolQuestion[?, ans] =>
@@ -1078,8 +1201,10 @@ object ToolLoop:
       approval = b.declareResume[ApprovalRequest, ApprovalDecision](s"${prefix}approval"),
       batch = b.dynamicJoin(s"${prefix}tool-batch", collect),
       askRefs = askRefs,
+      askClient = askClient,
       askedRefs = askedRefs,
-      familyLocks = familyLocks
+      familyLocks = familyLocks,
+      familyCompensates = familyCompensates
     )
 
   private def hookName(hook: MiddlewareHook): String =
@@ -1339,7 +1464,8 @@ object ToolLoop:
     version: String,
     root: AgentId,
     prepared: Vector[Prepared],
-    tracing: Option[org.llm4s.trace.Tracing]
+    tracing: Option[org.llm4s.trace.Tracing],
+    offering: Set[AgentId]
   ): Result[ToolLoop] =
     val messages = Messages.key
     val b        = GraphBuilder(id, version)
@@ -1349,7 +1475,16 @@ object ToolLoop:
     b.stateKey(DelegationKeys.timedOut)
     b.stateKey(DelegationKeys.grant)
     val locking = prepared.exists(_.tools.tools.exists(_.spec.locksOf.isDefined))
-    val agents  = prepared.map(p => p.agent.id -> declare(b, p, locking)).toMap
+    // whether any agent's tool declares a compensation: the journal is then part of the graph (#2454)
+    val compensating = prepared.exists(_.tools.tools.exists(_.spec.compensation.isDefined))
+    val agents       = prepared.map(p => p.agent.id -> declare(b, p, locking, compensating, offering(p.agent.id))).toMap
+    val journalWrites: Set[StateKey[?, ?]] = if compensating then Set(Compensations.journal) else Set.empty
+    // A turn's input clears the journal, so that it holds the latest turn's calls only - on every path that commits,
+    // an input Block included: a turn refused at its input must not leave the turn before it to be compensated in
+    // its place. The key is removed, not emptied, so the thread restores into a family without it again. Nothing is
+    // written to a thread that holds no journal, nor by a graph without the key.
+    def journalReset(state: ThreadState): StateUpdate =
+      if compensating then Compensations.cleared(state) else StateUpdate.empty
     // whether a transfer keeps the context, by (source, target)
     val preserves = prepared.flatMap(p => p.agent.handoffs.map(h => (p.agent.id, h.target) -> h.preserveContext)).toMap
     // every key a tool or middleware of the family may write: the input and the finish write them all
@@ -1390,7 +1525,12 @@ object ToolLoop:
         if answers.isEmpty then
           in.admission.foreach(a => hookContext(root, context, answers, state).countAdmitted(a.usage, a.calls))
         def blocked(error: LLMError) =
-          boundary(error, seeded.update.combine(usageOf(context)), context, GuardrailPhase.Input)
+          boundary(
+            error,
+            seeded.update.combine(usageOf(context)).combine(journalReset(state)),
+            context,
+            GuardrailPhase.Input
+          )
         // the stacks the input does not record as admitted, each on the query the one before returned
         def admitted: Either[LLMError, String] =
           owners.filterNot(o => in.admittedBy(o.agent.id)).foldLeft[Either[LLMError, String]](Right(in.query)) {
@@ -1436,12 +1576,17 @@ object ToolLoop:
         case Right(Left((owner, asked: MiddlewareAsked))) =>
           askedSuspend(owner, asked, MiddlewareHook.BeforeAgent, answers, Some(in), usageOf(context))
         case Right(Left((_, error))) =>
-          boundary(error, seeded.update.combine(usageOf(context)), context, GuardrailPhase.Input)
+          boundary(
+            error,
+            seeded.update.combine(usageOf(context)).combine(journalReset(state)),
+            context,
+            GuardrailPhase.Input
+          )
         case Right(Right((transformed, _))) if transformed.trim.isEmpty =>
           // stored, a blank query would fail every model call and every recover after it
           boundary(
             ValidationError("query", "beforeAgent returned a blank query"),
-            seeded.update.combine(usageOf(context)),
+            seeded.update.combine(usageOf(context)).combine(journalReset(state)),
             context,
             GuardrailPhase.Input
           )
@@ -1453,7 +1598,11 @@ object ToolLoop:
               val keys  = keysOf(hooks)
               val prior = written(remembered(Map.empty, keys, state), keys, after)
               NodeResult.Continue(
-                Command(seeded.update.combine(hooks).combine(usageOf(context)), seeded.routes)
+                // and no call of it recorded for compensation: the journal holds the latest turn's calls (#2454)
+                Command(
+                  seeded.update.combine(hooks).combine(usageOf(context)).combine(journalReset(state)),
+                  seeded.routes
+                )
                   // a new turn: no child of it has been counted yet
                   .update(DelegationKeys.counted, CountedUpdate.Reset)
                   .update(
@@ -1468,15 +1617,15 @@ object ToolLoop:
     def userParts(text: String, media: Vector[ContentPart]): Vector[ContentPart] =
       (if text.trim.isEmpty then Vector.empty else Vector(ContentPart.Text(text))) ++ media
 
-    val input = b.node[AgentInput]("input", writes = inputWrites ++ family.writes) { (in, state, context) =>
-      inputStep(in, state, context, Vector.empty)
+    val input = b.node[AgentInput]("input", writes = inputWrites ++ family.writes ++ journalWrites) {
+      (in, state, context) => inputStep(in, state, context, Vector.empty)
     }
 
     /** A middleware question's resume node: the asking task's step again, with every answer given so far. */
     def implementAsked[A](owner: AgentNodes, hook: MiddlewareHook, asked: AskedRef[A]): Unit =
       val writes = hook match
         // a handoff target's hooks asked at the handoff retract the turn from here, the transfer included (#3312)
-        case MiddlewareHook.BeforeAgent   => inputWrites ++ family.writes + LoopKeys.transfer
+        case MiddlewareHook.BeforeAgent   => inputWrites ++ family.writes ++ journalWrites + LoopKeys.transfer
         case MiddlewareHook.WrapModelCall =>
           // the model step again: with a response format, it may retract the turn, as the finish does
           owner.modelWrites ++
@@ -1500,9 +1649,10 @@ object ToolLoop:
             request.call.fold(missing("tool call")) { task =>
               // a tool call again: the usage its task records commits with its result, as the call-tool node's does
               val pipeline = steps(owner.agent.id).pipeline
+              val knowing  = pipeline.reviewed(task.call, context)
               withUsage(context)(
-                pipeline.resumed(state, task.call, context)(
-                  pipeline.reasked(task, request.approved, state, context, answers)
+                pipeline.resumed(state, task.call, knowing)(
+                  pipeline.reasked(task, request.approved, state, knowing, answers)
                 )
               )
             }
@@ -1535,7 +1685,7 @@ object ToolLoop:
           Vector(
             (agent, AgentNode.Model) -> asked(owner, MiddlewareHook.WrapModelCall),
             (agent, AgentNode.Tool) -> (asked(owner, MiddlewareHook.WrapToolCall) ++
-              owner.askRefs.values.map(_.node.id) + owner.approval.node.id),
+              owner.askRefs.values.map(_.node.id) ++ owner.askClient.map(_.node.id) + owner.approval.node.id),
             (agent, AgentNode.Finish) -> (asked(owner, MiddlewareHook.AfterAgent) ++ rootsAfterAgent)
           )
         }.toMap
@@ -1558,7 +1708,11 @@ object ToolLoop:
           prepared.map(p => ToolLoop.modelNode(p.agent.id)).toSet ++
             all.flatMap(owner => asked(owner, MiddlewareHook.WrapModelCall)),
           root,
-          prepared.map(p => p.agent.id -> p.stack).toMap
+          prepared.map(p => p.agent.id -> p.stack).toMap,
+          prepared.map(p => p.agent.id -> p.tools).toMap,
+          compensating,
+          prepared.map(p => p.agent.id -> p.offered).toMap,
+          all.flatMap(owner => owner.askClient.map(owner.agent.id -> _.node.id)).toMap
         )
       }
 
@@ -1611,6 +1765,7 @@ object ToolLoop:
         stack,
         nodes.approval,
         nodes.askRefs,
+        nodes.askClient,
         nodes.askedRefs,
         scheduledWith,
         content
@@ -1619,14 +1774,15 @@ object ToolLoop:
 
     b.implement(nodes.callTool, writes = callWrites) { (task, state, context) =>
       withUsage(context) {
-        tools.get(task.call.name) match
+        pipeline.resolve(task.call.name, context) match
           case None       => pipeline.error(task, s"Unknown tool '${task.call.name}'", context)
           case Some(tool) => pipeline.admit(tool, task, state, context)
       }
     }
 
     b.implement(nodes.approval.node, writes = callWrites) { (resumed, state, context) =>
-      withUsage(context)(pipeline.resumed(state, resumed.question.call, context)(approval(resumed, state, context)))
+      val knowing = pipeline.reviewed(resumed.question.call, context)
+      withUsage(context)(pipeline.resumed(state, resumed.question.call, knowing)(approval(resumed, state, knowing)))
     }
 
     def approval(resumed: Resumed[ApprovalRequest, ApprovalDecision], state: ThreadState, context: RunContext) =
@@ -1662,6 +1818,19 @@ object ToolLoop:
       }
     }
 
+    // a client's answer needs no more than the stored call, so the request that brings it need not repeat the tool
+    nodes.askClient.foreach { ref =>
+      b.implement(ref.node, writes = callWrites) { (resumed, state, context) =>
+        val tool    = ClientTool.named(resumed.question.call.name)
+        val knowing = context.withClientTool(tool)
+        withUsage(context)(
+          pipeline.resumed(state, resumed.question.call, knowing)(
+            pipeline.answered(tool, resumed.question, resumed.answer, state, knowing)
+          )
+        )
+      }
+    }
+
     // this agent's handoff tool names, to their targets' nodes
     val handoffs: Map[String, AgentNodes] =
       agent.handoffs.map(h => HandoffTools.toolName(h.target) -> family(h.target)).toMap
@@ -1686,7 +1855,7 @@ object ToolLoop:
     ): NodeResult =
       val assistant = completion.message
       val taskId    = context.position.taskId.value
-      val stored    = StoredMessage(s"$taskId/assistant", assistant)
+      val stored    = StoredMessage(ToolLoop.assistantMessageId(taskId), assistant)
       def appended(
         batch: Set[StateKey[?, ?]],
         hooked: Map[String, PriorValue] => Map[String, PriorValue] = identity
@@ -1999,7 +2168,12 @@ object ToolLoop:
           agent.maxPromptSectionTokens
         )
       yield
-        val request  = ModelRequest(view, nodes.offered, system)
+        val request = ModelRequest(
+          view,
+          // the run's client tools after the agent's own, when this agent can offer them (RFC 0017)
+          if nodes.askClient.isDefined then nodes.offered.offering(context.clientTools) else nodes.offered,
+          system
+        )
         val attempts = AtomicInteger(0)
         // every wrapper's update is checked as it returns, so one in a discarded response fails the run too
         val check = MiddlewareStack.WriteCheck()
@@ -2359,10 +2533,29 @@ object ToolLoop:
     stack: MiddlewareStack,
     approval: ResumeRef[ApprovalRequest, ApprovalDecision],
     askRefs: Map[String, ResumeRef[ToolQuestionRequest, ujson.Value]],
+    askClient: Option[ResumeRef[ToolQuestionRequest, ujson.Value]],
     askedRefs: Map[(MiddlewareId, MiddlewareHook), AskedRef[?]],
     scheduleOf: ThreadState => LockSchedule,
     content: Option[org.llm4s.trace.Tracing]
   ):
+
+    /**
+     * The tool a call to `name` runs: the agent's, else the run's client tool of that name when the agent can offer
+     * them (RFC 0017). Locks, writes and compensations are looked up in `tools` alone: a client tool has none.
+     */
+    def resolve(name: String, context: RunContext): Option[AgentTool[?]] =
+      tools.get(name).orElse(askClient.flatMap(_ => context.clientTools.get(name)))
+
+    /**
+     * `context` for a call that waited on an approval or a middleware question (RFC 0017). Only a call whose tool was
+     * known, and whose arguments passed its schema, reaches the middleware that raises one, and the agent's own tools
+     * cannot have changed since - they are part of the graph version. So one that names no tool now was a client
+     * tool's, which the request that brings the review - often another person's - need not repeat. The client's schema
+     * went with the request that declared it, so arguments a reviewer edits are checked only when theirs repeats it.
+     */
+    def reviewed(call: ToolCall, context: RunContext): RunContext =
+      if askClient.isEmpty || resolve(call.name, context).isDefined then context
+      else context.withClientTool(ClientTool.named(call.name))
 
     /**
      * `context` with the model calls the turn may still make (design 4.45): the active agent's step limit, a child's
@@ -2494,7 +2687,7 @@ object ToolLoop:
       outcome: ToolExecutionOutcome,
       duration: FiniteDuration
     ): Unit =
-      val tool = if tools.get(call.name).isDefined then call.name else ToolLoop.UnknownTool
+      val tool = if resolve(call.name, context).isDefined then call.name else ToolLoop.UnknownTool
       AgentEvents.ToolExecuted.emit(
         context,
         events.ToolExecuted(agent.value, call.id, tool, duration, outcome, Some(key))
@@ -2567,7 +2760,7 @@ object ToolLoop:
       context: RunContext,
       answers: Vector[GivenAnswer]
     ): NodeResult =
-      tools.get(call.name) match
+      resolve(call.name, context) match
         case None => error(task, s"Unknown tool '${call.name}'", context)
         case Some(tool) =>
           checked(tool, task, call, context) match
@@ -2668,15 +2861,18 @@ object ToolLoop:
             .fromThrowable(thrown, s"tool ${tool.spec.name}")
             .fold[Refusal](Refusal.Invalid(describe(thrown)))(Refusal.Cancelled(_))
         }
+      val validator = tools.validatorOf(tool.spec.name)
       for
-        violations <- code(
-          tools.validatorOf(tool.spec.name).validate(tool.spec.argumentSchema, argumentsOf(tool, call))
+        schema <- code(tool match
+          case client: ClientTool => client.checked(validator)
+          case _                  => tool.spec.argumentSchema
         )
-        _         <- Either.cond(violations.isEmpty, (), Refusal.Invalid(violations.mkString("; ")))
-        args      <- decode(tool, call).left.map(Refusal.Invalid(_))
-        check     <- code(tool.spec.validateDecoded(args))
-        _         <- check.left.map(e => Refusal.Invalid(e.message))
-        resources <- code(tool.spec.resourcesOf(args))
+        violations <- code(validator.validate(schema, argumentsOf(tool, call)))
+        _          <- Either.cond(violations.isEmpty, (), Refusal.Invalid(violations.mkString("; ")))
+        args       <- decode(tool, call).left.map(Refusal.Invalid(_))
+        check      <- code(tool.spec.validateDecoded(args))
+        _          <- check.left.map(e => Refusal.Invalid(e.message))
+        resources  <- code(tool.spec.resourcesOf(args))
       yield (args, resources)
 
     /** The resources a call with decoded `args` touches, from its tool's `withResources`. */
@@ -3015,9 +3211,13 @@ object ToolLoop:
                   .progress(context, events.ToolCallResult(call.id, ContentPart.text(parts), isError = false))
                 traceContent(call, task.idempotencyKey, ContentPart.text(parts), isError = false, context, took)
                 executed(task.call, task.idempotencyKey, context, ToolExecutionOutcome.Succeeded, took)
+                // a tool that declares a compensation has the call recorded with its result, in one commit (#2454)
+                val compensable = Compensations
+                  .recorded(agent, tool, call.id, task.idempotencyKey, argumentsOf(tool, call), success.content)
                 NodeResult.Continue(
                   Command(success.update, Nil)
                     .update(results, ToolResult(task.assistantMessageId, call.id, parts, isError = false))
+                    .pipe(c => compensable.fold(c)(c.update(Compensations.journal, _)))
                 )
           else
             failRun(
@@ -3044,7 +3244,10 @@ object ToolLoop:
         case ToolOutcome.Ask(question) if chain.raisedBy.isDefined =>
           middlewareAsked(task, call, approved, chain.raisedBy.get, question, context, took, answers, resumed)(failRun)
         case ToolOutcome.Ask(question) =>
-          (tool.spec.question, askRefs.get(name)) match
+          val askRef = tool match
+            case _: ClientTool => askClient
+            case _             => askRefs.get(name)
+          (tool.spec.question, askRef) match
             case (Some(declared: ToolQuestion[q, ?]), Some(ref)) =>
               // a question of another type than the declared one fails to encode: a tool bug, like an undeclared one
               Try(upickle.default.writeJs(question.asInstanceOf[q])(using declared.questionCodec)).toResult match
@@ -3059,7 +3262,11 @@ object ToolLoop:
                       task.idempotencyKey,
                       approved,
                       answers,
-                      phase
+                      phase,
+                      // as `AgentToolSpec.argumentSchema` renders a tool's arguments
+                      declared.answerSchema.map(_.toJsonSchema(strict = false)).collect { case schema: ujson.Obj =>
+                        schema
+                      }
                     ),
                     ref
                   )

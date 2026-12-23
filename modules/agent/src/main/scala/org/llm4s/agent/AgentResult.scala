@@ -112,6 +112,8 @@ enum AgentStatus:
  * @param taskCalls for each delegated interrupt's first segment (the root thread's interrupt it goes through), the id
  *   of the root thread's `task` call that waits on the child (#2451). A nested interrupt's `ChildRef.toolCallId` names
  *   the child's own `task` call instead. Empty when nothing is delegated
+ * @param clientCalls calls to client tools ([[Agent.withClientTools]], RFC 0017), for the run's caller to run: answer
+ *   each with `result.reply(id, ClientToolResult(content))`. Never in `questions`
  */
 @Experimental
 final case class Suspension private (
@@ -120,15 +122,17 @@ final case class Suspension private (
   middlewareQuestions: Vector[(InterruptId, MiddlewareQuestionRequest)],
   breakpoints: Vector[(InterruptId, BreakpointRequest)],
   delegated: Vector[(InterruptId, DelegatedRequest)],
-  taskCalls: Map[InterruptId, ToolCallId]
+  taskCalls: Map[InterruptId, ToolCallId],
+  clientCalls: Vector[(InterruptId, ToolQuestionRequest)]
 ):
   def withApprovals(value: Vector[(InterruptId, ApprovalRequest)]): Suspension     = copy(approvals = value)
   def withQuestions(value: Vector[(InterruptId, ToolQuestionRequest)]): Suspension = copy(questions = value)
   def withMiddlewareQuestions(value: Vector[(InterruptId, MiddlewareQuestionRequest)]): Suspension =
     copy(middlewareQuestions = value)
-  def withBreakpoints(value: Vector[(InterruptId, BreakpointRequest)]): Suspension = copy(breakpoints = value)
-  def withDelegated(value: Vector[(InterruptId, DelegatedRequest)]): Suspension    = copy(delegated = value)
-  def withTaskCalls(value: Map[InterruptId, ToolCallId]): Suspension               = copy(taskCalls = value)
+  def withBreakpoints(value: Vector[(InterruptId, BreakpointRequest)]): Suspension   = copy(breakpoints = value)
+  def withDelegated(value: Vector[(InterruptId, DelegatedRequest)]): Suspension      = copy(delegated = value)
+  def withTaskCalls(value: Map[InterruptId, ToolCallId]): Suspension                 = copy(taskCalls = value)
+  def withClientCalls(value: Vector[(InterruptId, ToolQuestionRequest)]): Suspension = copy(clientCalls = value)
 
 @Experimental
 object Suspension:
@@ -139,9 +143,21 @@ object Suspension:
     middlewareQuestions: Vector[(InterruptId, MiddlewareQuestionRequest)] = Vector.empty,
     breakpoints: Vector[(InterruptId, BreakpointRequest)] = Vector.empty,
     delegated: Vector[(InterruptId, DelegatedRequest)] = Vector.empty,
-    taskCalls: Map[InterruptId, ToolCallId] = Map.empty
+    taskCalls: Map[InterruptId, ToolCallId] = Map.empty,
+    clientCalls: Vector[(InterruptId, ToolQuestionRequest)] = Vector.empty
   ): Suspension =
-    new Suspension(approvals, questions, middlewareQuestions, breakpoints, delegated, taskCalls)
+    new Suspension(approvals, questions, middlewareQuestions, breakpoints, delegated, taskCalls, clientCalls)
+
+  /** The 1.1 signature, kept for binary compatibility: no `clientCalls`. */
+  def apply(
+    approvals: Vector[(InterruptId, ApprovalRequest)],
+    questions: Vector[(InterruptId, ToolQuestionRequest)],
+    middlewareQuestions: Vector[(InterruptId, MiddlewareQuestionRequest)],
+    breakpoints: Vector[(InterruptId, BreakpointRequest)],
+    delegated: Vector[(InterruptId, DelegatedRequest)],
+    taskCalls: Map[InterruptId, ToolCallId]
+  ): Suspension =
+    new Suspension(approvals, questions, middlewareQuestions, breakpoints, delegated, taskCalls, Vector.empty)
 
   /** The 1.0 signature, kept for binary compatibility: no `taskCalls`. */
   def apply(
@@ -151,7 +167,7 @@ object Suspension:
     breakpoints: Vector[(InterruptId, BreakpointRequest)],
     delegated: Vector[(InterruptId, DelegatedRequest)]
   ): Suspension =
-    new Suspension(approvals, questions, middlewareQuestions, breakpoints, delegated, Map.empty)
+    new Suspension(approvals, questions, middlewareQuestions, breakpoints, delegated, Map.empty, Vector.empty)
 
 /**
  * The outcome of one agent run: where it ran, how it ended, and the thread's state at its end. A

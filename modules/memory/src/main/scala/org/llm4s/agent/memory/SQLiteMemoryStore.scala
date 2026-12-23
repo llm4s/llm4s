@@ -67,7 +67,7 @@ final class SQLiteMemoryStore private (
           deleteIds(remove.map(_.value)) // store, then delete: an id in both goes, as `MemoryStore.replace` says
         }
         this
-      }.toEither.left.map(e => ProcessingError("sqlite-replace", s"Failed to replace memories: ${e.getMessage}"))
+      }.toEither.left.map(e => MemoryErrors.failed("sqlite-replace", "Failed to replace memories")(e))
     }
 
   /**
@@ -91,7 +91,7 @@ final class SQLiteMemoryStore private (
     bounds: MemoryBounds
   ): Result[(TransactionalMemoryStore, AppliedWrite)] =
     Try(readApplied(key.value).isDefined).toEither.left
-      .map(e => ProcessingError("sqlite-apply", s"Failed to read applied write: ${e.getMessage}"))
+      .map(e => MemoryErrors.failed("sqlite-apply", "Failed to read applied write")(e))
       .flatMap(applied => if (applied) Right(add) else embedMissing(add))
       .flatMap(adds => applyEmbedded(key, token, adds, remove, bounds))
 
@@ -140,9 +140,7 @@ final class SQLiteMemoryStore private (
           if (rs.next()) rs.getInt(1) else 0
         )
       }
-    }.toEither.left.map(e =>
-      ProcessingError("sqlite-applied-count", s"Failed to count applied writes: ${e.getMessage}")
-    )
+    }.toEither.left.map(e => MemoryErrors.failed("sqlite-applied-count", "Failed to count applied writes")(e))
 
   /**
    * `body` in one write transaction, after fencing `token` for `key.scope`: a token older than the scope's newest is
@@ -168,7 +166,7 @@ final class SQLiteMemoryStore private (
         }
       }
     }.toEither.left
-      .map(e => ProcessingError(operation, s"Failed to apply memory write: ${e.getMessage}"))
+      .map(e => MemoryErrors.failed(operation, "Failed to apply memory write")(e))
       .flatten
 
   private def readApplied(key: String): Option[AppliedWrite] =
@@ -234,7 +232,7 @@ final class SQLiteMemoryStore private (
       Try {
         inTransaction(writeAll(embedded))
         this
-      }.toEither.left.map(e => ProcessingError("sqlite-store", s"Failed to store memory: ${e.getMessage}"))
+      }.toEither.left.map(e => MemoryErrors.failed("sqlite-store", "Failed to store memory")(e))
     }
 
   /**
@@ -246,7 +244,7 @@ final class SQLiteMemoryStore private (
       Try {
         if (embedded.nonEmpty) inTransaction(writeAll(embedded))
         this
-      }.toEither.left.map(e => ProcessingError("sqlite-store", s"Failed to store memories: ${e.getMessage}"))
+      }.toEither.left.map(e => MemoryErrors.failed("sqlite-store", "Failed to store memories")(e))
     }
 
   /**
@@ -312,7 +310,7 @@ final class SQLiteMemoryStore private (
   }
 
   override def get(id: MemoryId): Result[Option[Memory]] =
-    Try(readRow(id)).toEither.left.map(e => ProcessingError("sqlite-get", s"Failed to get memory: ${e.getMessage}"))
+    Try(readRow(id)).toEither.left.map(e => MemoryErrors.failed("sqlite-get", "Failed to get memory")(e))
 
   /** The memory stored under `id`, read on this store's connection (inside its transaction, if one is open). */
   private def readRow(id: MemoryId): Option[Memory] =
@@ -352,7 +350,7 @@ final class SQLiteMemoryStore private (
           (if (plan.needsMatches) memories.filter(filter.matches).take(limit) else memories).toSeq
         }
       }
-    }.toEither.left.map(e => ProcessingError("sqlite-recall", s"Failed to recall memories: ${e.getMessage}"))
+    }.toEither.left.map(e => MemoryErrors.failed("sqlite-recall", "Failed to recall memories")(e))
 
   /**
    * Full-text search by FTS5: the memories `filter` accepts holding any of the query's phrases, best first. FTS5's
@@ -371,7 +369,7 @@ final class SQLiteMemoryStore private (
         case None => searchSome(query, topK, filter)
         case Some(service) =>
           Try(service.embedQuery(query)).toEither.left
-            .map(e => ProcessingError("sqlite-search", s"Embedding the query failed: ${e.getMessage}"))
+            .map(e => MemoryErrors.failedScrubbed("sqlite-search", "Embedding the query failed")(e))
             .flatten match {
             case Right(vector) =>
               semanticSearch(vector, topK, filter).flatMap {
@@ -434,7 +432,7 @@ final class SQLiteMemoryStore private (
         }
       }
     }.toEither.left
-      .map(e => ProcessingError("sqlite-search", s"Failed to search memories: ${e.getMessage}"))
+      .map(e => MemoryErrors.failed("sqlite-search", "Failed to search memories")(e))
       .flatMap { candidates =>
         if (candidates.isEmpty) Right(None)
         else
@@ -459,7 +457,7 @@ final class SQLiteMemoryStore private (
             Iterator.continually(rs).takeWhile(_.next()).map(rowToMemory).map(m => m.id -> m).toMap
           }
         }
-      }.toEither.left.map(e => ProcessingError("sqlite-search", s"Failed to read memories: ${e.getMessage}"))
+      }.toEither.left.map(e => MemoryErrors.failed("sqlite-search", "Failed to read memories")(e))
 
   private def searchSome(query: String, topK: Int, filter: MemoryFilter): Result[Seq[ScoredMemory]] =
     Try {
@@ -503,14 +501,14 @@ final class SQLiteMemoryStore private (
           (if (plan.needsMatches) scored.filter(sm => filter.matches(sm.memory)).take(topK) else scored).toSeq
         }
       }
-    }.toEither.left.map(e => ProcessingError("sqlite-search", s"Failed to search memories: ${e.getMessage}"))
+    }.toEither.left.map(e => MemoryErrors.failed("sqlite-search", "Failed to search memories")(e))
 
   /** Delete the memory and its full-text entry, in one transaction. */
   override def delete(id: MemoryId): Result[MemoryStore] =
     Try {
       inTransaction(deleteIds(Seq(id.value)))
       this
-    }.toEither.left.map(e => ProcessingError("sqlite-delete", s"Failed to delete memory: ${e.getMessage}"))
+    }.toEither.left.map(e => MemoryErrors.failed("sqlite-delete", "Failed to delete memory")(e))
 
   override def deleteMatching(filter: MemoryFilter): Result[MemoryStore] =
     Try {
@@ -531,9 +529,7 @@ final class SQLiteMemoryStore private (
         }
       }
       this: MemoryStore
-    }.toEither.left.map(e =>
-      ProcessingError("sqlite-delete-matching", s"Failed to delete matching memories: ${e.getMessage}")
-    )
+    }.toEither.left.map(e => MemoryErrors.failed("sqlite-delete-matching", "Failed to delete matching memories")(e))
 
   private def bindAndUpdate(sql: String, params: Seq[Any]): Int =
     Using.resource(connection.prepareStatement(sql)) { stmt =>
@@ -607,7 +603,7 @@ final class SQLiteMemoryStore private (
           }
         }
       }.toEither.left
-        .map(e => ProcessingError("sqlite-update", s"Failed to update memory: ${e.getMessage}"))
+        .map(e => MemoryErrors.failed("sqlite-update", "Failed to update memory")(e))
         .flatten
     } yield result
 
@@ -631,7 +627,7 @@ final class SQLiteMemoryStore private (
           }
         }
       }
-    }.toEither.left.map(e => ProcessingError("sqlite-count", s"Failed to count memories: ${e.getMessage}"))
+    }.toEither.left.map(e => MemoryErrors.failed("sqlite-count", "Failed to count memories")(e))
 
   override def clear(): Result[MemoryStore] =
     Try {
@@ -640,7 +636,7 @@ final class SQLiteMemoryStore private (
         stmt.executeUpdate("DELETE FROM memories")
       })
       this
-    }.toEither.left.map(e => ProcessingError("sqlite-clear", s"Failed to clear memories: ${e.getMessage}"))
+    }.toEither.left.map(e => MemoryErrors.failed("sqlite-clear", "Failed to clear memories")(e))
 
   override def recent(limit: Int = 10, filter: MemoryFilter = MemoryFilter.All): Result[Seq[Memory]] =
     recall(filter, limit)
@@ -695,7 +691,7 @@ final class SQLiteMemoryStore private (
                 Iterator.continually(rs).takeWhile(_.next()).map(r => r.getString(1) -> r.getString(2)).toVector
               }
             }
-          }.toEither.left.map(e => ProcessingError("sqlite-embed", s"Failed to read memories: ${e.getMessage}"))
+          }.toEither.left.map(e => MemoryErrors.failed("sqlite-embed", "Failed to read memories")(e))
 
         def write(rows: Vector[(String, String)], vectors: Seq[Array[Float]]): Result[Int] =
           Try {
@@ -714,7 +710,7 @@ final class SQLiteMemoryStore private (
                   .sum
               }
             }
-          }.toEither.left.map(e => ProcessingError("sqlite-embed", s"Failed to store embeddings: ${e.getMessage}"))
+          }.toEither.left.map(e => MemoryErrors.failed("sqlite-embed", "Failed to store embeddings")(e))
 
         @scala.annotation.tailrec
         def loop(after: Option[String], total: Int): Result[Int] =
@@ -770,7 +766,7 @@ final class SQLiteMemoryStore private (
           )
         }
       }
-    }.toEither.left.map(e => ProcessingError("sqlite-stats", s"Failed to count memories: ${e.getMessage}"))
+    }.toEither.left.map(e => MemoryErrors.failed("sqlite-stats", "Failed to count memories")(e))
 
   /** How many memories there are, how many have an embedding, and of which dimensions. */
   def vectorStats: Result[VectorStoreStats] =
@@ -786,7 +782,7 @@ final class SQLiteMemoryStore private (
         )(rs => Iterator.continually(rs).takeWhile(_.next()).map(_.getInt(1)).toSet)
         VectorStoreStats(totalMemories = total, embeddedMemories = embedded, embeddingDimensions = dims)
       }
-    }.toEither.left.map(e => ProcessingError("sqlite-stats", s"Failed to get stats: ${e.getMessage}"))
+    }.toEither.left.map(e => MemoryErrors.failed("sqlite-stats", "Failed to get stats")(e))
 
   private def narrowing(filter: MemoryFilter): FilterSupport.Narrowing =
     FilterSupport.narrow(filter)(leafSql)
@@ -958,9 +954,9 @@ object SQLiteMemoryStore {
       case e: ClassNotFoundException =>
         ConfigurationError(s"SQLite JDBC driver not found: ${e.getMessage}")
       case e: SQLException =>
-        ProcessingError("sqlite-open", s"Failed to open SQLite database: ${e.getMessage}")
+        MemoryErrors.failed("sqlite-open", "Failed to open SQLite database")(e)
       case e: Throwable =>
-        ProcessingError("sqlite-init", s"Unexpected error creating SQLite store: ${e.getMessage}")
+        MemoryErrors.failed("sqlite-init", "Unexpected error creating SQLite store")(e)
     }
 
   /**
@@ -995,7 +991,7 @@ object SQLiteMemoryStore {
         if (memory) if (shared) Some(s"sqlite-memory:$path") else None
         else Some(s"sqlite:${canonical(onWindows(path))}")
       }
-    }.toEither.left.map(e => ProcessingError("sqlite-identity", s"Cannot resolve the path of $dbPath: ${e.getMessage}"))
+    }.toEither.left.map(e => MemoryErrors.failed("sqlite-identity", s"Cannot resolve the path of $dbPath")(e))
 
   /** `target` without its `//authority`: SQLite accepts only an empty one or `localhost`. */
   private def withoutAuthority(target: String): String =

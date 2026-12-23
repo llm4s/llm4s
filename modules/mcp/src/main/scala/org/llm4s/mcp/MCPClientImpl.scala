@@ -7,8 +7,10 @@ import org.llm4s.types.Result
 import org.slf4j.LoggerFactory
 import ujson.Value
 
-import java.util.concurrent.atomic.AtomicLong
-import scala.util.{ Failure, Success, Try }
+import java.util.concurrent.atomic.{ AtomicLong, AtomicReference }
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
+import scala.util.{ Failure, Success, Try, Using }
 
 /**
  * `MCPClient` implementation that connects to an MCP server over JSON-RPC.
@@ -38,8 +40,9 @@ import scala.util.{ Failure, Success, Try }
  * received them, so none had run. A request that failed in any other way may have run and is never re-sent.
  *
  * == Thread safety ==
- * This class is not thread-safe. Concurrent calls to `initialize`, `getTools`,
- * or `close` from different threads require external synchronisation.
+ * The handshake and lost-session recovery are serialised, so concurrent requests that lose one session share one
+ * new handshake (#4093). `close` may run beside other calls: one that is still waiting for its reply may fail or get
+ * it, one that needs a connection while the client is being closed is refused, and none leaves a connection open.
  *
  * @param config Server configuration including transport type, URL/command, and timeout.
  */
@@ -47,10 +50,19 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
 
   /** A client with pins of its own (#3405); an [[MCPToolRegistry]] passes one store per server, kept across clients. */
   def this(config: MCPServerConfig) = this(config, new MCPClientImpl.ToolPins)
-  private val logger                                      = LoggerFactory.getLogger(getClass)
-  private[mcp] var transport: Option[MCPTransportImpl]    = None
-  private val requestId                                   = new AtomicLong(0)
-  private var initialized                                 = false
+  private val logger = LoggerFactory.getLogger(getClass)
+  // Atomic, so a close cannot lose a transport another call has just opened
+  private val transportRef = new AtomicReference[Option[MCPTransportImpl]](None)
+  private val requestId    = new AtomicLong(0)
+  // The transport the last handshake was completed on: the client is initialised while that is still its transport
+  @volatile private var ready: Option[MCPTransportImpl] = None
+  // Closes begun and ended. A handshake refuses to begin between the two, and gives up what it opened if one began since
+  private val closesBegun                = new AtomicLong(0)
+  private val closesEnded                = new AtomicLong(0)
+  private val closeLock                  = new ReentrantLock // held while a transport is being closed
+  private val sessionLock                = new ReentrantLock
+  private var sessionEpoch               = 0L                // guarded by sessionLock
+  private var lastRecovery: Result[Unit] = Right(())         // shared with waiters; guarded by sessionLock
   @volatile private var toolHints: Map[String, ToolHints] = Map.empty
   @volatile private var outputSchemas: Map[String, Value] = Map.empty
   private var negotiatedVersion: Option[String]           = None
@@ -63,62 +75,101 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
    * a lost session, #3072), or on a new one. An HTTP config tries Streamable HTTP first and falls back to HTTP+SSE
    * when the server refuses the `initialize` POST with a 4xx (#3079).
    */
-  private def connect(): Result[(MCPTransportImpl, JsonRpcResponse)] =
+  private def connect(closesSeen: Long): Result[(MCPTransportImpl, JsonRpcResponse)] =
     transport match {
-      case Some(t) =>
-        t.sendRequest(createInitializeRequest()) match {
-          case Right(response)                 => Right(t -> response)
-          case Left(cancelled: CancelledError) => Left(cancelled)
-          case Left(error)                     => Left(SimpleError(s"Initialize request failed: ${error.message}"))
-        }
+      case Some(t) => greet(t).map(t -> _)
       case None =>
         config.transport match {
-          case http: StreamableHTTPTransport => tryHttpTransportWithFallback(http.url, http.name, http.http)
-          case http: SSETransport            => tryHttpTransportWithFallback(http.url, http.name, http.http)
+          case http: StreamableHTTPTransport => tryHttpTransportWithFallback(http.url, http.name, http.http, closesSeen)
+          case http: SSETransport            => tryHttpTransportWithFallback(http.url, http.name, http.http, closesSeen)
           case stdio: StdioTransport =>
             val stdioTransport = StdioTransportImpl.of(stdio, config.timeout)
-            transport = Some(stdioTransport)
-            connect()
+            take(stdioTransport, closesSeen).flatMap(_ => greet(stdioTransport)).map(stdioTransport -> _)
         }
+    }
+
+  /**
+   * Makes `t` the client's transport, before anything is sent on it, so that a close that comes meanwhile finds it and
+   * closes it. If one has begun since `closesSeen` it may have looked too early: then `t` is given up here.
+   */
+  private def take(t: MCPTransportImpl, closesSeen: Long): Result[Unit] = {
+    transport = Some(t)
+    if (closesBegun.get == closesSeen) Right(())
+    else {
+      giveUp(t)
+      Left(wasClosed)
+    }
+  }
+
+  /** Closes `t`, which is then no longer the client's transport if it was. */
+  private def giveUp(t: MCPTransportImpl): Unit = closing {
+    transportRef.updateAndGet(current => current.filterNot(_ eq t)): Unit
+    t.close()
+  }
+
+  /**
+   * Runs `body`, which closes a transport of this client: every close of one is made here, and they take turns. One that
+   * finds another under way waits for it, a second at most and on an interrupted thread too, whose interrupt is kept.
+   * For once a close has returned, its caller may close the HTTP client it supplied, which the other still needs.
+   */
+  private def closing(body: => Unit): Unit = {
+    val until       = System.nanoTime() + TimeUnit.SECONDS.toNanos(1)
+    var interrupted = Thread.interrupted()
+    var held        = false
+    while (!held && System.nanoTime() < until)
+      CancelledError.catchInterrupt(closeLock.tryLock(until - System.nanoTime(), TimeUnit.NANOSECONDS)) match {
+        case Right(got) => held = got
+        case Left(_)    => interrupted = true
+      }
+    if (interrupted) Thread.currentThread().interrupt()
+    Using.resource(new AutoCloseable { def close(): Unit = if (held) closeLock.unlock() })(_ => body)
+  }
+
+  private def wasClosed: LLMError = SimpleError(s"MCP client for ${config.name} was closed")
+
+  /** The server's reply to `initialize`, sent on `t`. */
+  private def greet(t: MCPTransportImpl): Result[JsonRpcResponse] =
+    t.sendRequest(createInitializeRequest()).left.map {
+      case cancelled: CancelledError => cancelled
+      case error                     => SimpleError(s"Initialize request failed: ${error.message}")
     }
 
   // Unified HTTP transport logic: try Streamable HTTP first, fall back to HTTP+SSE
   private def tryHttpTransportWithFallback(
     url: String,
     name: String,
-    http: MCPHttpOptions
+    http: MCPHttpOptions,
+    closesSeen: Long
   ): Result[(MCPTransportImpl, JsonRpcResponse)] = {
     logger.info(s"Attempting to connect using Streamable HTTP transport to $url")
     val newTransport = new StreamableHTTPTransportImpl(url, name, config.timeout, http)
 
-    newTransport.sendRequest(createInitializeRequest()) match {
+    take(newTransport, closesSeen).flatMap(_ => newTransport.sendRequest(createInitializeRequest())) match {
       case Right(response) =>
         logger.info(s"Connected to ${config.name} using Streamable HTTP transport")
-        transport = Some(newTransport)
         Right(newTransport -> response)
       case Left(refused: MCPHttpStatus) if MCPClientImpl.fallsBackToLegacy(refused.status) =>
         // The specification's backwards-compatibility rule: a 4xx to the initialize POST means the server may
         // speak only the 2024-11-05 HTTP+SSE transport.
         logger.info(s"Server refused Streamable HTTP (HTTP ${refused.status}), attempting fallback to HTTP+SSE")
-        newTransport.close()
+        giveUp(newTransport)
 
         val oldTransport = new SSETransportImpl(url, name, config.timeout, http)
-        oldTransport.sendRequest(createInitializeRequest()) match {
+        take(oldTransport, closesSeen).flatMap(_ => oldTransport.sendRequest(createInitializeRequest())) match {
           case Right(response) =>
             logger.info(s"Connected to ${config.name} using HTTP+SSE transport (2024-11-05)")
-            transport = Some(oldTransport)
             Right(oldTransport -> response)
           case Left(cancelled: CancelledError) =>
-            oldTransport.close()
+            giveUp(oldTransport)
             Left(cancelled)
           case Left(fallbackError) =>
             logger.error(s"Both transport methods failed. New: ${refused.message}, Old: ${fallbackError.message}")
-            oldTransport.close()
+            giveUp(oldTransport)
             Left(SimpleError(s"Failed to connect with both transports. Latest error: ${fallbackError.message}"))
         }
       case Left(error) =>
         logger.error(s"Failed to connect using Streamable HTTP transport: ${error.message}")
-        newTransport.close()
+        giveUp(newTransport)
         Left(error)
     }
   }
@@ -151,36 +202,63 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
    * `notifications/initialized` notification. A version the client does not support ends the handshake and closes the
    * transport, as the specification asks.
    */
-  override def initialize(): Result[Unit] =
-    if (initialized) Right(())
-    else
-      connect().flatMap { case (transportImpl, response) =>
-        for {
-          result  <- response.result.toRight(SimpleError("Initialize request failed: no result in response"))
-          version <- negotiate(result)
-          _ = transportImpl.useProtocolVersion(version)
-          _ <- notifyInitialized(transportImpl)
-        } yield {
-          negotiatedVersion = Some(version)
-          serverCaps = result.objOpt.flatMap(_.get("capabilities"))
-          initialized = true
-          logger.info(s"Initialized MCP client for ${config.name} with protocol $version")
-        }
-      }
+  override def initialize(): Result[Unit] = {
+    // Read before the wait for the lock: a call that was waiting as the client was closed does not connect it again
+    val closesDone = closesEnded.get
+    val closesSeen = closesBegun.get
+    withSessionLock[Unit] {
+      if (initialized) Right(())
+      else if (closesDone < closesSeen || closesBegun.get != closesSeen) Left(wasClosed)
+      else connect(closesSeen).flatMap { case (transportImpl, response) => completeHandshake(transportImpl, response) }
+    }
+  }
 
-  private def negotiate(result: Value): Result[String] =
+  private def initialized: Boolean = transport.exists(t => ready.exists(_ eq t))
+
+  /** The rest of the handshake on `transportImpl`, once the server has replied to `initialize`. */
+  private def completeHandshake(transportImpl: MCPTransportImpl, response: JsonRpcResponse): Result[Unit] =
+    for {
+      result  <- response.result.toRight(SimpleError("Initialize request failed: no result in response"))
+      version <- negotiate(result, transportImpl)
+      _ = transportImpl.useProtocolVersion(version)
+      _ <- notifyInitialized(transportImpl)
+      _ = {
+        negotiatedVersion = Some(version)
+        serverCaps = result.objOpt.flatMap(_.get("capabilities"))
+        ready = Some(transportImpl)
+      }
+      // The client may have been closed since: a caller told all is well would go on, and connect it again
+      _ <- Either.cond(initialized, (), wasClosed)
+    } yield logger.info(s"Initialized MCP client for ${config.name} with protocol $version")
+
+  /**
+   * Runs `body` holding the session lock. The wait for the lock can be interrupted (#3402): the call then returns a
+   * `CancelledError`, with the interrupt flag set again, as the transports do.
+   */
+  private def withSessionLock[A](body: => Result[A]): Result[A] =
+    CancelledError.catchInterrupt(sessionLock.lockInterruptibly()) match {
+      case Left(interrupted) =>
+        Thread.currentThread().interrupt()
+        Left(CancelledError("mcp.session", Some(interrupted)))
+      case Right(()) =>
+        Using.resource(new AutoCloseable { def close(): Unit = sessionLock.unlock() })(_ => body)
+    }
+
+  private def negotiate(result: Value, transportImpl: MCPTransportImpl): Result[String] =
     result.objOpt.flatMap(_.get("protocolVersion")).flatMap(_.strOpt) match {
       case None => Left(SimpleError("Invalid initialization response format"))
       case Some(version) if MCPClientImpl.SupportedProtocolVersions.contains(version) => Right(version)
       case Some(version) =>
         logger.error(s"MCP server ${config.name} answered with protocol $version, which this client does not support")
-        close()
+        // not `close`, which would refuse the calls waiting for this handshake: they are to hear of the version too
+        giveUp(transportImpl)
+        forgetTools()
         Left(SimpleError(s"Unsupported protocol version: $version"))
     }
 
   private def notifyInitialized(transportImpl: MCPTransportImpl): Result[Unit] =
     transportImpl.sendNotification(
-      JsonRpcNotification(jsonrpc = "2.0", method = "notifications/initialized", params = Some(ujson.Obj()))
+      JsonRpcNotification(jsonrpc = "2.0", method = MCPTransportImpl.Initialized, params = Some(ujson.Obj()))
     ) match {
       case Left(cancelled: CancelledError) => Left(cancelled)
       case Left(notificationError)         =>
@@ -206,12 +284,44 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
     transportImpl: MCPTransportImpl,
     newRequest: () => JsonRpcRequest
   ): Result[JsonRpcResponse] =
-    sendCancelling(transportImpl, newRequest()) match {
-      case Left(lost: MCPSessionLost) =>
+    // Taken under the lock, so a request made while a recovery runs waits for it (#4093)
+    // The epoch is read before the request is built, not taken from the session id the request carried.
+    // If another call recovers to a new session and that one expires too before this request is sent,
+    // recover() skips the handshake and this request's one retry fails. That needs two expiries within one
+    // request's window, and MCPSessionLost means the server did not run the request, so nothing runs twice.
+    withSessionLock[Long](Right(sessionEpoch)).flatMap { epoch =>
+      sendCancelling(transportImpl, newRequest()) match {
+        case Left(lost: MCPSessionLost) =>
+          recover(transportImpl, epoch, lost).flatMap(_ => sendCancelling(transportImpl, newRequest()))
+        case other => other
+      }
+    }
+
+  /**
+   * Runs the handshake again, unless another request has made an attempt since `seenEpoch`: then that attempt's
+   * outcome, a failure too, is shared, so one loss of the session costs one handshake however many calls saw it.
+   *
+   * It runs on `transportImpl`, the transport the session was lost on, or not at all: once the client has been closed
+   * that is no longer its transport, and one opened here for a call that is about to fail would never be closed.
+   */
+  private def recover(transportImpl: MCPTransportImpl, seenEpoch: Long, lost: MCPSessionLost): Result[Unit] =
+    withSessionLock[Unit] {
+      if (sessionEpoch != seenEpoch) lastRecovery
+      else if (!transport.exists(_ eq transportImpl))
+        Left(SimpleError(s"MCP client for ${config.name} was closed during the call"))
+      else {
         logger.warn(s"MCP server ${config.name}: ${lost.message}; running the handshake again and retrying once")
-        initialized = false
-        initialize().flatMap(_ => sendCancelling(transportImpl, newRequest()))
-      case other => other
+        ready = None
+        val outcome = greet(transportImpl).flatMap(completeHandshake(transportImpl, _))
+        outcome match {
+          // this caller's own interrupt, not the server's answer: the next call makes its own attempt
+          case Left(_: CancelledError) => outcome
+          case _ =>
+            lastRecovery = outcome
+            sessionEpoch += 1
+            outcome
+        }
+      }
     }
 
   /**
@@ -422,11 +532,21 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
       }
     } yield ()
 
+  private[mcp] def transport: Option[MCPTransportImpl]               = transportRef.get()
+  private[mcp] def transport_=(open: Option[MCPTransportImpl]): Unit = transportRef.set(open)
+
   // Closes the transport connection and resets initialization state
   override def close(): Unit = {
-    transport.foreach(_.close())
-    transport = None
-    initialized = false
+    closesBegun.incrementAndGet(): Unit
+    Using.resource(new AutoCloseable { def close(): Unit = closesEnded.incrementAndGet(): Unit }) { _ =>
+      closing {
+        transportRef.getAndSet(None).foreach(_.close())
+        forgetTools()
+      }
+    }
+  }
+
+  private def forgetTools(): Unit = {
     toolHints = Map.empty
     outputSchemas = Map.empty
   }
@@ -659,7 +779,7 @@ object MCPClientImpl {
     }
     val fields = toolJson.objOpt.map(o => DefinitionFields.flatMap(k => o.get(k).map(k -> canonical(_)))).getOrElse(Nil)
     val bytes  = ujson.write(ujson.Obj.from(fields)).getBytes(java.nio.charset.StandardCharsets.UTF_8)
-    java.security.MessageDigest.getInstance("SHA-256").digest(bytes).map("%02x".format(_)).mkString
+    org.llm4s.util.Hex.sha256(bytes)
   }
 
   /** The most `tools/list` pages read from one server, a bound on a server that pages for ever (#3075). */

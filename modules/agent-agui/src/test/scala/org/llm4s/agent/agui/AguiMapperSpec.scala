@@ -204,6 +204,17 @@ class AguiMapperSpec extends AnyFlatSpec with Matchers:
     m.on(toolResult("c2", "Rejected: no")) shouldBe Vector(ToolCallResult("r1.c2.result", "c2", "Rejected: no", false))
   }
 
+  it should "go on with a second run: the open text closed, the first run's attempts not held against its tasks" in {
+    val m = mapper()
+    m.on(modelCall(attempt = 2))
+    types(m.on(textDelta("first", attempt = 2))) shouldBe Vector("TEXT_MESSAGE_START", "TEXT_MESSAGE_CONTENT")
+    types(m.nextRun()) shouldBe Vector("TEXT_MESSAGE_END")
+    m.nextRun() shouldBe empty
+    // the same task id in the next run, at its first attempt
+    m.on(modelCall(attempt = 1)) shouldBe empty
+    m.on(textDelta("second", attempt = 1)).collect { case TextMessageContent(_, d) => d } shouldBe Vector("second")
+  }
+
   it should "make up an <unknown> start with empty arguments when its call was never seen and is not answered" in {
     mapper().on(toolResult("c9")) shouldBe Vector(
       ToolCallStart("c9", AguiMapper.UnknownTool, None),
@@ -339,7 +350,7 @@ class AguiMapperSpec extends AnyFlatSpec with Matchers:
     val usage = UsageSummary().withByModel(
       Map(
         ModelName("m-b") -> ModelUsage(inputTokens = 10, outputTokens = 5, thinkingTokens = 2, cachedTokens = 4),
-        ModelName("m-a") -> ModelUsage(inputTokens = 1, outputTokens = 1)
+        ModelName("m-a") -> ModelUsage(inputTokens = 1, outputTokens = 1, cacheCreationTokens = 3)
       )
     )
     mapper().end(Right(result(AgentStatus.Completed("x"), runUsage = usage))).last shouldBe RunFinished(
@@ -348,7 +359,13 @@ class AguiMapperSpec extends AnyFlatSpec with Matchers:
       Some(ujson.Str("x")),
       AguiOutcome.Success,
       Vector(
-        ujson.Obj("model" -> "m-a", "inputTokens" -> 1, "outputTokens" -> 1, "totalTokens" -> 2),
+        ujson.Obj(
+          "model"                 -> "m-a",
+          "inputTokens"           -> 1,
+          "outputTokens"          -> 1,
+          "totalTokens"           -> 2,
+          "cacheWriteInputTokens" -> 3
+        ),
         ujson.Obj(
           "model"             -> "m-b",
           "inputTokens"       -> 10,
@@ -446,6 +463,16 @@ class AguiMapperSpec extends AnyFlatSpec with Matchers:
     m.onEvent(textDelta("late")) shouldBe empty
   }
 
+  "failed and completedUnread" should "answer nothing before started or after the terminal event" in {
+    val endings = Seq[AguiMapper => Vector[AguiEvent]](_.failed("no", AguiMapper.Codes.Failed), _.completedUnread())
+    endings.foreach { end =>
+      end(fresh()) shouldBe empty
+      val m = mapper()
+      valid(end(m)) should have size 1
+      endings.foreach(again => again(m) shouldBe empty)
+    }
+  }
+
   // ---- interrupts (decision 4) ----
 
   private def interruptsOf(s: Suspension): Vector[AguiInterrupt] =
@@ -488,6 +515,23 @@ class AguiMapperSpec extends AnyFlatSpec with Matchers:
         metadata = ujson.Obj("llm4s" -> ujson.Obj("tool" -> "rm", "question" -> ujson.Obj("ask" -> "which?")))
       )
     )
+  }
+
+  it should "carry its tool's answer schema as responseSchema, a delegated one too (RFC 0016)" in {
+    val schema = ujson.Obj("type" -> "object", "properties" -> ujson.Obj("ok" -> ujson.Obj("type" -> "boolean")))
+    val plain  = ToolQuestionRequest("am", call, ujson.Obj("ask" -> "which?"), idemKey)
+    def of(q: ToolQuestionRequest) = interruptsOf(
+      Suspension(
+        questions = Vector(InterruptId("q1") -> q),
+        delegated = Vector(InterruptId("p~q") -> DelegatedRequest(child, ChildInterrupt.Question(InterruptId("q"), q)))
+      )
+    )
+    val declared = of(plain.withAnswerSchema(schema))
+    declared.map(_.responseSchema) shouldBe Vector(Some(schema), Some(schema))
+    declared.foreach(_.toJson("responseSchema") shouldBe schema)
+    // nothing else of the interrupt changes, and without a schema the key is left out
+    declared.map(_.withResponseSchema(None)) shouldBe of(plain)
+    of(plain).foreach(_.toJson.obj.keySet should not contain "responseSchema")
   }
 
   "A middleware question" should "be llm4s:middleware_question, bound to its call only when raised around one" in {
@@ -611,6 +655,36 @@ class AguiMapperSpec extends AnyFlatSpec with Matchers:
         metadata = ujson.Obj(
           "llm4s" -> ujson.Obj.from(Seq("middleware" -> ujson.Str("mw"), "question" -> ujson.Str("?")) ++ where)
         )
+      )
+    )
+  }
+
+  they should "name the child's call in metadata when raised around one, and resume by their kind" in {
+    val held = BreakpointRequest(NodeId("helper/call-tool"), BreakpointPhase.Before, Some(call))
+    val around = MiddlewareQuestionRequest(
+      AgentId.unsafe("helper"),
+      MiddlewareId("mw"),
+      MiddlewareHook.WrapToolCall,
+      ujson.Str("?"),
+      call = Some(ToolTask("am", call, idemKey))
+    )
+    val q = ToolQuestionRequest("am", call, ujson.Str("which?"), idemKey)
+    val s = Suspension(
+      delegated = Vector(
+        InterruptId("p~q") -> DelegatedRequest(child, ChildInterrupt.Question(InterruptId("q"), q)),
+        InterruptId("p~b") -> DelegatedRequest(child, ChildInterrupt.Breakpoint(InterruptId("b"), held)),
+        InterruptId("p~m") -> DelegatedRequest(child, ChildInterrupt.MiddlewareQuestion(InterruptId("m"), around))
+      )
+    )
+    val interrupts = interruptsOf(s)
+    interrupts.map(_.toolCallId) shouldBe Vector(None, None, None)
+    interrupts.map(_.metadata("llm4s")("toolCallId")) shouldBe Vector.fill(3)(ujson.Str("c1"))
+    // a question takes the payload as its answer; a breakpoint only goes on, whatever the payload
+    AguiResumes.answers(s, interrupts.map(i => AguiResume.Resolved(i.id, Some(ujson.Str("yes"))))) shouldBe Right(
+      Map(
+        InterruptId("p~q") -> ujson.Str("yes"),
+        InterruptId("p~b") -> Breakpoint.proceed,
+        InterruptId("p~m") -> ujson.Str("yes")
       )
     )
   }

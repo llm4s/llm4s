@@ -42,6 +42,9 @@ final private[postgres] class PostgresScheduleStore(store: PostgresCheckpointer)
 
   def now: Result[Instant] = store.reading("schedules.now")(c => Right(store.clockNow(c)))
 
+  /** When the warning that a `due` read ended at its bound is logged, so that it is not on every tick. */
+  private val heldBack = new HeldBackWarning
+
   // ---- schedules ----
 
   def create(schedule: Schedule, nextFireAt: Instant, maxPerTenant: Int): Result[Schedule] =
@@ -150,30 +153,60 @@ final private[postgres] class PostgresScheduleStore(store: PostgresCheckpointer)
 
   /**
    * The due rows, read in pages of `limit` in the due order, each page after the last row of the one before, until
-   * `limit` of them read back or none are left. A row that does not read back goes to `unreadable` (up to `limit` of
-   * them) and never counts against `limit`: the SQL's LIMIT sizes a page, never the answer, so rows that cannot be
-   * read never keep a readable schedule behind them from firing.
+   * `limit` of them read back, none are left, or [[ScheduleStore.DuePages]] pages are read. A row that does not read
+   * back goes to `unreadable` (up to `limit` of them) and never counts against `limit`: the SQL's LIMIT sizes a page,
+   * never the answer, so rows that cannot be read never keep a readable schedule behind them from firing, until the
+   * bound ends the read: then the schedules behind them wait for those rows to be deleted or repaired, and a warning
+   * says so ([[warnBounded]]).
    */
   private def dueRows(c: Connection, at: Instant, limit: Int): (Vector[Schedule], Vector[UnreadableSchedule]) =
     @tailrec def from(
       after: Option[Raw],
       read: Vector[Schedule],
-      unread: Vector[UnreadableSchedule]
+      unread: Vector[UnreadableSchedule],
+      // whose the unreadable rows are, those past the `limit` that `unread` lists included
+      scopes: Set[String],
+      pages: Int
     ): (Vector[Schedule], Vector[UnreadableSchedule]) =
       val rows = after match
         case None       => query(c, Sql.dueSchedules(t), at, limit)(raw)
         case Some(last) => query(c, Sql.dueSchedulesAfter(t), at, last.nextFireAt, last.scope, last.id, limit)(raw)
-      val (r, u) = rows.foldLeft((read, unread)) { case ((r, u), row) =>
-        if r.size >= limit then (r, u)
+      val (r, u, s) = rows.foldLeft((read, unread, scopes)) { case ((r, u, s), row) =>
+        if r.size >= limit then (r, u, s)
         else
           readBack(row) match
-            case Right(schedule) => (r :+ schedule, u)
+            case Right(schedule) => (r :+ schedule, u, s)
             case Left(problem) if u.size < limit =>
-              (r, u :+ UnreadableSchedule(tenantOf(row.scope), ScheduleId.unsafe(row.id), problem))
-            case Left(_) => (r, u)
+              (r, u :+ UnreadableSchedule(tenantOf(row.scope), ScheduleId.unsafe(row.id), problem), s + row.scope)
+            case Left(_) => (r, u, s + row.scope)
       }
-      if r.size >= limit || rows.size < limit then (r, u) else from(rows.lastOption, r, u)
-    if limit == 0 then (Vector.empty, Vector.empty) else from(None, Vector.empty, Vector.empty)
+      if r.size >= limit || rows.size < limit then (r, u)
+      else if pages >= ScheduleStore.DuePages then
+        warnBounded(at, pages, limit, r.size, s.map(tenantOf))
+        (r, u)
+      else from(rows.lastOption, r, u, s, pages + 1)
+    if limit == 0 then (Vector.empty, Vector.empty) else from(None, Vector.empty, Vector.empty, Set.empty, 1)
+
+  /**
+   * Warns, when [[HeldBackWarning]] says to, that the bound ended a read that came up short: `pages` full pages of
+   * `limit` rows held only `readable` schedules that can be read, so due schedules behind the unreadable rows, which
+   * are `tenants`', are not firing. Counts and tenants only: never a row's content or input.
+   */
+  private def warnBounded(
+    now: Instant,
+    pages: Int,
+    limit: Int,
+    readable: Int,
+    tenants: Set[Option[TenantId]]
+  ): Unit =
+    heldBack.warn(tenants, now)(whose =>
+      PostgresScheduleStore.logger.warn(
+        s"Stopped reading due schedules after $pages pages of $limit rows, the most one read takes, with $readable " +
+          s"that can be read and ${pages * limit - readable} that cannot, of $whose: due schedules behind them are " +
+          s"not firing until the unreadable rows, reported in `unreadable` ($limit at most per call), are deleted or " +
+          s"repaired. ${HeldBackWarning.Again}"
+      )
+    )
 
   /** The schedule `row` holds, or why it cannot be read back; never logged, as the caller counts it. */
   private def readBack(row: Raw): Either[String, Schedule] =
@@ -313,6 +346,8 @@ final private[postgres] class PostgresScheduleStore(store: PostgresCheckpointer)
 
 private[postgres] object PostgresScheduleStore:
 
+  private val logger = org.slf4j.LoggerFactory.getLogger(classOf[PostgresScheduleStore])
+
   /** The columns of a schedule's row, in the order [[raw]] reads and [[fields]] (then the four times) writes them. */
   val Columns: String =
     "key_scope, schedule_id, tenant_id, agent_id, cron, zone, thread_id, keep_for_micros, input_json, busy_policy, " +
@@ -321,9 +356,6 @@ private[postgres] object PostgresScheduleStore:
   val FiringColumns: String =
     "key_scope, schedule_id, fire_at, agent_id, thread_id, claimed_at, missed, outcome_json, settled_at, " +
       "delete_thread_at"
-
-  /** The webhook column's value: no schedule carries one before #2447's slice H1. */
-  val WebhookSlot: None.type = None
 
   /** The scope a schedule id is unique in, as the run queue scopes submission keys: `t:` and the tenant, or `-`. */
   def keyScope(tenantId: Option[TenantId]): String = PostgresRunQueue.keyScope(tenantId)
@@ -350,14 +382,12 @@ private[postgres] object PostgresScheduleStore:
       s.busy.toString,
       missed,
       lateAfter,
-      WebhookSlot,
+      s.webhook.map(_.value),
       java.lang.Boolean.valueOf(s.paused)
     )
 
-  /** The columns an update writes, as its `SET` lists them: agent to late-after, then paused. */
-  def written(s: Schedule): Vector[Any] =
-    val all = fields(s)
-    all.slice(3, 12) :+ all(13)
+  /** The columns an update writes, as its `SET` lists them: agent to paused. */
+  def written(s: Schedule): Vector[Any] = fields(s).drop(3)
 
   final case class Raw(
     scope: String,
@@ -372,6 +402,7 @@ private[postgres] object PostgresScheduleStore:
     busy: String,
     missed: String,
     lateAfterMicros: Option[Long],
+    webhook: Option[String],
     paused: Boolean,
     revision: Long,
     createdAt: Instant,
@@ -398,6 +429,7 @@ private[postgres] object PostgresScheduleStore:
       r.getString(10),
       r.getString(11),
       long(r, 12),
+      Option(r.getString(13)),
       r.getBoolean(14),
       r.getLong(15),
       PostgresCheckpointer.instant(r, 16),
@@ -419,6 +451,7 @@ private[postgres] object PostgresScheduleStore:
       row.busy,
       row.missed,
       row.lateAfterMicros,
+      row.webhook,
       row.paused,
       row.revision,
       row.createdAt,

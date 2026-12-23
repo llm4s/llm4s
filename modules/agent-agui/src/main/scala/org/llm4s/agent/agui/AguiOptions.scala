@@ -7,7 +7,7 @@ import scala.concurrent.duration.*
 
 /**
  * How a run is shown to an AG-UI client, and how [[AguiRun]] takes its input. Growth-prone: build it with
- * [[AguiOptions.default]] and the `with*` setters. Slice U3 of #2451 adds the state view.
+ * [[AguiOptions.default]] and the `with*` setters.
  *
  * @param raw send each durable event the mapping otherwise skips as a `RAW` event (`source: "llm4s"`)
  * @param exposeErrors send error messages as stored: in `RUN_ERROR` `llm4s:failed`, and in the `RAW` copies of
@@ -23,6 +23,12 @@ import scala.concurrent.duration.*
  *   durable events, and for a cancelled run to end
  * @param maxResubscribes how many times [[AguiRun]] resubscribes after the client fell behind; at least 0
  * @param metrics where [[AguiRun]] counts its requests ([[AguiMetrics]]); none by default
+ * @param stateView which part of the thread's state the client sees ([[AguiStateView]]); [[AguiStateView.none]] by
+ *   default, which sends no state event but the `{}` snapshot of an interrupt ending (design, decision 5)
+ * @param clientTools which of the tools a front end declares the model is offered ([[ClientToolPolicy]]);
+ *   [[ClientToolPolicy.none]] by default, which ignores them
+ * @param onUnanswered what a new message does on a thread that waits on client tools it brings no result for:
+ *   [[AguiUnanswered.Decline]] by default
  */
 @Experimental
 final case class AguiOptions private (
@@ -34,7 +40,10 @@ final case class AguiOptions private (
   outboundBytes: Int,
   drainTimeout: FiniteDuration,
   maxResubscribes: Int,
-  metrics: Option[MetricsCollector]
+  metrics: Option[MetricsCollector],
+  stateView: AguiStateView,
+  clientTools: ClientToolPolicy,
+  onUnanswered: AguiUnanswered
 ):
   def withRaw(value: Boolean): AguiOptions                      = copy(raw = value)
   def withExposeErrors(value: Boolean): AguiOptions             = copy(exposeErrors = value)
@@ -46,6 +55,9 @@ final case class AguiOptions private (
   def withMaxResubscribes(value: Int): AguiOptions              = copy(maxResubscribes = math.max(0, value))
   def withMetrics(value: MetricsCollector): AguiOptions         = copy(metrics = Some(value))
   def withMetrics(value: Option[MetricsCollector]): AguiOptions = copy(metrics = value)
+  def withStateView(value: AguiStateView): AguiOptions          = copy(stateView = value)
+  def withClientTools(value: ClientToolPolicy): AguiOptions     = copy(clientTools = value)
+  def withOnUnanswered(value: AguiUnanswered): AguiOptions      = copy(onUnanswered = value)
 
 @Experimental
 object AguiOptions:
@@ -53,7 +65,10 @@ object AguiOptions:
   /** 4 MiB: the frames held for a slow client by default. */
   val DefaultOutboundBytes: Int = 4 * 1024 * 1024
 
-  /** No `RAW` events, error messages kept on the server, no seeding, incomplete runs refused. */
+  /**
+   * No `RAW` events, error messages kept on the server, no seeding, incomplete runs refused, no state
+   * shown, client tools ignored.
+   */
   val default: AguiOptions = apply()
 
   def apply(
@@ -65,7 +80,10 @@ object AguiOptions:
     outboundBytes: Int = DefaultOutboundBytes,
     drainTimeout: FiniteDuration = 5.seconds,
     maxResubscribes: Int = 3,
-    metrics: Option[MetricsCollector] = None
+    metrics: Option[MetricsCollector] = None,
+    stateView: AguiStateView = AguiStateView.none,
+    clientTools: ClientToolPolicy = ClientToolPolicy.none,
+    onUnanswered: AguiUnanswered = AguiUnanswered.Decline
   ): AguiOptions =
     new AguiOptions(
       raw,
@@ -76,7 +94,10 @@ object AguiOptions:
       math.max(1, outboundBytes),
       drainTimeout,
       math.max(0, maxResubscribes),
-      metrics
+      metrics,
+      stateView,
+      clientTools,
+      onUnanswered
     )
 
 /** What input on a thread whose last run is incomplete (cancelled, a client gone, timed out, crashed) does. */
@@ -86,7 +107,12 @@ enum AguiIncomplete:
   /** `RUN_ERROR` `llm4s:incomplete_run`: the application can still `recover` the thread. The default. */
   case Refuse
 
-  /** `Agent.abandon` closes the incomplete run, then the input's turn runs. */
+  /**
+   * `Agent.abandon` closes the incomplete run, then the input's turn runs. A run stopped before its answer passed the
+   * agent's `afterAgent` hooks (output guardrails, a review) is recovered first instead (`Agent.recover`), so the hooks
+   * run again: abandoning would keep that answer as the turn's history. If that recovery fails, the input is refused
+   * with `llm4s:incomplete_run`; if it suspends, its interrupts are sent.
+   */
   case Abandon
 
 /**
@@ -117,6 +143,17 @@ object AguiMetrics:
   val Errors: Metric.Counter =
     Metric.counter("llm4s.agui.errors", "AG-UI requests that ended in RUN_ERROR, by code", "agent", "code")
 
-  /** Input fields llm4s ignored that a request sent with a value: `state`, `tools`, `context`, `forwardedProps`. */
+  /**
+   * Input llm4s ignored that a request sent: a field with a value (`state`, `context`, `forwardedProps`, and `tools`
+   * with no client tools allowed), or, with them allowed, a `tool_message` for a call that is not the client's to answer.
+   */
   val Ignored: Metric.Counter =
     Metric.counter("llm4s.agui.ignored", "RunAgentInput fields sent and ignored, by field", "agent", "field")
+
+  /**
+   * Client tools ([[AguiOptions.clientTools]]): requests whose tools were `offered` to the agent or `refused` (for
+   * their tools, or for a message under [[AguiUnanswered.Refuse]]), and calls
+   * `called` (sent to the client the first time), `answered` by it, and `declined` for want of an answer.
+   */
+  val ClientTools: Metric.Counter =
+    Metric.counter("llm4s.agui.client.tools", "AG-UI client tools, by what became of them", "agent", "outcome")

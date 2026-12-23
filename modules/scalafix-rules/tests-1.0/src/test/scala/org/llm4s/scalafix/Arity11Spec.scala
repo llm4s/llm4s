@@ -1,0 +1,28 @@
+package org.llm4s.scalafix
+
+import org.scalatest.flatspec.AnyFlatSpec
+import org.scalatest.matchers.should.Matchers
+
+/**
+ * The 1.1.0 arities [[Llm4sMigrateFrom_1_0]] reads beside 1.0.0's. The testkit's input is compiled against 1.0.0, whose
+ * `Suspension` has five fields, so a pattern of 1.1.0's six cannot be one of its cases.
+ */
+class Arity11Spec extends AnyFlatSpec with Matchers {
+  import PositionalPatternsGainFields.{ arity10, arity11, gained }
+
+  "The 1.0 and 1.1 maps" should "widen a Suspension pattern of either release to the current one" in {
+    val maps = List(arity10, arity11)
+    gained(maps, "org/llm4s/agent/Suspension", 5) shouldBe Some(2)
+    gained(maps, "org/llm4s/agent/Suspension", 6) shouldBe Some(1)
+    gained(maps, "org/llm4s/agent/Suspension", 7) shouldBe None
+  }
+
+  it should "widen a pattern of a type 1.1.0 was the first to have" in {
+    gained(List(arity10, arity11), "org/llm4s/agent/agui/AguiInput", 8) shouldBe Some(2)
+    gained(List(arity10, arity11), "org/llm4s/agent/agui/AguiOptions", 10) shouldBe Some(2)
+  }
+
+  it should "never both match a pattern" in {
+    arity11.foreach { case (owner, (before, _)) => arity10.get(owner).map(_._1) should not be Some(before) }
+  }
+}

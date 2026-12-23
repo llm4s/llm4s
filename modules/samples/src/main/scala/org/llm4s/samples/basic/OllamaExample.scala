@@ -5,6 +5,13 @@ import org.llm4s.llmconnect.LLMConnect
 import org.llm4s.llmconnect.model._
 import org.slf4j.LoggerFactory
 
+/**
+ * One completion from a local Ollama model, through the samples' default `ollama-local` section.
+ *
+ * `OLLAMA_MODEL` and `OLLAMA_BASE_URL` override the model and server.
+ *
+ * @needs local-model Ollama running, with the model pulled (`ollama pull llama3`, or set `OLLAMA_MODEL`)
+ */
 object OllamaExample {
   private val logger = LoggerFactory.getLogger(getClass)
 

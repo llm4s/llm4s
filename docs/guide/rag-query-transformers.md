@@ -6,6 +6,8 @@ search_title: "RAG query transformers for better retrieval in Scala"
 parent: RAG and Data
 nav_order: 304
 grand_parent: User Guide
+type: guide
+module: llm4s-rag
 ---
 
 # RAG Query Transformers

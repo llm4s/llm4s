@@ -34,6 +34,10 @@ done
 DOCS=(
   "check-doc-versions.sh"
   "check-doc-nav-order.sh"
+  "test-check-doc-front-matter.sh"
+  "check-doc-front-matter.sh"
+  "test-check-config-keys.sh"
+  "check-config-keys.sh"
   "test-check-support-table.sh"
   "check-support-table.sh"
   "test-check-doc-seo.sh"
@@ -65,6 +69,10 @@ MODEL_CHECKS=(
   "test-check-doc-support.sh MODEL"
   "check-doc-support.sh --model MODEL"
   "check-docs-tests.sh --model MODEL"
+  "test-check-modules-catalogue.sh"
+  "check-modules-catalogue.sh --model MODEL"
+  "test-check-samples-catalogue.sh"
+  "check-samples-catalogue.sh --model MODEL"
 )
 # Documentation checks Quick Checks runs that fetch the latest release from Maven Central and run its tool, so they
 # are left to CI.
@@ -103,10 +111,6 @@ cd "$REPO_ROOT"
 for check in "${checks[@]}"; do
   script="${check%% *}"
   read -r -a args <<< "${check#"$script"}"
-  if [ "$script" = "test-check-site-search.sh" ] && ! command -v npm > /dev/null; then
-    skipped+=("$script (needs npm)")
-    continue
-  fi
   echo "==> scripts/$check"
   if ! scripts/"$script" ${args[@]+"${args[@]}"}; then
     failed+=("$check")

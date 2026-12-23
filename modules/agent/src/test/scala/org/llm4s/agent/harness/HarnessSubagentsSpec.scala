@@ -85,6 +85,18 @@ class HarnessSubagentsSpec extends AnyFlatSpec with Matchers with EitherValues w
     HarnessProfile.defaultPrompt(HarnessProfile.deepAgents) should include("Delegation:")
   }
 
+  "SubagentConfig.offersAny" should "reflect whether the general-purpose subagent is enabled" in {
+    SubagentConfig.none.offersAny shouldBe false
+    SubagentConfig.deepAgents.offersAny shouldBe true
+    SubagentConfig.deepAgents.withGeneralPurpose(None).offersAny shouldBe false
+  }
+
+  it should "reflect adding and clearing specialists" in {
+    val withResearcher = SubagentConfig.none.withSpecialists(researcher)
+    withResearcher.offersAny shouldBe true
+    withResearcher.withSpecialists().offersAny shouldBe false
+  }
+
   "The general-purpose subagent's grant" should "be every parent tool but the file tools and execute, with no sandbox" in {
     val client = RoutingClient(PartialFunction.empty)
     val agent = assistant(client, HarnessProfile.deepAgents)

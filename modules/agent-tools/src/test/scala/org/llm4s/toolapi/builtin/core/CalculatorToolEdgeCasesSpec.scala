@@ -140,9 +140,23 @@ class CalculatorToolEdgeCasesSpec extends AnyFlatSpec with Matchers {
     ok("abs", -9.0).result shouldBe 9.0
   }
 
-  it should "not treat a second operand of the wrong type as a valid one" in {
-    raw(ujson.Obj("operation" -> "add", "a" -> 5.0, "b" -> "x")).isLeft shouldBe true
-    raw(ujson.Obj("operation" -> "add", "a" -> 5.0, "b" -> ujson.Null)).isLeft shouldBe true
+  it should "report a second operand of the wrong type by name, not as missing (#4074)" in {
+    Seq("add", "sqrt").foreach { operation =>
+      val message = failure(raw(ujson.Obj("operation" -> operation, "a" -> 5.0, "b" -> "3")))
+      withClue(s"$operation: ") {
+        message should include("'b'")
+        (message should not).include("requires two operands")
+      }
+    }
+    failure(raw(ujson.Obj("operation" -> "abs", "a" -> -5.0, "b" -> ujson.Arr(1)))) should include("'b'")
+  }
+
+  it should "treat a null second operand as absent (#4074)" in {
+    failure(raw(ujson.Obj("operation" -> "add", "a" -> 5.0, "b" -> ujson.Null))) should include(
+      "requires two operands"
+    )
+    val sqrt = raw(ujson.Obj("operation" -> "sqrt", "a" -> 9.0, "b" -> ujson.Null))
+    sqrt.fold(err => fail(s"Expected Right but got Left: $err"), identity).result shouldBe 3.0
   }
 
   // ---- the operation name

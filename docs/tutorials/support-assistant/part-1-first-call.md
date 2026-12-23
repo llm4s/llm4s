@@ -6,6 +6,7 @@ grand_parent: Tutorials
 nav_order: 1
 description: "Support assistant tutorial, part 1: ask a model a question, stream the answer, and build the client from configuration with Llm4sConfig."
 search_title: "Support assistant tutorial 1: first LLM call in Scala"
+type: tutorial
 ---
 
 # Part 1: a first call

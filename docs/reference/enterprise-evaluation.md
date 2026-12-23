@@ -5,7 +5,7 @@ parent: Reference
 nav_order: 25
 description: "Answers to the questions an open-source intake form asks about LLM4S, each linked to its evidence, with the known gaps."
 cites_open_issues: [2280, 2307, 2310]
-cites_closed_issues: [1465]
+type: evaluate
 ---
 
 # Enterprise Evaluation
@@ -71,7 +71,7 @@ linked to its open issue.
 
 | Question | Answer and evidence |
 |---|---|
-| Does the library send telemetry? | No. Every network call goes to a destination your configuration or code names: [Data Protection](../guide/data-protection#in-short). |
+| Does the library send telemetry? | No. Every network call goes to a destination your configuration or code names: [Security and Data Protection](../guide/data-protection#data-protection-in-short). |
 | What leaves the process, and where to? | A table per module, and the destinations for an egress allow-list: [Data Protection](../guide/data-protection#what-leaves-the-process-and-what-is-kept). |
 | What do logging and tracing record by default? | The default console tracer prints metadata only, not prompts or model output: [Logging and tracing defaults](../guide/data-protection#logging-and-tracing-defaults). |
 | Data residency and retention? | The region is chosen by the provider endpoint you configure; llm4s sets no retention flag of its own: [Provider data residency and retention](../guide/data-protection#provider-data-residency-and-retention). |

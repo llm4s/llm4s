@@ -205,7 +205,7 @@ class OpenAICompatibleRegistryContextWindowSpec extends AnyWordSpec with Matcher
   }
 
   // ---------------------------------------------------------------------------------------------
-  // the recipes in docs/guide/providers.md, as written there
+  // the recipes in docs/reference/providers/openai-compatible.md, as written there
   // ---------------------------------------------------------------------------------------------
 
   private def recipe(name: String, body: String): OpenAICompatibleConfig =
@@ -292,16 +292,28 @@ class OpenAICompatibleRegistryContextWindowSpec extends AnyWordSpec with Matcher
         """uberllm-main {
           |  provider = "openai-compatible"
           |  baseUrl = "https://api.uberllm.dev/v1"
-          |  model = "openai/gpt-4o-mini"
+          |  model = "openai/gpt-5.6-luna"
           |  apiKey = ${?UBERLLM_API_KEY}   # keys start with ull_
-          |  contextWindow = 128000         # the model's context_length in GET /v1/models
+          |  contextWindow = 922000         # the model's context_length in GET /v1/models
           |}""".stripMargin
-      ).contextWindow shouldBe 128000
+      ).contextWindow shouldBe 922000
+
+      recipe(
+        "hopscotch-main",
+        """hopscotch-main {
+          |  provider = "openai-compatible"
+          |  baseUrl = "https://api.hopscotchlabs.ai/v1"
+          |  model = "z-ai/glm-5.3"
+          |  apiKey = ${?HOPSCOTCH_API_KEY}   # keys at https://platform.hopscotchlabs.ai/keys
+          |  contextWindow = 1000000          # uniblock.context_window_tokens in GET /v1/models
+          |}""".stripMargin
+      ).contextWindow shouldBe 1000000
     }
 
     "explain why those recipes keep it: without it the provider would use the default" in {
       window("https://integrate.api.nvidia.com/v1", "meta/llama-3.3-70b-instruct") shouldBe Default
-      window("https://api.uberllm.dev/v1", "openai/gpt-4o-mini") shouldBe Default
+      window("https://api.uberllm.dev/v1", "openai/gpt-5.6-luna") shouldBe Default
+      window("https://api.hopscotchlabs.ai/v1", "z-ai/glm-5.3") shouldBe Default
     }
 
     "give the gateway example, which names its registry provider, Groq's window for the model" in {

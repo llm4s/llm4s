@@ -51,7 +51,7 @@ object AppliedWrite {
           )
         )
     }.toEither.left
-      .map(e => ProcessingError("applied-write", s"unreadable applied write: ${e.getMessage}"))
+      .map(e => MemoryErrors.failed("applied-write", "unreadable applied write")(e))
       .flatten
 }
 

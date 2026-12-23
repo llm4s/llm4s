@@ -3,7 +3,7 @@ package org.llm4s.trace
 import org.llm4s.types.ProviderModelTypes.ModelName
 import cats.Id
 import org.llm4s.llmconnect.model.{ AssistantMessage, TokenUsage, ToolCallId, UsageSummary, UserMessage }
-import org.llm4s.trace.model.{ SpanKind, SpanStatus }
+import org.llm4s.trace.model.{ SpanKind, SpanStatus, TraceId }
 import org.llm4s.trace.store.InMemoryTraceStore
 import org.scalatest.{ BeforeAndAfterEach, LoneElement }
 import org.scalatest.flatspec.AnyFlatSpec
@@ -118,6 +118,36 @@ class TraceCollectorTracingSpec extends AnyFlatSpec with Matchers with BeforeAnd
     inner.getTrace(org.llm4s.trace.model.TraceId(trace.traceId)) should not be empty
   }
 
+  private def placedAt = java.time.Instant.parse("2026-10-21T10:00:00Z")
+
+  // a non-root placed event in trace number `i`; `key` names its span
+  private def placedIn(i: Int, key: String): TraceEvent = {
+    val trace = TraceContext(f"$i%032x", "00f067aa0ba902b7")
+    TraceEvent.CustomEvent(key, ujson.Obj(), placedAt, Some(TraceSpan(trace.spanFor(key), Some(trace), placedAt)))
+  }
+  private def traceIdOf(i: Int): TraceId = TraceId(f"$i%032x")
+
+  it should "remember at most maxPlacedTraces placed traces (#3998)" in {
+    val bounded = new TraceCollectorTracing[Id](store, None, 3)
+    (1 to 10).foreach(i => bounded.traceEvent(placedIn(i, s"e$i")) shouldBe Right(()))
+    bounded.placedTraceCount shouldBe 3
+    (1 to 10).foreach(i => store.getTrace(traceIdOf(i)) should not be empty)
+  }
+
+  it should "register a placed trace again once the collector has dropped it after the store lost it (#3998)" in {
+    val bounded = new TraceCollectorTracing[Id](store, None, 2)
+    bounded.traceEvent(placedIn(1, "first")) shouldBe Right(())
+    store.getTrace(traceIdOf(1)) should not be empty
+    store.deleteTrace(traceIdOf(1)) shouldBe true
+
+    // traces 2 and 3 push trace 1 out of the collector's memory, so its next event reads the store again
+    bounded.traceEvent(placedIn(2, "second")) shouldBe Right(())
+    bounded.traceEvent(placedIn(3, "third")) shouldBe Right(())
+    bounded.traceEvent(placedIn(1, "again")) shouldBe Right(())
+
+    store.getTrace(traceIdOf(1)) should not be empty
+  }
+
   it should "convert ToolExecuted event to ToolCall span" in {
     val event = TraceEvent.ToolExecuted("test-tool", ToolCallId("input").asString, "output", 100.millis, true)
     collector.traceEvent(event) shouldBe Right(())
@@ -132,6 +162,17 @@ class TraceCollectorTracingSpec extends AnyFlatSpec with Matchers with BeforeAnd
     span.attributes("duration_ms").asLong shouldBe Some(100L)
     span.attributes("success").asBoolean shouldBe Some(true)
     span.status shouldBe SpanStatus.Ok
+  }
+
+  it should "find a failed tool execution by filtering the trace spans" in {
+    val successful = TraceEvent.ToolExecuted("search", "input", "output", 100.millis, success = true)
+    val failed     = TraceEvent.ToolExecuted("lookup", "input", "failure", 100.millis, success = false)
+    collector.traceEvent(successful) shouldBe Right(())
+    collector.traceEvent(failed) shouldBe Right(())
+
+    val failedSpans = store.getSpans(collector.traceId).filter(_.status.isInstanceOf[SpanStatus.Error])
+    failedSpans.loneElement.status shouldBe SpanStatus.Error("Tool lookup failed")
+    store.getTrace(collector.traceId).map(_.status) shouldBe Some(SpanStatus.Running)
   }
 
   it should "convert ErrorOccurred event to Error status span" in {

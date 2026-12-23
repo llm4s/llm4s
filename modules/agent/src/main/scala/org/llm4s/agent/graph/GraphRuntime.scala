@@ -1,5 +1,6 @@
 package org.llm4s.agent.graph
 
+import org.llm4s.agent.graph.tool.ClientTools
 import org.llm4s.annotation.Experimental
 import org.llm4s.agent.delegation.ChildRef
 import org.llm4s.error.{ CancelledError, LLMError, ValidationError }
@@ -229,8 +230,10 @@ object GraphRuntime:
  * sharing the checkpointer, with the same durable guarantees (ascending `seq`, no gap or duplicate):
  * each live subscription watches the store ([[WatchPolicy]], [[Checkpointer.awaitEventsAfter]]), so
  * they arrive as soon as the store reports them - at once from a store that is told of commits,
- * within `pollInterval` from one that is polled. Live progress events are never stored, so another
- * runtime's do not arrive.
+ * within `pollInterval` from one that is polled. Live progress events are never stored, so another runtime's arrive only
+ * through a [[LiveRelay]]: give `relay` to every runtime that shares the store (it needs `watch` enabled). A relayed
+ * live event is delivered after the durable events committed before it was sent, but can come after one committed after
+ * it (RFC 0015); a run's terminal event waits for the run's last ones, at most [[RelaySettings.holdFor]].
  *
  * '''Ordering across runtimes.''' Concurrently active subscriptions to a thread that stay caught up see one
  * interleaving of durable and live events within one runtime: every event handed to several of them has the same
@@ -250,8 +253,18 @@ final class GraphRuntime(
   checkpointer: Checkpointer,
   clock: Clock = Clock.systemUTC(),
   claims: ClaimPolicy = ClaimPolicy.default,
-  watch: WatchPolicy = WatchPolicy.default
+  watch: WatchPolicy = WatchPolicy.default,
+  relay: LiveRelay = LiveRelay.none
 ):
+  require(
+    (relay eq LiveRelay.none) || watch.enabled,
+    "a relay needs the store watch: a relayed live event waits for the durable events before it, which only the watch " +
+      "brings from another runtime. Give the GraphRuntime a WatchPolicy that is enabled, or no LiveRelay"
+  )
+
+  /** Relays no live events: [[LiveRelay.none]]. For callers that cannot use default arguments (Java, Kotlin). */
+  def this(checkpointer: Checkpointer, clock: Clock, claims: ClaimPolicy, watch: WatchPolicy) =
+    this(checkpointer, clock, claims, watch, LiveRelay.none)
 
   /** For callers that cannot use default arguments (Java, Kotlin): [[WatchPolicy.default]]. */
   def this(checkpointer: Checkpointer, clock: Clock, claims: ClaimPolicy) =
@@ -272,7 +285,12 @@ final class GraphRuntime(
    * watches take it too; a commit hung in the store holds up only its own thread's commits.
    */
   private val commitLocks = ThreadLocks()
-  private val hub         = EventHub(checkpointer, commitLocks, watch)
+  private val hub = EventHub(
+    checkpointer,
+    commitLocks,
+    watch,
+    Option.when(relay ne LiveRelay.none)(new RelayLink(relay, RelayOrigin.random(), clock))
+  )
 
   /**
    * Threads with a run admitting or executing in this runtime, each with that run's tenant, so a
@@ -367,8 +385,10 @@ final class GraphRuntime(
    * live/durable interleaving holds while nothing outside the runtime commits to the thread; an external commit
    * allows it to differ rather than making it differ. Where one order across runtimes
    * matters, order only [[StreamEvent.Durable]] records by `seq`, ignoring [[StreamEvent.Live]] and
-   * [[StreamEvent.LiveGap]], and end at [[StreamEvent.Disconnected]] (#1920). Live progress of another runtime's runs is not delivered: it is
-   * never stored. With [[WatchPolicy.disabled]], another runtime's commits are seen only by
+   * [[StreamEvent.LiveGap]], and end at [[StreamEvent.Disconnected]] (#1920). Live progress of another runtime's runs is
+   * delivered only through the runtime's [[LiveRelay]], since it is never stored: each such event after the durable events
+   * committed before it was sent, the run's terminal event after the run's last, within [[RelaySettings.holdFor]], and
+   * events lost on the way, or sent before this subscription was made, as a [[StreamEvent.LiveGap]]. With [[WatchPolicy.disabled]], another runtime's commits are seen only by
    * subscribing again, which replays the log - all of it once no commit a run of this runtime gave up
    * on is still in the store on the thread; until then - for as long as the store's bound on a call
    * lets that write take ([[Checkpointer]]) - the replay stops at the first event above what this runtime has handed over. A failed read of the store ends the subscription,
@@ -480,6 +500,17 @@ final class GraphRuntime(
     observer: Option[Observer] = None
   ): Result[RunHandle[O]] = startOn(threadId, graph, input, config, durability, None, observer, None)
 
+  /** [[start]], the run offering `clientTools` (RFC 0017). */
+  private[agent] def startOffering[I, O](
+    threadId: ThreadId,
+    graph: CompiledGraph[I, O],
+    input: I,
+    config: RunConfig,
+    observer: Option[Observer],
+    clientTools: ClientTools
+  ): Result[RunHandle[O]] =
+    startOn(threadId, graph, input, config, Durability.Sync, None, observer, None, clientTools = clientTools)
+
   /**
    * Starts a run on `threadId` only if the thread is new: an existing thread of the caller's tenant
    * is refused with `existing`, no run started. Checked during admission, under the thread's
@@ -494,9 +525,21 @@ final class GraphRuntime(
     config: RunConfig,
     existing: => LLMError,
     observer: Option[Observer] = None,
-    amend: ThreadState => Result[StateUpdate] = _ => Right(StateUpdate.empty)
+    amend: ThreadState => Result[StateUpdate] = _ => Right(StateUpdate.empty),
+    clientTools: ClientTools = ClientTools.none
   ): Result[RunHandle[O]] =
-    startOn(threadId, graph, input, config, Durability.Sync, Some(() => existing), observer, None, amend = amend)
+    startOn(
+      threadId,
+      graph,
+      input,
+      config,
+      Durability.Sync,
+      Some(() => existing),
+      observer,
+      None,
+      amend = amend,
+      clientTools = clientTools
+    )
 
   /**
    * Starts the first run of the child thread `threadId`, recording `origin` - its `startedAt` stamped now, by the
@@ -564,7 +607,8 @@ final class GraphRuntime(
         Some(origin),
         None,
         amend,
-        parentClaim.map(origin.parent -> _)
+        parentClaim.map(origin.parent -> _),
+        ClientTools.none
       )
     )
 
@@ -579,9 +623,22 @@ final class GraphRuntime(
     origin: Option[RunOrigin],
     notAfter: Option[Instant] = None,
     amend: ThreadState => Result[StateUpdate] = _ => Right(StateUpdate.empty),
-    parentFence: Option[(ThreadId, FencingToken)] = None
+    parentFence: Option[(ThreadId, FencingToken)] = None,
+    clientTools: ClientTools = ClientTools.none
   ): Result[RunHandle[O]] = exclusively(threadId, config, observer)(
-    startAdmission(threadId, graph, input, config, durability, newOnly, origin, notAfter, amend, parentFence)
+    startAdmission(
+      threadId,
+      graph,
+      input,
+      config,
+      durability,
+      newOnly,
+      origin,
+      notAfter,
+      amend,
+      parentFence,
+      clientTools
+    )
   )
 
   /** A start's admission, for [[exclusively]] (a run that is launched) or [[registering]] (a child that is not). */
@@ -595,7 +652,8 @@ final class GraphRuntime(
     origin: Option[RunOrigin],
     notAfter: Option[Instant],
     amend: ThreadState => Result[StateUpdate],
-    parentFence: Option[(ThreadId, FencingToken)]
+    parentFence: Option[(ThreadId, FencingToken)],
+    clientTools: ClientTools
   )(admitting: Admitting): Result[Run[I, O]] = {
     // a top-level start sets the thread's metadata (design 4.52) in its claim commit; a child's never does
     val metadata =
@@ -616,7 +674,8 @@ final class GraphRuntime(
             0,
             admitting,
             origin.map(_.withStartedAt(clock.instant())),
-            notAfter
+            notAfter,
+            clientTools = clientTools
           )
             // the child's first commit is fenced by its parent's claim (#2071)
             .admit(
@@ -643,7 +702,16 @@ final class GraphRuntime(
                     case CheckpointStatus.Suspended => Left(pendingInterrupts(threadId, stored))
                     case CheckpointStatus.Completed | CheckpointStatus.Failed =>
                       graph.restoreAtRest(stored.checkpoint.snapshot).flatMap { done =>
-                        newRun(graph, threadId, config, durability, done.superstep, admitting, None)
+                        newRun(
+                          graph,
+                          threadId,
+                          config,
+                          durability,
+                          done.superstep,
+                          admitting,
+                          None,
+                          clientTools = clientTools
+                        )
                           .admit(
                             graph.startAt(done.superstep, done.state, input),
                             Some(stored.checkpoint.id),
@@ -668,6 +736,16 @@ final class GraphRuntime(
     durability: Durability = Durability.Sync,
     observer: Option[Observer] = None
   ): Result[RunHandle[O]] = recoverOn(threadId, graph, config, durability, observer, child = false)
+
+  /** [[recover]], the run offering `clientTools` (RFC 0017). */
+  private[agent] def recoverOffering[I, O](
+    threadId: ThreadId,
+    graph: CompiledGraph[I, O],
+    config: RunConfig,
+    observer: Option[Observer],
+    clientTools: ClientTools
+  ): Result[RunHandle[O]] =
+    recoverOn(threadId, graph, config, Durability.Sync, observer, child = false, clientTools = clientTools)
 
   /**
    * [[recover]] on a child thread (design 4.41), which `recover` refuses: for the child runner (K2), reattaching a
@@ -712,7 +790,8 @@ final class GraphRuntime(
     child: Boolean,
     amend: ThreadState => Result[StateUpdate] = _ => Right(StateUpdate.empty),
     notAfter: Option[Instant] = None,
-    parentClaim: Option[FencingToken] = None
+    parentClaim: Option[FencingToken] = None,
+    clientTools: ClientTools = ClientTools.none
   ): Result[RunHandle[O]] = exclusively(threadId, config, observer) { admitting =>
     graph.checkBreakpoints(config).flatMap(_ => checkpointer.latest(threadId)).flatMap {
       case None => Left(GraphError.NothingToRecover(threadId.value))
@@ -736,7 +815,8 @@ final class GraphRuntime(
                     admitting,
                     stored.checkpoint.origin,
                     notAfter,
-                    continued.traceContext
+                    continued.traceContext,
+                    clientTools
                   )
                     .admit(
                       execution,
@@ -787,6 +867,17 @@ final class GraphRuntime(
     observer: Option[Observer] = None
   ): Result[RunHandle[O]] = resumeOn(threadId, graph, answers, config, durability, observer, child = false)
 
+  /** [[resume]], the run offering `clientTools` (RFC 0017). */
+  private[agent] def resumeOffering[I, O](
+    threadId: ThreadId,
+    graph: CompiledGraph[I, O],
+    answers: Map[InterruptId, ujson.Value],
+    config: RunConfig,
+    observer: Option[Observer],
+    clientTools: ClientTools
+  ): Result[RunHandle[O]] =
+    resumeOn(threadId, graph, answers, config, Durability.Sync, observer, child = false, clientTools = clientTools)
+
   /**
    * [[resume]] on a child thread (design 4.41), which `resume` refuses: for the child runner (K2). A top-level
    * thread is refused with a `ValidationError`. `amend` adds an update to the resumed state, committed with the run's
@@ -825,7 +916,8 @@ final class GraphRuntime(
     child: Boolean,
     notAfter: Option[Instant] = None,
     parentClaim: Option[FencingToken] = None,
-    amend: ThreadState => Result[StateUpdate] = _ => Right(StateUpdate.empty)
+    amend: ThreadState => Result[StateUpdate] = _ => Right(StateUpdate.empty),
+    clientTools: ClientTools = ClientTools.none
   ): Result[RunHandle[O]] = exclusively(threadId, config, observer) { admitting =>
     graph.checkBreakpoints(config).flatMap(_ => checkpointer.latest(threadId)).flatMap {
       case None => Left(GraphError.NotSuspended(threadId.value))
@@ -849,7 +941,8 @@ final class GraphRuntime(
                   admitting,
                   stored.checkpoint.origin,
                   notAfter,
-                  continued.traceContext
+                  continued.traceContext,
+                  clientTools
                 )
                   .admit(
                     resumed,
@@ -1046,9 +1139,22 @@ final class GraphRuntime(
     message: String,
     config: RunConfig,
     amend: ThreadState => Result[StateUpdate],
-    owns: Checkpoint => Boolean
+    owns: Checkpoint => Boolean,
+    unstarted: ThreadState => StateUpdate = _ => StateUpdate.empty
   ): Result[Unit] =
-    settling(threadId, graph, outcome, message, config, amend, owns, None, child = false, abandoning = false)
+    settling(
+      threadId,
+      graph,
+      outcome,
+      message,
+      config,
+      amend,
+      owns,
+      None,
+      child = false,
+      abandoning = false,
+      unstarted
+    )
 
   /**
    * Abandons the incomplete run on the top-level thread `threadId` ([[https://github.com/llm4s/llm4s/issues/1750 #1750]]):
@@ -1072,6 +1178,9 @@ final class GraphRuntime(
    * A thread a run holds - in this runtime, or by a live claim in the store - is [[GraphError.ThreadBusy]], another
    * tenant's [[GraphError.TenantMismatch]], a child thread [[GraphError.ChildThread]]; none of them is changed. Never
    * throws, as an admission never does.
+   *
+   * `unstarted` adds to `amend`'s update when the run stopped at the graph's entry task, having committed nothing of
+   * its own: what the entry node would have cleared of the run before it (#2454). [[settleQueued]] takes it too.
    */
   private[agent] def abandon[I, O](
     threadId: ThreadId,
@@ -1079,9 +1188,22 @@ final class GraphRuntime(
     outcome: RunOutcome,
     message: String,
     config: RunConfig,
-    amend: ThreadState => Result[StateUpdate]
+    amend: ThreadState => Result[StateUpdate],
+    unstarted: ThreadState => StateUpdate = _ => StateUpdate.empty
   ): Result[Unit] = admission(threadId) {
-    settling(threadId, graph, outcome, message, config, amend, _ => true, None, child = false, abandoning = true)
+    settling(
+      threadId,
+      graph,
+      outcome,
+      message,
+      config,
+      amend,
+      _ => true,
+      None,
+      child = false,
+      abandoning = true,
+      unstarted
+    )
   }
 
   private def settling[I, O](
@@ -1094,7 +1216,9 @@ final class GraphRuntime(
     owns: Checkpoint => Boolean,
     parentClaim: Option[FencingToken],
     child: Boolean,
-    abandoning: Boolean
+    abandoning: Boolean,
+    // added to `amend`'s update when the run being settled is still at its entry task
+    unstarted: ThreadState => StateUpdate = _ => StateUpdate.empty
   ): Result[Unit] =
     def latest: Result[Option[StoredCheckpoint]] = checkpointer.latest(threadId)
     // an abandoned thread must be incomplete: there is a turn to close only where `recover` would continue one
@@ -1136,8 +1260,11 @@ final class GraphRuntime(
           for
             restored  <- graph.restoreStored(open)
             execution <- if abandoning then withFinishedWrites(graph, restored, stored) else Right(restored)
-            settled   <- amended(execution, amend)
-            snapshot  <- graph.snapshot(settled)
+            settled <- amended(
+              execution,
+              state => amend(state).map(u => if graph.atEntry(restored) then u.combine(unstarted(state)) else u)
+            )
+            snapshot <- graph.snapshot(settled)
             now = clock.instant()
             // an abandoned run is settled as itself, so its queue entry's run-id lookup finds the settlement
             run = if abandoning then RunId(open.runId) else config.runId
@@ -2291,7 +2418,7 @@ final class GraphRuntime(
    * finishes well within it; past it, the run is ended without its run thread, and its admission without
    * its claim's commit.
    */
-  private def lossBound: Long = claims.ttl.toNanos * 2
+  private def lossBound: Long = twiceTtl.toNanos
 
   /**
    * How long a run's closing wait - an `Async` run's drain, or an `OnExit` run's exit commit - may go with a commit in
@@ -2302,7 +2429,16 @@ final class GraphRuntime(
    * queues renewals behind its commits. So a healthy store never reaches this; it is a backstop for one that breaks
    * the contract, and needs no setting of its own.
    */
-  private def closeTimeout: FiniteDuration = claims.ttl * 2
+  private def closeTimeout: FiniteDuration = twiceTtl
+
+  /**
+   * Twice `claims.ttl`, at most the longest `FiniteDuration`: doubled as it is, a ttl over about 146 years made
+   * [[lossBound]] wrap past zero, so a lost run was given up on at once, and [[closeTimeout]] throw, crashing every
+   * `Async` and `OnExit` run (#4030).
+   */
+  private def twiceTtl: FiniteDuration =
+    if claims.ttl.toNanos > Long.MaxValue / 2 then FiniteDuration(Long.MaxValue, TimeUnit.NANOSECONDS)
+    else claims.ttl * 2
 
   /** [[closeTimeout]] in nanoseconds. */
   private def closeBound: Long = closeTimeout.toNanos
@@ -2603,6 +2739,10 @@ final class GraphRuntime(
   /** Whether the event hub holds a hand-over mark for the thread; for tests. */
   private[graph] def handOverMarked(threadId: ThreadId): Boolean = hub.marked(threadId)
 
+  /** Whether this runtime's relay publisher has given the relay every frame closed so far; for tests. */
+  private[graph] def relayIdle: Boolean = hub.relayIdle
+  private[graph] def relayThreads: Int  = hub.relayThreads
+
   private def started(config: RunConfig): RunEvent =
     RunEvent.RunStarted(RunStartedDetails(config.tenantId.map(_.value), config.principal.map(_.value)))
 
@@ -2659,7 +2799,8 @@ final class GraphRuntime(
     admitting: Admitting,
     origin: Option[RunOrigin],
     notAfter: Option[Instant] = None,
-    continuing: Option[org.llm4s.trace.TraceContext] = None
+    continuing: Option[org.llm4s.trace.TraceContext] = None,
+    clientTools: ClientTools
   ): Run[I, O] =
     new Run(
       graph,
@@ -2670,7 +2811,8 @@ final class GraphRuntime(
       admitting,
       origin,
       notAfter,
-      continuing
+      continuing,
+      clientTools
     )
 
   /**
@@ -3234,7 +3376,9 @@ final class GraphRuntime(
      */
     notAfter: Option[Instant] = None,
     /** The trace of the work this run continues (a recover or resume), copied onto its checkpoints (design 4.58). */
-    continuing: Option[org.llm4s.trace.TraceContext] = None
+    continuing: Option[org.llm4s.trace.TraceContext] = None,
+    /** The client tools the run offers, given to each of its tasks (RFC 0017). */
+    clientTools: ClientTools = ClientTools.none
   ):
     private val signal = admitting.signal
     val runId          = config.runId
@@ -3950,7 +4094,8 @@ final class GraphRuntime(
         deadline = deadlineAt,
         admitted = admittedState,
         // a recorded stop cancels the task as its interrupt does, also once the node swallowed that (#3253)
-        stopped = () => stopRecorded
+        stopped = () => stopRecorded,
+        clientTools = clientTools
       )
       def settled(executed: Result[TaskResult]): Result[Settled] =
         executed.flatMap(result => graph.encodeWrite(checkpointId, task, result).map(result -> _)) match
@@ -4224,7 +4369,12 @@ final class GraphRuntime(
       // nothing more: a later run - of the same id, perhaps - may hold the thread. Checked under the hub's lock,
       // so never after a later run's claim (#1918, #1737)
       def progress(name: String, version: Int, payload: ujson.Value): Unit =
-        hub.live(threadId, liveEvent(name, version, payload), () => !claimWasLost && !claimReleased.get)
+        hub.live(
+          threadId,
+          liveEvent(name, version, payload),
+          () => !claimWasLost && !claimReleased.get,
+          config.tenantId
+        )
       // a child's start, remembered for a nested subscriber attaching mid-child (#2074): fenced as a nested event is,
       // so a child that outlives its parent's run never announces itself into a later run's subscriptions
       override def childStarted(child: ChildRef, name: String, version: Int, payload: ujson.Value): Unit =
@@ -4232,7 +4382,8 @@ final class GraphRuntime(
           threadId,
           child,
           liveEvent(name, version, payload),
-          () => !claimWasLost && !claimReleased.get
+          () => !claimWasLost && !claimReleased.get,
+          config.tenantId
         )
       private def liveEvent(name: String, version: Int, payload: ujson.Value): StreamEvent.Live =
         StreamEvent.Live(

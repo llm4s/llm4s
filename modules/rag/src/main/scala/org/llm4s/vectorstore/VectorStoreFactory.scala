@@ -36,7 +36,7 @@ object VectorStoreFactory {
     // case object Milvus extends Backend { val name = "milvus" }
     // case object Pinecone extends Backend { val name = "pinecone" }
 
-    def fromString(s: String): Option[Backend] = s.toLowerCase match {
+    def fromString(s: String): Option[Backend] = s.trim.toLowerCase(java.util.Locale.ROOT) match {
       case "sqlite"   => Some(SQLite)
       case "pgvector" => Some(PgVector)
       case "qdrant"   => Some(Qdrant)

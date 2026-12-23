@@ -156,7 +156,7 @@ final class AnthropicTransportErrorSpec extends AnyFlatSpec with Matchers with E
       case e: ModelNotFoundError =>
         e.httpStatus shouldBe Some(404)
         e.requestId shouldBe Some("req_011")
-        e.message should include("troubleshooting#model-not-found")
+        e.message should include("troubleshooting/#model-not-found")
         retryable(e) shouldBe false
       case other => fail(s"expected a ModelNotFoundError, got $other")
     }

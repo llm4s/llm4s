@@ -33,6 +33,38 @@ class WorkerSettingsSpec extends AnyFlatSpec with Matchers with EitherValues {
     WorkerSettings.default.withSweepEvery(None).withLabel("pod-1").label shouldBe Some("pod-1")
   }
 
+  it should "default to a 15 second queue-depth report, a 30 second to 10 minute retry delay and 5 crashes" in {
+    val d = WorkerSettings.default
+    d.queueDepthEvery shouldBe 15.seconds
+    d.retryDelay shouldBe 30.seconds
+    d.maxRetryDelay shouldBe 10.minutes
+    d.maxCrashes shouldBe 5
+  }
+
+  it should "change only its own field through the queue-depth, retry and crash setters" in {
+    val d = WorkerSettings.default
+    d.withQueueDepthEvery(1.minute) shouldBe WorkerSettings(queueDepthEvery = 1.minute)
+    d.withRetryDelay(1.minute) shouldBe WorkerSettings(retryDelay = 1.minute)
+    d.withMaxRetryDelay(1.hour) shouldBe WorkerSettings(maxRetryDelay = 1.hour)
+    d.withMaxCrashes(2) shouldBe WorkerSettings(maxCrashes = 2)
+  }
+
+  it should "refuse a non-positive queue-depth or retry delay, a maxRetryDelay below retryDelay and no crashes" in {
+    WorkerSettings.of(queueDepthEvery = Duration.Zero).left.value shouldBe a[ValidationError]
+    WorkerSettings.of(retryDelay = Duration.Zero).left.value shouldBe a[ValidationError]
+    WorkerSettings.of(maxCrashes = 0).left.value shouldBe a[ValidationError]
+
+    val belowRetry = WorkerSettings.of(retryDelay = 1.minute, maxRetryDelay = 30.seconds).left.value
+    belowRetry shouldBe a[ValidationError]
+    belowRetry.message should include("maxRetryDelay")
+    WorkerSettings.of(retryDelay = 1.minute, maxRetryDelay = 1.minute).value.maxRetryDelay shouldBe 1.minute
+
+    an[IllegalArgumentException] should be thrownBy WorkerSettings.default.withQueueDepthEvery(Duration.Zero)
+    an[IllegalArgumentException] should be thrownBy WorkerSettings.default.withRetryDelay(Duration.Zero)
+    an[IllegalArgumentException] should be thrownBy WorkerSettings.default.withMaxCrashes(0)
+    an[IllegalArgumentException] should be thrownBy WorkerSettings.default.withMaxRetryDelay(1.second)
+  }
+
   "WorkerConfigLoader" should "load the reference defaults" in {
     WorkerConfigLoader.load(ConfigSource.default).value shouldBe WorkerSettings.default
   }

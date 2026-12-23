@@ -6,6 +6,12 @@ import org.llm4s.llmconnect.model._
 import org.llm4s.trace.{ TraceEvent, Tracing }
 import org.slf4j.LoggerFactory
 
+/**
+ * A completion traced with the configured tracing backend: a custom event, the completion with its token usage, and
+ * an `AgentRunEnded` event with the whole conversation.
+ *
+ * `TRACING_MODE` chooses the backend (`console` by default).
+ */
 object BasicLLMCallingWithTrace {
   private val logger = LoggerFactory.getLogger(getClass)
 

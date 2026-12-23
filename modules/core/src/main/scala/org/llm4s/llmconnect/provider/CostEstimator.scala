@@ -141,20 +141,4 @@ object CostEstimator {
           outputCostOpt.flatMap(estimateInputCostWithCaching)
       }
     }
-
-  /**
-   * Estimate cost directly from pricing information.
-   *
-   * This bypasses model lookup entirely and uses the provided pricing.
-   * Useful for testing or when pricing is already available.
-   *
-   * @param inputCost Cost per input token in USD
-   * @param outputCost Cost per output token in USD
-   * @param usage Token usage statistics
-   * @return Estimated cost in USD
-   */
-  private[provider] def estimateDirect(inputCost: Double, outputCost: Double, usage: TokenUsage): BigDecimal = {
-    val effectiveOutputTokens = usage.totalOutputTokens
-    (BigDecimal.decimal(inputCost) * usage.promptTokens) + (BigDecimal.decimal(outputCost) * effectiveOutputTokens)
-  }
 }

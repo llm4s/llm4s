@@ -226,8 +226,23 @@ class ConversationTokenCounterSpec extends AnyFlatSpec with Matchers {
 
     val breakdown = counter.tokenBreakdown(conversation)
 
-    // Preview should be truncated to 50 chars
-    breakdown.messages(0).preview.length shouldBe 50
+    // the first 50 characters, and ... because the rest was cut (#4078)
+    breakdown.messages(0).preview shouldBe ("A" * 50) + "..."
+  }
+
+  it should "preview a short message whole, without ..., in the breakdown and its prettyPrint (#4078)" in {
+    val counter   = ConversationTokenCounter.cl100k().toOption.get
+    val breakdown = counter.tokenBreakdown(Conversation(Seq(UserMessage("Hello"))))
+    breakdown.messages(0).preview shouldBe "Hello"
+    breakdown.prettyPrint() should include("tokens: Hello\n")
+  }
+
+  it should "not cut a preview inside an emoji that straddles character 50 (#4078)" in {
+    val counter = ConversationTokenCounter.cl100k().toOption.get
+    val text    = ("x" * 49) + "\uD83D\uDE00" + "tail"
+    val preview = counter.tokenBreakdown(Conversation(Seq(UserMessage(text)))).messages(0).preview
+    preview shouldBe ("x" * 49) + "..."
+    preview.codePoints().anyMatch(cp => cp >= Character.MIN_SURROGATE && cp <= Character.MAX_SURROGATE) shouldBe false
   }
 
   it should "produce readable prettyPrint output" in {
@@ -240,6 +255,19 @@ class ConversationTokenCounterSpec extends AnyFlatSpec with Matchers {
     output should include("Token Breakdown")
     output should include("Total:")
     output should include("Overhead:")
+  }
+
+  it should "write the same prettyPrint, in ASCII digits, under a default locale that has its own digits" in {
+    val breakdown = ConversationTokenCounter.cl100k().toOption.get.tokenBreakdown(ContextTestFixtures.smallConversation)
+    val previous  = java.util.Locale.getDefault
+    val marathi = scala.util.Try {
+      java.util.Locale.setDefault(java.util.Locale.forLanguageTag("mr-IN")) // %d writes १२ for 12
+      breakdown.prettyPrint()
+    }
+    java.util.Locale.setDefault(previous)
+
+    marathi.get shouldBe breakdown.prettyPrint()
+    (marathi.get should include).regex("Overhead: +[0-9]+ tokens")
   }
 
   // ============ Consistency Tests ============

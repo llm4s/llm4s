@@ -5,6 +5,7 @@ parent: Scala AI
 nav_order: 1
 description: "LLM4S is an open-source LLM framework for Scala 3: model calls, tools, agents and RAG with typed errors. How it relates to LangChain and LangChain4j."
 search_title: "An LLM framework for Scala, and the LangChain question"
+type: evaluate
 ---
 
 # An LLM framework for Scala (and the LangChain question)

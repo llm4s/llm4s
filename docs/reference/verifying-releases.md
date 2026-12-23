@@ -8,6 +8,7 @@ permalink: /contribute/verifying-releases
 redirect_from:
   - /reference/verifying-releases
   - /reference/verifying-releases.html
+type: reference
 ---
 
 # Verifying Releases

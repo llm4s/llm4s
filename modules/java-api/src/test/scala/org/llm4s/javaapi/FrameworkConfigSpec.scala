@@ -152,4 +152,13 @@ class FrameworkConfigSpec extends AnyFlatSpec with Matchers with LoneElement {
     FrameworkConfig.hoconPath("llm4s.health.probe") shouldBe None
     FrameworkConfig.camel("plain") shouldBe "plain"
   }
+
+  it should "camel-case a segment starting with i under a Turkish default locale (#3974)" in {
+    val previous = java.util.Locale.getDefault
+    try {
+      java.util.Locale.setDefault(java.util.Locale.forLanguageTag("tr"))
+      FrameworkConfig.camel("project-id") shouldBe "projectId"
+      FrameworkConfig.hoconPath("llm4s.providers.v.space_id") shouldBe Some(List("llm4s", "providers", "v", "spaceId"))
+    } finally java.util.Locale.setDefault(previous)
+  }
 }

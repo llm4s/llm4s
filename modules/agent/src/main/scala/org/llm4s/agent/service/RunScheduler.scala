@@ -1,6 +1,6 @@
 package org.llm4s.agent.service
 
-import org.llm4s.agent.graph.{ GraphError, TenantId, ThreadId }
+import org.llm4s.agent.graph.{ GraphError, GraphRuntime, TenantId, ThreadId }
 import org.llm4s.agent.metrics.ScheduleMetrics
 import org.llm4s.annotation.Experimental
 import org.llm4s.error.{ LLMError, ValidationError }
@@ -23,7 +23,8 @@ import scala.util.{ Random, Try }
  *
  * '''Managing schedules.''' Every call is tenant-scoped (rule 9). [[create]] and [[update]] refuse a schedule whose
  * input is not a start, whose thread is one the worker reserves, whose `keepFor` or `lateAfter` is negative or not a
- * whole number of microseconds, whose input is longer than the queue accepts, or - when it is created or its cron
+ * whole number of microseconds, whose input is longer than the queue accepts, whose webhook `submitter`'s resolver
+ * does not know for the schedule's tenant (as `RunSubmitter.submit` refuses one), or - when it is created or its cron
  * expression or zone change - whose next 64 fire times include two closer than `settings.minInterval`; [[create]]
  * also refuses a tenant's schedule past `settings.maxSchedulesPerTenant`. Creating a schedule, changing its
  * expression or zone, and [[resume]] each set its next fire time to the first one after the store's now, never one at
@@ -38,11 +39,19 @@ import scala.util.{ Random, Try }
  * happened. A firing left unsettled for `settings.redriveAfter` - its claimant died - is submitted again under the
  * same key, which finds the first submission's entry if there was one, so a fire time yields one entry; one older
  * than half the queue's `ticketLifetime`, past which its key may have been reclaimed, is settled `Abandoned` instead.
- * A due schedule the store cannot read (an unknown zone id, say) is skipped, logged and counted. Last, settled firings
- * older than `settings.firingLifetime` with no thread left to delete are reclaimed.
+ * A due schedule the store cannot read (an unknown zone id, say) is skipped, logged and counted, and so is a firing
+ * whose input the store answers unreadable (an [[org.llm4s.agent.encryption.EncryptingScheduleStore]] without its
+ * key): it is left unsettled for a scheduler that can read it. A firing names its schedule's webhook, so its entry's
+ * close is delivered there.
  *
- * Fresh threads are not yet deleted after their `keepFor`: a later slice of #2446 does that, and until then their
- * firings are kept.
+ * '''Fresh threads''' (decision 4). A fresh-thread firing's thread is deleted through `runtime`
+ * (`RunSubmitter.deleteThread`) once the firing's deadline, `keepFor` after its claim, has passed by the store's
+ * clock, and only while the thread has no open entry: a thread whose entry is still queued or running - the firing's
+ * own, or one a caller added to it - is left for a later tick, never cancelled; only an entry submitted while the
+ * delete itself runs closes `Cancelled(ThreadDeleted)`, as with any delete. A run suspended for an approval or a
+ * question has no open entry, so its thread is deleted at the deadline unanswered. The deadline is on the firing, so a
+ * deleted or edited schedule orphans nothing. Last, settled firings older than `settings.firingLifetime` with no
+ * thread left to delete are reclaimed.
  *
  * Metrics (`metrics`): `llm4s.agent.schedule.firings`, `.missed`, `.lateness`, `.redrives`, `.ticks` and
  * `.unreadable` ([[org.llm4s.agent.metrics.AgentMetrics AgentMetrics]]).
@@ -51,6 +60,7 @@ import scala.util.{ Random, Try }
 final class RunScheduler(
   store: ScheduleStore,
   submitter: RunSubmitter,
+  runtime: GraphRuntime,
   settings: SchedulerSettings = SchedulerSettings.default,
   metrics: MetricsCollector = MetricsCollector.noop
 ):
@@ -134,7 +144,7 @@ final class RunScheduler(
         s"${submitter.settings.maxInputBytes}"
     )
     Schedule.problems(schedule) ++ tooLarge match
-      case Nil      => Right(())
+      case Nil      => submitter.resolvable(schedule.tenantId, schedule.webhook)
       case problems => Left(ValidationError("schedule", problems))
 
   /**
@@ -208,7 +218,8 @@ final class RunScheduler(
       Try(stopping.await((settings.tickInterval.toNanos * jitter).toLong, TimeUnit.NANOSECONDS))
 
   /**
-   * One tick (decision 6): fire every due schedule, re-drive every stale firing, then reclaim old firings. Answers the
+   * One tick (decision 6): fire every due schedule, re-drive every stale firing, delete the fresh threads past their
+   * deadline, then reclaim old firings. Answers the
    * error of the read of what is due, the one failure that stops a tick; every other failure is logged and left for
    * the next tick, its firing unsettled.
    */
@@ -226,6 +237,7 @@ final class RunScheduler(
       }
       due.schedules.iterator.takeWhile(_ => !stopRequested).foreach(fire(_, due.now))
       due.unsettled.iterator.takeWhile(_ => !stopRequested).foreach(redrive(_, due.now))
+      deleteThreads()
       reclaim()
     }
     meter.ticked(pass.isLeft)
@@ -307,7 +319,7 @@ final class RunScheduler(
     val policy = schedule.target match
       case ScheduleTarget.Thread(_)      => schedule.busy
       case ScheduleTarget.FreshThread(_) => BusyThreadPolicy.Reject
-    val answer = submitter.queued(
+    lazy val answer = submitter.queued(
       firing.threadId,
       firing.agentId,
       schedule.input,
@@ -315,8 +327,20 @@ final class RunScheduler(
       policy,
       Some(submissionKey(firing)),
       None,
-      Submission.DefaultPriority
+      Submission.DefaultPriority,
+      schedule.webhook
     )
+    schedule.input match
+      // the store could not open it here (its key is another instance's): a scheduler that can re-drives the firing
+      case QueuedInput.Unreadable(problem) =>
+        logger.warn(
+          s"Left a firing of schedule '${firing.scheduleId.value}' unsettled: its input cannot be read here ($problem)"
+        )
+        false
+      case _ => outcome(firing, answer)
+
+  /** Settles `firing` with what the queue answered its submit, or leaves it for a re-drive; whether it settled it. */
+  private def outcome(firing: Firing, answer: Result[Ticket]): Boolean =
     answer match
       case Right(ticket) => settle(firing, FiringOutcome.Submitted(ticket.entryId))
       // the claimant submitted before it died, and the schedule was edited since: that entry is the firing's
@@ -359,6 +383,32 @@ final class RunScheduler(
           s"Settling a firing of schedule '${firing.scheduleId.value}' failed; it will be re-driven: ${error.message}"
         )
         false
+
+  /**
+   * Deletes the threads of fresh-thread firings past their deadline, a batch a tick, earliest deadline first. A
+   * thread with an open entry is left as it is, for a later tick: deleting it would cancel that entry. A thread never
+   * made (its firing abandoned before a submit) is recorded deleted too: the runtime answers an unknown thread's
+   * delete as done.
+   */
+  private def deleteThreads(): Unit =
+    store.threadsToDelete(settings.batchSize) match
+      case Left(error)    => logger.warn(s"Listing fresh threads to delete failed: ${error.message}")
+      case Right(firings) => firings.iterator.takeWhile(_ => !stopRequested).foreach(deleteThread)
+
+  private def deleteThread(firing: Firing): Unit =
+    val deleted = submitter.queue.openEntries(firing.tenantId, firing.threadId).flatMap { open =>
+      if open.nonEmpty then Right(())
+      else
+        submitter
+          .deleteThread(runtime, firing.tenantId, firing.threadId, settings.deleteTimeout)
+          .flatMap(_ => store.threadDeleted(firing))
+    }
+    deleted.left.foreach(error =>
+      logger.warn(
+        s"Deleting thread '${firing.threadId.value}' of schedule '${firing.scheduleId.value}' failed; it is tried " +
+          s"again next tick: ${error.message}"
+      )
+    )
 
   /** Reclaims settled firings past `settings.firingLifetime`, a batch at a time. */
   private def reclaim(): Unit =

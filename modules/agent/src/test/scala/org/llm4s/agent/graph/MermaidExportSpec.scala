@@ -134,6 +134,32 @@ class MermaidExportSpec extends AnyFlatSpec with Matchers with EitherValues {
         |    n2["two lines"]""".stripMargin
   }
 
+  it should "escape a # in node and join ids, so an id that looks like an entity code is drawn as written" in {
+    val b      = GraphBuilder("hashes", "v1")
+    val quote  = b.node[Unit]("a\"b")(noop)
+    val coded  = b.node[Unit]("a#quot;b")(noop)
+    val number = b.node[Unit]("fan#35;out")(noop)
+    val entry  = b.node[Unit]("step#lt;2")(noop)
+    b.staticJoin("gather#1", Set(number, entry), quote)
+    b.dynamicJoin("fan#gt;", coded)
+    val graph = b.compile(entry)(_ => Right(())).value
+
+    // a"b and a#quot;b were drawn the same; step#lt;2 was drawn as step<2 and fan#35;out as fan#out
+    graph.toMermaid shouldBe
+      """flowchart TD
+        |    start((start)) --> n3
+        |    n0["a#quot;b"]
+        |    n1["a#35;quot;b"]
+        |    n2["fan#35;35;out"]
+        |    n3["step#35;lt;2"]
+        |    j0{{"gather#35;1"}}
+        |    d0{{"fan#35;gt;"}}
+        |    n2 --> j0
+        |    n3 --> j0
+        |    j0 --> n0
+        |    d0 -.-> n1""".stripMargin
+  }
+
   it should "not draw routes a node returns at run time" in {
     val b      = GraphBuilder("runtime-routes", "v1")
     val target = b.node[Unit]("target")(noop)

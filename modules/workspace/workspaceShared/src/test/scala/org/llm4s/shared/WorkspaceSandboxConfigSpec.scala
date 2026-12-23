@@ -55,6 +55,15 @@ class WorkspaceSandboxConfigSpec extends AnyFlatSpec with Matchers {
     WorkspaceSandboxConfig.fromProfileName("locked-down") shouldBe Right(WorkspaceSandboxConfig.LockedDown)
   }
 
+  it should "parse upper-case profile names under a Turkish default locale, where I lower-cases to a dotless i" in {
+    val previous = java.util.Locale.getDefault
+    try {
+      java.util.Locale.setDefault(java.util.Locale.forLanguageTag("tr"))
+      WorkspaceSandboxConfig.fromProfileName("PERMISSIVE") shouldBe Right(WorkspaceSandboxConfig.Permissive)
+      WorkspaceSandboxConfig.fromProfileName(" Locked-Down ") shouldBe Right(WorkspaceSandboxConfig.LockedDown)
+    } finally java.util.Locale.setDefault(previous)
+  }
+
   it should "reject unknown profile names" in {
     WorkspaceSandboxConfig.fromProfileName("strict") shouldBe Left("Unknown sandbox profile: 'strict'")
     WorkspaceSandboxConfig.fromProfileName("unknown-profile") shouldBe Left(

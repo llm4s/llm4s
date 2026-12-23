@@ -61,7 +61,7 @@ jobs:
       - name: Restore the sbt dependency cache
         uses: ./.github/actions/restore-sbt-deps
 
-      - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
+      - uses: sbt/setup-sbt@9491e4c02f17d1c7117b88ca1d882a6eb61c1895 # v1.6.1
         with:
           disk-cache: false  # setup-sbt would save one on every run; ci.yml keeps its own per job kind (#3176, #3191)
 

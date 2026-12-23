@@ -2,12 +2,13 @@ package org.llm4s.agent.harness
 
 import org.llm4s.agent.graph.middleware.ModelContext
 import org.llm4s.annotation.Experimental
-import org.llm4s.context.{ ConversationTokenCounter, HistoryCompressor }
+import org.llm4s.context.{ ConversationTokenCounter, HistoryCompressor, HistorySummaryMarker }
 import org.llm4s.error.ValidationError
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model.{
   AssistantMessage,
   ContentPart,
+  Completion,
   CompletionOptions,
   Conversation,
   Message,
@@ -16,6 +17,7 @@ import org.llm4s.llmconnect.model.{
   UserMessage
 }
 import org.llm4s.types.Result
+import org.llm4s.util.CodePointBoundary
 
 /**
  * Writes the summary a [[SummarizationMiddleware]] keeps (design §4.34).
@@ -56,6 +58,10 @@ object SummaryCompressor:
    * new messages, it returns the extended summary, asked to stay within `maxTokens` (`options`' `maxTokens` is set to
    * it). A transcript over `maxInputTokens` (four characters a token) is folded in chunks, one call each, each
    * extending the summary the last call produced; a single message larger than a chunk is cut, and says so.
+   *
+   * A blank reply is refused with a `ValidationError`, so the summary so far is never replaced by nothing: the model
+   * step fails and commits nothing, and `recover` asks again. A non-blank reply cut off at its token limit is kept, cut to
+   * `maxTokens`, so a repeatedly cut-off reply cannot strand the thread.
    */
   def model(
     client: LLMClient,
@@ -67,8 +73,6 @@ object SummaryCompressor:
       s"SummaryCompressor.model: maxInputTokens must be at least $MinInputTokens, was $maxInputTokens"
     )
     new Model(client, options, maxInputTokens)
-
-  private val DigestHeader = "[HISTORY_SUMMARY]"
 
   /** The most characters the marker on a cut transcript line takes. */
   private val CutMarkerChars = 48
@@ -106,7 +110,7 @@ object SummaryCompressor:
             if old.isEmpty || extended.length.toLong <= room then Right(extended)
             else digestOf(UserMessage(old) +: messages, math.max(1L, room / 4).toInt)
           }
-          .map(body => (media.toVector :+ SummarizationMiddleware.cut(body, room)).filter(_.nonEmpty).mkString("\n"))
+          .map(body => (media.toVector :+ CodePointBoundary.take(body, room)).filter(_.nonEmpty).mkString("\n"))
 
     /**
      * The digest of `messages`. Media parts are first named by kind in their message's text, so `HistoryCompressor`
@@ -117,8 +121,9 @@ object SummaryCompressor:
       HistoryCompressor
         .compressToDigest(messages.map(textOnly), counter, capTokens = maxTokens, keepLastK = 0)
         .map(_.map {
-          case SystemMessage(c) if c.startsWith(DigestHeader) => c.stripPrefix(DigestHeader).trim
-          case kept                                           => rendered(kept)
+          case digest: SystemMessage if HistorySummaryMarker.isDigest(digest) =>
+            HistorySummaryMarker.unwrap(digest.content).trim
+          case kept => rendered(kept)
         })
         .map(_.filter(_.nonEmpty).mkString("\n"))
 
@@ -221,10 +226,20 @@ object SummaryCompressor:
                 Conversation(Seq(SystemMessage(prompt(maxTokens)), UserMessage(input(summary, chunk)))),
                 options.withMaxTokens(maxTokens)
               )
-              .map(c => Some(SummarizationMiddleware.clamp(c.message.content.trim, maxTokens)))
+              .flatMap(c => extended(c).map(text => Some(SummarizationMiddleware.clamp(text, maxTokens))))
           }
         }
         .map(_.getOrElse(""))
+
+    /**
+     * The reply's text, unless it is blank: a blank reply would replace the summary so far, and the middleware would
+     * send it in place of every message it covers (#4053). The model step then fails and commits nothing. The finish
+     * reason is not read: a reply cut off at its token limit is cut to the bound like any other.
+     */
+    private def extended(completion: Completion): Result[String] =
+      val text = completion.message.content.trim
+      if text.isEmpty then Left(ValidationError("summary", "the model's summary was blank: the summary so far is kept"))
+      else Right(text)
 
     private def maxChars: Long = maxInputTokens.toLong * 4
 
@@ -234,7 +249,7 @@ object SummaryCompressor:
         if line.length.toLong <= maxChars then line
         else
           // the marker is at most CutMarkerChars, so a cut line fits its chunk whenever the chunk can hold a marker
-          val kept = SummarizationMiddleware.cut(line, maxChars - CutMarkerChars)
+          val kept = CodePointBoundary.take(line, maxChars - CutMarkerChars)
           s"$kept ... [cut: ${line.length - kept.length} more characters]"
       }
       cut.foldLeft(Vector.empty[Vector[String]]) { (acc, line) =>
@@ -285,7 +300,7 @@ object SummaryCompressor:
       (Option(a.content).filter(_.nonEmpty).toVector ++ calls).mkString("assistant: ", " ", "")
     case t: ToolMessage => s"tool result for ${t.toolCallId}: ${withMedia(t.parts)}"
     case u: UserMessage => s"user: ${withMedia(u.parts)}"
-    case other          => s"${other.role.toString.toLowerCase}: ${other.content}"
+    case other          => s"${other.role.toString.toLowerCase(java.util.Locale.ROOT)}: ${other.content}"
 
   /** `message` with each media part named by its kind in its text: what a digest can record of it. */
   private def textOnly(message: Message): Message = message match

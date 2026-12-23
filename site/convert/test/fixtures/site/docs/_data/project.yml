@@ -1,0 +1,7 @@
+latest_release: "1.0.0"
+released: 2026-11-25
+modules:
+  - name: llm4s-core
+    tier: Stable
+  - name: llm4s-rag
+    tier: Beta

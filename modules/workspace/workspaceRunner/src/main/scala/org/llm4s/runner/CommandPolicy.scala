@@ -192,8 +192,13 @@ private[runner] object CommandPolicy {
     "sftp" -> Options(short = Set('S', 'o', 'F', 'D', 'b'))
   )
 
-  /** `find`'s leading options in one cluster (`-HL` on BSD); one with `L` follows every link. */
-  private val FindFollowCluster = "-[HLPEXdsx]*L[HLPEXdsx]*".r
+  /**
+   * `find`'s leading options in one cluster (`-HL` on BSD); one with `L` follows every link. Only flags may stand
+   * before the `L` (after BSD's `-f`, the rest of the cluster is a path), and anything may follow it: `-Lf.` has set
+   * `-L` before `-f` takes `.` as a starting point. No primary of GNU or BSD find starts this way, but a value that
+   * does (`-name -Lx`) is refused too (over-blocking accepted): write it `-name '[-]Lx'`.
+   */
+  private val FindFollowCluster = "(?s)-[HLPEXdsx]*L.*".r
 
   /** Programs whose arguments are not file names, so the path rule is not applied. */
   private val PrintOnly: Set[String] = Set("echo", "pwd", "whoami", "hostname")
@@ -821,10 +826,25 @@ private[runner] object CommandPolicy {
    * `uniq` writes its second operand, so it may have at most one. `-f`, `-s` and `-w` (and their long forms) take
    * a value, which is not an operand; after `--`, for `-` alone, and after the first operand (BSD uniq does not
    * permute, so `uniq a.txt -s` writes a file named `-s`), every argument is one.
+   *
+   * A long option takes the next argument only when every option it abbreviates, in any implementation, does: `--c`
+   * is ambiguous to GNU uniq, but BSD uniq, which has no `--check-chars`, reads it as `--count`, so the argument
+   * after it is an operand.
    */
   private def uniqRefusal(args: Seq[String]): Option[Refusal] = {
     val valueShort = Set('f', 's', 'w')
     val valueLong  = Seq("--skip-fields", "--skip-chars", "--check-chars")
+    val flagLong = Seq(
+      "--count",
+      "--repeated",
+      "--all-repeated",
+      "--group",
+      "--ignore-case",
+      "--unique",
+      "--zero-terminated",
+      "--help",
+      "--version"
+    )
 
     @tailrec
     def operands(rest: List[String], afterDashes: Boolean, found: List[String]): List[String] =
@@ -836,7 +856,8 @@ private[runner] object CommandPolicy {
         case "--" :: tail                  => operands(tail, afterDashes = true, found)
         case "-" :: tail                   => operands(tail, afterDashes, "-" :: found)
         case arg :: tail if arg.startsWith("--") =>
-          val takesNext = !arg.contains('=') && valueLong.exists(_.startsWith(arg))
+          val takesNext =
+            !arg.contains('=') && valueLong.exists(_.startsWith(arg)) && !flagLong.exists(_.startsWith(arg))
           operands(if (takesNext) tail.drop(1) else tail, afterDashes, found)
         case arg :: tail if arg.startsWith("-") =>
           val cluster   = arg.drop(1)
@@ -986,28 +1007,33 @@ private[runner] object CommandPolicy {
 
   /**
    * `git branch` creates, renames, copies or deletes a branch unless it is listing, so only listing options are
-   * allowed, and a name only when `--list` / `-l` makes it a pattern.
+   * allowed, and a name only when `--list` / `-l` makes it a pattern. Whether it is listing is decided as git parses
+   * the arguments: a `--list` or `-l` that a value-taking option consumes (`--format --list name`), or that follows
+   * `--`, is not the option.
    */
   private def gitBranchRefusal(args: Seq[String]): Option[Refusal] = {
-    val listing = args.exists(a => a == "--list" || (a.startsWith("-") && !a.startsWith("--") && a.contains('l')))
 
-    /** The first argument that is neither a listing option, an option's value, nor a `--list` pattern. */
+    /** The first argument that is neither a listing option nor an option's value; a name, unless `listing`. */
     @tailrec
-    def firstRefused(rest: List[String]): Option[String] =
+    def firstRefused(rest: List[String], listing: Boolean, name: Option[String], literal: Boolean): Option[String] =
       rest match {
-        case Nil          => None
-        case "--" :: tail => firstRefused(tail)
+        case Nil                    => if (listing) None else name
+        case arg :: tail if literal => firstRefused(tail, listing, name.orElse(Some(arg)), literal)
+        case "--" :: tail           => firstRefused(tail, listing, name, literal = true)
         case arg :: tail if arg.startsWith("--") =>
-          val name = arg.takeWhile(_ != '=')
-          if (!GitBranchLong.contains(name)) Some(arg)
-          else if (!arg.contains('=') && GitBranchValueLong.contains(name)) firstRefused(tail.drop(1))
-          else firstRefused(tail)
+          val option = arg.takeWhile(_ != '=')
+          if (!GitBranchLong.contains(option)) Some(arg)
+          else if (!arg.contains('=') && GitBranchValueLong.contains(option))
+            firstRefused(tail.drop(1), listing, name, literal)
+          else firstRefused(tail, listing || option == "--list", name, literal)
         case arg :: tail if arg.startsWith("-") && arg.length > 1 =>
-          if (arg.drop(1).forall(GitBranchShort.contains)) firstRefused(tail) else Some(arg)
-        case arg :: tail => if (listing) firstRefused(tail) else Some(arg)
+          if (arg.drop(1).forall(GitBranchShort.contains))
+            firstRefused(tail, listing || arg.contains('l'), name, literal)
+          else Some(arg)
+        case arg :: tail => firstRefused(tail, listing, name.orElse(Some(arg)), literal)
       }
 
-    firstRefused(args.toList)
+    firstRefused(args.toList, listing = false, name = None, literal = false)
       .map(
         notAllowed(
           "git branch",

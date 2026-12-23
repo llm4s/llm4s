@@ -220,6 +220,23 @@ jobs:
       - name: Check docs nav_order is unique within each parent
         run: scripts/check-doc-nav-order.sh
 
+      # Every docs page declares its `type` (and, where it has them, `module` and `since`), every published module has a
+      # page, nav_order is an integer, and the new site's limits hold: pages of at most 800 lines and sidebar groups of
+      # at most 12 pages, past which only the pages and groups on the two shrink-only lists may go (#3779).
+      - name: Check the docs front matter and structure
+        run: |
+          scripts/test-check-doc-front-matter.sh
+          scripts/check-doc-front-matter.sh
+
+      # docs/reference/configuration-keys.md is generated from every module's reference.conf (#3774) and records the
+      # hash of each file it read and of its own text. Fails, with no sbt, when a reference.conf changed, appeared or
+      # went away since, or the page was edited by hand. "Check the generated configuration keys page is up to date"
+      # below runs the generator itself.
+      - name: Check the configuration keys page records the current reference.conf files
+        run: |
+          scripts/test-check-config-keys.sh
+          scripts/check-config-keys.sh
+
       # Fails when docs/_data/support.yml (the Support Policy's table of release lines) lacks CHANGELOG.md's newest
       # release, or is malformed. The release workflow runs the same check against the tag before publishing (#2289).
       - name: Check the support table lists the latest release
@@ -227,15 +244,15 @@ jobs:
           scripts/test-check-support-table.sh
           scripts/check-support-table.sh
 
-      # Every docs page has its own search title and meta description, not the site-wide one: jekyll-seo-tag falls back
-      # to it, so a page without one looks like every other page in a search result. This reads the front matter; the
-      # built site is checked again in pages.yml before a deploy (#2314).
+      # Every docs page has its own search title and meta description, not the site-wide one: a page without one looks
+      # like every other page in a search result. This reads the front matter; each built version is checked again by
+      # docs-site.yml and by pages.yml before a deploy (#2314).
       - name: Check docs pages have their own title and description
         run: |
           scripts/test-check-doc-seo.sh
           scripts/check-doc-seo.sh
 
-      # The share-card and structured-data check that pages.yml runs on the built site (#2316), on fixture sites: a page
+      # The share-card and structured-data check that runs on each built version (#2316), on fixture sites: a page
       # without og:image or a large card, invalid JSON-LD or a stale SoftwareSourceCode version must fail it.
       - name: Test the share-card and structured-data check
         run: scripts/test-check-site-share-cards.sh
@@ -245,10 +262,9 @@ jobs:
       - name: Check llms.txt and llms-full.txt build from the docs
         run: scripts/check-llms-txt.sh
 
-      # Every page that links an llm4s issue declares how it cites it (#2833). The states need the network and are
-      # checked weekly and on docs pull requests (docs-cited-issues.yml); here the declarations are checked offline,
-      # and the tests run the check against a fake `gh`.
-      - name: Check every cited issue is declared
+      # A page that lists an issue in cites_open_issues must link it (#3714). The states need the network
+      # (docs-cited-issues.yml); here the lists are checked offline, and the tests run against a fake `gh`.
+      - name: Check every listed issue is linked
         run: |
           scripts/test-check-cited-issues.sh
           scripts/check-cited-issues.sh --offline
@@ -278,13 +294,13 @@ jobs:
       - name: Test the release post drafter
         run: scripts/test-new-release-post.sh
 
-      # The sitemap generator and check that pages.yml runs after the Jekyll build (#2318), on a fake built site.
+      # The Scaladoc sitemap generator that pages.yml runs and the check of a version's sitemaps (#2318), on fake sites.
       - name: Test the sitemap scripts
         run: scripts/test-check-site-sitemaps.sh
 
       # Guides and Scaladoc cross-linked (#2291): the api.html link check and the Scaladoc cross-link check, which the
-      # ScalaDoc job runs on the real output, against a fake Scaladoc; the unified search index and its 20 queries,
-      # which pages.yml runs on the built site, against a fake site searched with just-the-docs's lunr (from npm).
+      # ScalaDoc job runs on the real output, against a fake Scaladoc; the Scaladoc's search records and the shape of
+      # the 20 queries the site's search gate types (site/checks/search.ts).
       - name: Test the Scaladoc cross-link and site search scripts
         run: |
           scripts/test-check-api-links.sh
@@ -352,6 +368,22 @@ jobs:
         run: |
           scripts/test-check-doc-support.sh target/build-model.json
           scripts/check-doc-support.sh --model target/build-model.json
+
+      # docs/_data/modules.yml, the catalogue of published modules docs/reference/modules.md renders (#3773), is generated
+      # from the build (`sbt generateModulesCatalogue`, project/ModulesCatalogue.scala); the build model embeds the same
+      # text. Fails when the committed file differs, so a new module, a changed dependency or tier cannot ship unlisted.
+      - name: Check the module catalogue is up to date
+        run: |
+          scripts/test-check-modules-catalogue.sh
+          scripts/check-modules-catalogue.sh --model target/build-model.json
+
+      # docs/_data/samples.yml, the sample catalogue docs/examples/index.md renders (#3778), is generated from the
+      # samples' Scaladoc and imports (`sbt generateSamplesCatalogue`, project/SamplesCatalogue.scala); the build model
+      # embeds the same text. Fails when the committed file differs, so a sample cannot be added or changed unlisted.
+      - name: Check the sample catalogue is up to date
+        run: |
+          scripts/test-check-samples-catalogue.sh
+          scripts/check-samples-catalogue.sh --model target/build-model.json
 
       # Fails when a script, hook, dev container command or doc runs sbt with several commands as separate arguments:
       # sbt 2's native client joins them into one command line, which fails on a contributor's machine (#3191).
@@ -447,8 +479,8 @@ jobs:
       - name: Check coverage policy is declared for every module
         run: sbt --client coveragePolicyCheck
 
-      # Fails when a published llm4s-* artifact has no tier row in v1-scope.md or no install line in
-      # installation.md. A release cannot be amended, so a module that ships undocumented stays so.
+      # Fails when a published llm4s-* artifact has no tier row in v1-scope.md or is missing from the module
+      # catalogue (docs/_data/modules.yml). A release cannot be amended, so a module that ships undocumented stays so.
       - name: Check every published artifact is documented
         run: sbt --client publishedArtifactsCheck
 
@@ -513,6 +545,18 @@ jobs:
           sbt --client generateCompatibilityMatrix
           if ! git diff --exit-code -- docs/_data/capabilities.yml docs/_data/tested-versions.yml; then
             echo "::error::The compatibility matrix is stale: run 'sbt generateCompatibilityMatrix' and commit docs/_data."
+            exit 1
+          fi
+
+      # docs/reference/configuration-keys.md lists every llm4s.* key a module's reference.conf defines (#3774), with the
+      # comment above it as its meaning; project/ConfigKeys.scala writes it. Fails when the committed page differs from
+      # what the generator writes now: a changed reference.conf, or a change to the generator, regenerates it in the
+      # same PR. The generator also fails on a key with no comment, or in no group of the page.
+      - name: Check the generated configuration keys page is up to date
+        run: |
+          sbt --client generateConfigKeys
+          if ! git diff --exit-code -- docs/reference/configuration-keys.md; then
+            echo "::error::docs/reference/configuration-keys.md is stale: run 'sbt generateConfigKeys' and commit it."
             exit 1
           fi
 
@@ -1027,6 +1071,17 @@ jobs:
           fail_ci_if_error: false
           verbose: true
 
+      - name: Upload knowledgegraph-postgres coverage to Codecov
+        if: contains(matrix.reports, 'knowledgegraphPostgres')
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: target/out/jvm/scala-3.7.1/llm4s-knowledgegraph-postgres/scoverage-report/scoverage.xml
+          flags: knowledgegraph-postgres
+          slug: llm4s/llm4s
+          fail_ci_if_error: false
+          verbose: true
+
       - name: Upload mcp coverage to Codecov
         if: contains(matrix.reports, 'mcp')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
@@ -1410,6 +1465,17 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-agent-memory/scoverage-report/scoverage.xml
           flags: agent-memory
+          slug: llm4s/llm4s
+          fail_ci_if_error: false
+          verbose: true
+
+      - name: Upload agent-a2a coverage to Codecov
+        if: contains(matrix.reports, 'agentA2a')
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: target/out/jvm/scala-3.7.1/llm4s-agent-a2a/scoverage-report/scoverage.xml
+          flags: agent-a2a
           slug: llm4s/llm4s
           fail_ci_if_error: false
           verbose: true
@@ -1960,7 +2026,7 @@ jobs:
 
       - name: Run containerised integration tests
         env:
-          COVERAGE_MODULES: rag vectorstoreElasticsearch vectorstoreRedis memoryPostgres knowledgegraphNeo4j agentCheckpointPostgres secretsVault secretsAws
+          COVERAGE_MODULES: rag vectorstoreElasticsearch vectorstoreRedis memoryPostgres knowledgegraphNeo4j knowledgegraphPostgres agentCheckpointPostgres secretsVault secretsAws
           LLM4S_IT_STRICT: "true"
           PGVECTOR_TEST_URL: jdbc:postgresql://localhost:5432/postgres
           PGVECTOR_USER: postgres
@@ -2059,6 +2125,16 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-knowledgegraph-neo4j/scoverage-report/scoverage.xml
           flags: knowledgegraph-neo4j
+          slug: llm4s/llm4s
+          fail_ci_if_error: false
+          verbose: true
+
+      - name: Upload knowledgegraph-postgres integration coverage to Codecov
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: target/out/jvm/scala-3.7.1/llm4s-knowledgegraph-postgres/scoverage-report/scoverage.xml
+          flags: knowledgegraph-postgres
           slug: llm4s/llm4s
           fail_ci_if_error: false
           verbose: true
@@ -2175,7 +2251,7 @@ jobs:
         id: gradle
         if: ${{ !cancelled() && steps.publish.outcome == 'success' }}
         continue-on-error: true
-        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
           gradle-version: '8.11.1'
           # Licence: v6's default 'enhanced' cache provider (gradle-actions-caching) is
@@ -2185,7 +2261,7 @@ jobs:
 
       - name: Setup Gradle (second attempt)
         if: ${{ !cancelled() && steps.gradle.outcome == 'failure' }}
-        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
           gradle-version: '8.11.1'
           cache-provider: basic

@@ -6,13 +6,16 @@ import scalafix.v1._
 /** What the migration rules share: symbol normalisation, imports and links to the migration guides. */
 private[scalafix] object Migration {
 
-  /** The 0.4.1 to 0.5.0 guide, by section anchor. */
+  /** The 0.4.1 to 0.5.0 guide, by section anchor, at the v1.1.0 tag: the last to hold it. */
   def guide05(anchor: String): String =
-    s"https://github.com/llm4s/llm4s/blob/main/docs/migrations/0-4-1-to-0-5-0.md#$anchor"
+    s"https://github.com/llm4s/llm4s/blob/v1.1.0/docs/migrations/0-4-1-to-0-5-0.md#$anchor"
 
-  /** The per-change migration notes written since 0.5.1 (docs/reference/migration.md), by section anchor. */
+  /**
+   * The per-change migration notes of 0.5.1 to 0.7.0 (docs/reference/migration.md), by section anchor. At the v1.1.0
+   * tag, the last to hold them: the notes between 0.x releases were removed from main.
+   */
   def guide10(anchor: String): String =
-    s"https://github.com/llm4s/llm4s/blob/main/docs/reference/migration.md#$anchor"
+    s"https://github.com/llm4s/llm4s/blob/v1.1.0/docs/reference/migration.md#$anchor"
 
   private val memberSuffix = """(\.apply|\.unapply|#copy|#`<init>`)\((\+\d+)?\)\.$""".r
 

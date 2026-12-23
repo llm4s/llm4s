@@ -6,6 +6,7 @@ search_title: "Migrate from LangChain4j or Spring AI to LLM4S"
 parent: Coming from Another Library
 nav_order: 602
 grand_parent: User Guide
+type: guide
 ---
 
 # Coming from LangChain4j or Spring AI

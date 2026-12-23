@@ -2,11 +2,12 @@ package org.llm4s.agent.guardrails.rag
 
 import org.llm4s.annotation.Experimental
 import org.llm4s.agent.graph.middleware.UsageAccounting
-import org.llm4s.agent.guardrails.{ GuardrailAction, InputGuardrail }
+import org.llm4s.agent.guardrails.{ GuardrailAction, InputGuardrail, JudgeFence }
 import org.llm4s.error.ValidationError
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model._
 import org.llm4s.types.Result
+import org.llm4s.util.Margin.margin
 import org.slf4j.LoggerFactory
 
 import java.util.Locale
@@ -120,7 +121,7 @@ class TopicBoundaryGuardrail(
             "topic_boundary",
             s"Query is outside allowed topic boundaries. " +
               s"Detected topic: '${result.detectedTopic}'. " +
-              s"Relevance score: ${"%.2f".format(result.relevanceScore)}. " +
+              s"Relevance score: ${"%.2f".formatLocal(Locale.ROOT, result.relevanceScore)}. " +
               s"Allowed topics: ${allowedTopics.mkString(", ")}"
           )
         )
@@ -129,7 +130,7 @@ class TopicBoundaryGuardrail(
         // The score only: neither the query nor the topic the model read into it is logged
         logger.warn(
           s"$name: query is outside the allowed topic boundaries (relevance score " +
-            s"${"%.2f".format(result.relevanceScore)}, ${allowedTopics.size} allowed topic(s)) - " +
+            s"${"%.2f".formatLocal(Locale.ROOT, result.relevanceScore)}, ${allowedTopics.size} allowed topic(s)) - " +
             "passing through in warn mode"
         )
         Right(query)
@@ -149,8 +150,9 @@ class TopicBoundaryGuardrail(
    * Evaluate if the query is within topic boundaries.
    */
   private def evaluateTopicBoundary(query: String, client: LLMClient): Result[TopicBoundaryResult] = {
-    val systemPrompt = buildSystemPrompt()
-    val userPrompt   = buildUserPrompt(query)
+    val fence        = JudgeFence.around(Seq(query))
+    val systemPrompt = buildSystemPrompt() + "\n\n" + fence.notice
+    val userPrompt   = buildUserPrompt(query, fence)
 
     val conversation = Conversation(
       Seq(
@@ -188,19 +190,20 @@ class TopicBoundaryGuardrail(
       |- 0.1-0.3: Query has minimal overlap with allowed topics
       |- 0.0: Query is completely unrelated to all allowed topics""".stripMargin
 
-  private def buildUserPrompt(query: String): String = {
+  private def buildUserPrompt(query: String, fence: JudgeFence): String = {
     val topicsList = allowedTopics.zipWithIndex
       .map { case (topic, i) =>
         s"  ${i + 1}. $topic"
       }
       .mkString("\n")
 
-    s"""Allowed Topics:
+    margin"""Allowed Topics:
        |$topicsList
        |
-       |User Query: "$query"
+       |User Query:
+       |${fence.wrap(query)}
        |
-       |Determine if this query is related to any of the allowed topics.""".stripMargin
+       |Determine if this query is related to any of the allowed topics."""
   }
 
   /**

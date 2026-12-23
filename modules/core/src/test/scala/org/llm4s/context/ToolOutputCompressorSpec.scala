@@ -276,7 +276,179 @@ class ToolOutputCompressorSpec extends AnyFlatSpec with Matchers {
     processed should include("[+20 additional stack frames]")
   }
 
+  it should "cut a large text that only mentions an exception or a log level, as it cuts any text" in {
+    // a page or document that names an exception, or says "INFO " or "WARN ", is classed as an error or a log; with
+    // no stack frames and few lines, the error and log compressors left it whole, at any size
+    val prose = (1 to 3000).map(i => s"word$i").mkString(" ")
+    val texts = Seq(
+      s"The guide explains when a NullPointerException is thrown. $prose",
+      s"ERROR: the page below could not be summarised. $prose",
+      (1 to 40).map(i => s"WARN line $i: " + ("detail " * 150)).mkString("\n")
+    )
+    texts.foreach { text =>
+      text.getBytes("UTF-8").length should be > 8192
+      val result = ToolOutputCompressor.compress(Seq(ToolMessage(text, ToolCallId("c"))), None).toOption.get.head
+      withClue(text.take(40)) {
+        result.content.length should be < 2048
+        result.content should startWith(text.take(20))
+      }
+    }
+  }
+
+  it should "still keep a short stack trace and a short log whole" in {
+    val frames = (1 to 8).map(i => s"\tat com.example.orders.OrderService.process(OrderService.java:$i)")
+    val trace  = (Seq("java.lang.IllegalStateException: " + ("the order was rejected " * 100)) ++ frames).mkString("\n")
+    val log    = (1 to 60).map(i => s"INFO  step $i of the nightly import finished").mkString("\n")
+    Seq(trace, log).foreach { text =>
+      text.getBytes("UTF-8").length should ((be > 2048).and(be <= 8192))
+      ToolOutputCompressor
+        .compress(Seq(ToolMessage(text, ToolCallId("c"))), None)
+        .toOption
+        .get
+        .head
+        .content shouldBe text
+    }
+  }
+
+  // ============ Generic Text Compression ============
+
+  private def compressedText(text: String): String = {
+    text.getBytes("UTF-8").length should be > 2048
+    ToolOutputCompressor.compress(Seq(ToolMessage(text, ToolCallId("c"))), None).toOption.get.head.content
+  }
+
+  // A word of letters and ';', which is not base64, so the text is not taken for binary.
+  private def longWord(i: Int): String = s"w$i;" + ("ab;" * 40).take(96)
+
+  "ToolOutputCompressor generic text compression" should "shorten text of a few long words, cutting by characters" in {
+    val text = (1 to 30).map(longWord).mkString(" ")
+
+    val result = compressedText(text)
+
+    result.length should be < text.length
+    (result should not).include("[+-")
+    result should startWith(text.take(500))
+    result should endWith(text.takeRight(200))
+    result should include(s"[+${text.length - 700} characters]")
+  }
+
+  it should "shorten one long word with no spaces" in {
+    val text = ("abc;" * 750).take(3000)
+
+    val result = compressedText(text)
+
+    result.length should be < text.length
+    result should include("[+2300 characters]")
+  }
+
+  it should "keep the first 50 and last 20 of many short words, counting the 430 left out" in {
+    val words = (1 to 500).map(i => s"word$i")
+    val text  = words.mkString(" ")
+
+    val result = compressedText(text)
+
+    result shouldBe words.take(50).mkString(" ") + " ... [+430 words] ... " + words.takeRight(20).mkString(" ")
+  }
+
+  it should "cut by characters when dropping a few short words would not shorten the text" in {
+    // 71 words over 1000 characters, the one left out a single letter: the marker costs more than it saves
+    val words =
+      (1 to 50).map(i => f"word$i%02d-" + "p" * 24) ++ Seq("x") ++ (51 to 70).map(i => f"word$i%02d-" + "p" * 24)
+    val text = words.mkString(" ")
+
+    val result = compressedText(text)
+
+    result.length should be < text.length
+    (result should not).include("words]")
+    result should include(s"[+${text.length - 700} characters]")
+  }
+
+  it should "not split a surrogate pair where it cuts by characters" in {
+    val text = ("a" * 499) + ("😀" * 400) + ("b;" * 100).take(199) // both cuts fall inside a pair
+
+    val result = compressedText(text)
+
+    result.length should be < text.length
+    result.exists(c => Character.isSurrogate(c)) shouldBe true
+    // The head ends at 499 instead of 500 and the tail starts at 1297 instead of 1298, both moved back one
+    result should startWith(text.take(499) + " ... [+798 characters] ... ")
+    result should endWith(text.drop(1297))
+
+    // Only the head moves here, so the marker counts one character more than length - 700
+    val headOnly = ("a" * 499) + ("😀" * 400) + ("b;" * 100)
+    compressedText(headOnly) should include("[+800 characters]")
+    result.indices.foreach { i =>
+      val c = result.charAt(i)
+      if (Character.isHighSurrogate(c)) Character.isLowSurrogate(result.charAt(i + 1)) shouldBe true
+      if (Character.isLowSurrogate(c)) Character.isHighSurrogate(result.charAt(i - 1)) shouldBe true
+    }
+  }
+
   // ============ Externalization ============
+
+  "ToolOutputCompressor error compression" should "keep a chained trace's Caused by lines, with the frame that throws each" in {
+    def frames(cls: String, n: Int) = (1 to n).map(i => s"\tat com.example.$cls.step$i($cls.java:$i)")
+    val trace = (Seq(
+      "java.lang.RuntimeException: the nightly import failed",
+      "\tat com.example.Import.run(Import.java:10)",
+      "\tat com.example.Import.main(Import.java:5)"
+    ) ++ frames("Scheduler", 20) ++
+      Seq("Caused by: java.sql.SQLException: connection refused") ++ frames("Pool", 10) ++
+      Seq("Caused by: java.net.ConnectException: Connection refused: db.internal:5432") ++ frames("Socket", 10))
+      .mkString("\n")
+    trace.getBytes("UTF-8").length should ((be > 2048).and(be <= 8192))
+
+    val result = ToolOutputCompressor.compress(Seq(ToolMessage(trace, ToolCallId("c"))), None).toOption.get.head.content
+
+    result should startWith("java.lang.RuntimeException: the nightly import failed")
+    frames("Scheduler", 10).foreach(frame => result should include(frame))
+    (result should not).include(frames("Scheduler", 11).last)
+    result should include(
+      "Caused by: java.sql.SQLException: connection refused\n\tat com.example.Pool.step1(Pool.java:1)"
+    )
+    result should endWith(
+      "Caused by: java.net.ConnectException: Connection refused: db.internal:5432\n" +
+        "\tat com.example.Socket.step1(Socket.java:1)"
+    )
+    (result should not).include("Pool.step2(")
+    result should include("[+28 additional stack frames]")
+  }
+
+  it should "keep a Caused by line that sits among the top ten frames, in its place" in {
+    def frames(cls: String, n: Int) = (1 to n).map(i => s"\tat com.example.$cls.step$i($cls.java:$i)")
+    val header = Seq(
+      "java.lang.RuntimeException: wrapper",
+      "\tat com.example.Wrapper.call(Wrapper.java:1)",
+      "\tat com.example.Wrapper.run(Wrapper.java:2)"
+    )
+    val cause = "Caused by: java.net.ConnectException: Connection refused: db:5432"
+    val trace = (header ++ frames("Top", 3) ++ Seq(cause) ++ frames("Root", 60)).mkString("\n")
+    trace.getBytes("UTF-8").length should ((be > 2048).and(be <= 8192))
+
+    val result = ToolOutputCompressor.compress(Seq(ToolMessage(trace, ToolCallId("c"))), None).toOption.get.head.content
+
+    result shouldBe (header ++ frames("Top", 3) ++ Seq(cause) ++ frames("Root", 7) ++
+      Seq("... [+53 additional stack frames] ...")).mkString("\n")
+  }
+
+  it should "keep a later cause after the marker when an earlier cause's frames fill the top ten" in {
+    def frames(cls: String, n: Int) = (1 to n).map(i => s"\tat com.example.$cls.step$i($cls.java:$i)")
+    val header = Seq(
+      "java.lang.IllegalStateException: request failed",
+      "\tat com.example.Handler.handle(Handler.java:1)",
+      "\tat com.example.Handler.serve(Handler.java:2)"
+    )
+    val midCause  = "Caused by: java.sql.SQLException: connection refused"
+    val rootCause = "Caused by: java.net.ConnectException: Connection refused: db:5432"
+    val trace = (header ++ frames("Outer", 2) ++ Seq(midCause) ++ frames("Pool", 30) ++ Seq(rootCause) ++
+      frames("Socket", 30)).mkString("\n")
+    trace.getBytes("UTF-8").length should ((be > 2048).and(be <= 8192))
+
+    val result = ToolOutputCompressor.compress(Seq(ToolMessage(trace, ToolCallId("c"))), None).toOption.get.head.content
+
+    result shouldBe (header ++ frames("Outer", 2) ++ Seq(midCause) ++ frames("Pool", 8) ++
+      Seq("... [+51 additional stack frames] ...", rootCause) ++ frames("Socket", 1)).mkString("\n")
+  }
 
   "ToolOutputCompressor externalization" should "externalize content over threshold" in {
     // Create content larger than default threshold (8KB)
@@ -451,5 +623,26 @@ class ToolOutputCompressorSpec extends AnyFlatSpec with Matchers {
     result.parts.last shouldBe chart
     result.parts.count(_.isInstanceOf[ContentPart.Text]) shouldBe 1
     writes.get shouldBe 1
+  }
+
+  // True when a high half is not followed by a low one, or a low half not preceded by a high one.
+  private def hasLoneSurrogate(s: String): Boolean =
+    s.indices.exists { i =>
+      val c = s.charAt(i)
+      (Character.isHighSurrogate(c) && (i + 1 >= s.length || !Character.isLowSurrogate(s.charAt(i + 1)))) ||
+      (Character.isLowSurrogate(c) && (i == 0 || !Character.isHighSurrogate(s.charAt(i - 1))))
+    }
+
+  it should "summarise an externalized error without cutting its first line inside an emoji (#4051)" in {
+    // "ERROR: " is 7 chars, so the emoji's high half is char 99 of the first line: a cut at 100 would split it
+    val firstLine = "ERROR: " + ("x" * 92) + "\uD83D\uDE00 after"
+    val message   = ToolMessage(firstLine + "\n" + ("y" * 10000), ToolCallId("call_1"))
+
+    val pointer =
+      ToolOutputCompressor.compressToolOutputs(Seq(message), ArtifactStore.inMemory()).toOption.get.head.content
+
+    pointer should include("EXTERNALIZED")
+    pointer should include("Error: ERROR: " + ("x" * 92) + ", ")
+    hasLoneSurrogate(pointer) shouldBe false
   }
 }

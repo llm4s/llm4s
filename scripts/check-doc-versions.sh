@@ -21,7 +21,7 @@ cd "$REPO_ROOT"
 python3 - <<'PYEOF'
 import re, sys, pathlib
 
-SKIP_DIRS = ("docs/migrations/", "docs/design/", "docs/_data/", "docs/_site/", "docs/_posts/")
+SKIP_DIRS = ("docs/migrations/", "docs/design/", "docs/_data/", "docs/_posts/")
 SKIP_FILES = {"docs/reference/migration.md", "docs/reference/release.md", "CHANGELOG.md"}
 
 SBT    = re.compile(r'"org\.llm4s"\s*%+\s*"llm4s-[a-z0-9-]+"\s*%\s*"(\d+\.\d+\.\d+[^"]*)"')

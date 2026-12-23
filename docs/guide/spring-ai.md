@@ -6,6 +6,8 @@ search_title: "Using LLM4S with Spring AI: ChatModel interop"
 parent: Java and Kotlin
 nav_order: 408
 grand_parent: User Guide
+type: guide
+module: llm4s-spring-ai
 ---
 
 # Using LLM4S with Spring AI

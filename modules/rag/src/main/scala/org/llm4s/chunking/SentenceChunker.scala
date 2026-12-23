@@ -1,7 +1,7 @@
 package org.llm4s.chunking
 
 import org.llm4s.chunking.ForceSplit.Part
-import org.llm4s.llmconnect.utils.CodePointBoundary
+import org.llm4s.util.CodePointBoundary
 
 import scala.util.matching.Regex
 
@@ -68,7 +68,7 @@ class SentenceChunker extends DocumentChunker {
     "U.S.",
     "U.K.",
     "U.N."
-  ).map(_.toLowerCase)
+  ).map(_.toLowerCase(java.util.Locale.ROOT))
 
   // `No.` is an abbreviation only before a number ("No. 5"); `no.`, `co.`, `st.` and `ed.` otherwise end real
   // sentences ("I said no. Then ..."), which the fixed list used to hide (#3010)

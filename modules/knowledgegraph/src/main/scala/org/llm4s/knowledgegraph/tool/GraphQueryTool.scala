@@ -6,6 +6,7 @@ import org.llm4s.knowledgegraph.storage.GraphStore
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.toolapi._
 import org.llm4s.types.Result
+import org.llm4s.util.CodePointBoundary
 import upickle.default._
 
 /**
@@ -152,5 +153,9 @@ object GraphQueryTool {
     )
 
   private def cut(s: String, max: Int): String =
-    if (s.length <= max) s else s.take(max) + s"... [${s.length - max} more chars]"
+    if (s.length <= max) s
+    else {
+      val kept = CodePointBoundary.take(s, max)
+      kept + s"... [${s.length - kept.length} more chars]"
+    }
 }

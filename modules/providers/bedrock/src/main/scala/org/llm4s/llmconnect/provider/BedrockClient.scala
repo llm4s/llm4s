@@ -860,7 +860,8 @@ final class BedrockClient private[provider] (
       case e: ApiCallTimeoutException =>
         TimeoutError(safeMessage(e), timeout, operation, Some(e)).withContext("endpoint", endpointLabel)
       // The SDK reports "no credentials" as a client exception; retrying cannot fix it.
-      case e: SdkClientException if Option(e.getMessage).exists(_.toLowerCase.contains("credentials")) =>
+      case e: SdkClientException
+          if Option(e.getMessage).exists(_.toLowerCase(java.util.Locale.ROOT).contains("credentials")) =>
         AuthenticationError(BedrockProvider.id, safeMessage(e))
       case e: SdkClientException =>
         NetworkError(safeMessage(e), Some(e), endpointLabel)

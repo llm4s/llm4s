@@ -11,6 +11,13 @@ import org.slf4j.LoggerFactory
 
 import scala.util.Using
 
+/**
+ * Builds a small knowledge graph of people, a company and a city in Neo4j, walks it from one node to build a context,
+ * and asks the configured model a question answered from that context.
+ *
+ * @needs service Neo4j at `bolt://localhost:7687` with the password `password` (for example
+ *   `docker run -p 7687:7687 -e NEO4J_AUTH=neo4j/password neo4j:5`), and a configured provider
+ */
 object Neo4jKnowledgeGraphExample {
   private val logger = LoggerFactory.getLogger(getClass)
 

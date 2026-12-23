@@ -5,6 +5,7 @@ description: "Write your first LLM4S program in Scala: build a client from confi
 search_title: "Your first LLM call in Scala with LLM4S"
 parent: Getting Started
 nav_order: 2
+type: start
 ---
 
 # Your First LLM4S Program
@@ -634,7 +635,7 @@ response match {
 
 Great job! You've written your first LLM4S programs. Now explore:
 
-1. **[Configuration →](configuration)** - Learn about advanced configuration
+1. **[Configure a provider →](configure-a-provider)** - Step 3: one section, `llm4s.defaultProvider` and the key variable
 2. **[Agent Framework →](/examples/#agent-examples)** - Build sophisticated agents
 3. **[Tool Calling →](/examples/#tool-examples)** - Create custom tools
 4. **[Examples →](/examples/)** - Browse the working examples
@@ -650,4 +651,4 @@ Great job! You've written your first LLM4S programs. Now explore:
 
 ---
 
-**Ready to dive deeper?** [Configure your environment →](configuration)
+**Next:** [Configure a provider →](configure-a-provider)

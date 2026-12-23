@@ -26,7 +26,7 @@ def comp(group, name, version="1.0.0"):
     return {"type": "library", "bom-ref": purl, "group": group, "name": name, "version": version, "purl": purl}
 
 
-CORE = [comp("com.lihaoyi", "ujson_3"), comp("com.lihaoyi", "upickle_3"), comp("org.typelevel", "cats-core_3"),
+CORE = [comp("com.lihaoyi", "ujson_3"), comp("com.lihaoyi", "upickle_3"),
         comp("org.slf4j", "slf4j-api"), comp("com.typesafe", "config"), comp("com.knuddels", "jtokkit"),
         comp("com.github.pureconfig", "pureconfig-core_3"), comp("org.scala-lang", "scala3-library_3")]
 AGENT = [comp("org.scala-lang", "scala3-library_3")]
@@ -71,8 +71,6 @@ elif mutation == "path-drive-letter":
     boms["llm4s-agent"]["components"][0]["description"] = "C:\\\\Users\\\\x"
 elif mutation == "test-framework":
     boms["llm4s-agent"]["components"].append(comp("org.scalatest", "scalatest_3"))
-elif mutation == "core-missing-cats":
-    boms["llm4s-core"]["components"] = [c for c in CORE if c["name"] != "cats-core_3"]
 elif mutation == "core-missing-jtokkit":
     boms["llm4s-core"]["components"] = [c for c in CORE if c["name"] != "jtokkit"]
 elif mutation == "orphan-component":
@@ -137,7 +135,6 @@ defect path-users "build-machine path (/Users/)" "a macOS home path fails"
 defect path-runner-home "build-machine path (/home/)" "a CI runner path fails"
 defect path-drive-letter "build-machine path" "a Windows drive path fails"
 defect test-framework "test framework org.scalatest:scalatest_3" "a test framework in a normal module fails"
-defect core-missing-cats "missing org.typelevel:cats-core" "a core BOM without cats fails"
 defect core-missing-jtokkit "missing com.knuddels:jtokkit" "a core BOM without jtokkit fails"
 defect orphan-component "is not reachable from llm4s-agent_3" "a component the module does not reach (a test-only project) fails"
 defect no-dependency-graph "is not reachable from llm4s-agent_3" "a BOM without a dependency graph fails"

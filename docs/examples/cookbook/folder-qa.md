@@ -6,6 +6,7 @@ search_title: "Answer questions over a folder of files with RAG in Scala"
 parent: Cookbook
 grand_parent: Examples
 nav_order: 4
+type: recipe
 ---
 
 # Answer questions over a folder of files

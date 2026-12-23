@@ -6,6 +6,7 @@ search_title: "Summarise long documents with an LLM in Scala"
 parent: Cookbook
 grand_parent: Examples
 nav_order: 3
+type: recipe
 ---
 
 # Summarise a long document
@@ -23,7 +24,8 @@ part is summarised on its own (map), and the part summaries, in document order, 
 ## The program
 
 The whole program, [`SummariseRecipe.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/cookbook/SummariseRecipe.scala). `script` is the stand-in for a model that answers without a
-network or a key; `demo` runs the recipe and returns what to print.
+network or a key; `demo` runs the recipe and returns what to print. `traverse` is cats-core's, which `llm4s-core` does
+not bring: declare `"org.typelevel" %% "cats-core"` in a build without `llm4s-agent`.
 
 ```scala
 package org.llm4s.samples.cookbook

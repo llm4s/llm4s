@@ -34,7 +34,7 @@ curl http://localhost:8080/q/health/ready
 ```
 
 Another provider is configuration only: set `llm4s.providers.main.provider` and `llm4s.providers.main.model` in
-`application.properties` (for example `openai` and `gpt-4o-mini`, with `OPENAI_API_KEY` set).
+`application.properties` (for example `openai` and `gpt-5.6-luna`, with `OPENAI_API_KEY` set).
 
 ## Test it
 

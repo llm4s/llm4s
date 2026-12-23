@@ -25,8 +25,8 @@ import scala.util.Try
 import java.time.Instant
 
 /**
- * Compiles and runs the snippets of `docs/migrations/0-4-1-to-0-5-0.md`, and checks the facts its tables state
- * against the code they describe.
+ * Compiles and runs the snippets of the 0.4.1 to 0.5.0 upgrade guide (`docs/migrations/0-4-1-to-0-5-0.md` at the
+ * v1.1.0 tag), and checks the facts its tables state against the code they describe.
  *
  * It lives in `llm4s-samples` because that is the one module with every provider, the agent and the tracing
  * backends on its classpath, which is what the guide's tables are about. The configuration snippets (a section

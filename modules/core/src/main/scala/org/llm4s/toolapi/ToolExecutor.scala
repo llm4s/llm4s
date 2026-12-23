@@ -2,6 +2,7 @@ package org.llm4s.toolapi
 
 import org.llm4s.annotation.Experimental
 import org.llm4s.error.CancelledError
+import org.llm4s.util.DurationRounding
 
 import java.util.concurrent.ThreadLocalRandom
 import java.util.concurrent.atomic.AtomicInteger
@@ -75,6 +76,9 @@ object ToolExecutor {
    * operations that never call a blocking primitive cannot be interrupted this way;
    * that is a JVM-level limitation. Because the worker thread is never shared with any
    * other call, a late-delivered interrupt can never leak onto unrelated work.
+   *
+   * A zero or negative timeout has already expired, so the tool is not started. A positive one is
+   * rounded up to whole milliseconds, because `Thread.join(0)` waits with no limit.
    */
   private def runOneAttemptWithTimeout(
     registry: ToolRegistry,
@@ -84,6 +88,8 @@ object ToolExecutor {
     timeoutOpt match {
       case None =>
         registry.execute(request)
+      case Some(duration) if duration <= Duration.Zero =>
+        Left(ToolCallError.Timeout(request.functionName, duration))
       case Some(duration) =>
         val promise = Promise[Outcome]()
 
@@ -126,7 +132,7 @@ object ToolExecutor {
             )
           }
 
-        val joined = CancelledError.catchInterrupt(workerThread.join(duration.toMillis))
+        val joined = CancelledError.catchInterrupt(workerThread.join(DurationRounding.ceilMillis(duration)))
         if (joined.isLeft) {
           // The caller was interrupted while waiting. Claim the promise for Cancelled before
           // interrupting the worker, for the same ordering reason as the timeout below, then

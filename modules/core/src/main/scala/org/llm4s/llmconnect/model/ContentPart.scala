@@ -108,17 +108,6 @@ object ContentPart {
     }.sum
 
   /**
-   * `parts` with `f` applied to each text part, in place, and every media part kept as it is: for
-   * code that rewrites a message's text - a compressor - and must leave each text beside the media it
-   * describes.
-   */
-  private[llm4s] def mapText(parts: Vector[ContentPart])(f: String => String): Vector[ContentPart] =
-    parts.map {
-      case Text(text) => Text(f(text))
-      case media      => media
-    }
-
-  /**
    * The tokens a media part is estimated to cost a model, for context budgets: a message's text view leaves its
    * media out, so a counter that read only the text would let images and documents overflow the window. The
    * true cost is the provider's and depends on the image's size or the document's pages; these err high, which

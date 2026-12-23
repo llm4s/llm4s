@@ -238,49 +238,58 @@ final class PgCollectionStore(
   override def updatePermissions(
     path: CollectionPath,
     queryableBy: Set[PrincipalId]
-  ): Result[Collection] =
-    for {
-      // Get current collection
-      collOpt <- get(path)
-      coll    <- collOpt.toRight(ProcessingError("pg-collection-update", s"Collection not found: ${path.value}"))
-      // Validate against parent
-      _ <- coll.parentPath match {
-        case Some(parent) =>
-          for {
-            parentOpt <- get(parent)
-            parentColl <- parentOpt.toRight(
-              ProcessingError("pg-collection-update", s"Parent not found: ${parent.value}")
-            )
-            _ <- validateNotPublicUnderRestricted(parentColl.queryableBy, queryableBy)
-          } yield ()
-        case None => Right(())
-      }
-      // Do the update
-      updated <- doUpdatePermissions(path, queryableBy)
-    } yield updated
+  ): Result[Collection] = replaceQueryableBy(path, queryableBy, expected = None)
 
-  private def doUpdatePermissions(path: CollectionPath, queryableBy: Set[PrincipalId]): Result[Collection] = Try {
-    withConnection { conn =>
-      val queryableByArray = createIntArray(conn, queryableBy.map(_.value).toSeq)
+  override def updateVisibility(
+    path: CollectionPath,
+    visibility: Visibility,
+    expected: Set[PrincipalId]
+  ): Result[Collection] = replaceQueryableBy(path, visibility.principals, Some(expected))
 
-      Using.resource(conn.prepareStatement("""
-        UPDATE llm4s_collections
-        SET queryable_by = ?, updated_at = NOW()
-        WHERE path = ?
-        RETURNING id, path, parent_path, queryable_by, is_leaf, metadata
-      """)) { stmt =>
-        stmt.setArray(1, queryableByArray)
-        stmt.setString(2, path.value)
-
-        Using.resource(stmt.executeQuery()) { rs =>
-          if (rs.next()) Right(rowToCollection(rs))
-          else Left(ProcessingError("pg-collection-update-perms", s"Collection not found: ${path.value}"))
-        }
-      }
+  /**
+   * Replaces the collection's `queryableBy`, if it is still the `expected` one when that is given, in one transaction
+   * (#4254).
+   *
+   * The parent's row is locked first, as in [[create]], then the collection's own: every transaction that locks more
+   * than one collection locks a parent before its child, so they cannot deadlock. With both held, neither the list
+   * compared nor the parent's restriction checked can change before the write.
+   */
+  private def replaceQueryableBy(
+    path: CollectionPath,
+    queryableBy: Set[PrincipalId],
+    expected: Option[Set[PrincipalId]]
+  ): Result[Collection] = Try {
+    withTransaction { conn =>
+      val parent = path.parent.map(p => lockForUpdate(conn, p).toRight(updateError(s"Parent not found: ${p.value}")))
+      for {
+        current <- lockForUpdate(conn, path).toRight(updateError(s"Collection not found: ${path.value}"))
+        _       <- if (expected.forall(_ == current.queryableBy)) Right(()) else Left(VisibilityConflict(path))
+        _ <- parent.fold[Result[Unit]](Right(()))(
+          _.flatMap(p => validateNotPublicUnderRestricted(p.queryableBy, queryableBy))
+        )
+        updated <- writeQueryableBy(conn, current.id, queryableBy)
+      } yield updated
     }
   }.toEither.left
     .map(e => ProcessingError("pg-collection-update-perms", Redaction.scrubKnown(e.getMessage)))
     .flatMap(identity)
+
+  private def updateError(details: String): ProcessingError = ProcessingError("pg-collection-update", details)
+
+  private def writeQueryableBy(conn: Connection, id: Int, queryableBy: Set[PrincipalId]): Result[Collection] =
+    Using.resource(conn.prepareStatement("""
+      UPDATE llm4s_collections
+      SET queryable_by = ?, updated_at = NOW()
+      WHERE id = ?
+      RETURNING id, path, parent_path, queryable_by, is_leaf, metadata
+    """)) { stmt =>
+      stmt.setArray(1, createIntArray(conn, queryableBy.map(_.value).toSeq))
+      stmt.setInt(2, id)
+      Using.resource(stmt.executeQuery()) { rs =>
+        if (rs.next()) Right(rowToCollection(rs))
+        else Left(ProcessingError("pg-collection-update-perms", "Failed to update collection: no row returned"))
+      }
+    }
 
   override def updateMetadata(
     path: CollectionPath,
@@ -490,29 +499,35 @@ final class PgCollectionStore(
    */
   override def ensureExists(config: CollectionConfig): Result[Collection] =
     get(config.path).flatMap {
-      case Some(existing) if existing.queryableBy != config.queryableBy || existing.isLeaf != config.isLeaf =>
-        Left(
-          ValidationError(
-            "collection",
-            s"${config.path.value} exists with different settings (queryableBy ${existing.queryableBy.size} " +
-              s"principal(s), leaf ${existing.isLeaf}) from the ones asked for (queryableBy " +
-              s"${config.queryableBy.size}, leaf ${config.isLeaf}); update it with updateVisibility, or ask for " +
-              "the settings it has"
-          )
-        )
-      case Some(existing) => Right(existing)
+      case Some(existing) => checkSettings(existing, config)
       case None           =>
-        // Need to ensure parent exists first
+        // Need to ensure parent exists first. The collection createOrFind returns may be one a concurrent caller
+        // created between the get above and our insert, so it gets the same check (#4169).
         config.parentPath match {
           case Some(parent) =>
             for {
               _    <- ensureAncestor(parent)
               coll <- createOrFind(config)
-            } yield coll
+              same <- checkSettings(coll, config)
+            } yield same
           case None =>
-            createOrFind(config)
+            createOrFind(config).flatMap(checkSettings(_, config))
         }
     }
+
+  /** `existing` if its `queryableBy` and `isLeaf` are `config`'s, else the `ValidationError` [[ensureExists]] refuses with. */
+  private def checkSettings(existing: Collection, config: CollectionConfig): Result[Collection] =
+    if (existing.queryableBy != config.queryableBy || existing.isLeaf != config.isLeaf)
+      Left(
+        ValidationError(
+          "collection",
+          s"${config.path.value} exists with different settings (queryableBy ${existing.queryableBy.size} " +
+            s"principal(s), leaf ${existing.isLeaf}) from the ones asked for (queryableBy " +
+            s"${config.queryableBy.size}, leaf ${config.isLeaf}); update it with updateVisibility, or ask for " +
+            "the settings it has"
+        )
+      )
+    else Right(existing)
 
   /** `create`, or the collection a concurrent caller created first, rather than its unique violation (#3015). */
   private def createOrFind(config: CollectionConfig): Result[Collection] =

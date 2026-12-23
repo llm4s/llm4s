@@ -11,8 +11,9 @@ import org.llm4s.metrics.{ MetricsCollector, ErrorKind }
 
 import java.time.Instant
 import scala.annotation.tailrec
-import scala.concurrent.duration.{ FiniteDuration, MILLISECONDS }
+import scala.concurrent.duration.{ Duration, FiniteDuration, MILLISECONDS }
 import scala.util.{ Failure, Try }
+import scala.util.control.NonFatal
 import java.util.concurrent.atomic.{ AtomicInteger, AtomicLong, AtomicReference }
 
 /**
@@ -20,8 +21,13 @@ import java.util.concurrent.atomic.{ AtomicInteger, AtomicLong, AtomicReference 
  *
  * Provides:
  * - Retry with configurable policies (exponential backoff, linear, fixed)
+ * - Retry with configurable policies waits the delay a server asked for (`retryAfter`) unless it is longer than
+ *   two minutes and than the policy's own longest delay: then, or when the deadline
+ *   leaves no time for it, the call ends with that error, still carrying its `retryAfter`
  * - Circuit breaker to fail fast when service is down: while the circuit is open, or half-open with a probe in
- *   flight, a call is refused with a [[org.llm4s.error.CircuitOpenError CircuitOpenError]], which is not retried
+ *   flight, a call is refused with a [[org.llm4s.error.CircuitOpenError CircuitOpenError]], which is not retried.
+ *   An error that says the request was wrong, not the provider (a `ValidationError`, `ContextLengthError`,
+ *   `ModelNotFoundError`, a 400, 413 or 422 `ServiceError`, a `ContentFilteredError`), is not a failure to it
  * - A deadline on the attempts taken together: it is checked before each attempt and before each wait, so no
  *   retry starts once it has passed. It does not interrupt an attempt: a call hung inside the underlying client
  *   is bounded by that client's own timeout, not by the deadline
@@ -188,13 +194,22 @@ final class ReliableClient private (
     // Whether the call was cancelled while waiting for a local token rather than a provider backoff
     val cancelledAwaitingToken = new java.util.concurrent.atomic.AtomicBoolean(false)
 
-    // Apply deadline if configured
-    val result = config.deadline match {
-      case Some(deadline) =>
-        executeWithDeadlineAndRetry(tracked, deadline, cancelledAwaitingToken, canRetry)
-      case None =>
-        executeWithRetry(tracked, attemptNumber = 1, cancelledAwaitingToken, canRetry)
-    }
+    // Apply deadline if configured. A throw (a client, retry policy or collector of the caller's own that throws)
+    // must hand the probe permit back too, or the circuit stays half-open and refuses every later call (#3916). It
+    // counts as a failure, unless it is the caller's own callback or an interrupt.
+    val result =
+      try
+        config.deadline match {
+          case Some(deadline) =>
+            executeWithDeadlineAndRetry(tracked, deadline, cancelledAwaitingToken, canRetry)
+          case None =>
+            executeWithRetry(tracked, attemptNumber = 1, cancelledAwaitingToken, canRetry)
+        }
+      catch {
+        case e: Throwable =>
+          if (NonFatal(e) && !callerFailed()) onFailure(isProbe) else onNeutralOutcome(isProbe)
+          throw e
+      }
 
     // Update circuit breaker state based on result. A call that only ever met the local rate
     // limit says nothing about the provider's health, so it counts as neither; it only hands
@@ -208,6 +223,10 @@ final class ReliableClient private (
       // The provider's content filter answered: it is healthy, and one user's blocked prompts must not open the
       // breaker for every caller
       case Left(_: ContentFilteredError) =>
+        onNeutralOutcome(isProbe)
+      // The provider answered, refusing this request for what it is: one caller's oversized or malformed requests
+      // must not open the breaker for every caller either (#3921)
+      case Left(e) if isCallerSide(e) =>
         onNeutralOutcome(isProbe)
       case Left(e) if isLocalThrottle(e) && !providerFailed.get() =>
         onNeutralOutcome(isProbe)
@@ -369,7 +388,11 @@ final class ReliableClient private (
             case Some(nanos) => RetryDecision.Retry(FiniteDuration(math.ceil(nanos / 1e6).toLong, MILLISECONDS))
             case None        => RetryDecision.DoNotRetry
           }
-        case _ => RetryDecision.Retry(config.retryPolicy.delayFor(attemptNumber, error))
+        // The server asked for longer than this policy ever waits: the caller gets the error, with its retryAfter
+        case _ if config.retryPolicy.maxServerDelay.exists(max => error.retryAfter.exists(_ > max)) =>
+          RetryDecision.DoNotRetry
+        // A custom delay function can return a negative delay, which Thread.sleep refuses: retry at once instead
+        case _ => RetryDecision.Retry(config.retryPolicy.delayFor(attemptNumber, error).max(Duration.Zero))
       }
     else
       RetryDecision.DoNotRetry
@@ -395,10 +418,20 @@ final class ReliableClient private (
     case _                 => false
   }
 
+  // A request the provider refused for what it is, not for the provider's state. A 400 is a ValidationError from
+  // HttpErrorMapper and a ServiceError from a client that maps statuses itself.
+  private def isCallerSide(error: LLMError): Boolean = error match {
+    case _: ValidationError | _: ContextLengthError | _: ModelNotFoundError => true
+    case e: ServiceError => e.status == 400 || e.status == 413 || e.status == 422
+    case _               => false
+  }
+
   /**
    * The outcome when the deadline leaves no time for another attempt. A local throttle is
    * returned as itself: no provider call failed, so it must not read as a provider timeout
-   * (which would count against the circuit).
+   * (which would count against the circuit). So is a rate limit, and any error whose server said
+   * when to retry: a `TimeoutError` is retryable and carries no `retryAfter`, so a caller's own
+   * retry would go straight back to a provider that asked it to wait (#3925).
    */
   private def deadlineExceeded[A](
     attemptNumber: Int,
@@ -406,7 +439,9 @@ final class ReliableClient private (
     deadline: FiniteDuration
   ): Result[A] =
     lastError match {
-      case Some(e) if isLocalThrottle(e) => Left(e)
+      case Some(e) if e.isInstanceOf[RateLimitError] || e.retryAfter.isDefined =>
+        recordTerminalError(e)
+        Left(e)
       case _ =>
         collector.foreach(ReliabilityMetrics.failed(_, providerName, ErrorKind.Timeout))
         Left(
@@ -458,7 +493,13 @@ final class ReliableClient private (
         else if (!probePermit.compareAndSet(false, true)) Left(CircuitOpenError.probing(ProviderId(providerName)))
         else if (circuitState.compareAndSet(CircuitState.Open, CircuitState.HalfOpen)) {
           successCount.set(0)
-          collector.foreach(ReliabilityMetrics.transitioned(_, providerName, CircuitState.HalfOpen))
+          // A collector that throws must not keep the permit
+          try collector.foreach(ReliabilityMetrics.transitioned(_, providerName, CircuitState.HalfOpen))
+          catch {
+            case e: Throwable =>
+              probePermit.set(false)
+              throw e
+          }
           Right(true)
         } else {
           // The circuit moved while the permit was being taken: hand it back and read the state again
@@ -480,7 +521,7 @@ final class ReliableClient private (
    * Handle successful operation. Only a probe's success counts towards closing a half-open circuit: a call that
    * started before the circuit opened says nothing about the service now.
    */
-  private def onSuccess(isProbe: Boolean): Unit = {
+  private def onSuccess(isProbe: Boolean): Unit = releasingProbe(isProbe) {
     circuitState.get() match {
       case CircuitState.Closed =>
         // Reset failure count
@@ -498,7 +539,6 @@ final class ReliableClient private (
 
       case _ => ()
     }
-    releaseProbe(isProbe)
   }
 
   /** An outcome that says nothing about the provider: a probe only hands back its permit. */
@@ -507,10 +547,19 @@ final class ReliableClient private (
   /** Hands back the probe permit, whatever state the circuit is in by now, so the next probe can be let through. */
   private def releaseProbe(isProbe: Boolean): Unit = if (isProbe) probePermit.set(false)
 
+  /** Runs `update`, the circuit's reaction to an outcome, and hands the permit back even when its collector throws. */
+  // scalafix:off DisableSyntax.NoKeywordFinally
+  private def releasingProbe(isProbe: Boolean)(update: => Unit): Unit =
+    try update
+    finally releaseProbe(isProbe)
+  // scalafix:on DisableSyntax.NoKeywordFinally
+
   /**
-   * Handle failed operation.
+   * Handle failed operation. As with a success, only the probe's failure decides a half-open circuit: a half-open
+   * circuit lets no other call through, so any other call that fails while it is half-open was sent before the circuit
+   * opened, and its failure says nothing about the service now (#4066).
    */
-  private def onFailure(isProbe: Boolean): Unit = {
+  private def onFailure(isProbe: Boolean): Unit = releasingProbe(isProbe) {
     lastFailureTime.set(nowMillis())
 
     circuitState.get() match {
@@ -524,17 +573,19 @@ final class ReliableClient private (
           }
         }
 
-      case CircuitState.HalfOpen =>
-        // Single failure in half-open → back to open
+      case CircuitState.HalfOpen if isProbe =>
+        // The probe failed → back to open
         if (circuitState.compareAndSet(CircuitState.HalfOpen, CircuitState.Open)) {
           successCount.set(0)
           collector.foreach(ReliabilityMetrics.transitioned(_, providerName, CircuitState.Open))
         }
 
+      case CircuitState.HalfOpen =>
+      // A call sent before the circuit opened, failing late: the probe decides (#4066)
+
       case CircuitState.Open =>
       // Already open
     }
-    releaseProbe(isProbe)
   }
 
   /**

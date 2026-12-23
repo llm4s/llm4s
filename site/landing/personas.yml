@@ -1,0 +1,38 @@
+# The persona band on the home page (#3782, from the docs review of #3770): one card per reader the docs serve, each
+# with the page to start from. Links are Jekyll URLs of docs/ pages, resolved like any link in docs/, so one that
+# no longer resolves fails the build. Move this into docs/ (index.md or _data/) when the home page is rewritten there.
+heading: Start from where you are
+intro: Four ways in, depending on what you already know.
+personas:
+  - eyebrow: Scala developer
+    title: Make your first model call
+    text: Add the dependency, name a provider in application.conf and get a typed Result back, in about ten minutes.
+    links:
+      - label: Get started
+        href: /getting-started/
+      - label: Your first program
+        href: /getting-started/first-example
+  - eyebrow: Java, Spring or Kotlin developer
+    title: Use LLM4S from the JVM language you write
+    text: A Java facade, a Spring Boot starter, Quarkus, Micronaut and a Kotlin coroutine API over the same client and agents.
+    links:
+      - label: Java and Kotlin
+        href: /guide/java-and-kotlin
+      - label: Spring Boot
+        href: /guide/spring-boot
+  - eyebrow: Coming from Python or LangChain
+    title: Map what you know onto LLM4S
+    text: The concepts you use today, side by side with their LLM4S names, and how to retire a Python sidecar.
+    links:
+      - label: For Python developers
+        href: /guide/for-python-developers
+      - label: Coming from another library
+        href: /guide/coming-from
+  - eyebrow: Evaluating LLM4S for a team
+    title: Decide whether it fits
+    text: Scope and stability promises, support, security, licences and how LLM4S compares with the alternatives.
+    links:
+      - label: Enterprise evaluation
+        href: /reference/enterprise-evaluation
+      - label: Why LLM4S
+        href: /why-llm4s/

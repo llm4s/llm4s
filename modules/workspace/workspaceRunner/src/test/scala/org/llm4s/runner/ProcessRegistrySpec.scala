@@ -1,5 +1,6 @@
 package org.llm4s.runner
 
+import org.llm4s.error.CancelledError
 import org.llm4s.shared._
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -122,6 +123,33 @@ class ProcessRegistrySpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     started(workspace, owner, "s1")
     workspace.processes.killAll()
     assertTrackedUntilExit(workspace, stub, owner, "s1")
+  }
+
+  "Processes at shutdown, on an interrupted thread," should "all be killed, and the interrupt kept" in {
+    val (first, second) = (new StubbornProcess, new StubbornProcess)
+    val stubs           = new ConcurrentLinkedQueue[StubbornProcess](java.util.List.of(first, second))
+    val workspace = new WorkspaceAgentInterfaceImpl(
+      Files.createTempDirectory("process-registry").toString,
+      isWindowsHost,
+      Some(WorkspaceSandboxConfig.Permissive),
+      gateWait = 200.millis,
+      startProcess = _ => stubs.poll(),
+      killWait = 200.millis
+    )
+    started(workspace, new Object, "i1")
+    started(workspace, new Object, "i2")
+
+    Thread.currentThread().interrupt()
+    val outcome     = CancelledError.catchInterrupt(workspace.processes.killAll())
+    val interrupted = Thread.interrupted()
+    val kills       = (first.kills, second.kills)
+    first.die()
+    second.die()
+
+    outcome shouldBe Right(())
+    interrupted shouldBe true
+    kills._1 should be > 0
+    kills._2 should be > 0
   }
 
   "A killed command" should "take the processes it started with it" in {

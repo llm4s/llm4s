@@ -152,7 +152,7 @@ final private[model] class DefaultRequestTransformer(
     else
       violations(modelId, options, getCapabilities(modelId)).flatMap(_.error) match {
         case Nil    => Right(options)
-        case errors => Left(ValidationError(errors.mkString("; "), "options"))
+        case errors => Left(ValidationError("options", errors))
       }
 
   // Pure: the client that sends the request logs what was adjusted (AdjustmentLog), once.

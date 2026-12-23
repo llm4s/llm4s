@@ -51,6 +51,6 @@ Read from the `llm4s.metrics` block (see
 | `llm4s.metrics.prometheus.enabled` | `true` - only consulted when `llm4s.metrics.enabled = true` |
 | `llm4s.metrics.prometheus.port` | `9090` - port for the `/metrics` endpoint Prometheus scrapes |
 
-See the [observability guide](../../docs/guide/observability/index.md#metrics) for the series
+See the [observability guide](../../docs/guide/observability/metrics.md) for the series
 recorded, scrape and alerting examples, and how Prometheus metrics relate to tracing; its current
-limitations are under [Limits](../../docs/guide/observability/index.md#limits).
+limitations are under [Limits](../../docs/guide/observability/metrics.md#limits).

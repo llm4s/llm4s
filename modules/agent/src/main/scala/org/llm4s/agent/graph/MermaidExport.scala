@@ -6,7 +6,7 @@ package org.llm4s.agent.graph
  * The text is deterministic: nodes are ordered by id, static joins by id, then dynamic joins by id,
  * and one node's edges in declaration order, so it does not depend on the order nodes were
  * declared in. Identifiers are generated (`n0`, `j0`, `d0`) and labels are quoted, so any id is
- * safe; `"`, `<`, `>` and `&` in a label become Mermaid entity codes and a line break a space.
+ * safe; `#`, `"`, `<`, `>` and `&` in a label become Mermaid entity codes and a line break a space.
  *
  *  - the entry node has an arrow from a `start` marker
  *  - a resume node is a stadium, `n1(["approve"])`; other nodes are boxes
@@ -58,9 +58,13 @@ private[graph] object MermaidExport:
     case s: StaticJoin  => s.id.value
     case d: DynamicJoin => d.id.value
 
-  /** A label safe inside a quoted Mermaid string. */
+  /**
+   * A label safe inside a quoted Mermaid string. `#` goes first: it starts every entity code, so an id that already
+   * holds one (`step#lt;2`) is drawn as written, and the codes added below are not escaped again.
+   */
   private def label(text: String): String =
     text
+      .replace("#", "#35;")
       .replace("&", "#amp;")
       .replace("\"", "#quot;")
       .replace("<", "#lt;")

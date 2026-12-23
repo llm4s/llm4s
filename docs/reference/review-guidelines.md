@@ -10,6 +10,7 @@ redirect_from:
   - /reference/review-guidelines.main.backup.html
 parent: Contribute
 permalink: /contribute/review-guidelines
+type: project
 ---
 
 # llm4s Master review guidelines

@@ -1,5 +1,7 @@
 package org.llm4s.media
 
+import java.util.Locale
+
 /**
  * The broad kind of a media type - the part of a MIME type before the slash.
  *
@@ -32,7 +34,7 @@ object MediaCategory {
    * being handed a wrong answer.
    */
   def fromMimeType(mimeType: String): Option[MediaCategory] = {
-    val normalised = mimeType.trim.toLowerCase
+    val normalised = mimeType.trim.toLowerCase(Locale.ROOT)
     val slash      = normalised.indexOf('/')
     // A bare top-level type with no subtype is not a MIME type; refuse it rather than
     // reporting a category for a string that never named one.

@@ -13,6 +13,7 @@ import java.time.{ Clock, Instant, ZoneId }
 import java.util.concurrent.{ CountDownLatch, CyclicBarrier, Executors, TimeUnit }
 import scala.annotation.unused
 import scala.concurrent.duration.*
+import scala.util.Try
 
 /**
  * The contract every [[org.llm4s.agent.service.ScheduleStore]] must meet (#2446, slice C2 of
@@ -26,8 +27,8 @@ import scala.concurrent.duration.*
  * }}}
  *
  * The cases are the ones the `ScheduleStore` Scaladoc states: a schedule created, read back, and kept through a
- * reopen; a `keepFor` or `lateAfter` that is not whole microseconds refused, and a next fire time that is not a whole
- * microsecond or is outside 1677-09-21T00:12:43.145225Z to 2262-04-11T23:47:16.854775Z, the times a store keeps,
+ * reopen, its webhook name with it; a `keepFor` or `lateAfter` that is not whole microseconds refused, and a next
+ * fire time that is not a whole microsecond or is outside 1677-09-21T00:12:43.145225Z to 2262-04-11T23:47:16.854775Z, the times a store keeps,
  * refused; a second create of an id refused `Exists`, before `TooMany`; `TooMany` counted atomically, of creates
  * raced from as many stores over the storage; an update only from the revision it read, keeping the stored next fire
  * time unless it names one, so that an edit read before a claim goes through and never rewinds it; tenant scoping,
@@ -65,6 +66,12 @@ trait ScheduleStoreContract extends AnyFlatSpecLike with Matchers with EitherVal
   /** Makes the store's time move forward by `by`; the default moves `clock`. */
   protected def advanceStoreClock(@unused stores: Stores, clock: ManualClock, by: FiniteDuration): Unit =
     clock.advance(by)
+
+  /**
+   * The most pages of `limit` rows one `due` call reads in this store, if it bounds its read (the SQL stores, #3725); a
+   * store that reads past every unreadable due row, as the SPI asks of one that can, answers `None`.
+   */
+  protected def dueReadBound: Option[Int] = None
 
   /**
    * Makes the stored row of `schedule` one the store cannot read back - in SQL, an unknown zone id or an input that is
@@ -208,6 +215,26 @@ trait ScheduleStoreContract extends AnyFlatSpecLike with Matchers with EitherVal
     val none = c.created(c.schedule(target = ScheduleTarget.FreshThread(None)))
     c.read(kept).target shouldBe ScheduleTarget.FreshThread(Some(3.hours))
     c.read(none).target shouldBe ScheduleTarget.FreshThread(None)
+  }
+
+  it should "keep a schedule's webhook name, or its absence, through a create, an update, a claim and a reopen" in {
+    val c       = Case()
+    val orders  = WebhookName.of("orders:v1").value
+    val billing = WebhookName.of("billing").value
+    val hooked  = c.created(c.schedule().withWebhook(orders), in = Duration.Zero)
+    val plain   = c.created()
+    hooked.webhook shouldBe Some(orders)
+    plain.webhook shouldBe None
+    c.read(hooked).webhook shouldBe Some(orders)
+    c.claimed(hooked).value.schedule.webhook shouldBe Some(orders)
+    val renamed = c.store.update(c.read(hooked).withWebhook(billing), None).value
+    renamed.webhook shouldBe Some(billing)
+    c.reopened()
+    c.read(hooked).webhook shouldBe Some(billing)
+    c.read(plain).webhook shouldBe None
+    val cleared = c.store.update(c.read(hooked).withWebhook(None), None).value
+    cleared.webhook shouldBe None
+    c.read(hooked).webhook shouldBe None
   }
 
   it should "refuse a keepFor or lateAfter not in whole microseconds, in a create or an update, storing nothing" in {
@@ -546,6 +573,43 @@ trait ScheduleStoreContract extends AnyFlatSpecLike with Matchers with EitherVal
     val one = c.store.due(30.seconds, 1).value
     one.schedules.size shouldBe 1
     one.unreadable.map(_.id) should contain(broken.id)
+  }
+
+  it should "report the unreadable rows, and read past them or hold back what is behind them as the store bounds its read" in {
+    val c     = Case()
+    val limit = 2
+    val pages = dueReadBound.getOrElse(10)
+    // Far older than any other case's rows (the Postgres suite shares one schema), so these and `ok` come first in the
+    // due order: more unreadable rows than a bounded store reads, then one readable schedule behind them.
+    val broken = Vector.tabulate(pages * limit + 5)(i => c.created(in = -7300.days + i.millis))
+    val ok     = c.created(in = -7299.days)
+    val all    = ok +: broken
+    val outcome = Try {
+      broken.foreach(corruptSchedule(c.stores, _))
+      c.advance(1.minute)
+      def readable(): Vector[ScheduleId] =
+        c.mine(c.store.due(30.seconds, limit).value.schedules)(_.tenantId).map(_.id)
+
+      val due = c.store.due(30.seconds, limit).value
+      due.unreadable.size shouldBe limit // however many are unreadable, a call reports `limit` of them
+      due.unreadable.foreach(_.problem should not be empty)
+      dueReadBound match {
+        case None =>
+          // a store that reads past every unreadable row: they never keep a readable schedule from firing
+          readable() shouldBe Vector(ok.id)
+        case Some(bound) =>
+          // the bound ends the read inside the unreadable rows: `ok` is held back, on this call and on every later one
+          readable() shouldBe empty
+          readable() shouldBe empty
+          // and fires again once fewer unreadable rows than a call reads are ahead of it
+          val excess = broken.size - (bound * limit - 1)
+          broken.take(excess).foreach(s => c.store.delete(s.tenantId, s.id).value)
+          readable() shouldBe Vector(ok.id)
+      }
+    }
+    // the Postgres suite shares one schema: leave none of these rows behind for a later case's `due`, pass or fail
+    all.foreach(s => c.store.delete(s.tenantId, s.id))
+    outcome.get
   }
 
   it should "list unsettled firings claimed at one time by tenant, schedule id and fire time" in {

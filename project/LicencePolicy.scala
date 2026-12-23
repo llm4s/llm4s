@@ -122,7 +122,8 @@ object LicencePolicy {
     if (exact.nonEmpty) Seq(exact.head)
     else {
       def lookup(text: String): Option[Seq[String]] = {
-        val t = text.toLowerCase
+        // Locale.ROOT: under a Turkish default locale "MIT".toLowerCase is "mıt", and MIT would read as unknown.
+        val t = text.toLowerCase(java.util.Locale.ROOT)
         if (t.trim.isEmpty) None else patterns.collectFirst { case (keys, ids) if keys.exists(k => word(k, t)) => ids }
       }
       lookup(name).orElse(url.flatMap(lookup)).getOrElse(Nil)

@@ -29,9 +29,13 @@ object EntryId:
 
   given Ordering[EntryId] = Ordering.Long
 
-  /** Encodes as a JSON number. */
+  /** Encodes as a JSON number. A number [[of]] refuses is refused when read. */
   given upickle.default.ReadWriter[EntryId] =
-    upickle.default.ReadWriter.join(upickle.default.LongReader, upickle.default.LongWriter)
+    // the plain Long reader and writer: inside this object an EntryId is a Long, so `readwriter[Long]` is this given
+    upickle.default.ReadWriter.join(
+      upickle.default.LongReader.map(n => of(n).fold(e => throw upickle.core.Abort(e.message), id => id)),
+      upickle.default.LongWriter
+    )
 
 /**
  * A caller's key for one submission (design 4.55): unique per tenant, so a caller that retries a submit whose answer it
@@ -57,9 +61,13 @@ object SubmissionKey:
 
   extension (key: SubmissionKey) def value: String = key
 
-  /** Encodes as a plain JSON string. */
+  /** Encodes as a plain JSON string. A string [[of]] refuses is refused when read. */
   given upickle.default.ReadWriter[SubmissionKey] =
-    upickle.default.ReadWriter.join(upickle.default.StringReader, upickle.default.StringWriter)
+    // the plain String reader and writer, as for EntryId: `readwriter[String]` would be this given
+    upickle.default.ReadWriter.join(
+      upickle.default.StringReader.map(s => of(s).fold(e => throw upickle.core.Abort(e.message), key => key)),
+      upickle.default.StringWriter
+    )
 
 /**
  * The fencing token of a lease on a queue entry ([[Lease]]): strictly greater than every lease token the store issued

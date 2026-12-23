@@ -40,7 +40,9 @@ object AnthropicModelLister extends ProviderModelLister:
         )
       )
       apiKey <- anthropic.requireApiKey
-      baseUrl = anthropic.baseUrlOrDefault(AnthropicConfig.DEFAULT_BASE_URL)
+      configured = anthropic.baseUrlOrDefault(AnthropicConfig.DEFAULT_BASE_URL)
+      // Drop every trailing "/", so that appending "/v1/models" never produces "//".
+      baseUrl = BaseUrl(configured.asUrl.reverse.dropWhile(_ == '/').reverse)
       models <- listAnthropicModels(baseUrl, apiKey, httpClient)
     yield models
 

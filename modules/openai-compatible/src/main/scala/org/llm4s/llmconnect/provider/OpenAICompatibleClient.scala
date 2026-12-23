@@ -247,20 +247,24 @@ class OpenAICompatibleClient private[provider] (
     var usage       = Option.empty[TokenUsage]
     var servedModel = Option.empty[String]
     var ended       = false
+    var done        = false
     var failure     = Option.empty[LLMError]
     var filtered    = Option.empty[ContentFilteredError] // a content-filter finish: the stream's end
     var textLength  = 0                                  // characters of answer text delivered
     val lines =
-      Iterator.continually(if (failure.isEmpty) reader.readLine() else null).takeWhile(_ != null).map { line =>
+      Iterator.continually(if (failure.isEmpty && !done) reader.readLine() else null).takeWhile(_ != null).map { line =>
         rawStream.append(line).append('\n')
         line + "\n"
       }
     // the end of the body ends an event that no blank line closed
-    (lines ++ Iterator.single("\n").filter(_ => failure.isEmpty)).foreach { chunk =>
+    (lines ++ Iterator.single("\n").filter(_ => failure.isEmpty && !done)).foreach { chunk =>
       sseParser.addChunk(chunk)
-      while (sseParser.hasEvents)
+      while (sseParser.hasEvents && failure.isEmpty && !done)
         sseParser.nextEvent().foreach { event =>
-          if (event.data.contains("[DONE]")) ended = true
+          if (event.data.contains("[DONE]")) {
+            ended = true
+            done = true
+          }
           event.data.filter(_ != "[DONE]").foreach { data =>
             val json = readReply(data)
             failure = streamedError(json)
@@ -636,6 +640,16 @@ class OpenAICompatibleClient private[provider] (
     } yield parsedCompletion(json, choice, message, toolCalls, finishReason)
   }
 
+  /**
+   * The text of a `message` or `delta`: its `content`, else its `refusal` (OpenAI's, which gateways serving OpenAI
+   * models pass on), the model's answer as `OpenAIClient` reads it.
+   */
+  private def replyText(reply: ujson.Value): Option[String] = {
+    val content = reply.obj.get("content").flatMap(dialect.decodeContent)
+    // an empty `content` stays as it was read when there is no refusal
+    content.filter(_.nonEmpty).orElse(reply.obj.get("refusal").flatMap(_.strOpt)).orElse(content)
+  }
+
   private def parsedCompletion(
     json: ujson.Value,
     choice: ujson.Value,
@@ -643,7 +657,7 @@ class OpenAICompatibleClient private[provider] (
     toolCalls: Seq[ToolCall],
     finishReason: FinishReason
   ): Completion = {
-    val content = message.obj.get("content").flatMap(dialect.decodeContent)
+    val content = replyText(message)
     // a malformed usage report (`"usage": {}`) is dropped, as on a stream, not a failure of a delivered answer (#3130)
     val usage        = json.obj.get("usage").flatMap(u => Try(parseUsage(u)).toOption.flatten)
     val thinkingText = dialect.thinking(message).orElse(dialect.thinking(choice)).filter(_.nonEmpty)
@@ -754,7 +768,7 @@ class OpenAICompatibleClient private[provider] (
       case None => Seq.empty
       case Some(choice) =>
         val delta        = choice.obj.getOrElse("delta", ujson.Obj())
-        val content      = delta.obj.get("content").flatMap(dialect.decodeContent)
+        val content      = replyText(delta)
         val finishReason = ChatCompletionsFinishReason.of(choice)
         val thinking     = dialect.thinking(delta)
         val chunkId      = json.obj.get("id").flatMap(_.strOpt).getOrElse("")
@@ -961,7 +975,7 @@ object OpenAICompatibleClient {
   /** `headers` with each repeated name (matched case-insensitively) sent once, its values comma-joined in order. */
   private[provider] def combineRepeated(headers: Seq[(String, String)]): Seq[(String, String)] =
     headers
-      .groupBy(_._1.toLowerCase)
+      .groupBy(_._1.toLowerCase(java.util.Locale.ROOT))
       .values
       .map(group => group.head._1 -> group.map(_._2).mkString(", "))
       .toSeq

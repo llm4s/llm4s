@@ -4,9 +4,9 @@ title: Spark and Databricks
 description: "Enrich a Spark or Databricks DataFrame with LLM calls from Scala: one client per partition, retries and rate limits, and failed calls kept as data."
 search_title: "Call LLMs from Spark and Databricks with LLM4S"
 parent: RAG and Data
-nav_order: 308
+nav_order: 310
 grand_parent: User Guide
-cites_closed_issues: [1354]
+type: guide
 ---
 
 # Using LLM4S from Spark and Databricks
@@ -73,7 +73,7 @@ the two trees share only two artifacts.
 | `scala-library` | 2.13.16 | 2.13.16 (through `scala3-library_3` 3.7.1) | 2.13.16 |
 | `slf4j-api` | 2.0.16 | 2.0.17 | 2.0.17 (on a cluster, Spark's 2.0.16 is on the classpath; both are SLF4J 2) |
 
-Everything else LLM4S brings is a `_3` artifact Spark does not use (`scala3-library_3`, `cats-core_3`, `upickle_3`,
+Everything else LLM4S brings is a `_3` artifact Spark does not use (`scala3-library_3`, `upickle_3`,
 `ujson_3`, `pureconfig-core_3`) plus Typesafe Config and jtokkit. Two cautions:
 
 - **Do not add the `_2.13` build of a library LLM4S uses as `_3`** (cats, uPickle, pureconfig) to the same job:

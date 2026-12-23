@@ -572,6 +572,23 @@ abstract class GraphStoreContract extends AnyFunSuite with Matchers {
 
   contract("Schema: maxEntries below 1 is a Left")(store => store.schema(0) shouldBe a[Left[_, _]])
 
+  contract("Schema: a maxEntries of Int.MaxValue lists everything, cutting nothing (#4023)") { store =>
+    ok(store.upsertNode(Node("a", "Person", Map("name" -> ujson.Str("Alice")))))
+    ok(store.upsertNode(Node("b", "Organization", Map("name" -> ujson.Str("Acme")))))
+    ok(store.upsertEdge(Edge("a", "b", "WORKS_FOR")))
+    ok(store.upsertEdge(Edge("a", "a", "SELF")))
+    val s = ok(store.schema(Int.MaxValue))
+    s.nodeLabels shouldBe Seq("Organization", "Person")
+    s.relationshipTypes shouldBe Seq("SELF", "WORKS_FOR")
+    s.propertyKeys shouldBe Map("Organization" -> Seq("name"), "Person" -> Seq("name"))
+    s.edgePatterns shouldBe Seq(
+      EdgePattern("Person", "SELF", "Person"),
+      EdgePattern("Person", "WORKS_FOR", "Organization")
+    )
+    s.labelsTruncated shouldBe false
+    s.relationshipTypesTruncated shouldBe false
+  }
+
   contract("Query: any property key a node is written with can be filtered on") { store =>
     val keys = Seq("first-name", "first name", "na`me", "\u540d\u524d", "x) OR true //")
     keys.zipWithIndex.foreach { case (k, i) => ok(store.upsertNode(Node(s"n$i", "P", Map(k -> ujson.Str("v"))))) }

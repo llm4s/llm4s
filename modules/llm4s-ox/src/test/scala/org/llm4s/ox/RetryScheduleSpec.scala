@@ -5,13 +5,18 @@ import _root_.ox.scheduling.Schedule
 import org.llm4s.error.{ CancelledError, LLMError, NetworkError, RateLimitError, ServiceError }
 import org.llm4s.types.ProviderModelTypes.ProviderId
 import org.llm4s.types.Result
+import org.scalatest.concurrent.{ Signaler, ThreadSignaler, TimeLimitedTests }
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
+import org.scalatest.time.{ Minute, Span }
 
 import java.util.concurrent.CopyOnWriteArrayList
 import scala.concurrent.duration.*
 
-class RetryScheduleSpec extends AnyFlatSpec with Matchers {
+class RetryScheduleSpec extends AnyFlatSpec with Matchers with TimeLimitedTests {
+
+  override def timeLimit: Span               = Span(1, Minute)
+  override val defaultTestSignaler: Signaler = ThreadSignaler
 
   /** A schedule that does not wait, so only a provider's retry-after makes a retry wait. */
   private def quick(retries: Int): Schedule = Schedule.fixedInterval(1.milli).maxRetries(retries)
@@ -82,6 +87,18 @@ class RetryScheduleSpec extends AnyFlatSpec with Matchers {
     val script  = new Script[String](Left(limited))
     val started = System.nanoTime()
     RetrySchedule.retry(quick(0))(script()) shouldBe Left(limited)
+    (System.nanoTime() - started) / 1000000L should be < 5000L
+  }
+
+  it should "return a retry-after longer than two minutes at once, with the error that carries it" in {
+    val parked  = RateLimitError(ProviderId("test"), 24.hours)
+    val busy    = ServiceError(503, ProviderId("test"), "busy").withRetryAfter(121.seconds)
+    val started = System.nanoTime()
+    for (error <- Seq(parked, busy)) {
+      val script = new Script[String](Left(error), Right("never"))
+      RetrySchedule.retry(quick(3))(script()) shouldBe Left(error)
+      script.count shouldBe 1
+    }
     (System.nanoTime() - started) / 1000000L should be < 5000L
   }
 

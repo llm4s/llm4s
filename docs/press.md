@@ -5,6 +5,7 @@ description: "The LLM4S press kit: logo, a 50-word and a 150-word description, a
 search_title: "LLM4S press kit: logo, descriptions and fact sheet"
 permalink: /press/
 nav_exclude: true
+type: community
 ---
 
 # Press kit

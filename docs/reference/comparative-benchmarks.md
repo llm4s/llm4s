@@ -4,6 +4,7 @@ title: Comparative Benchmarks
 description: "A reproducible harness comparing llm4s, LangChain4j and Spring AI against one local mock server: call overhead, streaming, tool loops, concurrency, cold start."
 parent: Reference
 nav_order: 28
+type: evaluate
 ---
 
 # Comparative Benchmarks

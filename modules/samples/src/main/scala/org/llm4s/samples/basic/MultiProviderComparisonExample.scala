@@ -43,6 +43,8 @@ import scala.util.Using
  * }}}
  *
  * Arguments name the sections to compare; with none, the three above.
+ *
+ * @run sbt "samples/runMain org.llm4s.samples.basic.MultiProviderComparisonExample [section ...]"
  */
 object MultiProviderComparisonExample {
 

@@ -702,6 +702,102 @@
         "llm4s_patch": true,
         "supports_budget_thinking": false
     },
+    "anthropic.claude-haiku-4-5-20251001-v1:0": {
+        "llm4s_patch": true,
+        "supports_output_config": false,
+        "supports_adaptive_thinking": false,
+        "supports_budget_thinking": true
+    },
+    "anthropic.claude-haiku-4-5@20251001": {
+        "llm4s_patch": true,
+        "supports_output_config": false,
+        "supports_adaptive_thinking": false,
+        "supports_budget_thinking": true
+    },
+    "apac.anthropic.claude-haiku-4-5-20251001-v1:0": {
+        "llm4s_patch": true,
+        "supports_output_config": false,
+        "supports_adaptive_thinking": false,
+        "supports_budget_thinking": true
+    },
+    "au.anthropic.claude-haiku-4-5-20251001-v1:0": {
+        "llm4s_patch": true,
+        "supports_output_config": false,
+        "supports_adaptive_thinking": false,
+        "supports_budget_thinking": true
+    },
+    "azure_ai/claude-haiku-4-5": {
+        "llm4s_patch": true,
+        "supports_output_config": false,
+        "supports_adaptive_thinking": false,
+        "supports_budget_thinking": true
+    },
+    "bedrock/us-gov-east-1/anthropic.claude-haiku-4-5-20251001-v1:0": {
+        "llm4s_patch": true,
+        "supports_output_config": false,
+        "supports_adaptive_thinking": false,
+        "supports_budget_thinking": true
+    },
+    "bedrock/us-gov-west-1/anthropic.claude-haiku-4-5-20251001-v1:0": {
+        "llm4s_patch": true,
+        "supports_output_config": false,
+        "supports_adaptive_thinking": false,
+        "supports_budget_thinking": true
+    },
+    "claude-haiku-4-5": {
+        "llm4s_patch": true,
+        "supports_output_config": false,
+        "supports_adaptive_thinking": false,
+        "supports_budget_thinking": true
+    },
+    "claude-haiku-4-5-20251001": {
+        "llm4s_patch": true,
+        "supports_output_config": false,
+        "supports_adaptive_thinking": false,
+        "supports_budget_thinking": true
+    },
+    "databricks/databricks-claude-haiku-4-5": {
+        "llm4s_patch": true,
+        "supports_output_config": false,
+        "supports_adaptive_thinking": false,
+        "supports_budget_thinking": true
+    },
+    "eu.anthropic.claude-haiku-4-5-20251001-v1:0": {
+        "llm4s_patch": true,
+        "supports_output_config": false,
+        "supports_adaptive_thinking": false,
+        "supports_budget_thinking": true
+    },
+    "global.anthropic.claude-haiku-4-5-20251001-v1:0": {
+        "llm4s_patch": true,
+        "supports_output_config": false,
+        "supports_adaptive_thinking": false,
+        "supports_budget_thinking": true
+    },
+    "jp.anthropic.claude-haiku-4-5-20251001-v1:0": {
+        "llm4s_patch": true,
+        "supports_output_config": false,
+        "supports_adaptive_thinking": false,
+        "supports_budget_thinking": true
+    },
+    "us.anthropic.claude-haiku-4-5-20251001-v1:0": {
+        "llm4s_patch": true,
+        "supports_output_config": false,
+        "supports_adaptive_thinking": false,
+        "supports_budget_thinking": true
+    },
+    "vertex_ai/claude-haiku-4-5": {
+        "llm4s_patch": true,
+        "supports_output_config": false,
+        "supports_adaptive_thinking": false,
+        "supports_budget_thinking": true
+    },
+    "vertex_ai/claude-haiku-4-5@20251001": {
+        "llm4s_patch": true,
+        "supports_output_config": false,
+        "supports_adaptive_thinking": false,
+        "supports_budget_thinking": true
+    },
     "gpt-audio": {
         "llm4s_patch": true,
         "supported_endpoints": [
@@ -785,6 +881,13 @@
         "supports_response_schema": false
     },
     "zai/glm-5.3-flash": {
+        "llm4s_patch": true,
+        "supports_max_reasoning_effort": true,
+        "supports_medium_reasoning_effort": false,
+        "supports_none_reasoning_effort": false,
+        "supports_response_schema": false
+    },
+    "zai/glm-5.4": {
         "llm4s_patch": true,
         "supports_max_reasoning_effort": true,
         "supports_medium_reasoning_effort": false,
@@ -923,5 +1026,21 @@
     "zai/glm-flash-latest": {
         "llm4s_patch": true,
         "supports_response_schema": false
+    },
+    "perplexity/pplx-decider-latest": {
+        "input_cost_per_token": 2e-08,
+        "litellm_provider": "perplexity",
+        "max_input_tokens": 262144,
+        "mode": "evaluation",
+        "output_cost_per_token": 0.0,
+        "source": "https://docs.perplexity.ai/docs/decisions/decisions"
+    },
+    "perplexity/pplx-decider-flash-latest": {
+        "input_cost_per_token": 1e-08,
+        "litellm_provider": "perplexity",
+        "max_input_tokens": 262144,
+        "mode": "evaluation",
+        "output_cost_per_token": 0.0,
+        "source": "https://docs.perplexity.ai/docs/decisions/decisions"
     }
 }

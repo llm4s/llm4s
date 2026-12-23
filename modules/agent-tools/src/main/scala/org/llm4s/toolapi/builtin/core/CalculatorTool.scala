@@ -86,8 +86,8 @@ object CalculatorTool {
       for {
         operation <- extractor.getString("operation")
         a         <- extractor.getDouble("a")
-        bOpt = extractor.getDouble("b").toOption
-        result <- calculate(operation, a, bOpt).left.map(ToolHandlerError.failed)
+        bOpt      <- extractor.getOptionalDouble("b")
+        result    <- calculate(operation, a, bOpt).left.map(ToolHandlerError.failed)
       } yield result
     }.build()
       .map(org.llm4s.toolapi.builtin.BuiltinToolHints.register(_, org.llm4s.toolapi.builtin.BuiltinToolHints.Pure))

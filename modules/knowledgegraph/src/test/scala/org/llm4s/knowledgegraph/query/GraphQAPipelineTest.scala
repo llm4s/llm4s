@@ -158,7 +158,7 @@ class GraphQAPipelineTest extends AnyFunSuite with Matchers with MockFactory {
     result should be(a[Left[_, _]])
   }
 
-  test("buildContext should format nodes and edges correctly") {
+  test("selectContext should format nodes and edges correctly") {
     val llmClient = mock[LLMClient]
     val store     = buildTestStore()
     val pipeline  = new GraphQAPipeline(llmClient, store)
@@ -171,7 +171,7 @@ class GraphQAPipelineTest extends AnyFunSuite with Matchers with MockFactory {
       edges = Seq(Edge("alice", "acme", "WORKS_FOR"))
     )
 
-    val context = pipeline.buildContext(queryResult)
+    val context = pipeline.selectContext(queryResult)._1
 
     context should include("[Person]")
     context should include("alice")
@@ -179,7 +179,19 @@ class GraphQAPipelineTest extends AnyFunSuite with Matchers with MockFactory {
     context should include("WORKS_FOR")
   }
 
-  test("buildContext should include paths when present") {
+  test("selectContext should keep a table in a property whole") {
+    // built with s"""...""".stripMargin, the context lost the | that starts each row of a property's text
+    val table    = "| Plan | Seats |\n|------|-------|\n| Pro  | 5     |"
+    val pipeline = new GraphQAPipeline(mock[LLMClient], buildTestStore())
+    val context = pipeline
+      .selectContext(
+        GraphQueryResult(nodes = Seq(Node("acme", "Organization", Map("plans" -> ujson.Str(table)))), edges = Seq.empty)
+      )
+      ._1
+    context should include(table)
+  }
+
+  test("selectContext should include paths when present") {
     val llmClient = mock[LLMClient]
     val store     = buildTestStore()
     val pipeline  = new GraphQAPipeline(llmClient, store)
@@ -190,7 +202,7 @@ class GraphQAPipelineTest extends AnyFunSuite with Matchers with MockFactory {
       paths = Seq(List(Edge("a", "b", "R1"), Edge("b", "c", "R2")))
     )
 
-    val context = pipeline.buildContext(queryResult)
+    val context = pipeline.selectContext(queryResult)._1
 
     context should include("Path 1")
   }

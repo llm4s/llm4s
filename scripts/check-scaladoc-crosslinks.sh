@@ -33,7 +33,7 @@ jdk="$(pages_with 'href="https://docs\.oracle\.com/en/java/javase/21/docs/api/ja
 scala="$(pages_with 'href="https://scala-lang\.org/api/3\.x/scala/')"
 [ "$scala" -gt 0 ] || err "no link to a Scala library type (scala-lang.org/api/3.x): is -external-mappings set?"
 
-grep -qE 'href="https://llm4s\.org/(getting-started|guide)/' "$API/index.html" ||
+grep -qE 'href="https://llm4s\.org/([0-9]+\.[0-9]+/)?(getting-started|guide)/' "$API/index.html" ||
   err "$API/index.html does not link to the guides at llm4s.org: is -doc-root-content set?"
 
 [ "$errors" = 0 ] || exit 1

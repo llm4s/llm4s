@@ -46,7 +46,13 @@ class EmbeddingSimilaritySpec extends AnyFlatSpec with Matchers with EitherValue
       "34"    -> Seq(3.0, 4.0),
       "43"    -> Seq(4.0, 3.0),
       "zero"  -> Seq(0.0, 0.0),
-      "three" -> Seq(1.0, 0.0, 0.0)
+      "three" -> Seq(1.0, 0.0, 0.0),
+      "11"    -> Seq(1.0, 1.0),
+      "big"   -> Seq(1e155, 1e155),
+      "-big"  -> Seq(-1e155, -1e155),
+      "tiny"  -> Seq(1e-170, 1e-170),
+      "nan"   -> Seq(Double.NaN, 1.0),
+      "inf"   -> Seq(Double.PositiveInfinity, 1.0)
     )
   )
 
@@ -65,6 +71,23 @@ class EmbeddingSimilaritySpec extends AnyFlatSpec with Matchers with EitherValue
     score("x", "-x").value.value shouldBe 0.0
     score("34", "43").value.value shouldBe 0.98 +- 1e-12 // cosine 24/25
     score("34", "43").value.details("cosine").num shouldBe 0.96 +- 1e-12
+  }
+
+  it should "score an output whose embedding is the reference's exactly 1.0, so it passes a passAt of 1.0" in {
+    // sqrt(2) * sqrt(2) is 2.0000000000000004: (1, 1) against itself gave a cosine of 0.9999999999999998 and failed
+    score("11", "11").value.value shouldBe 1.0
+    score("11", "11", passAt = Some(1.0)).value.passed shouldBe Some(true)
+  }
+
+  it should "still score vectors whose squared norms multiply past a Double's range" in {
+    score("big", "big").value.value shouldBe (1.0 +- 1e-12)
+    score("big", "-big").value.value shouldBe (0.0 +- 1e-12)
+    score("tiny", "tiny").value.value shouldBe (1.0 +- 1e-12)
+  }
+
+  it should "be an error for an embedding with a component that is not finite" in {
+    score("nan", "x").left.value.message should include("not finite")
+    score("x", "inf").left.value.message should include("not finite")
   }
 
   it should "set a pass flag only with passAt: passed when the value reaches it" in {

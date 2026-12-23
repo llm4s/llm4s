@@ -26,6 +26,8 @@ object PomDescriptions {
       "SQLite checkpoint store for the LLM4S graph runtime: durable threads, restart and recovery, fenced run claims.",
     "llm4s-agent-checkpoint-postgres" ->
       "PostgreSQL checkpoint store for the LLM4S graph runtime: threads shared across machines, fenced run claims by the database clock.",
+    "llm4s-agent-a2a" ->
+      "A2A (Agent2Agent) for LLM4S agents: the agent card, tasks on threads, streamed answers and input-required over JSON-RPC.",
     "llm4s-agent-memory" ->
       "Semantic memory for LLM4S agents: recall before a turn, recording and consolidation after it, replay-safe across recovery.",
     "llm4s-agent-testkit" ->
@@ -70,6 +72,8 @@ object PomDescriptions {
       "Knowledge graph model, storage, query and LLM-based extraction for LLM4S.",
     "llm4s-knowledgegraph-neo4j" ->
       "Neo4j graph store for the LLM4S knowledge graph.",
+    "llm4s-knowledgegraph-postgres" ->
+      "PostgreSQL graph store for the LLM4S knowledge graph, beside pgvector RAG in the same database.",
     "llm4s-mcp" ->
       "Model Context Protocol (MCP) client, server and transports for LLM4S.",
     "llm4s-media" ->

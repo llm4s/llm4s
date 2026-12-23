@@ -4,8 +4,10 @@ title: Enhanced Tracing Use Cases
 description: "Use cases for in-process tracing in LLM4S with TraceCollectorTracing and InMemoryTraceStore: trace lookup by id, deterministic agent tests and latency."
 search_title: "In-process LLM tracing use cases in Scala"
 parent: Monitoring
-grand_parent: Operations
-nav_order: 3
+grand_parent: Production
+nav_order: 6
+type: guide
+module: llm4s-observability
 ---
 
 # Enhanced Tracing: Use Cases
@@ -29,15 +31,21 @@ libraryDependencies += "org.llm4s" %% "llm4s-observability" % "{{ site.data.proj
 ### 1. In-Process Trace Retrieval by ID
 
 `InMemoryTraceStore.getTrace(traceId)` and `getSpans(traceId)` return structured data after
-agent execution completes.
+agent execution completes. An agent run's spans are stored under the run's own trace, not under `tracer.traceId`.
 
 ```scala
 val store = InMemoryTraceStore()
 val spans: Result[List[Span]] = for {
   tracer <- TraceCollectorTracing(store)
   agent  <- Agent.builder("assistant", client).withTools(tools).withTracing(tracer).build()
-  _      <- agent.run("query")
-} yield store.getSpans(tracer.traceId) // the run's `graph.*` events, as `custom:graph.*` spans
+  run    <- agent.run("query")
+// the run's `graph.*` events are its `custom:graph.*` spans
+} yield store
+  .queryTraces(TraceQuery.empty)
+  .traces
+  .map(t => store.getSpans(t.traceId))
+  .filter(_.exists(_.attributes.get("run_id").flatMap(_.asString).contains(run.runId.value)))
+  .flatten
 ```
 
 ### 2. Deterministic Agent Testing
@@ -53,7 +61,8 @@ val agent  = Agent.builder("assistant", client).withTools(tools).withTracing(tra
 agent.run("query") shouldBe a[Right[_, _]]
 
 // one completed `call-tool` task per tool call the model made
-val toolCalls = store.getSpans(tracer.traceId).filter { s =>
+val runSpans  = store.queryTraces(TraceQuery.empty).traces.flatMap(t => store.getSpans(t.traceId))
+val toolCalls = runSpans.filter { s =>
   s.name == "custom:graph.task_completed" &&
   s.attributes.get("nodeId").flatMap(_.asString).exists(_.endsWith("/call-tool"))
 }
@@ -71,12 +80,15 @@ val page  = store.queryTraces(query)
 
 ### 4. Status-Based Filtering
 
-Surface failed traces across all runs without touching external systems.
+Use the trace ID to find failed spans recorded by `TraceCollectorTracing`.
 
 ```scala
-val query  = TraceQuery.withStatus(SpanStatus.Error(""))
-val errors = store.queryTraces(query).traces
+val failedSpans = store.getSpans(traceId).filter(_.status.isInstanceOf[SpanStatus.Error])
 ```
+
+The collector leaves the trace status at `SpanStatus.Running`. An application can set a trace-level
+failure status with `trace.withStatus(...)` and save the returned trace. `TraceQuery.withStatus`
+matches that status exactly, including the error message.
 
 ### 5. Metadata-Based Trace Lookup (Experiment Grouping)
 

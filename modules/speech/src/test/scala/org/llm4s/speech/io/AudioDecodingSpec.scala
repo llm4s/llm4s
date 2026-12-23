@@ -1,7 +1,7 @@
 package org.llm4s.speech.io
 
 import org.llm4s.error.ValidationError
-import org.llm4s.speech.{ AudioInput, AudioMeta }
+import org.llm4s.speech.{ AudioInput, AudioMeta, EndlessStream }
 import org.llm4s.speech.processing.{ AudioInputExtractors, AudioPreprocessing }
 import org.llm4s.speech.stt.STTError
 import org.scalatest.EitherValues
@@ -150,5 +150,34 @@ class AudioDecodingSpec extends AnyFlatSpec with Matchers with EitherValues {
       "24-bit"
     )
     AudioPreprocessing.trimSilence(stereo8, AudioMeta(8000, 1, 8)).left.value shouldBe a[ValidationError]
+  }
+
+  "A StreamAudio" should "be refused once it is longer than the limit, read no further than the limit plus one byte (#4138)" in {
+    val limit = 1024L
+    Seq[(String, AudioInput => org.llm4s.types.Result[?])](
+      "decode"      -> (AudioDecoding.decode(_, limit)),
+      "uploadBytes" -> (AudioDecoding.uploadBytes(_, limit))
+    ).foreach { case (method, read) =>
+      withClue(s"$method: ") {
+        val stream = new EndlessStream
+        val error  = read(AudioInput.StreamAudio(stream, 8000)).left.value
+        error shouldBe a[ValidationError]
+        error.message should include(s"longer than $limit bytes")
+        stream.bytesRead shouldBe limit + 1
+      }
+    }
+  }
+
+  it should "still be read when it is exactly the limit (#4138)" in {
+    val raw = Array.fill[Byte](1024)(3)
+    AudioDecoding.decode(AudioInput.StreamAudio(new ByteArrayInputStream(raw), 8000), 1024L).value.data shouldBe raw
+    AudioDecoding
+      .uploadBytes(AudioInput.StreamAudio(new ByteArrayInputStream(raw), 8000), 1024L)
+      .value
+      .drop(44) shouldBe raw
+  }
+
+  it should "be read up to 256 MiB when the engine names no limit (#4138)" in {
+    AudioDecoding.MaxStreamBytes shouldBe 256L * 1024 * 1024
   }
 }

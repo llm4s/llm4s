@@ -392,7 +392,7 @@ class JavaGuideSpec extends AnyWordSpec with TestTimeLimit with Matchers {
     }
 
     "include the agents guide's Java tool block word for word (#1740)" in {
-      val agents = GuideDocs.blocksIn(GuideDocs.read(GuideFile, "docs/guide/agents/index.md"), "java")
+      val agents = GuideDocs.blocksIn(GuideDocs.read(GuideFile, "docs/guide/agents/agent-tools.md"), "java")
       val keyed  = agents.filter(_.contains("idempotencyKey()"))
       keyed should not be empty
       keyed.foreach(block => javaSources should include(squash(block)))

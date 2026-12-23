@@ -1,7 +1,7 @@
 package org.llm4s.agent.guardrails.builtin
 
 import org.llm4s.annotation.Stable
-import org.llm4s.agent.guardrails.OutputGuardrail
+import org.llm4s.agent.guardrails.{ OutputGuardrail, SerializedFormCheck }
 import org.llm4s.error.ValidationError
 import org.llm4s.types.Result
 import org.llm4s.util.BoundedJson
@@ -29,7 +29,7 @@ import scala.util.Try
  * @param schema Optional JSON schema to validate against (minimal subset)
  */
 @Stable
-final class JSONValidator private (schema: Option[ujson.Value]) extends OutputGuardrail {
+final class JSONValidator private (schema: Option[ujson.Value]) extends OutputGuardrail with SerializedFormCheck {
 
   override def validate(value: String): Result[String] =
     // 1) Parse JSON. The output is model text: nested more than 512 levels deep it is refused
