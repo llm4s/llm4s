@@ -261,6 +261,19 @@ class HttpTimeoutSemanticsSpec extends AnyFlatSpec with Matchers with BeforeAndA
       }
     }
 
+    // The call runs on another thread once the client times the head, whose stack says nothing of the application
+    s"A connection that is refused, $how," should "show in its failure who made the call" in {
+      val refused = Using.resource(new ServerSocket(0))(_.getLocalPort)
+      http.get(s"http://127.0.0.1:$refused/", timeout = 10.seconds) match {
+        case Left(NetworkError(_, Some(cause), _)) =>
+          (cause +: cause.getSuppressed.toSeq)
+            .flatMap(_.getStackTrace)
+            .map(_.getClassName)
+            .filter(_.contains(getClass.getSimpleName)) should not be empty
+        case other => fail(s"a NetworkError with its cause expected, got $other")
+      }
+    }
+
     s"A response timeout that is not positive, $how," should "be refused as invalid" in {
       http.get(s"$baseUrl/quick", timeout = Duration.Zero) match {
         case Left(error: ValidationError) => error.message should include("Invalid duration: PT0S")
