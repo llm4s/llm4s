@@ -58,6 +58,7 @@ class EventTypeSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
     json.decode(json.encode(ujson.Null)) shouldBe Some(ujson.Null)
     val maybe = EventType[Option[Int]]("test.maybe", 1)
     maybe.decode(maybe.encode(None)) shouldBe Some(None)
+    EventType[Unit]("test.unit", 1).decode(ujson.Null) shouldBe Some(())
   }
 
   it should "not match kernel events or markers" in {

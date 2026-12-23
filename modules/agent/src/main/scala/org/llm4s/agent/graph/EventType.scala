@@ -21,7 +21,8 @@ import scala.util.Try
  *
  * `unapply` is `None` for another name or version, for a kernel event, and for a payload that does
  * not decode (logged at DEBUG), so a listener never throws on an event it does not know. A JSON `null` does not
- * decode either, unless `A` has a value for it, as `Option` does.
+ * decode either, unless `A` has a value for it, as `Option` does. Take any JSON as a `ujson.Value`, not as a
+ * `ujson.Obj`, `Arr` or `Str`: upickle does not check which it reads, and a listener would throw on another.
  */
 @Experimental
 final class EventType[A] private (val name: String, val version: Int, codec: ReadWriter[A]):
