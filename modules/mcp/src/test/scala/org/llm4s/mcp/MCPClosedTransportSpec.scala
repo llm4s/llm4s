@@ -235,12 +235,66 @@ class MCPClosedTransportSpec extends AnyFlatSpec with TestTimeLimit with Matcher
       }
     }
 
+  // the first call's recovery fails, and the second is on its way when the client is initialised again
+  "A call that lost its session before the client was initialised again" should "use the new session, not open another" in
+    withSessionServer { (server, url) =>
+      withClient(MCPServerConfig.streamableHTTP("http", url, 10.seconds)) { client =>
+        val tool  = echo(client)
+        val calls = new AtomicInteger()
+        val real  = client.transport.getOrElse(fail("no transport"))
+        client.transport = Some(new LosesSession(real, () => ()) {
+          override def sendRequest(request: JsonRpcRequest): Result[JsonRpcResponse] =
+            if (request.method != "tools/call") real.sendRequest(request)
+            else
+              calls.incrementAndGet() match {
+                case 1 =>
+                  server.down = true
+                  Left(MCPSessionLost.Expired)
+                case 2 =>
+                  server.down = false
+                  client.initialize().isRight shouldBe true
+                  Left(MCPSessionLost.Expired)
+                case _ => real.sendRequest(request)
+              }
+        })
+        tool.execute(ujson.Obj()).isLeft shouldBe true
+        tool.execute(ujson.Obj()) shouldBe Right(ujson.Str("pong"))
+        server.opened.get shouldBe 2 // the first session and the second: a third would leave that one open
+      }
+    }
+
+  // that recovery closes the transport over the version, which is no reason to tell the first call it was closed
+  "A call that lost its session while another's recovery failed over the protocol version" should "be told of the version" in
+    withSessionServer { (server, url) =>
+      withClient(MCPServerConfig.streamableHTTP("http", url, 10.seconds)) { client =>
+        val tool  = echo(client)
+        val calls = new AtomicInteger()
+        val other = new AtomicReference[Option[String]](None)
+        val real  = client.transport.getOrElse(fail("no transport"))
+        client.transport = Some(new LosesSession(real, () => ()) {
+          override def sendRequest(request: JsonRpcRequest): Result[JsonRpcResponse] =
+            if (request.method != "tools/call") real.sendRequest(request)
+            else {
+              if (calls.incrementAndGet() == 1) {
+                server.handshake = Handshake.replace("2024-11-05", "1999-01-01")
+                other.set(tool.execute(ujson.Obj()).left.toOption.map(_.toString))
+              }
+              Left(MCPSessionLost.Expired)
+            }
+        })
+        val first = tool.execute(ujson.Obj()).left.value.toString
+        other.get.getOrElse(fail("the other call succeeded")) should include("Unsupported protocol version")
+        first should include("Unsupported protocol version")
+        calls.get shouldBe 2
+      }
+    }
+
   "A call that lost its session on a client since closed and used again" should "leave the new connection alone" in
     withSessionServer { (server, url) =>
       withClient(MCPServerConfig.streamableHTTP("http", url, 10.seconds)) { client =>
         val tool = echo(client)
         client.transport = client.transport.map(new LosesSession(_, () => { client.close(); echo(client): Unit }))
-        tool.execute(ujson.Obj()).isLeft shouldBe true
+        tool.execute(ujson.Obj()).left.value.toString should include("was closed during the call")
 
         echo(client).execute(ujson.Obj()) shouldBe Right(ujson.Str("pong"))
         server.opened.get shouldBe 2 // the first connection's session and the second's: no handshake was run again
