@@ -313,6 +313,7 @@ guide/permission-based-rag.md | 9abd241bdb | with | import org.llm4s.rag.permiss
 guide/permission-based-rag.md | 75730250b3 | with | import org.llm4s.rag.permissions._; val searchIndex: SearchIndex = ???; val collections: CollectionStore = ???; val userAuth: UserAuthorization = ???
 guide/permission-based-rag.md | 0cb2e058d3 | with | import org.llm4s.rag.RAG; import org.llm4s.rag.permissions._; import org.llm4s.types.Result; val searchIndex: SearchIndex = ???; val collections: CollectionStore = ???
 guide/permission-based-rag.md | 0091c8e45c | with | import org.llm4s.rag.RAG; import org.llm4s.rag.permissions._; import org.llm4s.types.Result; val searchIndex: SearchIndex = ???
+guide/permission-based-rag.md | 560f857a0c | with | import org.llm4s.rag.permissions._; import org.llm4s.types.Result; val collections: CollectionStore = ???
 guide/permission-based-rag.md | 32ca3679f6 | with | import org.llm4s.rag.RAG; import org.llm4s.rag.permissions._; import org.llm4s.types.Result; val collections: CollectionStore = ???
 guide/permission-based-rag.md | ce191da192 | with | import org.llm4s.rag.RAG; import org.llm4s.rag.permissions._; import org.llm4s.types.Result; val searchIndex: SearchIndex = ???; val userId: PrincipalId = ???; val employeesGroup: PrincipalId = ???
 guide/permission-based-rag.md | 659f4b33db | with | import org.llm4s.rag.RAG; import org.llm4s.rag.permissions._; import org.llm4s.types.Result; val rag: RAG = ???
