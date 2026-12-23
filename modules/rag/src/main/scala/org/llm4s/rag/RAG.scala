@@ -1979,10 +1979,49 @@ final class RAG private (
     metadata: Map[String, String] = Map.empty,
     readableBy: Set[PrincipalId] = Set.empty
   ): Result[Seq[IndexedChunk]] =
+    indexChunksWithPermissions(collectionPath, documentId, chunks, metadata, readableBy, move = false)
+
+  /**
+   * [[ingestChunksWithPermissions]], deleting the document from every other collection: [[moveWithPermissions]] for a
+   * document the caller chunked. The chunks are embedded first, so a failure there leaves the old copy as it was.
+   *
+   * @return the chunks as indexed, as [[ingestChunksWithPermissions]] returns them; a `ValidationError` if the chunk
+   *         indices are not `0, 1, 2, ...`
+   */
+  def moveChunksWithPermissions(
+    collectionPath: CollectionPath,
+    documentId: String,
+    chunks: Seq[DocumentChunk],
+    metadata: Map[String, String] = Map.empty,
+    readableBy: Set[PrincipalId] = Set.empty
+  ): Result[Seq[IndexedChunk]] =
+    indexChunksWithPermissions(collectionPath, documentId, chunks, metadata, readableBy, move = true)
+
+  /**
+   * [[moveChunksWithPermissions]] with the document's visibility said explicitly, as the
+   * [[org.llm4s.rag.permissions.Visibility]] form of [[ingestWithPermissions]].
+   */
+  def moveChunksWithPermissions(
+    collectionPath: CollectionPath,
+    documentId: String,
+    chunks: Seq[DocumentChunk],
+    metadata: Map[String, String],
+    readableBy: Visibility
+  ): Result[Seq[IndexedChunk]] =
+    moveChunksWithPermissions(collectionPath, documentId, chunks, metadata, readableBy.principals)
+
+  private def indexChunksWithPermissions(
+    collectionPath: CollectionPath,
+    documentId: String,
+    chunks: Seq[DocumentChunk],
+    metadata: Map[String, String],
+    readableBy: Set[PrincipalId],
+    move: Boolean
+  ): Result[Seq[IndexedChunk]] =
     for {
       index   <- permissionIndex
       _       <- RAG.sequentialIndices(chunks)
-      indexed <- indexWithPermissions(index, collectionPath, documentId, chunks, metadata, readableBy, move = false)
+      indexed <- indexWithPermissions(index, collectionPath, documentId, chunks, metadata, readableBy, move)
     } yield indexed
 
   private def permissionIndex: Result[SearchIndex] =
