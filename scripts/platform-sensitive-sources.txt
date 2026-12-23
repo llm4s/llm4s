@@ -37,6 +37,7 @@ modules/gemini/src/main/scala/org/llm4s/llmconnect/provider/GcloudAdcLocation.sc
 modules/gemini/src/main/scala/org/llm4s/config/VertexAIAdcConfigLoader.scala                         gemini:org.llm4s.llmconnect.provider.GcloudAdcLocationSpec
 modules/gemini/src/main/scala/org/llm4s/llmconnect/provider/VertexAIAuthProvider.scala             gemini:org.llm4s.llmconnect.provider.VertexAIAuthProviderSpec
 modules/knowledgegraph/src/main/scala/org/llm4s/knowledgegraph/storage/JsonGraphStore.scala        knowledgegraph:org.llm4s.knowledgegraph.storage.JsonGraphStoreSpec
+modules/mcp/src/main/scala/org/llm4s/mcp/MCPClientImpl.scala                                      mcp:org.llm4s.mcp.MCPClosedTransportSpec
 modules/mcp/src/main/scala/org/llm4s/mcp/MCPServer.scala                                          mcp:org.llm4s.mcp.MCPStdioServerSpec
 modules/mcp/src/main/scala/org/llm4s/mcp/MCPStdioServer.scala                                     mcp:org.llm4s.mcp.MCPStdioServerProcessSpec
 modules/mcp/src/main/scala/org/llm4s/mcp/MCPTransport.scala                                       mcp:org.llm4s.mcp.StdioEnvironmentSpec
