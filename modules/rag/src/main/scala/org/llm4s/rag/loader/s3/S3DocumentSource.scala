@@ -2,7 +2,20 @@
 package org.llm4s.rag.loader.s3
 
 import org.llm4s.error.{ NetworkError, ProcessingError }
-import org.llm4s.rag.loader.{ DocumentRef, DocumentVersion, RawDocument, SyncableSource }
+import org.llm4s.rag.loader.{
+  ChangePage,
+  ChangesResult,
+  DocumentChange,
+  DocumentRef,
+  DocumentVersion,
+  Listing,
+  RawDocument,
+  ReadResult,
+  Readers,
+  SourceConnector,
+  SyncCursor,
+  SyncableSource
+}
 import org.llm4s.types.Result
 import org.llm4s.security.Secret
 import org.slf4j.LoggerFactory
@@ -20,6 +33,8 @@ import software.amazon.awssdk.services.s3.model.{
   GetObjectResponse,
   HeadObjectRequest,
   ListObjectsV2Request,
+  NoSuchKeyException,
+  S3Exception,
   S3Object
 }
 
@@ -56,6 +71,12 @@ import scala.util.{ Failure, Success, Try }
  * Closing a `SourceBackedLoader` over the source closes it too. A closed source builds no new client: listing or
  * reading through it fails.
  *
+ * '''As a connector (#4290).''' `changes` lists the bucket a page at a time, without content, and `read` reads one object by its
+ * id. S3 reports no changes, so every round is a full listing: compare versions to find what changed, and what a
+ * complete round did not list is gone. The cursor is the last key listed and does not expire, but another bucket, prefix,
+ * endpoint or set of extensions ends it. Each document is reported `Readers.Unrestricted`: object ACLs and bucket policies
+ * are not read. It needs a listing in key order, which S3 Express directory buckets do not give.
+ *
  * @param bucket S3 bucket name
  * @param prefix Key prefix to filter objects (e.g., "docs/", "reports/")
  * @param region AWS region (default: us-east-1)
@@ -73,7 +94,7 @@ final case class S3DocumentSource(
   metadata: Map[String, String] = Map.empty,
   endpointOverride: Option[String] = None
 ) extends SyncableSource
-    with AutoCloseable {
+    with SourceConnector {
 
   private val logger = LoggerFactory.getLogger(getClass)
 
@@ -117,6 +138,11 @@ final case class S3DocumentSource(
   override def getVersionInfo(ref: DocumentRef): Result[DocumentVersion] =
     withClient(getVersionInfoWith(_, ref)).flatten
 
+  override def changes(cursor: Option[SyncCursor]): Result[ChangesResult] =
+    withClient(changesWith(_, cursor)).flatten
+
+  override def read(id: String): Result[ReadResult] = withClient(readByIdWith(_, id)).flatten
+
   /** `f` over the client, or the reason there is none (the source is closed, or the client could not be built). */
   private def withClient[A](f: S3Client => A): Result[A] =
     Try(client) match {
@@ -129,15 +155,17 @@ final case class S3DocumentSource(
    * This source's behaviour against a caller-supplied client, so tests can exercise listing,
    * paging and failure handling against a fake `S3Client` instead of AWS.
    */
-  private[s3] def usingClient(s3: S3Client): SyncableSource = {
+  private[s3] def usingClient(s3: S3Client): SyncableSource with SourceConnector = {
     val self = this
-    new SyncableSource {
-      override def listDocuments(): Iterator[Result[DocumentRef]]            = self.listDocumentsWith(s3)
-      override def readDocument(ref: DocumentRef): Result[RawDocument]       = self.readDocumentWith(s3, ref)
-      override def readDocumentStream(ref: DocumentRef): Result[InputStream] = self.readDocumentStreamWith(s3, ref)
-      override def getVersionInfo(ref: DocumentRef): Result[DocumentVersion] = self.getVersionInfoWith(s3, ref)
-      override def description: String                                       = self.description
-      override def estimatedCount: Option[Int]                               = self.estimatedCount
+    new SyncableSource with SourceConnector {
+      override def changes(cursor: Option[SyncCursor]): Result[ChangesResult] = self.changesWith(s3, cursor)
+      override def read(id: String): Result[ReadResult]                       = self.readByIdWith(s3, id)
+      override def listDocuments(): Iterator[Result[DocumentRef]]             = self.listDocumentsWith(s3)
+      override def readDocument(ref: DocumentRef): Result[RawDocument]        = self.readDocumentWith(s3, ref)
+      override def readDocumentStream(ref: DocumentRef): Result[InputStream]  = self.readDocumentStreamWith(s3, ref)
+      override def getVersionInfo(ref: DocumentRef): Result[DocumentVersion]  = self.getVersionInfoWith(s3, ref)
+      override def description: String                                        = self.description
+      override def estimatedCount: Option[Int]                                = self.estimatedCount
     }
   }
 
@@ -156,19 +184,98 @@ final case class S3DocumentSource(
       }
   }
 
+  /** What a cursor belongs to: the same key in another listing would leave objects out, and so have them removed. */
+  private lazy val listingId: String =
+    org.llm4s.util.Hex.sha256(
+      (Seq(bucket, prefix, endpointOverride.getOrElse("")) ++ extensions.map(S3ObjectIterator.normalized).toSeq.sorted)
+        .mkString("\n")
+    )
+
+  /** `listingId:key`: the round goes on after `key`, or, with no key, a new one starts. */
+  private def changesWith(s3: S3Client, cursor: Option[SyncCursor]): Result[ChangesResult] =
+    cursor.map(_.value) match {
+      case None                                          => pageAfter(s3, "")
+      case Some(text) if text.startsWith(s"$listingId:") => pageAfter(s3, text.drop(listingId.length + 1))
+      case Some(_)                                       => Right(ChangesResult.CursorExpired)
+    }
+
+  private def pageAfter(s3: S3Client, after: String): Result[ChangesResult] = {
+    val request = ListObjectsV2Request.builder().bucket(bucket).prefix(prefix).maxKeys(1000)
+    if (after.nonEmpty) request.startAfter(after)
+    Try {
+      val response = s3.listObjectsV2(request.build())
+      (response.contents().asScala.toVector, response.isTruncated.booleanValue)
+    } match {
+      case Failure(ex) =>
+        Left(NetworkError(s"Failed to list S3 objects from s3://$bucket/$prefix: ${ex.getMessage}", Some(ex), "s3"))
+      case Success((objects, true)) if objects.lastOption.forall(_.key() == after) =>
+        Left(
+          NetworkError(
+            s"Failed to list S3 objects from s3://$bucket/$prefix: truncated, with no key to go on from",
+            None,
+            "s3"
+          )
+        )
+      case Success((objects, truncated)) =>
+        val changes = objects
+          .filter(S3ObjectIterator.wanted(_, extensions))
+          .map(obj => DocumentChange.Present(toDocumentRef(obj), Readers.Unrestricted))
+        val next = if (truncated) objects.last.key() else ""
+        Right(ChangesResult.Page(ChangePage(changes, SyncCursor(s"$listingId:$next"), Listing.Full, truncated)))
+    }
+  }
+
+  private def readByIdWith(s3: S3Client, id: String): Result[ReadResult] = {
+    val root = s"s3://$bucket/"
+    if (!id.startsWith(root + prefix))
+      Left(ProcessingError("s3", s"$id is not a document of $description"))
+    else {
+      val key = id.drop(root.length)
+      Try(s3.getObject(GetObjectRequest.builder().bucket(bucket).key(key).build())) match {
+        case Failure(_: NoSuchKeyException) => Right(ReadResult.Gone)
+        // the code, not the 403: a wrong or expired key is a 403 too, and says nothing about the document
+        case Failure(ex: S3Exception) if Option(ex.awsErrorDetails()).exists(_.errorCode() == "AccessDenied") =>
+          Right(ReadResult.NoAccess)
+        case Failure(ex) => Left(readFailure(key, ex))
+        case Success(response) =>
+          val head = response.response()
+          val ref = documentRef(
+            key,
+            Option(head.eTag()),
+            Option(head.contentLength()).map(_.toLong),
+            Option(head.lastModified()).map(_.toEpochMilli)
+          )
+          tooLarge(ref) match {
+            case Some(error) =>
+              response.abort() // closing it would read the rest of the object first
+              Left(error)
+            case None =>
+              Try(
+                try response.readAllBytes()
+                finally response.close()
+              ).toEither.left
+                .map(readFailure(key, _))
+                .map(bytes => ReadResult.Found(RawDocument(ref, bytes)))
+          }
+      }
+    }
+  }
+
+  private def readFailure(key: String, ex: Throwable): NetworkError =
+    NetworkError(s"Failed to read S3 object $key: ${ex.getMessage}", Some(ex), "s3")
+
+  private def tooLarge(ref: DocumentRef): Option[ProcessingError] =
+    ref.contentLength.filter(_ > S3DocumentSource.MaxObjectBytes).map { size =>
+      ProcessingError(
+        "s3",
+        s"S3 object ${ref.path} is $size bytes, over the ${S3DocumentSource.MaxObjectBytes}-byte limit: not read"
+      )
+    }
+
   private def readDocumentWith(s3: S3Client, ref: DocumentRef): Result[RawDocument] = {
     logger.debug(s"Reading document: ${ref.path}")
     // an object over the limit is refused from its listed size, before it is read into memory (#3012)
-    ref.contentLength.filter(_ > S3DocumentSource.MaxObjectBytes) match {
-      case Some(size) =>
-        Left(
-          ProcessingError(
-            "s3",
-            s"S3 object ${ref.path} is $size bytes, over the ${S3DocumentSource.MaxObjectBytes}-byte limit: not read"
-          )
-        )
-      case None => readWithinLimit(s3, ref)
-    }
+    tooLarge(ref).toLeft(ref).flatMap(readWithinLimit(s3, _))
   }
 
   private def readWithinLimit(s3: S3Client, ref: DocumentRef): Result[RawDocument] =
@@ -190,7 +297,7 @@ final case class S3DocumentSource(
         Right(doc)
       case Failure(ex) =>
         logger.error(s"Failed to read ${ref.path}: ${ex.getMessage}", ex)
-        Left(NetworkError(s"Failed to read S3 object ${ref.path}: ${ex.getMessage}", Some(ex), "s3"))
+        Left(readFailure(ref.path, ex))
     }
 
   private def readDocumentStreamWith(s3: S3Client, ref: DocumentRef): Result[InputStream] =
@@ -242,10 +349,15 @@ final case class S3DocumentSource(
 
   override def estimatedCount: Option[Int] = None // S3 doesn't provide cheap count
 
-  private def toDocumentRef(s3Object: S3Object): DocumentRef = {
-    val key  = s3Object.key()
-    val etag = Option(s3Object.eTag()).map(_.replace("\"", ""))
+  private def toDocumentRef(s3Object: S3Object): DocumentRef =
+    documentRef(
+      s3Object.key(),
+      Option(s3Object.eTag()),
+      Option(s3Object.size()).map(_.toLong),
+      Option(s3Object.lastModified()).map(_.toEpochMilli)
+    )
 
+  private def documentRef(key: String, etag: Option[String], size: Option[Long], modified: Option[Long]): DocumentRef =
     DocumentRef(
       id = s"s3://$bucket/$key",
       path = key,
@@ -253,11 +365,10 @@ final case class S3DocumentSource(
         "bucket" -> bucket,
         "region" -> region
       ),
-      contentLength = Option(s3Object.size()).map(_.toLong),
-      lastModified = Option(s3Object.lastModified()).map(_.toEpochMilli),
-      etag = etag
+      contentLength = size,
+      lastModified = modified,
+      etag = etag.map(_.replace("\"", ""))
     )
-  }
 
   /**
    * Create a copy with different prefix.
@@ -421,8 +532,7 @@ private class S3ObjectIterator(
           .contents()
           .asScala
           .iterator
-          .filter(obj => !obj.key().endsWith("/")) // Skip directory markers
-          .filter(obj => matchesExtension(obj.key()))
+          .filter(S3ObjectIterator.wanted(_, extensions))
 
         currentBatch = objects
         hasMore = response.isTruncated
@@ -449,15 +559,20 @@ private class S3ObjectIterator(
     pendingError = Some(NetworkError(message, cause, "s3"))
     hasMore = false
   }
+}
 
-  private def matchesExtension(key: String): Boolean = {
-    if (extensions.isEmpty) return true
+private object S3ObjectIterator {
 
+  /** Whether `obj` is a document to list: not a directory marker, and of one of `extensions` (empty = any). */
+  def wanted(obj: S3Object, extensions: Set[String]): Boolean =
+    !obj.key().endsWith("/") && matchesExtension(obj.key(), extensions)
+
+  // matched ignoring case on both sides: withExtensions(Set("PDF")) matches report.pdf (#3027)
+  def normalized(extension: String): String = extension.stripPrefix(".").toLowerCase(java.util.Locale.ROOT)
+
+  private def matchesExtension(key: String, extensions: Set[String]): Boolean = {
     val lastDot = key.lastIndexOf('.')
-    if (lastDot < 0) return false
-
-    // matched ignoring case on both sides: withExtensions(Set("PDF")) matches report.pdf (#3027)
-    val ext = key.substring(lastDot + 1).toLowerCase(java.util.Locale.ROOT)
-    extensions.exists(_.stripPrefix(".").toLowerCase(java.util.Locale.ROOT) == ext)
+    extensions.isEmpty ||
+    (lastDot >= 0 && extensions.exists(normalized(_) == key.substring(lastDot + 1).toLowerCase(java.util.Locale.ROOT)))
   }
 }

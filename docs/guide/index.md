@@ -23,7 +23,7 @@ The sidebar groups the guides as [Configuration and Credentials](configuration-a
 [Media, Speech and Decisions](media-speech-and-decisions), [Testing and Evaluation](testing-and-evaluation),
 [Java and Kotlin](java-and-kotlin), [Frameworks and Runtimes](frameworks-and-runtimes), [Production](operations) and
 [Coming from Another Library](coming-from). This page lists them all. Writing a provider module of your own is in the
-contributor section: [Writing a Provider](writing-a-provider).
+contributor section: [Writing a Provider](writing-a-provider), as is a connector for RAG: [Writing a Connector](writing-a-connector).
 
 ## Available Guides
 

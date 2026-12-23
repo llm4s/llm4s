@@ -118,6 +118,8 @@ map_file_to_project() {
     modules/java-rag/*)                   echo "javaRag" ;;
     modules/vectorstore-elasticsearch/*)  echo "vectorstoreElasticsearch" ;;
     modules/vectorstore-redis/*)          echo "vectorstoreRedis" ;;
+    modules/rag-loader-api/*)             echo "ragLoaderApi" ;;
+    modules/rag-loader-testkit/*)         echo "ragLoaderTestkit" ;;
     modules/rag-testkit/*)                echo "ragTestkit" ;;
     modules/reactor/*)                    echo "reactor" ;;
     modules/spring-ai/*)                  echo "springAi" ;;
@@ -312,6 +314,8 @@ propagate_downstream() {
     core)
       set_add DOWNSTREAM_COMPILE knowledgegraph
       set_add DOWNSTREAM_COMPILE llm4sEval
+      set_add DOWNSTREAM_COMPILE ragLoaderApi
+      set_add DOWNSTREAM_COMPILE ragLoaderTestkit
       set_add DOWNSTREAM_COMPILE rag
       set_add DOWNSTREAM_COMPILE memory
       set_add DOWNSTREAM_COMPILE memoryPostgres
@@ -394,6 +398,29 @@ propagate_downstream() {
       set_add DOWNSTREAM_COMPILE ragTestkit
       ;;
     llm4sEval)
+      set_add DOWNSTREAM_COMPILE rag
+      set_add DOWNSTREAM_COMPILE samples
+      set_add DOWNSTREAM_COMPILE workspaceSamples
+      set_add DOWNSTREAM_COMPILE it
+      set_add DOWNSTREAM_COMPILE benchmarks
+      set_add DOWNSTREAM_COMPILE javaRag
+      set_add DOWNSTREAM_COMPILE vectorstoreElasticsearch
+      set_add DOWNSTREAM_COMPILE vectorstoreRedis
+      set_add DOWNSTREAM_COMPILE ragTestkit
+      ;;
+    ragLoaderApi)
+      set_add DOWNSTREAM_COMPILE ragLoaderTestkit
+      set_add DOWNSTREAM_COMPILE rag
+      set_add DOWNSTREAM_COMPILE samples
+      set_add DOWNSTREAM_COMPILE workspaceSamples
+      set_add DOWNSTREAM_COMPILE it
+      set_add DOWNSTREAM_COMPILE benchmarks
+      set_add DOWNSTREAM_COMPILE javaRag
+      set_add DOWNSTREAM_COMPILE vectorstoreElasticsearch
+      set_add DOWNSTREAM_COMPILE vectorstoreRedis
+      set_add DOWNSTREAM_COMPILE ragTestkit
+      ;;
+    ragLoaderTestkit)
       set_add DOWNSTREAM_COMPILE rag
       set_add DOWNSTREAM_COMPILE samples
       set_add DOWNSTREAM_COMPILE workspaceSamples

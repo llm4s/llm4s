@@ -469,6 +469,8 @@ lazy val llm4s = (project in file("."))
     media,
     core,
     llm4sEval,
+    ragLoaderApi,
+    ragLoaderTestkit,
     rag,
     ragTestkit,
     vectorstoreElasticsearch,
@@ -1177,6 +1179,34 @@ lazy val llm4sEval = (project in file("modules/eval"))
     )
   )
 
+// `llm4s-rag-loader-api` (#4290) is what a connector depends on: `SourceConnector` (paged changes from a cursor, reading
+// by id, readers) and the source types it shares with `DocumentSource`. Core only, so that a connector brings neither
+// Tika, the AWS SDK nor a database driver; `rag` depends on it, never the reverse. Experimental.
+lazy val ragLoaderApi = (project in file("modules/rag-loader-api"))
+  .dependsOn(core)
+  .settings(
+    name := "llm4s-rag-loader-api",
+    commonSettings,
+    // Measured 90.00% statement coverage on its first version, too close to 90 for a floor. Never lower it.
+    coverageFloor(85),
+    Test / fork                          := true,
+    libraryDependencies += Deps.scalatest % Test
+  )
+
+// `llm4s-rag-loader-testkit` (#4290): `SourceConnectorContract`, the suite a connector proves itself with, as
+// `llm4s-rag-testkit` is for stores. Apart from that module, which brings all of `llm4s-rag`. A test library, so
+// ScalaTest is a compile dependency.
+lazy val ragLoaderTestkit = (project in file("modules/rag-loader-testkit"))
+  .dependsOn(ragLoaderApi)
+  .settings(
+    name := "llm4s-rag-loader-testkit",
+    commonSettings,
+    // Measured 96.94% statement coverage on its first version, over an in-memory source. Never lower it.
+    coverageFloor(95),
+    Test / fork := true,
+    libraryDependencies += Deps.scalatest
+  )
+
 lazy val rag = (project in file("modules/rag"))
   // `media` is declared explicitly, not inherited through core: `MediaExtractor` uses it
   // directly, whatever core's content parts need.
@@ -1190,6 +1220,8 @@ lazy val rag = (project in file("modules/rag"))
   .dependsOn(
     media,
     core % "compile->compile;test->test",
+    ragLoaderApi,
+    ragLoaderTestkit % Test, // S3DocumentSource passes the SourceConnectorContract (#4290)
     llm4sEval,
     knowledgegraph,
     prompt, // GraphRAG fences questions and graph text in its prompts (#2982)
@@ -3062,6 +3094,8 @@ lazy val docs = (project in file("modules/docs"))
     media,
     core,
     llm4sEval,
+    ragLoaderApi,
+    ragLoaderTestkit,
     rag,
     ragTestkit,
     vectorstoreElasticsearch,
@@ -3144,6 +3178,8 @@ lazy val docs = (project in file("modules/docs"))
       (media / Compile / sources).value,
       (core / Compile / sources).value,
       (llm4sEval / Compile / sources).value,
+      (ragLoaderApi / Compile / sources).value,
+      (ragLoaderTestkit / Compile / sources).value,
       (rag / Compile / sources).value,
       (ragTestkit / Compile / sources).value,
       (vectorstoreElasticsearch / Compile / sources).value,

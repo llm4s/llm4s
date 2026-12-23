@@ -84,6 +84,8 @@ llm4s/
 │   ├── core/                  # Core library (published)
 │   ├── rag/                   # RAG, vector stores, chunking, reranking, extraction (published)
 │   ├── eval/                  # llm4s-eval: evaluation over datasets; org.llm4s.eval.dataset (Beta), DatasetFile, DatasetVersion (published, experimental)
+│   ├── rag-loader-api/        # llm4s-rag-loader-api: SourceConnector, DocumentSource; core only, what a connector depends on (published, experimental)
+│   ├── rag-loader-testkit/    # SourceConnectorContract: the suite every connector must pass (published, experimental)
 │   ├── rag-testkit/           # VectorStoreContract, KeywordIndexContract: the suites every store must pass (published)
 │   ├── vectorstore-elasticsearch/ # ElasticsearchVectorStore and OpenSearchVectorStore over their REST APIs (published)
 │   ├── vectorstore-redis/     # RedisVectorStore over Redis Query Engine or valkey-search, via Jedis (published)
