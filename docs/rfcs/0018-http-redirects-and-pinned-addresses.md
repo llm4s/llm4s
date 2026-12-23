@@ -150,10 +150,13 @@ So the JDK client sends a request that has a resolved address over a **pinned tr
   identification and SNI set to the URL's host, so the certificate is checked against the name, never the address;
 - HTTP/1.1 for every pinned request, which is enough for webhooks and loaders. Requests without a resolved address
   are unchanged and still use HTTP/2 where the JDK client negotiates it;
-- the limits `Llm4sHttpClient.send` requires: the JDK client's connect timeout, `responseTimeout` as a limit on the
-  whole wait for the response's status line and headers (not only on each read, as `PinnedHttpClient`'s per-read
-  timeout is), `idleTimeout` on each read of the body, and a `CancelledError` with the interrupt flag kept when the
-  thread is interrupted. A webhook delivery's lease depends on its attempt timeout, so the head limit must hold.
+- the limits `Llm4sHttpClient.send` requires: the JDK client's connect timeout; `responseTimeout` as one deadline from
+  the start of `send` to the end of the response's status line and headers, covering the TLS handshake and writing
+  the request body as well as reading the head; `idleTimeout` on each read of the body; and a `CancelledError` with
+  the interrupt flag kept when the thread is interrupted. A blocking socket does not bound the handshake or the write
+  by itself (`setSoTimeout` restarts with every byte of the handshake and does not apply to writes), so the transport
+  closes the socket when the deadline passes. A webhook delivery's lease depends on its attempt timeout, so this
+  deadline must hold.
 
 `llm4s-rag`'s `PinnedHttpClient` then keeps only its redirect loop and its `UrlPolicy` checks, and sends each hop
 through `PinnedTransport`. The JDK client answers `supports(ResolvedAddress)` with `true`.
@@ -200,7 +203,9 @@ Its client parameter becomes public again. A caller's client must support `NoRed
 `ConfigurationError` that names the missing feature as its reason. Retrying cannot help, since the client does not
 change between attempts. The proxy exception above applies only to the dispatcher's own
 client: it cannot see a caller's client's proxy, so a caller's client behind a proxy returns the `ConfigurationError`
-for a pinned request, and the caller passes a client without a proxy.
+for a pinned request, and the caller passes a client without a proxy. The dispatcher settles a delivery as `Dead`
+when `send` returns a `ConfigurationError`, as well as when `supports` answers `false`: a retry would meet the same
+client and the same proxy. Other `Left`s from `send` (timeouts, network errors) are still `Retry`, as today.
 
 ## Alternatives
 
@@ -227,7 +232,11 @@ for a pinned request, and the caller passes a client without a proxy.
   setters, `Llm4sHttpClient.supports` and the internal `PinnedTransport`; the JDK client supports both features;
   `llm4s-sttp` (`@Experimental`) gains the `backendFollowsNoRedirects` constructor parameter, supports `NoRedirects`
   only when it is set, and refuses a resolved address; `llm4s-rag`'s `PinnedHttpClient` moves onto
-  `PinnedTransport`; `WebhookDispatcher` in `llm4s-agent` uses them.
+  `PinnedTransport`; `WebhookDispatcher` in `llm4s-agent` uses them. `llm4s-testkit`'s `CassetteHttpClient` wraps a
+  live client, so in `Record` and `RecordNew` (which sends a request the cassette lacks live) it forwards `supports` to
+  that client. In `Replay`, and `RecordIfMissing` when the cassette exists, there is no live client and nothing reaches
+  the network, so it answers `true` for both features and replays the recorded response, which lets a dispatcher be
+  tested over a cassette.
 - **Stability:** all new members are `@Experimental`; existing `@Stable` members are unchanged.
 - **Binary:** `HttpRequest`'s private constructor gains two parameters. `HttpRequest.apply` keeps its current
   signature and fills the new fields with their defaults, so it needs no old overload. `supports` is a concrete trait
@@ -294,9 +303,10 @@ else
   underscore, is a `Left(ConfigurationError)` and nothing is sent. "A proxy applies" is tested both ways: a proxy in
   `HttpClientOptions.network`, and none there with the JVM's proxy set by system properties (`-Dhttps.proxyHost`).
   With only `-DsocksProxyHost` set, a pinned request is not refused and connects directly to the vetted address.
-- **Limits, pinned transport:** a server that sends its status line and headers one byte at a time, each inside the
-  per-read timeout, fails at `responseTimeout`; a body read stalled past `idleTimeout` fails; an interrupted request
-  is a `CancelledError` with the interrupt flag kept.
+- **Limits, pinned transport:** each of these fails at `responseTimeout`, with the socket closed: a server that sends
+  its status line and headers one byte at a time, each inside the per-read timeout; a server that sends its TLS
+  handshake one byte at a time; and a server that accepts the connection but never reads a large request body. A body
+  read stalled past `idleTimeout` fails; an interrupted request is a `CancelledError` with the interrupt flag kept.
 - **sttp client:** `supports(ResolvedAddress)` is `false`, and a request with a resolved address is a
   `Left(ConfigurationError)` with nothing sent, against a `SyncBackendStub` as well.
 - **Third-party clients:** a client that does not override `supports` answers `false`, and `WebhookDispatcher` refuses
