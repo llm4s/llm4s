@@ -8,7 +8,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import java.time.{ Clock, Instant, ZoneOffset }
-import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.atomic.{ AtomicInteger, AtomicReference }
 import scala.concurrent.duration.*
 
 /**
@@ -36,8 +36,18 @@ class RelayReceiverSpec extends AnyFlatSpec with Matchers:
   ):
     val clock    = MovableClock(Instant.parse("2026-12-22T00:00:00Z"))
     val recorded = new RecordingMetrics
+    val wakes    = new AtomicInteger()
     val receiver =
-      new RelayReceiver(Thread, tenant, Mine, settings, new RelayMetrics(recorded), clock, nested, () => ())
+      new RelayReceiver(
+        Thread,
+        tenant,
+        Mine,
+        settings,
+        new RelayMetrics(recorded),
+        clock,
+        nested,
+        () => wakes.incrementAndGet(): Unit
+      )
 
     def event(token: Long, text: String): LiveEvent =
       LiveEvent(Thread.value, "r", FencingToken(token), "t", "n", "agent.text_delta", 1, ujson.Obj("text" -> text))
@@ -188,7 +198,9 @@ class RelayReceiverSpec extends AnyFlatSpec with Matchers:
     f.texts(f.receiver.next(1)) shouldBe Vector("a")
     f.receiver.awaits(end) shouldBe true // one was lost, but the last may still come
     f.offer(f.body(5, 3, 1, 2, Seq("c")))
+    val before = f.wakes.get
     f.offer(f.body(5, 4, 1, 3, Seq.empty, last = true))
+    f.wakes.get shouldBe before + 1 // whoever holds the terminal event is to look again
     f.texts(f.receiver.next(1)) shouldBe Vector("gap 1", "c")
     f.receiver.awaits(end) shouldBe false
   }

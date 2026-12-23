@@ -27,7 +27,7 @@ import scala.util.Try
  *
  * @param tenant the tenant whose frames it takes; `None` takes any, for the hub's own tests
  * @param nested whether the subscriber takes delegated children's events: it is told that it misses a relayed child's
- * @param wake called, on the relay's thread, once a frame has been queued
+ * @param wake called, on the relay's thread, once a frame has been queued, or dropped for lack of room
  */
 final private[graph] class RelayReceiver(
   threadId: ThreadId,
