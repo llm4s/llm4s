@@ -77,6 +77,7 @@ no API standard, and the `X-Tenant-Id` header that scopes each call is not authe
 | `POST /runs/{entryId}/cancel` | Cancel the run wherever it runs: a queued one closes at once, a running one is stopped by the worker holding it. |
 | `GET /threads/{threadId}` | The thread's latest status, run, outcome and messages. |
 | `GET /threads?status=&limit=&after=` | A page of root threads, newest first; pass the answer's `next` as `after`. |
+| `GET /.well-known/agent-card.json`, `POST /a2a` | The agent over A2A 1.0, its turns run in this process ([guide](../docs/guide/agents/a2a.md#try-it-the-example-service)). |
 | `GET /ready` | Readiness: the worker's own health (running, its loop alive, the store answering). `503` while it drains. The Kubernetes readiness probe calls it. |
 | `GET /metrics` | The runtime's run, claim, commit and queue metrics in Prometheus text format (`LLM4S_SERVICE_METRICS=false` turns it off). |
 
@@ -106,7 +107,8 @@ process as well as in the image:
 | `LLM4S_SERVICE_TOOL_DELAY` | How long the demo model's tool call takes | `2 seconds` |
 | `LLM4S_SERVICE_APPROVAL` | Every tool call waits for an approval | `false` |
 | `LLM4S_SERVICE_METRICS` | Serve `GET /metrics` | `true` |
-| `LLM4S_SERVICE_MAX_BODY_BYTES` | The longest body `POST /threads/{threadId}/runs` and `POST /agui/threads/{threadId}` read; a longer one is answered `413` and is not parsed | `10 MiB` |
+| `LLM4S_SERVICE_MAX_BODY_BYTES` | The longest body `POST /threads/{threadId}/runs`, `POST /agui/threads/{threadId}` and `POST /a2a` read; a longer one is answered `413` and is not parsed | `10 MiB` |
+| `LLM4S_SERVICE_A2A_URL` | The URL of `POST /a2a` as A2A clients reach it, which the agent card names ([guide](../docs/guide/agents/a2a.md#try-it-the-example-service)) | `http://localhost:<PORT>/a2a` |
 | `LLM4S_SERVICE_WEBHOOK_URL` / `_SECRET` | The one webhook endpoint, named `default`, that a run may name; every instance's dispatcher POSTs a signed delivery there when such a run's entry closes ([guide](../docs/guide/agents/multiple-machines.md#webhooks-on-run-completion)) | none |
 | `LLM4S_SERVICE_WEBHOOK_ALLOW_PRIVATE` | Let the webhook URL be `http` on a private address | `false` |
 

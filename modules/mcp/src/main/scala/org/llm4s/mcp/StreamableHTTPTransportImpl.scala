@@ -374,8 +374,8 @@ class StreamableHTTPTransportImpl(
   /**
    * Ends every session on the server, and waits a second at most for all the ends of sessions under way: once a close
    * has returned, its caller may close the HTTP client it supplied. The thread's interrupt is set aside for it, or a
-   * provider that has to fetch its key would fail; another interrupt ends every such fetch. All of it is a handshake, so
-   * that another close meanwhile, which finds no session, leaves the client open for them.
+   * provider that has to fetch its key would fail; another interrupt ends every such fetch, which nothing else limits. All
+   * of it is a handshake, so that another close meanwhile, which finds no session, leaves the client open for them.
    */
   private def endSessions(): Unit = owned.handshake {
     owned.uninterrupted(Right(sessions.endAll())): Unit

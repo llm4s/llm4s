@@ -31,13 +31,17 @@ object DeployServiceMain {
       config  <- DeployServiceConfig.load(source)
       agent   <- AgentServiceConfig.load(source)
       runtime <- ServiceRuntime.open(agent)
-    } yield (config, agent, runtime)
+      a2a <- A2aRoutes.of(runtime.agent, agent).left.map { e =>
+        runtime.close()
+        e
+      }
+    } yield (config, agent, runtime, a2a)
     opened match {
-      case Right((config, agent, runtime)) =>
+      case Right((config, agent, runtime, a2a)) =>
         val llmCheck = LlmCheck.default()
         val routes   = new AgentRoutes(runtime.service, agent, runtime.metricsText)
         val agui     = new AguiRoutes(runtime.agent, runtime.service, agent, runtime.metrics)
-        val app      = new DeployApp(config, () => llmCheck.run(), Seq(routes, agui))
+        val app      = new DeployApp(config, () => llmCheck.run(), Seq(routes, agui, a2a))
         val server = Undertow
           .builder()
           .addHttpListener(config.port, config.host)
