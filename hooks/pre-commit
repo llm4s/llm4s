@@ -36,6 +36,17 @@ set_is_empty() {
   [ -z "$current" ]
 }
 
+# ── Running sbt ──────────────────────────────────────────────────────────────
+
+# On Windows sbt 2's thin client cannot start its server when java's path has a space, as a default
+# JDK install does, so run sbt in this process there (#3861).
+run_sbt() {
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*) sbt --server "$@" ;;
+    *) sbt "$@" ;;
+  esac
+}
+
 # ── Gather staged files ──────────────────────────────────────────────────────
 
 STAGED_FILES=$(git diff --cached --name-only --diff-filter=d)
@@ -56,7 +67,7 @@ done <<< "$STAGED_FILES"
 
 if [ "$BUILD_CONFIG_CHANGED" = true ]; then
   echo "Build config changed — running full build."
-  sbt "scalafmtCheckAll; scalafixAll; compile; test"
+  run_sbt "scalafmtCheckAll; scalafixAll; compile; test"
   echo "All pre-commit checks passed!"
   exit 0
 fi
@@ -763,6 +774,6 @@ fi
 
 # Single SBT invocation with all commands
 # One argument: sbt 2's native client would join separate ones into a single command line (#3191)
-sbt "$(IFS=';'; echo "${SBT_CMDS[*]}")"
+run_sbt "$(IFS=';'; echo "${SBT_CMDS[*]}")"
 
 echo "All pre-commit checks passed!"
