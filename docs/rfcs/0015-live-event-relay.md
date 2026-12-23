@@ -359,9 +359,11 @@ enum RelayProtection:
   case Sealed(keys: EncryptionKeySource, settings: EncryptionSettings)
   case Plaintext
 object PostgresLiveRelay:
-  def open(config: PostgresCheckpointerConfig, protection: RelayProtection,
+  def open(jdbcUrl: String, user: String, password: Secret, protection: RelayProtection,
+           config: PostgresCheckpointerConfig = PostgresCheckpointerConfig.default,
            settings: RelaySettings = RelaySettings.default,
-           postgres: PostgresRelaySettings = PostgresRelaySettings.default): Result[LiveRelay]
+           postgres: PostgresRelaySettings = PostgresRelaySettings.default,
+           metrics: MetricsCollector = MetricsCollector.noop): Result[LiveRelay]
 
 final case class PostgresRelaySettings private (
   queueGuard: Double,               // 0.25 of PostgreSQL's notification queue
@@ -394,16 +396,16 @@ What the PostgreSQL documentation says, and what the relay does about it (checke
   filling the queue would fail commits. The sender therefore reads `pg_notification_queue_usage()` ("the fraction of
   the queue that is currently occupied") at most once a second and drops frames, counted, above `queueGuard` (0.25).
 - **The commit lock.** A transaction that sent a `NOTIFY` takes one lock for the whole cluster as it commits and holds
-  it until the commit is complete, its WAL flush included
+  it until the commit is complete
   ([pgsql-hackers](https://www.postgresql.org/message-id/54e97953-34e2-4400-8ae1-8128671df3a0%40app.fastmail.com)), so
-  such commits run one at a time. At the default `flushEvery` a streaming run can send about 20 frames a second, each
-  part its own transaction, and every checkpoint commit takes the same lock for its hint: relay traffic can slow the
-  store's commits long before the queue fills, and the queue guard does not see it. Slice R3 therefore measures
-  checkpoint commit latency with the relay off and on, over a growing number of runs streaming at once, and publishes
-  the numbers in the guide with the load they hold for. It sets its defaults from them: `flushEvery`, and whether the
-  sending connection uses `synchronous_commit = off`, which should shorten the time the lock is held and risks only live
-  detail. If the relay slows commits materially at a load the guide would recommend, the channel design comes back to
-  the maintainers before R3 ships.
+  such commits run one at a time, and every checkpoint commit takes the same lock for its hint. A checkpoint holds it
+  across its WAL flush. The relay's sends do not: a transaction that only notifies writes no WAL record of its own
+  before it commits, and `RecordTransactionCommit` flushes only `if ((wrote_xlog && markXidCommitted && ...`
+  (`xact.c`, read in the 16, 17 and 18 stable branches on 2026-12-24; this RFC first said that each part holds the lock
+  for a flush). So the relay sends in autocommit, each part a transaction of its own, and sets no
+  `synchronous_commit`, which changes nothing for it. Slice R3 still measures checkpoint commit latency with the relay
+  off and on, over a growing number of runs streaming at once, before the guide recommends a load; if the relay slows
+  commits materially at such a load, the channel design comes back to the maintainers before R3 ships.
 - **A stalled listener.** "No cleanup can take place if a session executes `LISTEN` and then enters a transaction for
   a very long time." The listener connection never opens a transaction, and `onFrame` never blocks it.
 - **Silent failures.** A hot standby refuses `LISTEN` and `NOTIFY`

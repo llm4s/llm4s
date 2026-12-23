@@ -3,8 +3,8 @@
 Issue #3458. Follows from the AG-UI design (`2026-12-01-agui-protocol-design.md`, settled point 1) and RFC 0012
 (`docs/rfcs/0012-agui-protocol.md`), which settled in-process runs only; the maintainer asked on #3449 for "a
 cross-instance relay of live events" to be its own issue. This document settles the issue's open points (ordering, the
-cost of a notify per delta, encryption on the wire) and slices the work. Slices R1 and R2 are built, and "As built"
-below says where they depart from this; R3 and R4 are not built yet.
+cost of a notify per delta, encryption on the wire) and slices the work. Slices R1 to R3 are built, and "As built"
+below says where they depart from this; R4 is not built yet.
 
 ## Open questions for the maintainer
 
@@ -484,6 +484,27 @@ Where the code departs from the above or RFC 0015, or settles what they left ope
   is refused as `seal`, as R1 refuses it, and never overflows the relay's thread.
 - **`EncryptionSettings.plaintextReads` takes frames in plain too**, for a deployment that switches sealing on one
   instance at a time. Off by default. While it is on, whoever can write to the channel can forge a frame.
+
+## As built (slice R3)
+
+- **`PostgresLiveRelay.open(jdbcUrl, user, password, protection, config, settings, postgres, metrics)`** takes the
+  database as `PostgresCheckpointer.open` does; RFC 0015's sketch took a config alone, which holds no URL. The config
+  gives the schema, which names the channel, and the timeouts.
+- **It connects on first use, not in `open`**: a publish or a subscription starts the listener, a publish the sender. A
+  database that is down when a process starts costs live detail and not the start.
+- **`queueGuard` and `silenceWarn` are `PostgresRelaySettings`**, as the RFC decided.
+- **The listener is the store's**, moved out of `ChangeNotifier` as `ChannelListener`; the two have a connection each.
+  `RelaySubscriptions`, who is given which frame, moved out of `InMemoryLiveRelay` in the same way.
+- **Parts are ASCII**, every other character escaped, so 7000 characters are 7000 bytes whatever the database's encoding.
+- **What incomplete frames take is bounded**, as anyone may send parts: eight of the longest frame, the oldest let go
+  first.
+- **A `NOTIFY` that hangs is given up after `callTimeout`**: its connection is aborted, the frame counted as
+  `send_failed`, and another connection tried after a backoff from 100 ms.
+- **A frame that finds no connection is dropped at once** and not kept for the next one: a live event is worth little
+  late, and the queue would hold the newer ones back.
+- **`llm4s.relay.silent` counts each warning.** Its clock starts with the first frame sent while the relay listens, and
+  starts again with each of its own frames that comes back. Hearing others does not count: they may be on a path that
+  works.
 
 ## Prior art
 
