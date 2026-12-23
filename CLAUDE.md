@@ -40,7 +40,7 @@
 - An `openai` client's API (Chat Completions or Responses) is chosen by `OpenAIApiRouting` from the model registry's `mode` and `supported_endpoints`; never a model list in `llm4s-openai`. A model-data refresh that moves a model fails `OpenAIApiRoutingGoldenSpec`; llm4s's own corrections go in `llm4s_model_overrides.json` as patch entries.
 - A field only some providers read is that provider's declared extra, never a field of `NamedProviderConfig`. `BuiltinKeys` is `provider`, `model`, `baseUrl`, `apiKey`, `apiKeyFile`, `headers`, `timeouts`, `auth` and `http`.
 - Core tests never use a real provider: use `org.llm4s.testutil.FixtureChatProvider` (id `fixturechat`) and `FixtureEmbeddingProvider` (id `fixtureembedding`), registered by core's **test** `META-INF/services` and visible to every module depending on `core % "test->test"`.
-- Test-only dependencies stay test-only: `rag` on `openai`, `image` on `observability-prometheus`.
+- Test-only dependencies stay test-only: `ragCore` on `openai`, `image` on `observability-prometheus`.
 
 **Tracing and metrics.** Core keeps only the contract (`Tracing`, `TraceEvent`, `TracingComposer`, `TracingMode` = `Console` | `NoOp` | `Named`, `TracingSettings(mode, extras)`, `MetricsCollector`) and registers no backend. A backend is an `org.llm4s.trace.spi.TracingBackend` (`class`, in `META-INF/services`) that parses its own `llm4s.tracing.<mode>` block from `TracingSettings.extras`. Its module ships that block, the services entry and a `<Name>TracingBackendSpec`. Never add a `TracingMode` case object, a backend field on `TracingSettings` or a backend's `reference.conf` block to core.
 
@@ -82,7 +82,9 @@ Each step below is easy to miss. CI checks steps 1, 3 and 5; a miss in the other
 llm4s/
 ├── modules/
 │   ├── core/                  # Core library (published)
-│   ├── rag/                   # RAG, vector stores, chunking, reranking, extraction (published)
+│   ├── rag/                   # llm4s-rag: no code, depends on rag-core and every module split out of it (published)
+│   ├── rag-core/              # llm4s-rag-core: RAG, vector stores, chunking, reranking, extraction (published)
+│   ├── rag-s3/                # llm4s-rag-s3: S3Loader and S3DocumentSource, with the AWS SDK (published)
 │   ├── eval/                  # llm4s-eval: evaluation over datasets; org.llm4s.eval.dataset (Beta), DatasetFile, DatasetVersion (published, experimental)
 │   ├── rag-loader-api/        # llm4s-rag-loader-api: SourceConnector, DocumentSource; core only, what a connector depends on (published, experimental)
 │   ├── rag-loader-testkit/    # SourceConnectorContract: the suite every connector must pass (published, experimental)

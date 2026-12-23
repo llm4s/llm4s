@@ -36,9 +36,9 @@ flags:
     paths:
       - modules/core/src/main/scala
     carryforward: true
-  rag:
+  rag-core:
     paths:
-      - modules/rag/src/main/scala
+      - modules/rag-core/src/main/scala
     carryforward: true
   rag-loader-api:
     paths:
@@ -47,6 +47,10 @@ flags:
   rag-loader-testkit:
     paths:
       - modules/rag-loader-testkit/src/main/scala
+    carryforward: true
+  rag-s3:
+    paths:
+      - modules/rag-s3/src/main/scala
     carryforward: true
   rag-testkit:
     paths:
