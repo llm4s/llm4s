@@ -1,5 +1,6 @@
 package org.llm4s.agent.graph
 
+import org.llm4s.agent.encryption.{ EncryptingLiveRelay, EncryptionKey, KeyId, StaticKeySource }
 import org.llm4s.agent.graph.GraphTestSupport.*
 import org.llm4s.agent.metrics.{ AgentMetrics, RecordingMetrics }
 import org.llm4s.config.RuntimeConfigLoader
@@ -469,6 +470,25 @@ class LiveRelaySpec extends AnyFlatSpec with TestTimeLimit with Matchers with Ei
     seen.texts shouldBe Vector("0.1", "0.2", "1.1", "1.2")
     relay.sentEvents shouldBe 4
     sub.cancel()
+  }
+
+  // Gated sees each frame as the runtime sent it, and the relay under it only what is sealed (slice R2)
+  "A relay that encrypts" should "bring a run's live events to another runtime, and show its channel none of them" in {
+    val channel = new InMemoryLiveRelay(fast)
+    val relay   = Gated(EncryptingLiveRelay(channel, StaticKeySource(EncryptionKey.generate(KeyId("k")))))
+    val (a, b)  = runtimes(relay)
+    val thread  = newThread()
+    val seen    = Seen()
+    val wire    = new CopyOnWriteArrayList[RelayFrame]()
+    val tap     = channel.subscribe(thread)(wire.add(_): Unit).value
+    val sub     = following(b, thread)(seen)
+    run(a, thread, chain(steps = 2, live = 2))
+    eventually(seen.ended shouldBe true)
+    seen.texts shouldBe Vector("0.1", "0.2", "1.1", "1.2")
+    wire.asScala should not be empty
+    wire.asScala.foreach(f => f.envelope.obj.keySet shouldBe Set("llm4s:enc"))
+    sub.cancel()
+    tap.cancel()
   }
 
   "A relay that is full or slow" should "cost live events, counted, and never the run" in {

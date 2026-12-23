@@ -7,6 +7,7 @@ import org.llm4s.util.Hex
 import upickle.default.ReadWriter
 
 import java.time.Instant
+import scala.util.Try
 
 /**
  * Which thread a [[RelayFrame]] is for, as a transport may see it: 16 hex digits, the first 64 bits of the SHA-256 of the
@@ -131,3 +132,14 @@ object RelayBody:
   private given ReadWriter[TenantId] = upickle.default.readwriter[String].bimap(_.value, TenantId(_))
 
   given ReadWriter[RelayBody] = upickle.default.macroRW
+
+  final private case class Addressee(threadId: ThreadId, tenantId: Option[TenantId])
+  private object Addressee:
+    given upickle.default.Reader[Addressee] = upickle.default.macroR
+
+  /** The thread and tenant of `frame`, whose events are not read; `None` when its envelope is not a body in plain. */
+  private[agent] def addressee(frame: RelayFrame): Option[(ThreadId, Option[TenantId])] =
+    Try(upickle.default.read[Addressee](frame.envelope)).toOption
+      // a JSON null is read as a null
+      .filter(a => Seq[Any](a.threadId, a.tenantId).forall(_ != null))
+      .map(a => (a.threadId, a.tenantId))

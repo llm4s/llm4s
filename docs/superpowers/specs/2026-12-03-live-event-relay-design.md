@@ -3,8 +3,8 @@
 Issue #3458. Follows from the AG-UI design (`2026-12-01-agui-protocol-design.md`, settled point 1) and RFC 0012
 (`docs/rfcs/0012-agui-protocol.md`), which settled in-process runs only; the maintainer asked on #3449 for "a
 cross-instance relay of live events" to be its own issue. This document settles the issue's open points (ordering, the
-cost of a notify per delta, encryption on the wire) and slices the work. Slice R1 is built, and "As built (slice R1)"
-below says where it departs from this; R2 to R4 are not built yet.
+cost of a notify per delta, encryption on the wire) and slices the work. Slices R1 and R2 are built, and "As built"
+below says where they depart from this; R3 and R4 are not built yet.
 
 ## Open questions for the maintainer
 
@@ -461,6 +461,22 @@ Where the code departs from the above or RFC 0015, or settles what they left ope
   together.
 - **`InMemoryLiveRelay`** delivers on one virtual thread that lives only while frames wait, so an unclosed relay holds
   no thread.
+
+## As built (slice R2)
+
+- **The place is `relay`**, in the scope of the thread: `PayloadCipher.ofThread` puts the thread id under the tag and in
+  the subkey already, so the place does not name it again. Nothing the store seals has that place, so neither a stored
+  value nor a frame passes for the other.
+- **`EncryptingLiveRelay` counts what it refuses**, as `seal`, and drops it before the runtime sees it. The runtime's own
+  `seal` count is then of frames that opened and still could not be read.
+- **A frame that cannot be sealed is dropped as `seal_failed`**, a reason of its own: `keys` has no key for the tenant,
+  or threw. It is never sent in plain. Its events are counted before the frame's own are sealed, so the count is exact,
+  and a subscriber is told of them as a `LiveGap` by the next frame that is sent.
+- **The first frame that cannot be sealed, and the first that cannot be opened, are logged as warnings**, the rest at
+  DEBUG: a key missing everywhere would otherwise show only in the metrics, which are off by default, and anyone who can
+  write to the channel could otherwise fill the log.
+- **`EncryptionSettings.plaintextReads` takes frames in plain too**, for a deployment that switches sealing on one
+  instance at a time. Off by default. While it is on, whoever can write to the channel can forge a frame.
 
 ## Prior art
 

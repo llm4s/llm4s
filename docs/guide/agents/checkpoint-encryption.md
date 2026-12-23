@@ -219,3 +219,35 @@ A `StoreFileBackend` over the wrapper needs nothing more: its files are items of
   until it is next written: keep the retired key for as long as any item names it. And when **switching encryption on
   over a store that holds items**, pass `EncryptionSettings().withPlaintextReads(true)` and rewrite each item (read
   it and `put` it back) before removing the setting: no sweep will prune the plaintext for you.
+
+## Live events on the wire
+
+A run's live events - its text, reasoning and tool calls as they come - are never stored, so the wrappers above do not
+cover them. When a [`LiveRelay`](streaming#live-events-across-runtimes) sends them to other processes, whoever can read
+its channel can read them, and whoever can write to it can send text to your users. `EncryptingLiveRelay` wraps any
+relay with the same key source. Give the wrapper to every runtime that shares the relay:
+
+```scala
+import org.llm4s.agent.encryption.*
+import org.llm4s.agent.graph.*
+
+val relay   = EncryptingLiveRelay(transport, keys) // the store's keys
+val runtime = GraphRuntime(EncryptingCheckpointer(store, keys), relay = relay)
+```
+
+- **Encrypted**: the whole of each frame - the events, the thread, run and tenant ids, their order and count, and who
+  sent them when - under the key of the thread's tenant. A frame that was changed, forged, or moved to another thread
+  does not open.
+- **Still plain**: a hash of the thread id, by which frames are routed; the id of the key, so do not name keys after
+  tenants if their names are a secret; and each frame's size and time.
+- **A failure costs live events, never a run.** A frame that does not open is dropped and counted in
+  `llm4s.relay.rejected` as `seal`. One that cannot be encrypted, because the key source has no key for its tenant, is
+  not sent, and its events are counted in `llm4s.relay.dropped` as `seal_failed`. The first of each is logged as a
+  warning. The durable events and the answer still arrive.
+- **Rotation**: give every process the new key to read with before one of them encrypts with it, and keep the old one
+  for `RelaySettings.maxAge` (30 seconds) after the last one stopped using it. The relay keeps nothing, so it has
+  nothing to rewrap; the store has.
+- **Switching it on while processes run**: one that does not encrypt yet refuses the frames of one that does, so its
+  subscribers miss live events until it is updated. The other way round, `EncryptionSettings().withPlaintextReads(true)`
+  takes plain frames too. Turn it off again: while it is on, anyone who can write to the channel can forge a frame.
+- An `InMemoryLiveRelay` stays inside one process and needs no encryption.

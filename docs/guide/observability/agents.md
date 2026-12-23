@@ -319,7 +319,7 @@ collector records its webhook deliveries. The names below are Micrometer's; Prom
 | `llm4s.agent.worker.drained` | counter | `result` (`finished`, `cancelled`, `abandoned`) | Runs of a draining worker, by how they ended | worker |
 | `llm4s.relay.published` | counter | none | Live events a runtime gave its `LiveRelay` to send | the relay's collector |
 | `llm4s.relay.received` | counter | none | Live events of other runtimes delivered to a subscription | the relay's collector |
-| `llm4s.relay.dropped` | counter | `reason` (`outbound_full`, `send_failed`, `too_large`, `queue_guard`, `inbox_full`, `hold_expired`) | Relayed live events lost | the relay's collector |
+| `llm4s.relay.dropped` | counter | `reason` (`outbound_full`, `send_failed`, `seal_failed`, `too_large`, `queue_guard`, `inbox_full`, `hold_expired`) | Relayed live events lost | the relay's collector |
 | `llm4s.relay.rejected` | counter | `reason` (`seal`, `tenant`, `replay`, `superseded`, `stale`) | Relayed frames refused; `stale` is one sent more than `maxAge` from the receiver's clock, or whose durable event did not come within `maxAge`, not counting the time the listener takes | the relay's collector |
 | `llm4s.relay.outbound.frames` | gauge | none | Frames waiting in a relay to be sent | the relay's collector |
 | `llm4s.agent.schedule.firings` | counter | `agent`, `outcome` (`submitted`, `skipped_busy`, `skipped_missed`, `abandoned`, `refused`) | Scheduled fire times settled | scheduler |
