@@ -1,6 +1,13 @@
 package org.llm4s.agent.graph
 
-import org.llm4s.agent.encryption.{ EncryptingLiveRelay, EncryptionKey, KeyId, StaticKeySource }
+import org.llm4s.agent.encryption.{
+  EncryptingLiveRelay,
+  EncryptionError,
+  EncryptionKey,
+  EncryptionKeySource,
+  KeyId,
+  StaticKeySource
+}
 import org.llm4s.agent.graph.GraphTestSupport.*
 import org.llm4s.agent.metrics.{ AgentMetrics, RecordingMetrics }
 import org.llm4s.config.RuntimeConfigLoader
@@ -489,6 +496,28 @@ class LiveRelaySpec extends AnyFlatSpec with TestTimeLimit with Matchers with Ei
     wire.asScala.foreach(f => f.envelope.obj.keySet shouldBe Set("llm4s:enc"))
     sub.cancel()
     tap.cancel()
+  }
+
+  it should "tell a subscriber of the events of frames it had no key for" in {
+    val only  = EncryptionKey.generate(KeyId("k"))
+    val asked = new AtomicInteger()
+    // the second and third frames find none: a step's one event is a frame of its own
+    val keys = new EncryptionKeySource:
+      def current(tenantId: Option[TenantId]): Result[EncryptionKey] =
+        if Set(2, 3)(asked.incrementAndGet()) then Left(EncryptionError.NoCurrentKey(tenantId)) else Right(only)
+      def key(keyId: KeyId): Result[EncryptionKey] = Right(only)
+    val (a, b) = runtimes(EncryptingLiveRelay(new InMemoryLiveRelay(fast.withHoldFor(60.seconds)), keys))
+    val thread = newThread()
+    val seen   = Seen()
+    val first  = new CountDownLatch(1)
+    val sub = following(b, thread) { event =>
+      seen(event); if seen.texts.contains("0.1") then first.countDown()
+    }
+    // the run goes on once its first event has come: from then on its end waits for its last frame
+    run(a, thread, chain(steps = 4, live = 1, gate = Some((1, first))))
+    eventually(seen.ended shouldBe true)
+    seen.texts shouldBe Vector("0.1", "gap 2", "3.1")
+    sub.cancel()
   }
 
   "A relay that is full or slow" should "cost live events, counted, and never the run" in {

@@ -472,9 +472,16 @@ Where the code departs from the above or RFC 0015, or settles what they left ope
 - **A frame that cannot be sealed is dropped as `seal_failed`**, a reason of its own: `keys` has no key for the tenant,
   or threw. It is never sent in plain. Its events are counted before the frame's own are sealed, so the count is exact,
   and a subscriber is told of them as a `LiveGap` by the next frame that is sent.
-- **The first frame that cannot be sealed, and the first that cannot be opened, are logged as warnings**, the rest at
-  DEBUG: a key missing everywhere would otherwise show only in the metrics, which are off by default, and anyone who can
-  write to the channel could otherwise fill the log.
+- **A frame that cannot be sealed, and one that cannot be opened, are logged as warnings**, each kind once an hour at
+  most and otherwise at DEBUG: a key missing everywhere would otherwise show only in the metrics, which are off by
+  default, while anyone who can write to the channel could fill the log, or use up a warning given only once.
+- **Any key the source can read with opens a frame**, a retired or another tenant's too, as for the store:
+  `EncryptionKeySource.key` does not say whose a key is. So "a forged frame is refused" holds against whoever has none of
+  them. The guide says what to do once a key has leaked.
+- **The inner relay counts a sealed frame it drops as one event**, as it cannot see how many it holds. The subscriber's
+  `LiveGap` is exact.
+- **The depth of a frame is checked before it is opened too**, so that with plaintext reads on a frame nested without end
+  is refused as `seal`, as R1 refuses it, and never overflows the relay's thread.
 - **`EncryptionSettings.plaintextReads` takes frames in plain too**, for a deployment that switches sealing on one
   instance at a time. Off by default. While it is on, whoever can write to the channel can forge a frame.
 

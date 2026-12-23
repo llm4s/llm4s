@@ -1,5 +1,8 @@
 package org.llm4s.agent.encryption
 
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.classic.{ Level, Logger => LogbackLogger }
+import ch.qos.logback.core.read.ListAppender
 import org.llm4s.agent.graph.*
 import org.llm4s.agent.metrics.{ AgentMetrics, RecordingMetrics }
 import org.llm4s.metrics.MetricsCollector
@@ -7,9 +10,11 @@ import org.llm4s.types.Result
 import org.scalatest.{ EitherValues, OptionValues }
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
+import org.slf4j.LoggerFactory
 
 import java.time.Instant
 import scala.collection.mutable
+import scala.jdk.CollectionConverters.*
 
 /** Slice R2 of RFC 0015 (#3458): what a relay's channel sees of a run, and what someone who can write to it can do. */
 class EncryptingLiveRelaySpec extends AnyFlatSpec with Matchers with EitherValues with OptionValues {
@@ -204,6 +209,57 @@ class EncryptingLiveRelaySpec extends AnyFlatSpec with Matchers with EitherValue
     f.channel.publish(RelayFrame.of(body("from a runtime not switched on yet")))
     f.bodies.map(_.events.head.payload("text").str) shouldBe Vector("from a runtime not switched on yet")
     PayloadCipher.envelope(f.sealedFrame(body("b")).envelope) should not be empty
+  }
+
+  it should "refuse a plain frame nested without end, never overflowing the relay's thread" in {
+    val f        = new Fixture(sealing = EncryptionSettings(plaintextReads = true))
+    val envelope = RelayFrame.of(body("a")).envelope
+    envelope("events")(0)("payload") = (1 to 20000).foldLeft[ujson.Value](ujson.Num(1))((inner, _) => ujson.Arr(inner))
+    noException should be thrownBy f.channel.publish(RelayFrame(RelayRoute.of(thread), envelope))
+    f.seen shouldBe empty
+    f.refused shouldBe 1.0
+  }
+
+  /** What the relay logs on this thread while `run` runs, at DEBUG and above. */
+  private def logged(run: => Unit): Vector[(Level, String)] = {
+    val logger   = LoggerFactory.getLogger(classOf[LiveRelay]).asInstanceOf[LogbackLogger]
+    val appender = new ListAppender[ILoggingEvent]()
+    val previous = logger.getLevel
+    appender.start()
+    logger.setLevel(Level.DEBUG)
+    logger.addAppender(appender)
+    try run
+    finally {
+      logger.detachAppender(appender)
+      logger.setLevel(previous)
+      appender.stop()
+    }
+    appender
+      .synchronized(appender.list.asScala.toVector)
+      .filter(_.getThreadName == Thread.currentThread.getName)
+      .map(e => e.getLevel -> e.getFormattedMessage)
+  }
+
+  it should "warn of each kind of failure once an hour at most, and never of what a frame says" in {
+    var now     = 0L
+    val channel = new Channel()
+    val keys    = StaticKeySource.tenantsOnly.withTenantKey(acme, newKey)
+    val relay   = new EncryptingLiveRelay(channel, keys, EncryptionSettings(), () => now)
+    relay.subscribe(thread)(_ => ()).value
+    def unsent(): Unit  = relay.publish(RelayFrame.of(body("a secret", tenant = None)))
+    def refused(): Unit = channel.publish(RelayFrame.of(body("a secret")))
+
+    val lines = logged {
+      unsent(); refused(); unsent(); refused()
+      now += EncryptingLiveRelay.WarnAgainAfter.toNanos - 1
+      unsent(); refused()
+      now += 1
+      unsent(); refused()
+    }
+    val (sending, receiving) = lines.partition(_._2.contains("not sent"))
+    sending.map(_._1) shouldBe Vector(Level.WARN, Level.DEBUG, Level.DEBUG, Level.WARN)
+    receiving.map(_._1) shouldBe Vector(Level.WARN, Level.DEBUG, Level.DEBUG, Level.WARN)
+    lines.foreach(_._2 should not include "secret")
   }
 
   it should "be its inner relay in everything else" in {

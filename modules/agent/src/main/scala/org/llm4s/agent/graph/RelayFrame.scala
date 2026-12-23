@@ -1,9 +1,10 @@
 package org.llm4s.agent.graph
 
+import org.llm4s.agent.harness.Text
 import org.llm4s.annotation.Experimental
 import org.llm4s.error.ValidationError
 import org.llm4s.types.Result
-import org.llm4s.util.Hex
+import org.llm4s.util.{ BoundedJson, Hex }
 import upickle.default.ReadWriter
 
 import java.time.Instant
@@ -73,6 +74,13 @@ object RelayFrame:
   /** How many events `frame` holds, by its envelope: one, when it does not say, as a sealed one. */
   private[agent] def events(frame: RelayFrame): Int =
     frame.envelope.objOpt.flatMap(_.get("events")).flatMap(_.arrOpt).fold(1)(_.size)
+
+  /** How deep an event's payload is in an envelope: the envelope, its events, the event. */
+  private val EnvelopeDepth = 3
+
+  /** Whether `frame`'s envelope nests no deeper than one a run sent, found without recursion: checked before it is read. */
+  private[agent] def withinDepth(frame: RelayFrame): Boolean =
+    Text.depthWithin(frame.envelope, BoundedJson.MaxDepth + EnvelopeDepth)
 
   given ReadWriter[RelayFrame] = upickle.default.macroRW
 

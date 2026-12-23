@@ -236,18 +236,28 @@ val runtime = GraphRuntime(EncryptingCheckpointer(store, keys), relay = relay)
 ```
 
 - **Encrypted**: the whole of each frame - the events, the thread, run and tenant ids, their order and count, and who
-  sent them when - under the key of the thread's tenant. A frame that was changed, forged, or moved to another thread
-  does not open.
-- **Still plain**: a hash of the thread id, by which frames are routed; the id of the key, so do not name keys after
-  tenants if their names are a secret; and each frame's size and time.
+  sent them when - under the key of the thread's tenant. A frame that was changed, or moved to another thread, does not
+  open.
+- **Still plain**: a hash of the thread id, by which frames are routed, so whoever can guess a thread id can confirm it
+  and see when that thread runs; the id of the key, so do not name keys after tenants if their names are a secret; and
+  each frame's size and time.
+- **Any key the source can read with can forge a frame**, a retired or another tenant's too: a frame names its key, and a
+  key source does not say whose a key is. Once a key has leaked, give the relay a source without it, even while the store
+  still needs it for its rewrap.
+- **A recent frame can be sent again** by whoever can read and write the channel. A subscriber that has seen the run
+  refuses it. One that has not can be shown the run's own text of the last `RelaySettings.maxAge` (30 seconds).
 - **A failure costs live events, never a run.** A frame that does not open is dropped and counted in
   `llm4s.relay.rejected` as `seal`. One that cannot be encrypted, because the key source has no key for its tenant, is
-  not sent, and its events are counted in `llm4s.relay.dropped` as `seal_failed`. The first of each is logged as a
-  warning. The durable events and the answer still arrive.
-- **Rotation**: give every process the new key to read with before one of them encrypts with it, and keep the old one
-  for `RelaySettings.maxAge` (30 seconds) after the last one stopped using it. The relay keeps nothing, so it has
-  nothing to rewrap; the store has.
+  not sent, and its events are counted in `llm4s.relay.dropped` as `seal_failed`. Each is logged as a warning, once an
+  hour at most. The durable events and the answer still arrive.
+- **Rotation**: every process must be able to read the new key before one of them encrypts with it, so first add it with
+  `withRetiredKey`, which only means "read, never written with". The relay itself needs the old key for `maxAge` after
+  the last process stopped using it. It keeps nothing, so it has nothing to rewrap. The store has, and needs the old key
+  until that is done.
+- **Your key source is asked for every frame**, and a received frame names whatever key its sender chose. Answer from a
+  cache, and refuse an unknown id without a remote call each time.
 - **Switching it on while processes run**: one that does not encrypt yet refuses the frames of one that does, so its
   subscribers miss live events until it is updated. The other way round, `EncryptionSettings().withPlaintextReads(true)`
-  takes plain frames too. Turn it off again: while it is on, anyone who can write to the channel can forge a frame.
+  takes plain frames too. Turn it off when the last process is on: until then anyone who can write to the channel can
+  forge a frame.
 - An `InMemoryLiveRelay` stays inside one process and needs no encryption.

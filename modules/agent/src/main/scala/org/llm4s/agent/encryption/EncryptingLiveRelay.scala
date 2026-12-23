@@ -8,7 +8,8 @@ import org.llm4s.metrics.MetricsCollector
 import org.llm4s.types.Result
 import org.slf4j.LoggerFactory
 
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import scala.concurrent.duration.*
 import scala.util.Try
 
 /**
@@ -22,32 +23,42 @@ import scala.util.Try
  * }}}
  *
  * '''What is encrypted''': the whole envelope - the events, and with them the thread, tenant, run and claim, their place
- * and count, and who sent them when - under the key of the thread's tenant, bound to the thread. So nobody without the
- * key can read a frame, forge one, change any part of one, or have one pass for another thread's.
+ * and count, and who sent them when - under the key of the thread's tenant, bound to the thread. Nobody without a key can
+ * read a frame, forge one, change any part of one, or have one pass for another thread's. '''Any''' key that `keys` can
+ * read with will do to forge one, a retired or another tenant's too: a frame names its key, and a key source does not say
+ * whose a key is. So once a key has leaked, give the relay a source without it, also while the store still needs it.
  *
- * '''What stays in plain''': the frame's route, a hash of the thread's id; the id of the key, so do not name keys after
- * tenants if their names are a secret; and each frame's size and time.
+ * '''What stays in plain''': the frame's route, a hash of the thread's id, with which a guessed id can be confirmed; the
+ * id of the key, so do not name keys after tenants if their names are a secret; and each frame's size and time.
  *
  * A frame that cannot be opened is dropped before the runtime sees it, and counted in `llm4s.relay.rejected` as `seal`:
  * it was altered or forged, it is another thread's with the same route, or its key is missing. A frame that cannot be
  * sealed, because `keys` has no key for its tenant, is not sent, and its events are counted in `llm4s.relay.dropped` as
- * `seal_failed`. Neither fails a run or a subscription. The first of each is logged as a warning, the rest at DEBUG.
+ * `seal_failed`. Neither fails a run or a subscription. Each is logged as a warning once an hour at most, and otherwise at
+ * DEBUG. What `inner` drops it counts as one event a frame, as it cannot see how many a sealed one holds.
  *
  * '''Rotation''': a frame names the key it was sealed with, and nothing is stored, so nothing is rewrapped. A retired key
  * has to stay readable for [[org.llm4s.agent.graph.RelaySettings.maxAge RelaySettings.maxAge]] after the last runtime
  * stopped sealing with it.
  *
- * A key is asked for with each frame, sent or received, on the thread that carries it: a key source over a remote service
- * must answer from its cache, or it holds up the frames behind that one.
+ * A key is asked for with each frame, sent or received, on the thread that carries it, and a received one names whatever
+ * key its sender chose. So a key source over a remote service must answer from its cache, and refuse an id it does not
+ * know without asking for it each time, or it holds up the frames behind that one.
+ *
+ * To relay nothing, give a runtime `LiveRelay.none` itself: wrapped, it is a relay like any other.
  */
 @Experimental
-final class EncryptingLiveRelay private (val inner: LiveRelay, keys: EncryptionKeySource, sealing: EncryptionSettings)
-    extends LiveRelay:
+final class EncryptingLiveRelay private[encryption] (
+  val inner: LiveRelay,
+  keys: EncryptionKeySource,
+  sealing: EncryptionSettings,
+  nanoTime: () => Long
+) extends LiveRelay:
   import EncryptingLiveRelay.*
 
-  private val counts       = new RelayMetrics(inner.metrics)
-  private val warnedSealed = new AtomicBoolean(false)
-  private val warnedOpened = new AtomicBoolean(false)
+  private val counts   = new RelayMetrics(inner.metrics)
+  private val unsealed = new Warning(nanoTime)
+  private val unopened = new Warning(nanoTime)
 
   /** The inner relay's: every runtime that shares it applies them alike. */
   def settings: RelaySettings = inner.settings
@@ -61,16 +72,19 @@ final class EncryptingLiveRelay private (val inner: LiveRelay, keys: EncryptionK
       case Right(envelope) => inner.publish(frame.withEnvelope(envelope))
       case Left(error) =>
         counts.dropped("seal_failed", RelayFrame.events(frame))
-        note(warnedSealed, s"A relayed frame was not sent, as it could not be encrypted: ${error.message}")
+        unsealed.log(s"A relayed frame was not sent, as it could not be encrypted: ${error.message}")
 
   /** Calls `onFrame` with each frame of `threadId` that opens, its envelope in plain. */
   def subscribe(threadId: ThreadId)(onFrame: RelayFrame => Unit): Result[RelaySubscription] =
     inner.subscribe(threadId) { frame =>
-      guarded(cipher(threadId).open(Place, frame.envelope)) match
+      // before anything reads it: with plaintext reads on, a plain envelope is copied out as it is, recursively
+      val opened =
+        if RelayFrame.withinDepth(frame) then guarded(cipher(threadId).open(Place, frame.envelope)) else Left(TooDeep)
+      opened match
         case Right(envelope) => onFrame(frame.withEnvelope(envelope))
         case Left(error) =>
           counts.rejected("seal")
-          note(warnedOpened, s"A relayed frame was refused, as it could not be decrypted: ${error.message}")
+          unopened.log(s"A relayed frame was refused, as it could not be decrypted: ${error.message}")
     }
 
   def close(): Unit = inner.close()
@@ -91,19 +105,30 @@ object EncryptingLiveRelay:
   private val Place = Vector("relay")
 
   private val NotABody = ValidationError("relay frame", "its envelope is not a RelayBody")
+  private val TooDeep  = ValidationError("relay frame", "its envelope is nested deeper than any that was sent")
 
   /** `inner`, its frames' envelopes encrypted with `keys`. */
   def apply(
     inner: LiveRelay,
     keys: EncryptionKeySource,
     settings: EncryptionSettings = EncryptionSettings()
-  ): EncryptingLiveRelay = new EncryptingLiveRelay(inner, keys, settings)
+  ): EncryptingLiveRelay = new EncryptingLiveRelay(inner, keys, settings, () => System.nanoTime())
 
   /** `result`, a throw of the application's key source included: neither may reach a run or the inner relay. */
   private def guarded[A](result: => Result[A]): Result[A] =
     Try(result).fold(e => Left(ValidationError("encryption keys", s"${e.getClass.getSimpleName} was thrown")), identity)
 
-  /** Logs `message` as a warning the first time, by `warned`, then at DEBUG: anyone who can write to the channel can cause one. */
-  private def note(warned: AtomicBoolean, message: => String): Unit =
-    if warned.compareAndSet(false, true) then logger.warn(s"$message. Further ones are logged at DEBUG")
-    else logger.debug(message)
+  private[encryption] val WarnAgainAfter: FiniteDuration = 1.hour
+
+  /**
+   * One kind of failure, logged as a warning at most once in [[WarnAgainAfter]] and otherwise at DEBUG: whoever can write
+   * to the channel can cause one with every frame, and one of theirs must not silence for good what an operator is to see.
+   */
+  final private class Warning(nanoTime: () => Long):
+    private val last = new AtomicReference[Option[Long]](None)
+
+    def log(message: => String): Unit =
+      val (now, before) = (nanoTime(), last.get)
+      if before.forall(now - _ >= WarnAgainAfter.toNanos) && last.compareAndSet(before, Some(now)) then
+        logger.warn(s"$message. Others like it are logged at DEBUG for $WarnAgainAfter")
+      else logger.debug(message)
