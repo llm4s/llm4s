@@ -6,7 +6,6 @@ search_title: "Retries and circuit breakers for LLM calls in Scala"
 parent: Calling Models
 nav_order: 104
 grand_parent: User Guide
-cites_issues: [3210]
 type: guide
 module: llm4s-core
 ---

@@ -15,6 +15,7 @@ import org.scalatest.matchers.should.Matchers
 
 import scala.collection.mutable.ListBuffer
 import scala.concurrent.duration._
+import scala.util.Using
 
 /**
  * `Right` from `streamComplete` means the model finished. A stream that ends with neither a
@@ -140,6 +141,55 @@ class OpenAICompatibleStreamEndingSpec extends AnyFlatSpec with Matchers with Ei
         .streamComplete(Conversation(Seq(UserMessage("hi"))), CompletionOptions())(_ => ())
       result.left.value shouldBe a[ServiceError]
       result.left.value.message should include("overloaded")
+    }
+
+  it should "return at once on [DONE] after a finish_reason, not wait for a server that holds the stream open" in
+    withServer("/chat/completions") { exchange =>
+      streamThenHold(exchange, sse(event("""{"content":"Hello"}""", "\"stop\""), "data: [DONE]"))
+    } { baseUrl =>
+      val config =
+        OpenAICompatibleConfig(
+          model = ModelName("local-model"),
+          baseUrl = BaseUrl(baseUrl),
+          apiKey = Some(Secret(clientKey))
+        )
+          .withTimeouts(ProviderTimeouts.default.withStream(1.second))
+      val chunks = ListBuffer.empty[StreamedChunk]
+      val result = Using.resource(OpenAICompatibleClient(config).value)(
+        _.streamComplete(Conversation(Seq(UserMessage("hi"))), CompletionOptions())(chunks += _)
+      )
+      result.value.content shouldBe "Hello"
+      chunks.flatMap(_.contentDelta).mkString shouldBe "Hello"
+    }
+
+  it should "return at once on [DONE] without a finish_reason, not wait for a server that holds the stream open" in
+    withServer("/chat/completions") { exchange =>
+      streamThenHold(exchange, sse(event("""{"content":"done"}"""), "data: [DONE]"))
+    } { baseUrl =>
+      val config =
+        OpenAICompatibleConfig(
+          model = ModelName("local-model"),
+          baseUrl = BaseUrl(baseUrl),
+          apiKey = Some(Secret(clientKey))
+        )
+          .withTimeouts(ProviderTimeouts.default.withStream(1.second))
+      val result = Using.resource(OpenAICompatibleClient(config).value)(
+        _.streamComplete(Conversation(Seq(UserMessage("hi"))), CompletionOptions())(_ => ())
+      )
+      result.value.content shouldBe "done"
+    }
+
+  it should "ignore events arriving after [DONE]" in
+    streaming(
+      sse(
+        event("""{"content":"before"}""", "\"stop\""),
+        "data: [DONE]",
+        event("""{"content":"-after"}""", "\"stop\"")
+      )
+    ) { (result, chunks) =>
+      result.value.content shouldBe "before"
+      chunks.flatMap(_.contentDelta).mkString shouldBe "before"
+      chunks should have size 1
     }
 
   it should "not deliver the content of an event that also carries an error" in

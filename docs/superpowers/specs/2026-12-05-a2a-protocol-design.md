@@ -276,7 +276,7 @@ object A2aSse:
 | Slice | Delivers |
 |---|---|
 | **A1** (this) | The module and its checklist; the card; JSON-RPC handling; `SendMessage`, `SendStreamingMessage`, `GetTask`, `CancelTask`; input-required and resume; tenancy; offline specs. |
-| **A2** queue and durability | `returnImmediately` and `SubscribeToTask` over `RunSubmitter` (a task as a queue entry, cancel as `RunSubmitter.cancel`, durable-fidelity streaming); a durable task store (task id to thread and entry); `ListTasks` with paging; `historyLength` read from the thread. |
+| **A2** queue and durability | `returnImmediately` and `SubscribeToTask` over `RunSubmitter` (a task as a queue entry, cancel as `RunSubmitter.cancel`, durable-fidelity streaming); a durable task store (task id to thread and entry), which `ListTasks` (built on the in-memory store, paged by the time of a task's last status) then reads; `historyLength` read from the thread. |
 | **A3** client side | A remote A2A agent as a tool (`A2aTool`: a message in, the artifact's text out) and as a subagent; its card fetched and validated; its failures as `GraphError`s (unreachable and `FAILED` a tool error the model sees, `REJECTED` a refusal, `INPUT_REQUIRED` a question raised in the calling thread, cancel propagated as `CancelTask`); the wire model made public. |
 | **A4** example and auth | `POST /a2a` and the well-known card in `modules/deploy-service`; the card's `securitySchemes` and `securityRequirements`; the `A2A-Version` header (`VersionNotSupported` for anything but 1.0); the parity row moved to *Supported*. |
 | **A5** the rest | Push notifications; file parts (`raw`, `url`) as media content parts; extensions; the REST binding. |

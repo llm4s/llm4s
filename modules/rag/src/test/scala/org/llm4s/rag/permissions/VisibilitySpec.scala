@@ -94,6 +94,20 @@ class VisibilitySpec extends AnyFlatSpec with Matchers {
     store.updateVisibility(path("hr"), Visibility.Nobody).map(_.visibility) shouldBe Right(Visibility.Nobody)
   }
 
+  it should "refuse an expected set by default, whether or not it matches, rather than compare and then write" in {
+    Seq(Set(hr, finance), Set(hr)).foreach { expected =>
+      val refused = store.updateVisibility(path("hr"), Visibility.Nobody, expected)
+      refused.left.map(_.getClass) shouldBe Left(classOf[ConfigurationError])
+      refused.fold(_.message, _ => "updated") should include("MapStore does not support a conditional update")
+    }
+  }
+
+  "VisibilityConflict" should "name the collection and not be retried as it is" in {
+    val conflict = VisibilityConflict(path("hr"))
+    conflict.message should include("collection hr ")
+    conflict.isRetryable shouldBe false
+  }
+
   /** An in-memory store over `collections`, answering access with [[EffectiveAccess]]; every collection holds 7. */
   final private class MapStore(collections: Seq[Collection]) extends CollectionStore {
     private val byPath                                        = collections.map(c => c.path -> c).toMap

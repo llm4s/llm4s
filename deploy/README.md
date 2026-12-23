@@ -89,7 +89,8 @@ curl -s localhost:8080/threads/t1                                        # ... "
 
 **The agent** is a demo by default: a built-in scripted model that needs no provider, network or key. Each turn calls
 a `pause` tool that takes `LLM4S_SERVICE_TOOL_DELAY` (default `2 seconds`, long enough to cancel, interrupt or kill a
-run part-way), then answers `Echo: <query>`. `LLM4S_SERVICE_MODEL=provider` uses the application's default provider
+run part-way), then answers `Echo: <query>`. When an AG-UI request declares a front end's own tools, it calls the first of
+those instead ([guide](../docs/guide/agents/ag-ui.md#tools-that-run-in-the-browser)). `LLM4S_SERVICE_MODEL=provider` uses the application's default provider
 section instead (see [Configure a provider](#configure-a-provider)).
 
 **Everything is configured from `application.conf` or the environment**, so the service runs as a plain JVM
@@ -103,6 +104,7 @@ process as well as in the image:
 | `LLM4S_RUNTIME_LABEL`, `LLM4S_WORKER_LABEL` | Name this instance in claims, leases and logs (the manifests set the pod name) | random |
 | `LLM4S_SERVICE_MODEL` | `demo` or `provider` | `demo` |
 | `LLM4S_SERVICE_TOOL_DELAY` | How long the demo model's tool call takes | `2 seconds` |
+| `LLM4S_SERVICE_APPROVAL` | Every tool call waits for an approval | `false` |
 | `LLM4S_SERVICE_METRICS` | Serve `GET /metrics` | `true` |
 | `LLM4S_SERVICE_MAX_BODY_BYTES` | The longest body `POST /threads/{threadId}/runs` and `POST /agui/threads/{threadId}` read; a longer one is answered `413` and is not parsed | `10 MiB` |
 | `LLM4S_SERVICE_WEBHOOK_URL` / `_SECRET` | The one webhook endpoint, named `default`, that a run may name; every instance's dispatcher POSTs a signed delivery there when such a run's entry closes ([guide](../docs/guide/agents/multiple-machines.md#webhooks-on-run-completion)) | none |
@@ -232,6 +234,18 @@ request.
 
 The script refuses the `latest` tag and an image with no tag, because a rollback has to name a tag that still
 exists.
+
+On a shared store (the `postgres` overlay, or any overlay pointed at PostgreSQL), a rollback past the release that gave
+the AG-UI route browser tools ([#3457](https://github.com/llm4s/llm4s/issues/3457)) refuses every thread the newer release
+wrote, finished ones too: the agent's graph changed. Roll forward again to go on with them. So does the automatic undo
+above on such a store, and so does the upgrade itself for as long as it rolls: a pod still on the release before refuses
+a thread a new pod wrote, when a request for it reaches the old pod. A queued run of it is passed over by the old pods'
+workers and left for a new pod's, and closed `failed` (`Unrunnable`) only if none takes it within
+`llm4s.agent.worker.unrunnableAfter` (1 hour by default, from its submission or latest attempt; a system property in
+`JAVA_OPTS`). After a rollback no new pod is left to take it, so roll forward within that time, or raise it, to keep
+queued runs. The other way round, the new release refuses to resume or recover a run the release before left suspended
+or running, so let those end before upgrading. With the memory store the `dev`, `staging` and `prod` overlays use,
+each pod's threads go with it, so there is nothing to refuse.
 
 ## Checking the template itself
 

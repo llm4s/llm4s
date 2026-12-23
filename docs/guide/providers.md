@@ -6,7 +6,6 @@ search_title: "LLM providers for Scala: OpenAI, Anthropic, Gemini, Ollama"
 parent: Calling Models
 nav_order: 102
 grand_parent: User Guide
-cites_closed_issues: [1133]
 type: guide
 module: [llm4s-anthropic, llm4s-bedrock, llm4s-gemini, llm4s-ollama, llm4s-openai, llm4s-openai-compatible, llm4s-perplexity, llm4s-watsonx, llm4s-azure-identity]
 ---
@@ -41,7 +40,7 @@ limits are on its own reference page:
 | [**DeepSeek**](../reference/providers/deepseek) | `deepseek` | Cloud | DeepSeek models | Easy |
 | [**OpenRouter**](../reference/providers/openrouter) | `openrouter` | Cloud gateway | Many vendors' models behind one key | Easy |
 | [**Z.ai**](../reference/providers/zai) | `zai` | Cloud | GLM models | Easy |
-| [**OpenAI-compatible**](../reference/providers/openai-compatible) | `openai-compatible` | Cloud or local | Groq, Together, Fireworks, NVIDIA NIM, OrcaRouter, UberLLM; vLLM, LM Studio, llama.cpp - config only | Easy |
+| [**OpenAI-compatible**](../reference/providers/openai-compatible) | `openai-compatible` | Cloud or local | Groq, Together, Fireworks, NVIDIA NIM, OrcaRouter, UberLLM, Hopscotch; vLLM, LM Studio, llama.cpp - config only | Easy |
 | [**Mistral**](../reference/providers/mistral) | `mistral` | Cloud | Mistral and Magistral models | Easy |
 | [**Cohere**](../reference/providers/cohere) | `cohere` | Cloud | Command models | Easy |
 | [**xAI**](../reference/providers/xai) | `xai` | Cloud | Grok models | Easy |

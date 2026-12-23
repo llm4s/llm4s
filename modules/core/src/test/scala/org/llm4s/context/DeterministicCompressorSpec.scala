@@ -237,6 +237,62 @@ class DeterministicCompressorSpec extends AnyFlatSpec with Matchers {
     result.head.content.length should be <= longContent.length
   }
 
+  // #4076: a shortened reply comes back within the cap truncateAtWordBoundary applies (400 tokens at 4 characters each,
+  // plus the marker), a summary ends with a single full stop, and no cut falls inside an emoji.
+  private def truncateReply(content: String): String =
+    CompressionRule.truncateVerboseResponses.transform(Seq(AssistantMessage(content))).head.content
+
+  private def cappedMarker: String = "...[content capped for length]"
+
+  private def capChars: Int = 400 * 4 + cappedMarker.length
+
+  private def hasUnpairedSurrogate(s: String): Boolean =
+    s.indices.exists { i =>
+      val c = s.charAt(i)
+      (Character.isHighSurrogate(c) && (i + 1 >= s.length || !Character.isLowSurrogate(s.charAt(i + 1)))) ||
+      (Character.isLowSurrogate(c) && (i == 0 || !Character.isHighSurrogate(s.charAt(i - 1))))
+    }
+
+  it should "cap a reply of two or three long sentences (#4076)" in {
+    val sentence = ("word " * 600).trim // 2,999 characters
+    for (count <- 2 to 3) {
+      val content = Seq.fill(count)(sentence).mkString(". ") + "."
+
+      val result = truncateReply(content)
+
+      result.length should be <= capChars
+      result should endWith(cappedMarker)
+    }
+  }
+
+  it should "end a summary with a single full stop (#4076)" in {
+    val content = (1 to 100).map(i => s"Sentence number $i is about topic $i.").mkString(" ")
+
+    truncateReply(content) shouldBe
+      "Sentence number 1 is about topic 1. ...[summarized 98 sentences]... Sentence number 100 is about topic 100."
+  }
+
+  it should "cap a summary whose first and last sentences are long (#4076)" in {
+    val long    = ("word " * 600).trim
+    val content = (long +: (1 to 5).map(i => s"Short sentence $i") :+ long).mkString(". ") + "."
+
+    val result = truncateReply(content)
+
+    result.length should be <= capChars
+    result should startWith(long.take(100))
+    result should endWith(cappedMarker)
+  }
+
+  it should "never cut inside an emoji (#4076)" in {
+    // The 1,600-character cut falls between two pairs in the first reply and inside one in the second.
+    for (content <- Seq("😀" * 2000, "x" + "😀" * 2000)) {
+      val result = truncateReply(content)
+
+      result should endWith(cappedMarker)
+      hasUnpairedSurrogate(result) shouldBe false
+    }
+  }
+
   it should "unseal a signed response it truncates, so the provider never sees a modified signed turn" in {
     val longContent = (1 to 100).map(i => s"Sentence number $i is about topic $i.").mkString(" ")
     val signed = AssistantMessage(longContent).withThinking(

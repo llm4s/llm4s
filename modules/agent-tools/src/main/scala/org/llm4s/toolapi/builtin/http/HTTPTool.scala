@@ -3,7 +3,7 @@ package org.llm4s.toolapi.builtin.http
 import org.llm4s.core.safety.UsingOps.using
 import org.llm4s.toolapi._
 import org.llm4s.types.Result
-import org.llm4s.util.{ Deadlines, DurationRounding, Redaction }
+import org.llm4s.util.{ CodePointBoundary, Deadlines, DurationRounding, Redaction }
 import upickle.default._
 
 import java.io.InputStream
@@ -152,11 +152,7 @@ object HTTPTool {
   /** `result` with its body cut to `maxChars` characters (never inside a surrogate pair), marked `truncated`. */
   private[builtin] def capped(result: HTTPResult, maxChars: Int): HTTPResult =
     if (result.body.length <= maxChars) result
-    else {
-      val end =
-        if (maxChars > 0 && Character.isHighSurrogate(result.body.charAt(maxChars - 1))) maxChars - 1 else maxChars
-      result.copy(body = result.body.take(math.max(0, end)), truncated = true)
-    }
+    else result.copy(body = CodePointBoundary.take(result.body, maxChars), truncated = true)
 
   /** The `headers` object, `None` when it is absent or null; not an object, or a value not a string, refuses the call. */
   private def extractHeaders(extractor: SafeParameterExtractor): Either[ToolHandlerError, Option[Map[String, String]]] =

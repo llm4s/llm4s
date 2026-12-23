@@ -75,7 +75,16 @@ final class Agent private[agent] (
    * to one as an unknown tool. A subagent is never offered them.
    */
   @Experimental
-  def withClientTools(tools: Vector[ClientToolSpec]): Agent =
+  def withClientTools(tools: Vector[ClientToolSpec]): Agent = offeringTools(ClientTools.of(tools))
+
+  /**
+   * [[withClientTools]], for `llm4s-agent-agui`: refused here rather than when a run starts, and, when `lenient`, with
+   * the schema keywords the agent's validator does not support let through unchecked.
+   */
+  private[agent] def checkingClientTools(tools: Vector[ClientToolSpec], lenient: Boolean): Result[Agent] =
+    loop.offerable(tools, lenient).map(_ => offeringTools(ClientTools.of(tools, lenient)))
+
+  private def offeringTools(tools: ClientTools): Agent =
     new Agent(
       id,
       toolLoop,
@@ -86,11 +95,12 @@ final class Agent private[agent] (
       retention,
       childRetention,
       delegationPlan,
-      ClientTools.of(tools)
+      tools
     )
 
   /** Runs `begin` unless the run may not offer this agent's client tools; before any thread is claimed. */
-  private def offering[A](begin: => Result[A]): Result[A] = loop.offerable(clientTools.specs).flatMap(_ => begin)
+  private def offering[A](begin: => Result[A]): Result[A] =
+    loop.offerable(clientTools.specs, clientTools.lenient).flatMap(_ => begin)
 
   /**
    * What this agent's subagents run with (design 4.45): for each, its tools (own or granted), middleware, ancestors'
@@ -744,7 +754,7 @@ final class Agent private[agent] (
     // a refused input stores nothing it carried: neither the history it would import nor its media
     val withoutRefused = if input.refusedBy.isDefined then input.withMedia(Vector.empty) else input
     for
-      _        <- loop.offerable(clientTools.specs)
+      _        <- loop.offerable(clientTools.specs, clientTools.lenient)
       _        <- if history.isEmpty then Right(()) else importable(history)
       admitted <- admitting(threadId, withoutRefused.withHistory(history), config)
       watching = listening.map(observed(config, _))
@@ -872,7 +882,8 @@ final class Agent private[agent] (
    * [[start]] on `threadId` only if the thread is new, checked atomically at admission: an existing thread is
    * `GraphError.ThreadExists`, no run started. For `BoundAgent.run` on a caller-chosen thread (#2077), which must
    * never start a second turn on a thread another caller has created since its read, and which records the run's
-   * identity on the thread with `record`, written with its first checkpoint (#2086).
+   * identity on the thread with `record`, written with its first checkpoint (#2086). It offers no client tools (RFC
+   * 0017): a `BoundAgent` is made by `TypedAgent.bind`, which gives its agent none, as a subagent has none.
    */
   private[agent] def startNew(
     threadId: ThreadId,

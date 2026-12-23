@@ -262,11 +262,14 @@ class LLMCompressorSpec extends AnyFlatSpec with Matchers {
   }
 
   /** Answers the n-th call (counting from 1) with `reply(n)`, and counts the calls. */
-  final private class CountingClient(reply: Int => Result[String]) extends LLMClient {
+  final private class CountingClient(reply: Int => Result[String], finishReason: FinishReason = FinishReason.Unknown)
+      extends LLMClient {
     var calls = 0
     override def complete(conversation: Conversation, options: CompletionOptions): Result[Completion] = {
       calls += 1
-      reply(calls).map(text => Completion(s"c$calls", Instant.EPOCH, ModelName("m"), AssistantMessage(text)))
+      reply(calls).map(text =>
+        Completion(s"c$calls", Instant.EPOCH, ModelName("m"), AssistantMessage(text), finishReason = finishReason)
+      )
     }
     override def streamComplete(conversation: Conversation, options: CompletionOptions)(
       onChunk: StreamedChunk => Unit
@@ -305,6 +308,14 @@ class LLMCompressorSpec extends AnyFlatSpec with Matchers {
           Right(messages)
       }
     }
+  }
+
+  it should "keep a digest when the model returns shorter text cut off at its token limit (#4056)" in {
+    val messages = Seq(UserMessage("Question one"), historyDigest(ticketHistory), UserMessage("Question two"))
+    val client   = new CountingClient(_ => Right("Ticket 4711 closed;"), FinishReason.Length)
+
+    LLMCompressor.squeezeDigest(messages, counter, client, capTokens = 10) shouldBe Right(messages)
+    client.calls shouldBe 1
   }
 
   it should "still replace a digest with a reply that is shorter (#4079)" in {

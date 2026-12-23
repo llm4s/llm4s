@@ -6,7 +6,6 @@ search_title: "Try LLM4S in the Scala REPL, a worksheet or a script"
 parent: Try It With No API Key
 nav_order: 4
 grand_parent: Getting Started
-cites_closed_issues: [2296]
 type: start
 module: llm4s-repl
 ---

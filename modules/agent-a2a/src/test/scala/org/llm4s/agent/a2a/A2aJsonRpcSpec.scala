@@ -69,7 +69,6 @@ class A2aJsonRpcSpec extends AnyFlatSpec with Matchers:
   "A method" should "be refused with the A2A error that says why" in {
     val s = fresh
     errorCode(s.rpcCall("Nope", ujson.Obj())) shouldBe -32601
-    errorCode(s.rpcCall("ListTasks", ujson.Obj())) shouldBe -32004
     errorCode(s.rpcCall("SubscribeToTask", ujson.Obj("id" -> "t"))) shouldBe -32004
     Seq(
       "CreateTaskPushNotificationConfig",
@@ -116,6 +115,21 @@ class A2aJsonRpcSpec extends AnyFlatSpec with Matchers:
       errorCode(s.rpcCall("SendMessage", ujson.Obj("message" -> message, "configuration" -> configuration)))
     code(ujson.Obj("returnImmediately" -> true)) shouldBe -32004
     code(ujson.Obj("acceptedOutputModes" -> ujson.Arr("image/png"))) shouldBe -32005
+  }
+
+  it should "accept a text output mode with parameters or in another case" in {
+    def sent(modes: String*) =
+      fresh.rpcCall(
+        "SendMessage",
+        ujson.Obj(
+          "message"       -> userMessage(Seq(text("hi"))),
+          "configuration" -> ujson.Obj("acceptedOutputModes" -> ujson.Arr.from(modes.map(ujson.Str(_))))
+        )
+      )
+    state(task(sent("text/plain; charset=utf-8"))) shouldBe "TASK_STATE_COMPLETED"
+    state(task(sent("Text/Plain"))) shouldBe "TASK_STATE_COMPLETED"
+    state(task(sent("application/json", " TEXT/* "))) shouldBe "TASK_STATE_COMPLETED"
+    errorCode(sent("text/markdown; charset=utf-8")) shouldBe -32005
   }
 
   it should "refuse a streamed message the same way, with one error response" in {

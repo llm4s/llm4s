@@ -2,8 +2,9 @@
 
 Issue #3458. Follows from the AG-UI design (`2026-12-01-agui-protocol-design.md`, settled point 1) and RFC 0012
 (`docs/rfcs/0012-agui-protocol.md`), which settled in-process runs only; the maintainer asked on #3449 for "a
-cross-instance relay of live events" to be its own issue. Nothing here is built yet: this document settles the issue's
-open points (ordering, the cost of a notify per delta, encryption on the wire) and slices the work.
+cross-instance relay of live events" to be its own issue. This document settles the issue's open points (ordering, the
+cost of a notify per delta, encryption on the wire) and slices the work. Slice R1 is built, and "As built (slice R1)"
+below says where it departs from this; R2 to R4 are not built yet.
 
 ## Open questions for the maintainer
 
@@ -404,6 +405,62 @@ Each slice is one PR. R1 needs R0; R2 and R3 need R1; R4 needs R3.
 | **R2** sealing | `EncryptingLiveRelay`, the whole envelope sealed, tenant inside; rotation: a frame names its key id, so a retired key stays readable through `EncryptionKeySource.key(keyId)` for `maxAge`; frames are never stored, so there is nothing to rewrap. `EncryptingCheckpointer.rewrap` re-seals the checkpointer's stored rows; like the run queue, whose retired key is kept until the entries sealed under it have closed (`EncryptingCheckpointer.scala:265`), the relay only keeps the old key readable, here for `maxAge`. `KeyRotationContract` in agent-testkit is the checkpointer's rotation test, not a runtime type. | Round trip; a change to any envelope field (`afterSeq`, `firstIndex`, `origin`, `relaySeq`, `sentAt`, `last`, `tenantId`) refused (`seal`); an envelope moved to another thread refused; an unknown key counted, never thrown into the run; rotation. |
 | **R3** PostgreSQL | `PostgresLiveRelay`, `RelayProtection`, parts, the queue guard, reconnect, the echo check. | Unit: parts round trip, a lost part, a tampered part and parts of two groups mixed fail to open, the part header carries nothing of the claim, an oversize event, guard on and off (a fake usage reader), the silence warning (a listener double that receives nothing), and a publish-only relay opens its listener on first publish. `modules/it` (`@Docker`): two runtimes over one database, text deltas cross; a killed listener backend reconnects and the next frame reports the gap; `Plaintext` and `Sealed`; a raw `LISTEN` session on the channel sees neither content nor tenant id under `Sealed`; a forged `pg_notify` refused; with the guard forced low, checkpoint commits keep succeeding; the queue size and `max_notify_queue_pages` facts checked against the server version used. |
 | **R4** service and AG-UI | `modules/deploy-service` wires a relay into worker and route runtimes and follows a queued run by subscription; the AG-UI follow mode uses it (AG-UI slice U4); guide updates. | A route test: a queued run on one worker, SSE on another instance carries text before the run ends; the AG-UI follow mode emits `TEXT_MESSAGE_*` for a queued run, `llm4s.live_gap` on a gap, and a closing `MESSAGES_SNAPSHOT` with the full text. |
+
+## As built (slice R1)
+
+Where the code departs from the above or RFC 0015, or settles what they left open:
+
+- **Metrics need a collector.** The RFC names the metrics and nowhere to record them. `LiveRelay` has a `metrics` member,
+  `MetricsCollector.noop` by default, and the runtimes given a relay record into it, so the counts of one relay are in
+  one place. `InMemoryLiveRelay(settings, metrics)` takes one.
+- **`TenantId` has no codec** on main, though the RFC says it has. `RelayBody`'s own codec writes it as a string, so no
+  new public given is added.
+- **Run-scoped subscriptions take no frames.** `AgentRun.subscribe` and an `Observer` follow a run of their own runtime,
+  which no other runtime may publish for while it holds the thread, so they do not join the relay. A plain listener given
+  to `RunHandle.subscribe` follows the thread, and joins it like `GraphRuntime.subscribe`.
+- **Frames are sent from a thread of the publisher's**, started while frames wait, so a relay slower than its contract
+  holds up that thread only. A run, a commit and the hub never call `publish`.
+- **A runtime's own frames are dropped as they arrive**, before they take a place in the subscription's queue, by the
+  `origin` the plain envelope names. A sealed relay opens the envelope before the runtime sees it, so this holds for R2.
+- **A subscription holds at most `outboundFrames` frames**, queued and waiting for their place together; more are
+  dropped as `inbox_full`. A frame whose place has not come after `maxAge` is refused as `stale`: one whose durable
+  event never comes, a forged one, must not hold its place for good. The time the listener takes does not age it: its
+  durable event may be waiting behind a slow listener, and refusing it for that lost real text without a gap. A call
+  only pauses the age, never restarts it, or forged frames could fill the queue and stay for good. The bound is in
+  frames, not bytes: a frame of one event can be `maxEventBytes`, so a subscription can hold `outboundFrames` times that
+  at worst.
+- **Events there was no room for are told of at the end of their run.** A frame dropped as `inbox_full` may be the
+  run's last, with none after it whose gap would count it. So the receiver notes how far the events of such a frame
+  went, if it is one it could have shown (its thread, tenant, age, claim and events), and a `LiveGap` for what no
+  later frame told of comes before the run's terminal event.
+- **What a subscription remembers is bounded.** The claims whose terminal event it delivered are kept for twice
+  `maxAge`, and let go only as a later run ends, whose claim then refuses their frames as `superseded`. Of claims' frame
+  counts it keeps at most 64, the highest tokens let go first, as only a forged frame has a claim far above the thread's.
+- **An empty `last` frame is sent only for a run that sent live events.** A subscription holds a terminal event only for
+  a claim it has frames of, so a run that sent none has nobody waiting. It goes where the claim's newest frame went, so
+  it never passes frames still waiting for their place.
+- **A frame that cannot be read, or is another thread's, is `seal`**, as the RFC says for one that cannot be opened. So
+  is one whose events name another claim or thread than its body, and one nested deeper than a run sends (512 levels
+  in an event's payload), which is refused before it is read. An event too deep is not sent (`too_large`).
+- **A nested subscription is told of a relayed child.** A relayed `agent.task_started` is followed, for a subscription
+  made with `nested = true`, by `Nested(child, LiveGap(0))`, the marker for a child whose live events this subscription
+  cannot receive.
+- **`RelayFrame.of(body)`** builds the unsealed frame of a body, its route from the body's thread: what a transport's own
+  tests and `LiveRelayContract` need, beside the RFC's `apply`.
+- **The publisher's metrics are recorded by a thread of its own**, started whenever something is noted and none is
+  running: on each send, and by the sender as it takes and sends each frame. A run, a commit, the hub and the sender
+  only note what happened: a collector is the application's code, and the runtime asks the publisher to send holding a
+  thread's commit lock, or its lock on the runs it holds, so a slow collector called there would stall commits or
+  every admission. One recorder runs at a time and reads the outbox's depth as it records it, so the gauge never goes
+  back to an older depth, and the depth is still seen while a sender is stuck in `publish`. The receiving side records
+  on the relay's thread and on the subscription's dispatcher, outside their locks. With `MetricsCollector.noop`, the
+  default, nothing is noted and no recorder starts.
+- **`RelaySettings.of`** (RFC decision 6) is built, beside the throwing `apply` and setters.
+- **`RelaySettings` has no `queueGuard` or `silenceWarn`.** RFC 0015 was accepted with both as settings of
+  `PostgresLiveRelay` (its sections 2 and 8), so R3 adds them there. Decision 5 and the API sketch above still show them
+  together.
+- **`InMemoryLiveRelay`** delivers on one virtual thread that lives only while frames wait, so an unclosed relay holds
+  no thread.
 
 ## Prior art
 

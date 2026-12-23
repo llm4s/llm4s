@@ -6,7 +6,6 @@ search_title: "Azure OpenAI provider reference (LLM4S)"
 parent: Providers
 grand_parent: Reference
 nav_order: 5
-cites_closed_issues: [2274]
 type: reference
 module: llm4s-openai
 ---

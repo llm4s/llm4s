@@ -77,6 +77,18 @@ class WorkspaceSearchBoundsSpec extends AnyFlatSpec with TestTimeLimit with Matc
     m.contextBefore shouldBe List("c" * WorkspaceAgentInterfaceImpl.MaxSearchLineChars)
   }
 
+  it should "not cut a long line inside a surrogate pair, at the start or the end of its window" in {
+    val max   = WorkspaceAgentInterfaceImpl.MaxSearchLineChars
+    val emoji = "\uD83D\uDE00"
+
+    // the pair is chars max - 1 and max, so a cut at max would keep only its first half
+    WorkspaceAgentInterfaceImpl.clipLine("a" * (max - 1) + emoji + "tail") shouldBe "a" * (max - 1)
+
+    // the window opens a quarter of the width before `around`: here on the second half of the pair at chars 9 and 10
+    val line = "x" * 9 + emoji + "y" * (2 * max)
+    WorkspaceAgentInterfaceImpl.clipLine(line, around = 10 + max / 4) shouldBe emoji + "y" * (max - 2)
+  }
+
   it should "keep the response within maxOutputSize, as a truncated result" in {
     // a 200 KB file with a match on every other line: 100 matches, each with up to 40 context lines of 1000
     // characters, about 4 MB of response before the fix

@@ -247,20 +247,24 @@ class OpenAICompatibleClient private[provider] (
     var usage       = Option.empty[TokenUsage]
     var servedModel = Option.empty[String]
     var ended       = false
+    var done        = false
     var failure     = Option.empty[LLMError]
     var filtered    = Option.empty[ContentFilteredError] // a content-filter finish: the stream's end
     var textLength  = 0                                  // characters of answer text delivered
     val lines =
-      Iterator.continually(if (failure.isEmpty) reader.readLine() else null).takeWhile(_ != null).map { line =>
+      Iterator.continually(if (failure.isEmpty && !done) reader.readLine() else null).takeWhile(_ != null).map { line =>
         rawStream.append(line).append('\n')
         line + "\n"
       }
     // the end of the body ends an event that no blank line closed
-    (lines ++ Iterator.single("\n").filter(_ => failure.isEmpty)).foreach { chunk =>
+    (lines ++ Iterator.single("\n").filter(_ => failure.isEmpty && !done)).foreach { chunk =>
       sseParser.addChunk(chunk)
-      while (sseParser.hasEvents)
+      while (sseParser.hasEvents && failure.isEmpty && !done)
         sseParser.nextEvent().foreach { event =>
-          if (event.data.contains("[DONE]")) ended = true
+          if (event.data.contains("[DONE]")) {
+            ended = true
+            done = true
+          }
           event.data.filter(_ != "[DONE]").foreach { data =>
             val json = readReply(data)
             failure = streamedError(json)

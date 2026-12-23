@@ -5,14 +5,14 @@ description: "LiveRelay, an @Experimental SPI in llm4s-agent, a GraphRuntime par
 parent: RFCs
 grand_parent: Reference
 nav_exclude: true
-cites_issues: all
 type: project
 module: llm4s-agent
 ---
 
 # RFC 0015: A relay for live events across instances
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-22), with the two amendments under [Decisions](#decisions); slice R1 implemented for
+  1.2.0
 - **Author(s):** @Somay-kousis
 - **Tracking issue:** [#3458](https://github.com/llm4s/llm4s/issues/3458)
 - **Pull request:** [#4006](https://github.com/llm4s/llm4s/pull/4006); the design is [#3534](https://github.com/llm4s/llm4s/pull/3534),
@@ -63,7 +63,7 @@ All the new types are in `llm4s-agent`, package `org.llm4s.agent.graph` unless n
 ```scala
 @Experimental
 trait LiveRelay:
-  /** Bounds every runtime sharing this relay applies alike: frame size, flush, hold, age, queue guard. */
+  /** Bounds every runtime sharing this relay applies alike: frame size, flush, hold, age. */
   def settings: RelaySettings
   /** Never blocks and never throws into the run: a frame that cannot be queued or sent is dropped and counted. */
   def publish(frame: RelayFrame): Unit
@@ -156,9 +156,7 @@ one publisher and checks they arrive in order.
   outboundFrames: Int,              // 1024
   holdFor: FiniteDuration,          // 2 s
   maxAge: FiniteDuration,           // 30 s, clock skew included
-  maxEventBytes: Int,               // 256 KiB
-  queueGuard: Double,               // 0.25 of PostgreSQL's notification queue
-  silenceWarn: FiniteDuration       // 60 s
+  maxEventBytes: Int                // 256 KiB
 )                                                                                                  // growth-prone
 ```
 
@@ -170,7 +168,8 @@ carry and read a frame: `PostgresLiveRelay` writes the route into its part heade
 `GraphRuntime`, which draws one per runtime. `RelaySettings` follows `WatchPolicy`
 (`WatchPolicy.scala:53-62`): `apply` throws `IllegalArgumentException` for a value out of range, `of` returns a
 `Result`, and `default` holds the values above. The `of` form is this RFC's addition to the [design], for settings read
-from untrusted configuration.
+from untrusted configuration. It holds only what every transport needs: the PostgreSQL relay's queue guard and silence
+warning are settings of `PostgresLiveRelay` (section 8).
 
 `RelayRoute.of` hashes with core's `org.llm4s.util.Hex.sha256` (`Hex.scala:13-16`, `private[llm4s]`, shared since
 #3928), as the PostgreSQL store's notification payload does (`ChangeNotifier.scala:264`, `.take(16)`). The route
@@ -361,7 +360,13 @@ enum RelayProtection:
   case Plaintext
 object PostgresLiveRelay:
   def open(config: PostgresCheckpointerConfig, protection: RelayProtection,
-           settings: RelaySettings = RelaySettings.default): Result[LiveRelay]
+           settings: RelaySettings = RelaySettings.default,
+           postgres: PostgresRelaySettings = PostgresRelaySettings.default): Result[LiveRelay]
+
+final case class PostgresRelaySettings private (
+  queueGuard: Double,               // 0.25 of PostgreSQL's notification queue
+  silenceWarn: FiniteDuration       // 60 s
+)                                                                                                  // growth-prone
 ```
 
 `RelayProtection` has no default: a deployment names `Plaintext` to send content in the clear, as an AG-UI server names
@@ -388,6 +393,17 @@ What the PostgreSQL documentation says, and what the relay does about it (checke
   hint is a `NOTIFY` inside each checkpoint commit (`PostgresCheckpointer.scala:306`, `:847-848`), so relay traffic
   filling the queue would fail commits. The sender therefore reads `pg_notification_queue_usage()` ("the fraction of
   the queue that is currently occupied") at most once a second and drops frames, counted, above `queueGuard` (0.25).
+- **The commit lock.** A transaction that sent a `NOTIFY` takes one lock for the whole cluster as it commits and holds
+  it until the commit is complete, its WAL flush included
+  ([pgsql-hackers](https://www.postgresql.org/message-id/54e97953-34e2-4400-8ae1-8128671df3a0%40app.fastmail.com)), so
+  such commits run one at a time. At the default `flushEvery` a streaming run can send about 20 frames a second, each
+  part its own transaction, and every checkpoint commit takes the same lock for its hint: relay traffic can slow the
+  store's commits long before the queue fills, and the queue guard does not see it. Slice R3 therefore measures
+  checkpoint commit latency with the relay off and on, over a growing number of runs streaming at once, and publishes
+  the numbers in the guide with the load they hold for. It sets its defaults from them: `flushEvery`, and whether the
+  sending connection uses `synchronous_commit = off`, which should shorten the time the lock is held and risks only live
+  detail. If the relay slows commits materially at a load the guide would recommend, the channel design comes back to
+  the maintainers before R3 ships.
 - **A stalled listener.** "No cleanup can take place if a session executes `LISTEN` and then enters a transaction for
   a very long time." The listener connection never opens a transaction, and `onFrame` never blocks it.
 - **Silent failures.** A hot standby refuses `LISTEN` and `NOTIFY`
@@ -418,7 +434,7 @@ Slice R3 checks the queue facts again against the server version its `modules/it
 - **One channel per thread.** `LISTEN`/`UNLISTEN` churn on one connection, and a channel name that carries the thread;
   design record 4.51 rejected it for the store's notifications. Rejected; the cost is fan-out.
 - **Plaintext by default on PostgreSQL**, with a warning in the guide. Any role that can connect can `LISTEN` and
-  `pg_notify`. Recommended against (open question 2).
+  `pg_notify`. Recommended against (decision 2).
 
 ## Compatibility impact
 
@@ -485,24 +501,24 @@ Checked against main at 717cba7ab:
 
 The rest of the design's citations hold on main.
 
-## Open questions
+## Decisions
 
-The [design]'s five questions went to the maintainers on #3534 and #3458. The review of #3534 asked for the
-`WatchPolicy` rule, the `LiveEvent` codec in this RFC, the `Int` cap on `LiveGap` and a correction on key rotation,
-all now in the design and above; it left the five questions to the maintainers, who have not answered them yet. Each
-has the design's recommendation, which this RFC assumes:
+The [design]'s five questions and the two raised by this RFC, decided by the maintainers on 2026-12-22:
 
-1. **Build the relay at all, opt-in per runtime?** Recommended: yes.
-2. **Sealed by default on PostgreSQL**, `Plaintext` named by the deployment? Recommended: yes.
-3. **One channel per schema**, not per thread? Recommended: yes, as design record 4.51; the cost is fan-out.
-4. **A mid-run join gets a `LiveGap`**, stricter than a late local `subscribe`? Recommended: yes.
-5. **An RFC before R1?** This document; recommended: accepted before R1 merges, as RFC 0012 was before U0.
+1. **Build the relay, opt-in per runtime?** Yes.
+2. **Sealed by default on PostgreSQL**, `Plaintext` named by the deployment? Yes.
+3. **One channel per schema**, not per thread? Yes, if R3's measurements support it (section 8, "The commit lock").
+4. **A mid-run join gets a `LiveGap`**, stricter than a late local `subscribe`? Yes.
+5. **An RFC before R1?** Yes: this one is accepted before R1 merges.
+6. **`RelaySettings.of`**, a `Result` form beside the throwing `apply`, as `WatchPolicy` has? Yes.
+7. **The AG-UI follow mode's entry point**, an `AguiRun.follow` overload taking a relayed `GraphRuntime`? Decided in R4.
 
-Two more, raised here:
+Accepted with two amendments, both in the text above:
 
-6. **`RelaySettings.of`**, a `Result` form beside the throwing `apply`, as `WatchPolicy` has. Proposed here; the design
-   had only the case class.
-7. **The AG-UI follow mode's entry point** (above): an `AguiRun.follow` overload taking a relayed `GraphRuntime`, decided
-   in R4.
+- **R3 measures what `NOTIFY`'s commit lock costs** checkpoint commits, and sets its defaults from the result
+  (section 8).
+- **`queueGuard` and `silenceWarn` are settings of the PostgreSQL relay**, not of `RelaySettings`: no other transport
+  uses them, and `llm4s-agent` is Frozen (sections 2 and 8). Where the [design] still lists them together, this RFC
+  decides.
 
 [design]: https://github.com/llm4s/llm4s/blob/main/docs/superpowers/specs/2026-12-03-live-event-relay-design.md

@@ -34,8 +34,9 @@ import scala.util.Try
  *
  * `GetTask` reads what this server remembers ([[A2aOptions.maxTasks]]); the thread itself, its history included, is
  * the agent's, so a task carries no history and `historyLength` has nothing to limit. Tasks are in memory: after a
- * restart a context whose turn was suspended or cut short takes no further message, and its client starts another. `ListTasks`, `SubscribeToTask`, push notifications and the extended card are refused with the A2A error
- * for an unsupported operation. Thread-safe.
+ * restart a context whose turn was suspended or cut short takes no further message, and its client starts another.
+ * `ListTasks` pages through the tasks remembered for the request's scope. `SubscribeToTask`, push notifications and the
+ * extended card are refused with the A2A error for an unsupported operation. Thread-safe.
  */
 @Experimental
 final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2aOptions):
@@ -56,7 +57,9 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
           case "SendStreamingMessage" => A2aReply.Events(write => stream(request, scope, write))
           case "GetTask"              => A2aReply.Single(reply(request.id, getTask(request.params, scope)))
           case "CancelTask"           => A2aReply.Single(reply(request.id, cancelTask(request.params, scope)))
-          case "ListTasks" | "SubscribeToTask" =>
+          case "ListTasks" =>
+            A2aReply.Single(reply(request.id, TaskQuery.of(request.params).map(tasks.list(_, scope))))
+          case "SubscribeToTask" =>
             A2aReply.Single(Wire.error(request.id, RpcError.unsupported(s"${request.method} is not supported")))
           case "CreateTaskPushNotificationConfig" | "GetTaskPushNotificationConfig" |
               "ListTaskPushNotificationConfigs" | "DeleteTaskPushNotificationConfig" =>
@@ -98,7 +101,7 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
       case Right((task, run)) =>
         out.started(run, Wire.result(request.id, ujson.Obj("task" -> tasks.json(task))))
         settle(task, run, outcome(run))
-        val (answer, status) = tasks.read(task)(t => (t.answer, Wire.status(t.state, t.message)))
+        val (answer, status) = tasks.read(task)(t => (t.answer, Wire.status(t.state, t.message, t.updated)))
         answer.foreach(text =>
           out.emit(Wire.result(request.id, Wire.artifactUpdate(task.id, task.contextId, text, false, true)))
         )
@@ -120,7 +123,8 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
       case None => Right(())
       case Some(config) =>
         val immediate = config.get("returnImmediately").flatMap(_.boolOpt).contains(true)
-        val modes     = config.get("acceptedOutputModes").flatMap(_.arrOpt).map(_.flatMap(_.strOpt).toSet)
+        val modes =
+          config.get("acceptedOutputModes").flatMap(_.arrOpt).map(_.flatMap(_.strOpt).map(A2aServer.mediaType).toSet)
         if immediate then
           Left(RpcError.unsupported("returnImmediately is not supported: use SendStreamingMessage for an early reply"))
         else if modes.exists(m => m.nonEmpty && !m.exists(A2aServer.TextModes.contains)) then
@@ -203,7 +207,10 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
 
   // ---- settling a run's outcome ----
 
-  /** Records how `run` ended, once: whichever of the run's caller and a `CancelTask` gets there first. */
+  /**
+   * Records how `run` ended, once: whichever of the run's caller and a `CancelTask` gets there first does it, and the
+   * other returns when it is done.
+   */
   private def settle(task: TaskRecord, run: AgentRun, outcome: Result[AgentResult]): Unit =
     val (state, answer, message, pending) = outcome match
       case Right(result) => settled(task, result.status)
@@ -212,10 +219,15 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
       case Left(error) =>
         val text = if options.exposeErrors then s"The task failed: ${error.message}" else "The task failed."
         (TaskState.Failed, None, Some(says(task, text)), Vector.empty)
-    val first = tasks.settle(task, run, state, answer, message, pending)
-    // a canceled or failed turn leaves its thread incomplete; abandoning it lets the context take its next message
-    if first && (state == TaskState.Canceled || state == TaskState.Failed) then
-      val _ = agent.abandon(task.thread, config = task.scope.runConfig)
+    if tasks.ending(task, run) then
+      // a canceled or failed turn leaves its thread incomplete; abandoning it lets the context take its next message.
+      // Only then is the task settled: a client that sees it over may send that message at once.
+      // scalafix:off DisableSyntax.NoKeywordFinally
+      try
+        if state == TaskState.Canceled || state == TaskState.Failed then
+          val _ = agent.abandon(task.thread, config = task.scope.runConfig)
+      finally tasks.settle(task, state, answer, message, pending)
+      // scalafix:on DisableSyntax.NoKeywordFinally
 
   private def settled(task: TaskRecord, status: AgentStatus) = status match
     case AgentStatus.Completed(answer) => (TaskState.Completed, Some(answer), None, Vector.empty)
@@ -317,6 +329,13 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
 object A2aServer:
 
   private val TextModes = Set("text/plain", "text/*", "*/*")
+
+  /**
+   * An accepted output mode as the media type it names: without parameters such as `; charset=utf-8`, and in lower
+   * case, since type and subtype are case-insensitive (RFC 9110, 8.3.1).
+   */
+  private def mediaType(mode: String): String =
+    mode.takeWhile(_ != ';').trim.toLowerCase(java.util.Locale.ROOT)
 
   /**
    * A server for `agent`, refused when `card` is not valid ([[A2aAgentCard.validated]]) or one of `options.maxTasks`,

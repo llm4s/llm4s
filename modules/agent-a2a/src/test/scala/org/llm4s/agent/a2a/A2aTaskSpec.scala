@@ -76,6 +76,21 @@ class A2aTaskSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
     users shouldBe Vector("first", "second\n{\"k\":1}")
   }
 
+  it should "take an empty contextId as none: a new context for a message, the task's own for an answer" in {
+    ran.clear()
+    val client = ScriptedLLMClient.of(calling(call("c1", "deploy", "prod")), CompletionFixture.simple("shipped"))
+    val s      = server(approving(client))
+    val parked = task(s.send(userMessage(Seq(text("deploy")), contextId = Some(""), taskId = Some(""))))
+    state(parked) shouldBe "TASK_STATE_INPUT_REQUIRED"
+    parked("contextId").str should not be empty
+
+    val answer = answers(interrupts(parked).head("id").str -> ujson.Obj("decision" -> "approve"))
+    val done   = task(s.send(userMessage(Seq(answer), contextId = Some(""), taskId = Some(parked("id").str))))
+    state(done) shouldBe "TASK_STATE_COMPLETED"
+    done("id") shouldBe parked("id")
+    done("contextId") shouldBe parked("contextId")
+  }
+
   "A suspended turn" should "be input-required, listing its approval, and complete once a message approves it" in {
     ran.clear()
     val client = ScriptedLLMClient.of(calling(call("c1", "deploy", "prod")), CompletionFixture.simple("shipped"))
@@ -357,6 +372,9 @@ class A2aTaskSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
     val alice = A2aScope.Tenant(TenantId("acme"), Principal("alice"))
     A2aScope.Unscoped.threadId("c1").value shouldBe "a2a/c1"
     alice.threadId("c1").value should fullyMatch.regex("a2a/[0-9a-f]{16}/c1")
+    // the digest itself: bytes above 0x7f, and one that needs its leading zero
+    alice.threadId("c1").value shouldBe "a2a/e87691b23bd35a4d/c1"
+    A2aScope.Tenant(TenantId("other"), Principal("alice")).threadId("c1").value shouldBe "a2a/03e57db0de1bfa9a/c1"
     alice.threadId("c1") shouldBe A2aScope.Tenant(TenantId("acme"), Principal("alice")).threadId("c1")
     alice.threadId("c1") should not be A2aScope.Tenant(TenantId("acme"), Principal("bob")).threadId("c1")
     alice.threadId("c1") should not be A2aScope.Tenant(TenantId("other"), Principal("alice")).threadId("c1")

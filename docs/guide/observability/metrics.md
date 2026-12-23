@@ -58,7 +58,9 @@ The module's `reference.conf` ships `enabled = false`, `prometheus.enabled = tru
 |---|---|---|
 | `enabled = false` (the default) | `MetricsCollector.noop` | none, no server is started |
 | `enabled = true`, `prometheus.enabled = false` | `MetricsCollector.noop` | none |
-| `enabled = true` | `PrometheusMetrics` | started on `prometheus.port`; `Left(ConfigurationError)` if the port is taken |
+| `enabled = true` | `PrometheusMetrics` | started on `prometheus.port`, bound to `prometheus.host` if set; `Left(ConfigurationError)` if it cannot bind |
+
+Set `llm4s.metrics.prometheus.host` (for example `127.0.0.1`) to limit which interface serves `/metrics`. When it is unset, the endpoint listens on every interface.
 
 Pass the collector to the client when you build it:
 
@@ -234,6 +236,10 @@ val metered = MeteredCheckpointer(store.checkpointer, metrics) // every GraphRun
 | `llm4s_agent_sweep_passes_total` | counter | `result` (`done`, `skipped`, `failed`) | worker |
 | `llm4s_agent_sweep_threads_examined_total`, `..._tombstones_reclaimed_total`, `..._entries_reclaimed_total` | counter | none | worker |
 | `llm4s_agent_worker_drained_total` | counter | `result` (`finished`, `cancelled`, `abandoned`) | worker |
+| `llm4s_relay_published_total`, `llm4s_relay_received_total` | counter | none | `LiveRelay` |
+| `llm4s_relay_dropped_total` | counter | `reason` | `LiveRelay` |
+| `llm4s_relay_rejected_total` | counter | `reason` | `LiveRelay` |
+| `llm4s_relay_outbound_frames` | gauge | none | `LiveRelay` |
 | `llm4s_agent_schedule_firings_total` | counter | `agent`, `outcome` (`submitted`, `skipped_busy`, `skipped_missed`, `abandoned`, `refused`) | scheduler |
 | `llm4s_agent_schedule_missed_total`, `..._redrives_total` | counter | `agent` | scheduler |
 | `llm4s_agent_schedule_lateness_seconds` | histogram | `agent` | scheduler |
@@ -251,5 +257,5 @@ tenant id is ever a label, and no metric carries message content. Every backend 
 - **Request and error rates are per attempt, not per logical call.** `ReliableClient` takes its own collector (`withMetrics`) and reports its retries, circuit-breaker transitions and the errors its calls end on as `llm4s_retries_total`, `llm4s_circuit_breaker_transitions_total` and `llm4s_reliability_errors_total`; pass it the same collector as the client it wraps. The request series see every attempt as well: `ReliableClient` calls the wrapped client once per attempt, and a metrics-enabled client records each of those calls, so a call that fails twice and then succeeds adds three requests - two `error_*`, one `success` - three latency observations and two retries. `llm4s_errors_total` counts the failed attempts, `llm4s_reliability_errors_total` only the final failure.
 - **The latency buckets are fixed** (0.1 to 120 seconds); there is no way to configure them.
 - **Counters live in the process.** A restart starts them from zero, which is what `rate()` and `increase()` expect.
-- **The endpoint has no authentication and no TLS**: llm4s starts it with only a port and a registry. Keep it off the public network and let your network policy decide who can scrape it.
+- **The endpoint has no authentication and no TLS.** By default it listens on every interface; set `llm4s.metrics.prometheus.host` to limit it. Keep it off the public network and let your network policy decide who can scrape it.
 - **Labels are provider and model.** The number of series grows with the number of distinct models you call, not with traffic.

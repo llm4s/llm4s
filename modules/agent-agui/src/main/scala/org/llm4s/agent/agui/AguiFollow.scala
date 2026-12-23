@@ -39,7 +39,15 @@ final private[agui] class AguiFollow(
   private val config: RunConfig = scope match
     case AguiScope.Tenant(tenant, principal) => RunConfig().withTenantId(tenant).withPrincipal(principal)
     case AguiScope.Unscoped                  => RunConfig().withTenantId(None).withPrincipal(None)
-  private val mapper  = new AguiMapper(threadId, entry.id.value.toString, None, options, Set.empty)
+  private val mapper = new AguiMapper(
+    threadId,
+    entry.id.value.toString,
+    None,
+    options,
+    Set.empty,
+    agent.loop.isClientCall,
+    Set.empty
+  )
   private val viewing = !(options.stateView eq AguiStateView.none)
   private var gone    = false
   private var counted = false
@@ -236,7 +244,8 @@ private[agui] object AguiFollow:
       .withBreakpoints(keep(pending.breakpoints))
       .withDelegated(keep(pending.delegated))
       .withTaskCalls(pending.taskCalls.filter((id, _) => owns(id, closing)))
-    Option.when(AguiInterrupts.of(kept).nonEmpty)(kept)
+      .withClientCalls(keep(pending.clientCalls))
+    Option.when(kept.clientCalls.nonEmpty || AguiInterrupts.of(kept, _ => false).nonEmpty)(kept)
 
   /** Whether interrupt `id` (a composite one by its parent's part) is one `closing` parked. */
   def owns(id: InterruptId, closing: Checkpoint): Boolean =

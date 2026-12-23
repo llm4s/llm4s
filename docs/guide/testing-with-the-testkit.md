@@ -6,8 +6,6 @@ search_title: "Test LLM code in Scala with the LLM4S testkit"
 parent: Testing and Evaluation
 nav_order: 1
 grand_parent: User Guide
-cites_closed_issues: [1497]
-cites_issues: [459]
 redirect_from:
   - /getting-started/testing-guide
   - /getting-started/testing-guide.html

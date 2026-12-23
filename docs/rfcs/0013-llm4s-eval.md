@@ -5,7 +5,6 @@ description: "llm4s-eval: a new Experimental module, the Scorer and Target SPI t
 parent: RFCs
 grand_parent: Reference
 nav_exclude: true
-cites_issues: all
 type: project
 module: llm4s-eval
 since: 1.1.0

@@ -1,5 +1,6 @@
 package org.llm4s.rag.loader.internal
 
+import org.llm4s.http.UrlAuthority
 import org.llm4s.rag.loader.UrlPolicy
 
 import java.net.URI
@@ -227,7 +228,8 @@ object RobotsTxtParser {
     timeout: FiniteDuration,
     policy: UrlPolicy
   ): Fetched =
-    Try(new URI(parsed.scheme, null, parsed.host, parsed.port, "/robots.txt", null, null)).toOption match {
+    // Parsed from its text: the constructor that takes the host by itself refuses a name with an underscore (#4200)
+    Try(new URI(s"${cacheKey(parsed)}/robots.txt")).toOption match {
       case None => Fetched.Groups(Seq.empty)
       // Asked first, so a custom policy's refusal is recognised whatever error it returns.
       case Some(uri) if policy.resolve(uri).isLeft => Fetched.Refused
@@ -244,10 +246,11 @@ object RobotsTxtParser {
 
   private def parseUrl(url: String): Option[ParsedUrl] =
     Try {
-      val uri    = new URI(url)
-      val scheme = Option(uri.getScheme).getOrElse("https").toLowerCase(java.util.Locale.ROOT)
-      val host   = Option(uri.getHost).map(_.toLowerCase(java.util.Locale.ROOT)).getOrElse("")
-      ParsedUrl(scheme, host, uri.getPort, pathAndQuery(uri))
+      val uri       = new URI(url)
+      val authority = UrlAuthority.of(uri)
+      val scheme    = Option(uri.getScheme).getOrElse("https").toLowerCase(java.util.Locale.ROOT)
+      val host      = authority.map(_.host.toLowerCase(java.util.Locale.ROOT)).getOrElse("")
+      ParsedUrl(scheme, host, authority.fold(-1)(_.port), pathAndQuery(uri))
     }.toOption.filter(_.host.nonEmpty)
 
   /** A `Crawl-delay` value: seconds, possibly fractional. Negative, non-finite or unparseable values are ignored. */

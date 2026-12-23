@@ -1,6 +1,7 @@
 package org.llm4s.agent.agui
 
 import org.llm4s.agent.graph.ThreadId
+import org.llm4s.agent.graph.tool.{ ClientToolResult, ToolContent }
 import org.llm4s.annotation.Experimental
 import org.llm4s.error.ValidationError
 import org.llm4s.llmconnect.model.*
@@ -10,6 +11,7 @@ import org.llm4s.util.BoundedJson
 
 import java.net.URI
 import java.util.Base64
+import scala.collection.immutable.TreeMap
 import scala.util.Try
 
 /**
@@ -40,7 +42,11 @@ enum AguiResume:
  *   seeded, which [[AguiRun]] then refuses
  * @param resume the answers to the thread's pending interrupts, in the order sent
  * @param ignored the fields llm4s ignores that the client sent with a value: `state`, `tools`, `context`,
- *   `forwardedProps`
+ *   `forwardedProps`; `tools` only without [[AguiOptions.clientTools]]
+ * @param clientTools `tools` as the client sent it, unchecked; `None` when it was absent or empty. [[AguiRun]] checks it
+ *   against [[AguiOptions.clientTools]]
+ * @param clientResults what the input's `tool` messages say each call returned, the last one per call. A front end sends
+ *   its whole list, so most are old: [[AguiRun]] takes only those for calls that wait on the client
  */
 @Experimental
 final case class AguiInput private (
@@ -51,23 +57,31 @@ final case class AguiInput private (
   seed: Vector[Message],
   unseedable: Vector[String],
   resume: Vector[AguiResume],
-  ignored: Set[String]
+  ignored: Set[String],
+  clientTools: Option[ujson.Value],
+  clientResults: Map[ToolCallId, ClientToolResult]
 ):
-  def withThreadId(value: ThreadId): AguiInput              = copy(threadId = value)
-  def withRunId(value: String): AguiInput                   = copy(runId = value)
-  def withProtocolVersion(value: Option[String]): AguiInput = copy(protocolVersion = value)
-  def withProtocolVersion(value: String): AguiInput         = copy(protocolVersion = Some(value))
-  def withMessage(value: Option[UserMessage]): AguiInput    = copy(message = value)
-  def withMessage(value: UserMessage): AguiInput            = copy(message = Some(value))
-  def withSeed(value: Vector[Message]): AguiInput           = copy(seed = value)
-  def withUnseedable(value: Vector[String]): AguiInput      = copy(unseedable = value)
-  def withResume(value: Vector[AguiResume]): AguiInput      = copy(resume = value)
-  def withIgnored(value: Set[String]): AguiInput            = copy(ignored = value)
+  def withThreadId(value: ThreadId): AguiInput                               = copy(threadId = value)
+  def withRunId(value: String): AguiInput                                    = copy(runId = value)
+  def withProtocolVersion(value: Option[String]): AguiInput                  = copy(protocolVersion = value)
+  def withProtocolVersion(value: String): AguiInput                          = copy(protocolVersion = Some(value))
+  def withMessage(value: Option[UserMessage]): AguiInput                     = copy(message = value)
+  def withMessage(value: UserMessage): AguiInput                             = copy(message = Some(value))
+  def withSeed(value: Vector[Message]): AguiInput                            = copy(seed = value)
+  def withUnseedable(value: Vector[String]): AguiInput                       = copy(unseedable = value)
+  def withResume(value: Vector[AguiResume]): AguiInput                       = copy(resume = value)
+  def withIgnored(value: Set[String]): AguiInput                             = copy(ignored = value)
+  def withClientTools(value: Option[ujson.Value]): AguiInput                 = copy(clientTools = value)
+  def withClientTools(value: ujson.Value): AguiInput                         = copy(clientTools = Some(value))
+  def withClientResults(value: Map[ToolCallId, ClientToolResult]): AguiInput = copy(clientResults = value)
 
 @Experimental
 object AguiInput:
 
-  /** The fields llm4s ignores: client state is not written into the thread, frontend tools are #3457's. */
+  /** Call ids in the order of their text, for sorted maps keyed by them. */
+  private[agui] given Ordering[ToolCallId] = Ordering.by(_.asString)
+
+  /** The fields llm4s ignores: client state is not written into the thread, and `tools` needs a [[ClientToolPolicy]]. */
   val IgnoredFields: Vector[String] = Vector("state", "tools", "context", "forwardedProps")
 
   def apply(
@@ -78,8 +92,22 @@ object AguiInput:
     seed: Vector[Message] = Vector.empty,
     unseedable: Vector[String] = Vector.empty,
     resume: Vector[AguiResume] = Vector.empty,
-    ignored: Set[String] = Set.empty
-  ): AguiInput = new AguiInput(threadId, runId, protocolVersion, message, seed, unseedable, resume, ignored)
+    ignored: Set[String] = Set.empty,
+    clientTools: Option[ujson.Value] = None,
+    clientResults: Map[ToolCallId, ClientToolResult] = Map.empty
+  ): AguiInput =
+    new AguiInput(
+      threadId,
+      runId,
+      protocolVersion,
+      message,
+      seed,
+      unseedable,
+      resume,
+      ignored,
+      clientTools,
+      clientResults
+    )
 
   /**
    * [[parse]] of a request body; text that is not JSON is a `ValidationError`, as is a body nested deeper than
@@ -120,8 +148,35 @@ object AguiInput:
         earlier.collect { case Decoded.Taken(m) => m },
         earlier.collect { case Decoded.Refused(role) => role },
         resume,
-        ignored
+        ignored,
+        root.value.get("tools").filter(meaningful),
+        resultsOf(raw.toVector.zip(decoded))
       )
+
+  /**
+   * The last result of each call. One of an earlier call is no danger: a call that waits on the client has an id no
+   * other has ([[AguiMessages.clientId]]).
+   */
+  private def resultsOf(messages: Vector[(ujson.Value, Decoded)]): Map[ToolCallId, ClientToolResult] =
+    val sent = messages.collect {
+      case m @ (raw, _) if raw("role").str == "tool" => ToolCallId(raw("toolCallId").str) -> m
+    }
+    TreeMap.from(sent).map((id, message) => id -> resultOf(message))
+
+  private def resultOf(message: (ujson.Value, Decoded)): ClientToolResult =
+    val (raw, decoded) = message
+    // a front end may send a blank error with a good result
+    val error = raw.obj.get("error").flatMap(_.strOpt).filter(_.trim.nonEmpty)
+    decoded match
+      case Decoded.Taken(t: ToolMessage) => ClientToolResult(contentOf(t.parts), error)
+      // said to have failed, and not left out: a call that gets no answer would be sent to the client again
+      case _ => ClientToolResult(ToolContent.Json(ujson.Str(error.getOrElse(""))), Some(UnheldResult))
+
+  private val UnheldResult: String = "the client's result holds content llm4s does not hold"
+
+  private def contentOf(parts: Seq[ContentPart]): ToolContent = parts match
+    case Seq(ContentPart.Text(text)) => ToolContent.Json(ujson.Str(text))
+    case _                           => ToolContent.Parts(parts.toVector)
 
   private enum Decoded:
     case Taken(message: Message)
@@ -155,6 +210,7 @@ object AguiInput:
           for
             id    <- string(m, "toolCallId", at)
             parts <- content(m, at)
+            _     <- optString(m, "error", at)
           yield parts.fold(Decoded.Refused(role))(held => Decoded.Taken(ToolMessage(held, ToolCallId(id))))
         case role @ ("system" | "developer") => string(m, "content", at).map(_ => Decoded.Refused(role))
         case "reasoning" | "activity"        => Right(Decoded.Dropped)
@@ -174,9 +230,9 @@ object AguiInput:
             function <- call.value
               .get("function")
               .toRight(ValidationError(where, "no function"))
-              .flatMap(objectAt(_, where))
-            name      <- string(function, "name", where)
-            arguments <- string(function, "arguments", where)
+              .flatMap(objectAt(_, s"$where.function"))
+            name      <- string(function, "name", s"$where.function")
+            arguments <- string(function, "arguments", s"$where.function")
             parsed    <- argumentsOf(arguments, s"$where.function.arguments")
           yield parsed.map(ToolCall(ToolCallId(id), name, _))
         }.map(calls => Option.when(calls.forall(_.isDefined))(calls.flatten))
@@ -208,12 +264,13 @@ object AguiInput:
       string(p, "type", at).flatMap {
         case "text" => string(p, "text", at).map(t => Some(ContentPart.Text(t)))
         case kind @ ("image" | "audio" | "document") =>
-          p.value.get("source").toRight(ValidationError(at, "no source")).flatMap(objectAt(_, at)).flatMap { s =>
+          val source = s"$at.source"
+          p.value.get("source").toRight(ValidationError(at, "no source")).flatMap(objectAt(_, source)).flatMap { s =>
             for
-              sort  <- string(s, "type", at)
-              value <- string(s, "value", at)
-              mime  <- optString(s, "mimeType", at)
-              prov  <- optString(s, "provider", at)
+              sort  <- string(s, "type", source)
+              value <- string(s, "value", source)
+              mime  <- optString(s, "mimeType", source)
+              prov  <- optString(s, "provider", source)
             yield media(kind, sort, value, mime, prov)
           }
         case "video" => Right(None)

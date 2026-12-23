@@ -6,7 +6,6 @@ search_title: "Agent guardrails in Scala: validate LLM input and output"
 nav_order: 1
 parent: Agents
 grand_parent: User Guide
-cites_closed_issues: [1521]
 type: guide
 module: llm4s-agent
 ---
@@ -705,12 +704,13 @@ agent.flatMap(_.run("Get user details"))
 | SSN | `123-45-6789` | `[REDACTED_SSN]` |
 | Credit Card | `4111-1111-1111-1111`, `3782 822463 10005` (15-digit American Express), `6445 0000 0000 0004` (Discover), `4111 1111 1111 1111 123` (19 digits) | `[REDACTED_CARD]` |
 | Phone | `(555) 123-4567`, `+44 20 7946 0958` | `[REDACTED_PHONE]` |
-| IP Address | `192.168.1.1` | `[REDACTED_IP]` |
+| IP Address | `192.168.1.1`, `2001:db8::ff00:42:8329`, `::ffff:192.168.1.10`, `fe80::1%eth0` (IPv6) | `[REDACTED_IP]` |
 
 A phone number is a US number (with an optional `+1` or `1` prefix) or an international number that starts with `+`
 and has 8 to 15 digits, with spaces, dashes, dots or parentheses between them. Digits without a `+` are not treated
 as an international number. A card number is recognised by its shape (a Visa, MasterCard, Amex or Discover prefix and
-the right number of digits); the check digit is not validated. When two types match overlapping text (a plain card
+the right number of digits); the check digit is not validated. An IPv6 address, full or compressed with `::`, is masked whole, its IPv4 tail and zone
+index included; `::` in code (`std::vector`) and times or MAC addresses are not taken for one. When two types match overlapping text (a plain card
 number is also account-shaped, and a phone number can run into the email address after it), the overlapping text is
 masked once, under the type whose match starts first. Detection does not merge them: `detect` returns one match per
 type, so `summarize` counts that text once for each type (`123456789` gives `SSN -> 1, Passport -> 1` with

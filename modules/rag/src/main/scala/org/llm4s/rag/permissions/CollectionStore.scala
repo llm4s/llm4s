@@ -1,6 +1,6 @@
 package org.llm4s.rag.permissions
 
-import org.llm4s.error.{ ConfigurationError, ValidationError }
+import org.llm4s.error.{ ConfigurationError, LLMError, ValidationError }
 import org.llm4s.types.Result
 
 /**
@@ -115,6 +115,37 @@ trait CollectionStore {
   @annotation.nowarn("cat=deprecation")
   def updateVisibility(path: CollectionPath, visibility: Visibility): Result[Collection] =
     updatePermissions(path, visibility.principals)
+
+  /**
+   * Sets who may query the collection, only if its `queryableBy` is still `expected` (#4254): for a caller that read the
+   * collection, had someone edit the list, and must not undo a change made meanwhile.
+   *
+   * The comparison and the write are one atomic step, and the change is validated as the unconditional
+   * `updateVisibility` validates it. `expected` is compared, as a set, with the whole stored list, so read it with
+   * `get(path)`: the reads that take a [[UserAuthorization]] cut the list for a non-admin. A list that was changed and
+   * changed back matches.
+   *
+   * The default refuses with a `ConfigurationError`: comparing with `get(path)` and then writing would leave the gap this
+   * method closes. A store that can do both in one step (`PgCollectionStore`) overrides it.
+   *
+   * @param path The collection path
+   * @param visibility The collection's new visibility
+   * @param expected The collection's `queryableBy` as the caller read it; empty for a public collection
+   * @return The updated collection; a [[VisibilityConflict]], with nothing changed, if the list is another one; or the
+   *         error the unconditional update gives
+   */
+  @annotation.nowarn("msg=unused explicit parameter")
+  def updateVisibility(
+    path: CollectionPath,
+    visibility: Visibility,
+    expected: Set[PrincipalId]
+  ): Result[Collection] =
+    Left(
+      ConfigurationError(
+        s"${getClass.getSimpleName} does not support a conditional update: override " +
+          "updateVisibility(path, visibility, expected)"
+      )
+    )
 
   /**
    * Update collection metadata.
@@ -289,4 +320,18 @@ trait CollectionStore {
    * @return The existing or newly created collection
    */
   def ensureExists(config: CollectionConfig): Result[Collection]
+}
+
+/**
+ * A conditional `CollectionStore.updateVisibility` changed nothing, because the collection's `queryableBy` is no longer
+ * the one the caller expected (#4254). An HTTP API can answer it with 409.
+ *
+ * It is not retryable: read the collection again and decide on the change anew. It does not say who may query the
+ * collection, so it can be logged or shown.
+ *
+ * @param path The collection that was not updated
+ */
+final case class VisibilityConflict(path: CollectionPath) extends LLMError {
+  override val message: String =
+    s"The visibility of collection ${path.value} changed since it was read; read it again before updating it"
 }

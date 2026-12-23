@@ -72,11 +72,14 @@ private[a2a] object Request:
               case (Some(i), _, Some(m), Some(p: ujson.Obj)) => Right(Request(i, m, p))
               case (Some(i), _, Some(_), Some(_)) => refuse(i, RpcError.invalidParams("'params' must be an object"))
 
-  /** `message` as a user message, checked: role, id, parts, and the context id's form. */
+  /**
+   * `message` as a user message, checked: role, id, parts, and the context id's form. An empty `contextId` or `taskId`
+   * is one that is not set: both are plain strings in A2A's Protocol Buffer definition, where the two are the same.
+   */
   def message(message: ujson.Obj): Either[RpcError, Message] =
     val fields    = message.value
     val parts     = fields.get("parts").flatMap(_.arrOpt).map(_.toVector).getOrElse(Vector.empty)
-    val contextId = fields.get("contextId").flatMap(_.strOpt)
+    val contextId = fields.get("contextId").flatMap(_.strOpt).filter(_.nonEmpty)
     val kinds     = parts.map(part => part.objOpt.map(_.keySet.intersect(PartKinds)).getOrElse(Set.empty[String]))
     if !fields.get("role").flatMap(_.strOpt).contains("ROLE_USER") then
       Left(RpcError.invalidParams("the message's role must be ROLE_USER"))

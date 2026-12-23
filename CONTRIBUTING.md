@@ -184,7 +184,7 @@ and `scripts/check-workflow-security.sh` (Quick Checks) holds a pull request to 
 
 See [CLAUDE.md](CLAUDE.md) for detailed guidelines. Key points:
 
-- **Naming:** Types `PascalCase`, values `camelCase`, constants `SCREAMING_SNAKE_CASE`
+- **Naming:** Types `PascalCase`, values `camelCase`, constants `PascalCase` (an external identifier keeps its spelling, as in `TokenizerId.CL100K_BASE`)
 - **Error handling:** Use `Result[A]`, not exceptions
 - **Configuration:** Only at app edge (samples, CLIs, tests) - never in core code
 - **Type safety:** Use newtypes for domain values (`ApiKey`, `ModelName`)
@@ -491,10 +491,9 @@ sbt scalafmtAll       # Format code
   table, cited issues, ...) and lists the ones that failed. `--model FILE` adds the checks that read the build model
   (`sbt "dumpBuildModel FILE"`), `--online` the state of each cited issue. The code blocks need sbt:
   `sbt "samples/Test/compile; testDocs"`.
-- **Issue links:** a page that links an llm4s issue says in its front matter how it cites it:
-  `cites_open_issues` ("tracked in", "not yet"), `cites_closed_issues` ("added in") or `cites_issues` (a pointer
-  whose state the text does not rely on; `cites_issues: all` for a release post, a migration guide or an RFC).
-  `scripts/check-cited-issues.sh` fails an undeclared link, and weekly CI fails a page whose open issue has closed.
+- **Issue links:** a page that says something is not done yet links its issue and lists it in `cites_open_issues`.
+  The pull request that closes an issue updates every page that lists it; CI fails that pull request otherwise. Other
+  issue links need no declaration.
 - **Description:** every page has a `description` of 50 to 170 characters (`scripts/check-doc-seo.sh`).
 - **Type, module, since** (`scripts/check-doc-front-matter.sh`, #3779):
   - `type:` on every page, by what the page does: `start` (nothing to a first call), `tutorial` (one app, one

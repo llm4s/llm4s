@@ -139,11 +139,34 @@ object PIIPatterns {
     }
 
     /**
-     * IP Addresses (IPv4)
+     * IP addresses, IPv4 and IPv6 (#4209).
+     *
+     * An IPv4 address is four dotted octets of 0 to 255. An IPv6 address is eight groups of one to four hex digits, or
+     * fewer with `::` standing for the rest (`2001:db8::1`, `::1`), optionally ending in an IPv4 address
+     * (`::ffff:192.168.1.10`) and a zone index (`fe80::1%eth0`); it is one match, masked whole. Its boundaries are
+     * neither letters, digits nor `:`, though a `:` that starts no further group may follow it (`2001:db8::7: refused`),
+     * and it must hold a digit, so `::` in code (`std::vector`, `x :: xs`) and hex words (`dead::beef`) are not
+     * addresses. A run of colon-separated numbers that is not an address - a time, a ratio, a six-group MAC address - is
+     * not matched.
      */
     case object IPAddress extends PIIType {
-      val name    = "IP Address"
-      val pattern = """(?<!\d)(?:(?:25[0-5]|2[0-4]\d|[01]?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d?\d)(?!\d)""".r
+      val name = "IP Address"
+      val pattern: Regex = {
+        val octet = """(?:25[0-5]|2[0-4]\d|[01]?\d?\d)"""
+        val v4    = s"""(?:$octet\\.){3}$octet"""
+        val h     = "[0-9A-Fa-f]{1,4}"
+        val v6 = Seq(
+          s"(?:$h:){6}$v4",
+          s"(?:$h(?::$h){0,5})?::(?:$h:){0,5}$v4",
+          s"(?:$h:){7}$h",
+          s"(?:$h(?::$h){0,6})?::(?:$h(?::$h){0,6})?"
+        ).mkString("|")
+        // an IPv6 address starts at no letter, digit or colon, holds a digit within its run of hex digits and colons,
+        // and ends before no letter, digit, further group or IPv4 tail; the start is checked once per run, so a scan
+        // takes linear time
+        (s"""(?<!\\d)$v4(?!\\d)""" +
+          s"""|(?<![0-9A-Za-z:])(?=[0-9A-Fa-f:]*\\d)(?:$v6)(?:%[0-9A-Za-z_-]+)?(?![0-9A-Za-z]|:[0-9A-Fa-f:]|\\.\\d)""").r
+      }
       def mask(value: String): String = "[REDACTED_IP]"
     }
 
