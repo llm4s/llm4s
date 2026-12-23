@@ -109,7 +109,10 @@ private[llm4s] object TextDocumentExtractor extends BytesDocumentExtractor {
     val guessed = Try(Option(URLConnection.guessContentTypeFromName(filename))).toOption.flatten
     val isMedia = guessed.exists(g => g.startsWith("image/") || g.startsWith("audio/") || g.startsWith("video/"))
     DocumentFormat.fromExtension(filename) match {
-      case _ if start.startsWith("%pdf-")                               => DocumentFormat.PDF.name
+      case _ if start.startsWith("%pdf-") => DocumentFormat.PDF.name
+      // printable, so they would pass for text, but markup a parser has to read
+      case _ if start.startsWith("{\\rtf")                              => "application/rtf"
+      case _ if start.startsWith("%!ps")                                => "application/postscript"
       case DocumentFormat.Unknown if isMedia                            => guessed.mkString
       case DocumentFormat.Unknown if start.startsWith("<!doctype html") => DocumentFormat.HTML.name
       case DocumentFormat.Unknown if start.startsWith("<html")          => DocumentFormat.HTML.name

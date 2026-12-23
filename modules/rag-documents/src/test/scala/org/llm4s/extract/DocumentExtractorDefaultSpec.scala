@@ -20,12 +20,18 @@ class DocumentExtractorDefaultSpec extends AnyFlatSpec with Matchers {
     val dir     = Files.createTempDirectory("services")
     val service = dir.resolve("META-INF/services/org.llm4s.extract.DocumentExtractorProvider")
     Files.createDirectories(service.getParent)
-    Files.writeString(service, "org.llm4s.extract.NoSuchProvider")
+    Files.writeString(service, "org.llm4s.extract.NoSuchProvider\n")
     val parent = new ClassLoader(getClass.getClassLoader) {
       override def getResources(name: String): java.util.Enumeration[URL] = java.util.Collections.emptyEnumeration()
     }
     scala.util.Using.resource(new URLClassLoader(Array(dir.toUri.toURL), parent)) { loader =>
       DocumentExtractor.discover(loader) shouldBe None
+      // the entries after it still count
+      Files.writeString(
+        service,
+        "org.llm4s.extract.NoSuchProvider\norg.llm4s.extract.TikaDocumentExtractorProvider\n"
+      )
+      DocumentExtractor.discover(loader) shouldBe Some(TikaDocumentExtractor)
     }
     DocumentExtractor.discover(parent) shouldBe None
   }

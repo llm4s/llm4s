@@ -196,18 +196,24 @@ object DocumentExtractor {
       .headOption
       .getOrElse(TextDocumentExtractor)
 
+  /** The first extractor registered on `loader` that loads: an entry that does not is logged and passed over. */
+  private[extract] def discover(loader: ClassLoader): Option[DocumentExtractor] = {
+    val entries = ServiceLoader.load(classOf[DocumentExtractorProvider], loader).iterator()
+    // bounded: an iterator that cannot read the classpath at all fails the same way on every call
+    Iterator.continually(nextOf(entries)).take(100).collectFirst { case Some(found) => found }.flatten
+  }
+
   // scalafix:off DisableSyntax.NoKeywordCatch
   // `Try` lets a `LinkageError` through, which a module built against another llm4s throws
-  private[extract] def discover(loader: ClassLoader): Option[DocumentExtractor] =
-    try Option.when(services(loader).hasNext)(services(loader).next().extractor)
+  /** `None` for an entry that does not load, `Some(None)` after the last one. */
+  private def nextOf(entries: java.util.Iterator[DocumentExtractorProvider]): Option[Option[DocumentExtractor]] =
+    try Some(Option.when(entries.hasNext)(entries.next().extractor))
     catch {
       case e @ (_: LinkageError | NonFatal(_)) =>
         logger.warn(s"A document extractor on the classpath cannot be loaded, so it is not used: $e")
         None
     }
   // scalafix:on DisableSyntax.NoKeywordCatch
-
-  private def services(loader: ClassLoader) = ServiceLoader.load(classOf[DocumentExtractorProvider], loader).iterator()
 
   /**
    * `extractFromPath` for a file named exactly, with no trimming or unquoting: what the loaders and `FileEmbedder`

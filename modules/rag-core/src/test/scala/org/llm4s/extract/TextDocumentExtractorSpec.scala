@@ -40,8 +40,10 @@ class TextDocumentExtractorSpec extends AnyFlatSpec with Matchers {
     val zip = Array[Byte]('P', 'K', 3, 4, 0, 0)
     Seq(
       "a.pdf"  -> "%PDF-1.7".getBytes(UTF_8),
-      "a.txt"  -> "%PDF-1.7".getBytes(UTF_8), // by its content, whatever its name
+      "a.txt"  -> "%PDF-1.7".getBytes(UTF_8),             // by its content, whatever its name
       "a.docx" -> zip,
+      "a.rtf"  -> "{\\rtf1\\ansi Hello}".getBytes(UTF_8), // printable, but markup
+      "a.ps"   -> "%!PS-Adobe-3.0\n".getBytes(UTF_8),
       "a.odt"  -> zip
     ).foreach { case (name, content) =>
       withClue(name) {
