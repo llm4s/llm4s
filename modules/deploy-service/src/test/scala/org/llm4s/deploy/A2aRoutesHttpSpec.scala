@@ -1,6 +1,7 @@
 package org.llm4s.deploy
 
 import io.undertow.Undertow
+import org.llm4s.agent.a2a.A2aOptions
 import org.llm4s.testutil.TestTimeLimit
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.concurrent.Eventually
@@ -46,17 +47,20 @@ class A2aRoutesHttpSpec extends AnyFlatSpec with TestTimeLimit with Matchers wit
   private val plain     = new ServiceFixture(toolDelay = 20.millis, maxBodyBytes = MaxBody)
   private val approving = new ServiceFixture(toolDelay = 20.millis, approval = true)
   private val slow      = new ServiceFixture(toolDelay = 1.second, aguiKeepAlive = 50.millis)
-  private val fixtures  = Seq(plain, approving, slow)
+  // its turn outlasts `eventually`, so only a cancelled turn ends in time
+  private val stuck    = new ServiceFixture(toolDelay = 30.seconds, aguiKeepAlive = 50.millis)
+  private val fixtures = Seq(plain, approving, slow, stuck)
 
   private val plainAt     = new Instance(plain)
   private val approvingAt = new Instance(approving)
   private val slowAt      = new Instance(slow)
+  private val stuckAt     = new Instance(stuck)
 
   private val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()
 
   override def afterAll(): Unit = {
     fixtures.foreach(_.stop())
-    Seq(plainAt, approvingAt, slowAt).foreach(_.server.stop())
+    Seq(plainAt, approvingAt, slowAt, stuckAt).foreach(_.server.stop())
   }
 
   private val V1 = "A2A-Version" -> "1.0"
@@ -173,6 +177,11 @@ class A2aRoutesHttpSpec extends AnyFlatSpec with TestTimeLimit with Matchers wit
     notification.body shouldBe ""
   }
 
+  it should "read a message longer than the adapter's default cap, up to maxBodyBytes" in {
+    val long = "x" * (A2aOptions.DefaultMaxRequestChars + 1)
+    answer(send(slowAt, message(text(long)))) shouldBe s"Echo: $long"
+  }
+
   it should "answer turns longer than the server's write timeout, streamed or not, on one connection" in {
     // the client keeps its connection, so the later replies follow a write longer ago than the timeout
     (1 to 2).foreach(i => answer(send(slowAt, message(text(s"slow $i")))) shouldBe s"Echo: slow $i")
@@ -181,18 +190,30 @@ class A2aRoutesHttpSpec extends AnyFlatSpec with TestTimeLimit with Matchers wit
     streamed.body should include("TASK_STATE_COMPLETED")
   }
 
-  it should "cancel the turn of a client that left its stream, and take the context's next message" in {
-    val context = s"c-${java.util.UUID.randomUUID()}"
-    val body    = rpc("SendStreamingMessage", message(text("left"), Some(context)))
-    Using.resource(new Socket("127.0.0.1", slowAt.port)) { socket =>
+  /** Starts a streamed turn in `context` and drops the connection once the reply has begun. */
+  private def leave(at: Instance, context: String): Unit = {
+    val body = rpc("SendStreamingMessage", message(text("left"), Some(context)))
+    Using.resource(new Socket("127.0.0.1", at.port)) { socket =>
       val head = s"POST /a2a HTTP/1.1\r\nHost: localhost\r\nA2A-Version: 1.0\r\nContent-Length: ${body.length}\r\n\r\n"
       socket.getOutputStream.write((head + body).getBytes(StandardCharsets.UTF_8))
       socket.getOutputStream.flush()
       socket.getInputStream.read() should be > 0 // the reply has begun
       socket.setSoLinger(true, 0)                // gone, as a killed client is
     }
-    def listed = call(slowAt, "ListTasks", ujson.Obj("contextId" -> context))("result")("tasks").arr.map(state).toList
-    eventually(listed shouldBe List("TASK_STATE_CANCELED"))
+  }
+
+  private def states(at: Instance, context: String): List[String] =
+    call(at, "ListTasks", ujson.Obj("contextId" -> context))("result")("tasks").arr.map(state).toList
+
+  it should "cancel the turn of a client that left its stream while a tool runs" in {
+    leave(stuckAt, "c-stuck")
+    eventually(states(stuckAt, "c-stuck") shouldBe List("TASK_STATE_CANCELED"))
+  }
+
+  it should "take the next message of a context whose client left its stream" in {
+    val context = "c-left"
+    leave(slowAt, context)
+    eventually(states(slowAt, context) shouldBe List("TASK_STATE_CANCELED"))
     answer(send(slowAt, message(text("back"), Some(context)))) shouldBe "Echo: back"
   }
 }

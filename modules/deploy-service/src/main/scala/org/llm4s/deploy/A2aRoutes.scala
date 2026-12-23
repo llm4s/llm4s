@@ -1,7 +1,7 @@
 package org.llm4s.deploy
 
 import org.llm4s.agent.Agent
-import org.llm4s.agent.a2a.{ A2aAgentCard, A2aReply, A2aScope, A2aServer, A2aSkill, A2aSse }
+import org.llm4s.agent.a2a.{ A2aAgentCard, A2aOptions, A2aReply, A2aScope, A2aServer, A2aSkill, A2aSse }
 import org.llm4s.agent.graph.{ Principal, TenantId }
 import org.llm4s.types.Result
 
@@ -67,7 +67,9 @@ object A2aRoutes {
 
   /** The routes over `agent`, which should stream; refused when `config.a2aUrl` is not an absolute http(s) URL. */
   def of(agent: Agent, config: AgentServiceConfig): Result[A2aRoutes] =
-    A2aServer(agent, card(config.a2aUrl)).map(new A2aRoutes(_, config))
+    // a body within maxBodyBytes has no more characters than that, so the adapter's own cap never applies first
+    A2aServer(agent, card(config.a2aUrl), A2aOptions.default.withMaxRequestChars(config.maxBodyBytes))
+      .map(new A2aRoutes(_, config))
 
   private[deploy] def scopeOf(tenant: Option[TenantId]): A2aScope =
     tenant.fold[A2aScope](A2aScope.Unscoped)(A2aScope.Tenant(_, ExamplePrincipal))
