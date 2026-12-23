@@ -35,6 +35,11 @@ private[llm4s] object PgMetadataFilterSql {
       val ordered = values.toSeq
       (s"COALESCE(metadata->>? IN (${ordered.map(_ => "?").mkString(",")}), FALSE)", key +: ordered)
 
+    case MetadataFilter.Gt(key, bound)  => range(key, ">", bound)
+    case MetadataFilter.Gte(key, bound) => range(key, ">=", bound)
+    case MetadataFilter.Lt(key, bound)  => range(key, "<", bound)
+    case MetadataFilter.Lte(key, bound) => range(key, "<=", bound)
+
     case MetadataFilter.And(left, right) =>
       val (leftSql, leftParams)   = apply(left)
       val (rightSql, rightParams) = apply(right)
@@ -49,4 +54,19 @@ private[llm4s] object PgMetadataFilterSql {
       val (innerSql, innerParams) = apply(inner)
       (s"NOT ($innerSql)", innerParams)
   }
+
+  /**
+   * A range filter: the value is cast to a number only where it matches [[NumericMetadata.PostgresPattern]], because
+   * `CASE` runs its branch only for a row it holds for, whereas a cast in an `AND` can run first and fail the whole
+   * query. A value that is not a number gives NULL, so the leaf is `FALSE`, like a missing key. An unusable bound
+   * (NaN, which PostgreSQL orders above every number, or infinite) selects nothing.
+   */
+  private def range(key: String, op: String, bound: Double): (String, Seq[String]) =
+    if (NumericMetadata.usable(bound))
+      (
+        s"COALESCE(CASE WHEN metadata->>? ~ '${NumericMetadata.PostgresPattern}' " +
+          s"THEN CAST(metadata->>? AS double precision) $op CAST(? AS double precision) END, FALSE)",
+        Seq(key, key, NumericMetadata.text(bound))
+      )
+    else ("FALSE", Seq.empty)
 }
