@@ -7,7 +7,8 @@ import com.sun.net.httpserver.{ HttpExchange, HttpServer }
 import io.netty.bootstrap.ServerBootstrap
 import io.netty.buffer.Unpooled
 import io.netty.channel.{ Channel, ChannelHandlerContext, ChannelInboundHandlerAdapter, ChannelInitializer }
-import io.netty.channel.nio.NioEventLoopGroup
+import io.netty.channel.MultiThreadIoEventLoopGroup
+import io.netty.channel.nio.NioIoHandler
 import io.netty.channel.socket.SocketChannel
 import io.netty.channel.socket.nio.NioServerSocketChannel
 import io.netty.handler.codec.http2._
@@ -128,7 +129,8 @@ class MixedOkHttpClasspathSpec extends AnyFlatSpec with Matchers with EitherValu
           ()
       }
     }
-    bracket(new NioEventLoopGroup(1))(_.shutdownGracefully(0, 1, TimeUnit.SECONDS).sync()) { group =>
+    val eventLoop = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory())
+    bracket(eventLoop)(_.shutdownGracefully(0, 1, TimeUnit.SECONDS).sync()) { group =>
       val bind: () => Channel = () =>
         new ServerBootstrap()
           .group(group)

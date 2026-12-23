@@ -213,6 +213,13 @@ class AnthropicWorkloadIdentitySpec extends AnyWordSpec with Matchers with Eithe
         fake.apiAuthorizations shouldBe empty
       }
 
+    "reject a SPIFFE socket source and suggest the file option" in {
+      val body   = section("https://api.anthropic.com", "anthropic", "identityTokenAudience")
+      val result = ProviderTestConfig.loadProvider("main", s"llm4s.providers.main {\n$body\n}")
+      result.left.value.message should include("SPIFFE socket")
+      result.left.value.message should include("identityTokenFile")
+    }
+
     "reject a literal identityToken, since the SDK reads only a file" in {
       val body   = section("https://api.anthropic.com", "eyJ.x.y", "identityToken")
       val result = ProviderTestConfig.loadProvider("main", s"llm4s.providers.main {\n$body\n}")

@@ -3,7 +3,7 @@ package org.llm4s.config
 import org.llm4s.types.ProviderModelTypes.BaseUrl
 import org.llm4s.types.ProviderModelTypes.{ ProviderId, ProviderName }
 import org.llm4s.error.ConfigurationError
-import org.llm4s.llmconnect.auth.{ AuthConfig, IdentitySource }
+import org.llm4s.llmconnect.auth.{ AuthConfig, IdentitySource, IdentityTokenProvider }
 import org.llm4s.llmconnect.config.ProviderConfig
 import org.llm4s.llmconnect.spi.{
   ProviderBuildContext,
@@ -77,6 +77,41 @@ class ProviderAuthConfigSpec extends AnyWordSpec with Matchers with EitherValues
       config.extras shouldBe empty
       config.withTimeouts(config.timeouts).auth shouldBe config.auth
       config.withAuth(None).timeouts shouldBe config.timeouts
+    }
+
+    "keep the socket and audience out of token exchange parameters" in {
+      val auth = load(section("""auth {
+        identityTokenSocket = "unix:///run/spire/agent.sock"
+        identityTokenAudience = "workspace"
+        tokenUrl = "https://t"
+      }""")).value.auth.value
+      auth.identityToken shouldBe IdentitySource.Socket(Some("unix:///run/spire/agent.sock"), "workspace")
+      auth.extras shouldBe Map("tokenUrl" -> "https://t", "scope" -> "all-apis")
+    }
+
+    "require an audience and reject competing identity sources" in {
+      val socket = """identityTokenSocket = "unix:///agent.sock""""
+      load(section(s"""auth { $socket, tokenUrl = "https://t" }""")).left.value.message should include(
+        "identityTokenAudience"
+      )
+      val mixed = section(s"""auth { $socket, identityTokenFile = "/token", tokenUrl = "https://t" }""")
+      load(mixed).left.value.message should include("set only one source")
+    }
+
+    "validate socket identities built programmatically" in {
+      def validate(socket: Option[String], audience: String) =
+        ProviderConfig.nonEmptyIdentity("authfixture", "auth.", IdentitySource.Socket(socket, audience))
+
+      validate(None, "workspace") shouldBe Right(())
+      validate(Some("unix:///agent.sock"), "workspace") shouldBe Right(())
+      validate(Some(" "), "workspace").left.value.message should include("identityTokenSocket")
+      validate(None, " ").left.value.message should include("identityTokenAudience")
+    }
+
+    "explain how to enable socket reads when only core is installed" in {
+      val source = IdentitySource.Socket(None, "workspace")
+      source.toString should include("SPIFFE_ENDPOINT_SOCKET")
+      IdentityTokenProvider.from(source).current().left.value.message should include("llm4s-spiffe")
     }
 
     "accept a literal identity token" in {
