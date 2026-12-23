@@ -566,6 +566,7 @@ that answers 4xx allows everything. One that answers 5xx, or cannot be fetched, 
 
 ## See also
 
+- [Writing a Connector](writing-a-connector) - list changes from a saved cursor and read documents by id, for large or permissioned sources
 - [Vector Store](vector-store) - the stores and search behind `RAG`
 - [Embeddings](embeddings) - choosing the embedding provider `RAG` uses
 - [Permission-Based RAG](permission-based-rag) - ingesting with access control

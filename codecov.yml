@@ -40,6 +40,14 @@ flags:
     paths:
       - modules/rag/src/main/scala
     carryforward: true
+  rag-loader-api:
+    paths:
+      - modules/rag-loader-api/src/main/scala
+    carryforward: true
+  rag-loader-testkit:
+    paths:
+      - modules/rag-loader-testkit/src/main/scala
+    carryforward: true
   rag-testkit:
     paths:
       - modules/rag-testkit/src/main/scala

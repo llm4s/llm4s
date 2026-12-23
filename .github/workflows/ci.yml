@@ -1027,6 +1027,28 @@ jobs:
           fail_ci_if_error: false
           verbose: true
 
+      - name: Upload rag-loader-api coverage to Codecov
+        if: contains(matrix.reports, 'ragLoaderApi')
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: target/out/jvm/scala-3.7.1/llm4s-rag-loader-api/scoverage-report/scoverage.xml
+          flags: rag-loader-api
+          slug: llm4s/llm4s
+          fail_ci_if_error: false
+          verbose: true
+
+      - name: Upload rag-loader-testkit coverage to Codecov
+        if: contains(matrix.reports, 'ragLoaderTestkit')
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: target/out/jvm/scala-3.7.1/llm4s-rag-loader-testkit/scoverage-report/scoverage.xml
+          flags: rag-loader-testkit
+          slug: llm4s/llm4s
+          fail_ci_if_error: false
+          verbose: true
+
       - name: Upload rag-testkit coverage to Codecov
         if: contains(matrix.reports, 'ragTestkit')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
@@ -2234,7 +2256,8 @@ jobs:
       # The Maven Central bundle `sbt ci-release` uploads, built as the release builds it but signed with a throwaway key
       # and never uploaded: `publishSigned` at a release version writes the local staging directory, and `sonaBundle`
       # (project/CentralBundle.scala) zips it, failing on a checksum of a signature, a CycloneDX SBOM, a file without its
-      # .asc, .md5 and .sha1, more than 16 files for one artifact, or more than Sonatype's 1,100 files a month in all.
+      # .asc, .md5 and .sha1, more than 16 files for one artifact, or more than 1,500 files in
+      # all (half of Sonatype's 3,000 a month).
       # The classes are already compiled by the step above.
       - name: Dry-run the Maven Central bundle
         if: ${{ !cancelled() && steps.publish.outcome == 'success' }}

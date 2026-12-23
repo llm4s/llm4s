@@ -110,6 +110,10 @@ object PomDescriptions {
       "Test checks for authors of LLM4S provider modules: discovery, registration and the config-to-client round trip.",
     "llm4s-rag" ->
       "Retrieval-augmented generation for LLM4S: vector stores, chunking, reranking, evaluation and extraction.",
+    "llm4s-rag-loader-api" ->
+      "The contract for LLM4S document connectors: paged changes from a cursor, reading by id, and who may read each document.",
+    "llm4s-rag-loader-testkit" ->
+      "Test suite for authors of LLM4S document connectors: the SourceConnector contract.",
     "llm4s-rag-testkit" ->
       "Test suites for authors of LLM4S vector stores and keyword indexes: the VectorStore and KeywordIndex contracts.",
     "llm4s-repl" ->
