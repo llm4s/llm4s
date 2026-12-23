@@ -2700,7 +2700,8 @@ lazy val agentCheckpointSqlite = (project in file("modules/agent-checkpoint-sqli
 // (configuration, schema steps, statements, bounds). `PostgresCheckpointer.longTermStore` (#2453) is the harness's
 // `LongTermStore` in the same schema: it lives here because it needs this module's bounded calls and migrations.
 lazy val agentCheckpointPostgres = (project in file("modules/agent-checkpoint-postgres"))
-  .dependsOn(agent)
+  // Test scope: `LiveRelayContract` over a fake server (#3458)
+  .dependsOn(agent, agentTestkit % Test)
   .settings(
     name := "llm4s-agent-checkpoint-postgres",
     commonSettings,
