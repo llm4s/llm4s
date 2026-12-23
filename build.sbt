@@ -153,7 +153,7 @@ lazy val docsTestProjects = Seq(
   "memory",
   "observabilityMicrometer",
   "openaiCompatible",
-  "rag",
+  "ragCore",
   "reactor",
   "samples",
   "schemaDerivation",
@@ -469,6 +469,11 @@ lazy val llm4s = (project in file("."))
     media,
     core,
     llm4sEval,
+    ragLoaderApi,
+    ragLoaderTestkit,
+    ragCore,
+    ragDocuments,
+    ragS3,
     rag,
     ragTestkit,
     vectorstoreElasticsearch,
@@ -816,7 +821,7 @@ lazy val llm4s = (project in file("."))
       (samples / Compile / runMain).toTask(" org.llm4s.samples.docs.CapabilityMatrixMain").value
     },
     // The bundle `sonaRelease` (the last step of `sbt ci-release`) uploads: the staging directory `publishSigned` wrote,
-    // without the checksums of the `.asc` signatures, checked file by file and capped at Sonatype's monthly limit
+    // without the checksums of the `.asc` signatures, checked file by file and capped at half of Sonatype's monthly limit
     // (project/CentralBundle.scala). Replaces sbt's own `sonaBundle`, which zipped the directory as it was.
     ThisBuild / sonaBundle := CentralBundle.make(
       (ThisBuild / Keys.stagingDirectory).value,
@@ -1177,7 +1182,37 @@ lazy val llm4sEval = (project in file("modules/eval"))
     )
   )
 
-lazy val rag = (project in file("modules/rag"))
+// `llm4s-rag-loader-api` (#4290) is what a connector depends on: `SourceConnector` (paged changes from a cursor, reading
+// by id, readers) and the source types it shares with `DocumentSource`. Core only, so that a connector brings neither
+// Tika, the AWS SDK nor a database driver; `rag` depends on it, never the reverse. Experimental.
+lazy val ragLoaderApi = (project in file("modules/rag-loader-api"))
+  .dependsOn(core)
+  .settings(
+    name := "llm4s-rag-loader-api",
+    commonSettings,
+    // Measured 90.00% statement coverage on its first version, too close to 90 for a floor. Never lower it.
+    coverageFloor(85),
+    Test / fork                          := true,
+    libraryDependencies += Deps.scalatest % Test
+  )
+
+// `llm4s-rag-loader-testkit` (#4290): `SourceConnectorContract`, the suite a connector proves itself with, as
+// `llm4s-rag-testkit` is for stores. Apart from that module, which brings all of `llm4s-rag`. A test library, so
+// ScalaTest is a compile dependency.
+lazy val ragLoaderTestkit = (project in file("modules/rag-loader-testkit"))
+  .dependsOn(ragLoaderApi)
+  .settings(
+    name := "llm4s-rag-loader-testkit",
+    commonSettings,
+    // Measured 96.94% statement coverage on its first version, over an in-memory source. Never lower it.
+    coverageFloor(95),
+    Test / fork := true,
+    libraryDependencies += Deps.scalatest
+  )
+
+// `llm4s-rag-core` (#4300): the RAG code itself. `llm4s-rag` depends on it and on every module split out of it, so that a
+// build that names `llm4s-rag` keeps all of it, and one that wants less names this module and the ones it needs.
+lazy val ragCore = (project in file("modules/rag-core"))
   // `media` is declared explicitly, not inherited through core: `MediaExtractor` uses it
   // directly, whatever core's content parts need.
   // `openai` is test-only: `RAGConfig.default` names the `openai` embedding provider, which
@@ -1190,6 +1225,7 @@ lazy val rag = (project in file("modules/rag"))
   .dependsOn(
     media,
     core % "compile->compile;test->test",
+    ragLoaderApi,
     llm4sEval,
     knowledgegraph,
     prompt, // GraphRAG fences questions and graph text in its prompts (#2982)
@@ -1198,7 +1234,7 @@ lazy val rag = (project in file("modules/rag"))
     providerTestkit % Test
   )
   .settings(
-    name := "llm4s-rag",
+    name := "llm4s-rag-core",
     commonSettings,
     // Measured 65.62% statement coverage (`sbt "coverage; rag/test; rag/coverageReport"`) on the
     // code as carved out of core. Floor is the measured value rounded down to the nearest 5.
@@ -1217,13 +1253,8 @@ lazy val rag = (project in file("modules/rag"))
     Compile / mainClass             := None,
     Compile / discoveredMainClasses := Seq.empty,
     libraryDependencies ++= Seq(
-      // The six heavy dependencies this carve takes off `llm4s-core`.
-      Deps.tika,
-      Deps.poi,
-      Deps.pdfbox,
+      // The heavy dependencies this carve takes off `llm4s-core`.
       Deps.jsoup,
-      Deps.awsS3,
-      Deps.awsSts,
       Deps.ujson,
       // No longer inherited from `commonSettings` (see the note there). `vectorstore` and
       // `rag.permissions.pg` open both SQLite and Postgres connections, pooled by Hikari.
@@ -1231,9 +1262,54 @@ lazy val rag = (project in file("modules/rag"))
       Deps.sqlite,
       Deps.hikariCP,
       Deps.scalatest % Test,
-      Deps.scalamock % Test,
+      Deps.scalamock % Test
+    )
+  )
+
+// `llm4s-rag-documents` (#4300): PDF, Word and the formats Tika parses, registered as `DocumentExtractor.default`
+// through `META-INF/services`, and the only RAG module with Tika, POI and PDFBox.
+lazy val ragDocuments = (project in file("modules/rag-documents"))
+  .dependsOn(ragCore)
+  .settings(
+    name := "llm4s-rag-documents",
+    commonSettings,
+    // Measured 80.56% statement coverage (`sbt "coverage; ragDocuments/test; ragDocuments/coverageReport"`) as carved
+    // out of `llm4s-rag-core`. Floor is the measured value rounded down to the nearest 5. Never lower it.
+    coverageFloor(80),
+    libraryDependencies ++= Seq(
+      Deps.tika,
+      Deps.poi,
+      Deps.pdfbox,
+      Deps.scalatest % Test,
       Deps.tikaMiscOfficeTest
     )
+  )
+
+// `llm4s-rag-s3` (#4300): the S3 loader and connector, and the only RAG module with the AWS SDK.
+lazy val ragS3 = (project in file("modules/rag-s3"))
+  // `openai` is test-only: the specs build from `RAGConfig.default`, which names it
+  .dependsOn(ragCore, core % "test->test", ragLoaderTestkit % Test, openai % "test->compile")
+  .settings(
+    name := "llm4s-rag-s3",
+    commonSettings,
+    // Measured 75.84% statement coverage (`sbt "coverage; ragS3/test; ragS3/coverageReport"`) as carved out of
+    // `llm4s-rag-core`. Floor is the measured value rounded down to the nearest 5. Never lower it.
+    coverageFloor(75),
+    libraryDependencies ++= Seq(
+      Deps.awsS3,
+      Deps.awsSts,
+      Deps.scalatest % Test
+    )
+  )
+
+// `llm4s-rag` (#4300): no code of its own, only the dependency on all of RAG.
+lazy val rag = (project in file("modules/rag"))
+  .dependsOn(ragCore, ragDocuments, ragS3)
+  .settings(
+    name := "llm4s-rag",
+    commonSettings,
+    // Not measured: it has no sources.
+    coverageDisabled
   )
 
 // `llm4s-rag-testkit` (#3000) is what a `VectorStore`'s or `KeywordIndex`'s spec is written with: `VectorStoreContract`
@@ -1244,7 +1320,7 @@ lazy val rag = (project in file("modules/rag"))
 // here, in the testkit's own tests; the Postgres, Qdrant, Elasticsearch, OpenSearch, Redis and Valkey stores pass it
 // in `modules/it` (@Docker).
 lazy val ragTestkit = (project in file("modules/rag-testkit"))
-  .dependsOn(rag)
+  .dependsOn(ragCore)
   .settings(
     name := "llm4s-rag-testkit",
     commonSettings,
@@ -1267,7 +1343,7 @@ lazy val ragTestkit = (project in file("modules/rag-testkit"))
 // Its suite against a real cluster is `ElasticsearchVectorStoreSpec` in `modules/it` (@Docker tier).
 lazy val vectorstoreElasticsearch = (project in file("modules/vectorstore-elasticsearch"))
   // core's test classes: `EchoedCredentials`, for the redaction of an error body that echoes a credential
-  .dependsOn(rag, core % "test->test")
+  .dependsOn(ragCore, core % "test->test")
   .settings(
     name := "llm4s-vectorstore-elasticsearch",
     commonSettings,
@@ -1290,7 +1366,7 @@ lazy val vectorstoreElasticsearch = (project in file("modules/vectorstore-elasti
 // Experimental, like any new module until it has users. Its suite against a real server is `RedisVectorStoreSpec` in
 // `modules/it` (@Docker tier).
 lazy val vectorstoreRedis = (project in file("modules/vectorstore-redis"))
-  .dependsOn(rag)
+  .dependsOn(ragCore)
   .settings(
     name := "llm4s-vectorstore-redis",
     commonSettings,
@@ -2147,6 +2223,8 @@ lazy val deployService = (project in file("modules/deploy-service"))
     observabilityPrometheus,
     // POST /agui/threads/{threadId} and GET /agui/runs/{entryId}: the AG-UI example routes (#2451, slice U4)
     agentAgui,
+    // GET /.well-known/agent-card.json and POST /a2a: the A2A example routes (#2450, slice A4)
+    agentA2a,
     providerTestkit % Test
   )
   .enablePlugins(JavaAppPackaging, DockerPlugin)
@@ -3061,6 +3139,11 @@ lazy val docs = (project in file("modules/docs"))
     media,
     core,
     llm4sEval,
+    ragLoaderApi,
+    ragLoaderTestkit,
+    ragCore,
+    ragDocuments,
+    ragS3,
     rag,
     ragTestkit,
     vectorstoreElasticsearch,
@@ -3143,6 +3226,11 @@ lazy val docs = (project in file("modules/docs"))
       (media / Compile / sources).value,
       (core / Compile / sources).value,
       (llm4sEval / Compile / sources).value,
+      (ragLoaderApi / Compile / sources).value,
+      (ragLoaderTestkit / Compile / sources).value,
+      (ragCore / Compile / sources).value,
+      (ragDocuments / Compile / sources).value,
+      (ragS3 / Compile / sources).value,
       (rag / Compile / sources).value,
       (ragTestkit / Compile / sources).value,
       (vectorstoreElasticsearch / Compile / sources).value,
