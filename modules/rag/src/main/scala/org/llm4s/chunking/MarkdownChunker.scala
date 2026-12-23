@@ -27,8 +27,10 @@ import scala.util.matching.Regex
  */
 class MarkdownChunker extends DocumentChunker {
 
-  // A heading as CommonMark 4.2 has it (#4257): up to three spaces of indent, then one to six #s and its text
-  private val headingPattern: Regex = """^ {0,3}(#{1,6})\s+(.+)$""".r
+  // A heading as CommonMark 4.2 has it (#4257): up to three spaces of indent, then one to six #s and its text. The
+  // text starts at a non-whitespace character, so the spaces before it can end in one place only: with `.+` a line of
+  // spaces that is not a heading took quadratic time (#4275).
+  private val headingPattern: Regex = """^ {0,3}(#{1,6})\s+(\S.*)$""".r
 
   // A fenced code block as CommonMark has it (#3010): up to three spaces of indent, then three or more backticks or
   // tildes and an optional info string; it closes on a fence of the same character, at least as long, with nothing
