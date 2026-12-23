@@ -223,7 +223,9 @@ final private[graph] class RelayReceiver(
     if nested then
       SubagentEvents.TaskStarted
         .unapply(StreamEvent.Live(event))
-        .map(started => StreamEvent.Nested(started.child, StreamEvent.LiveGap(0)))
+        // decoded from what another runtime sent: a JSON null is read as a null
+        .flatMap(started => Option(started).flatMap(s => Option(s.child)))
+        .map(child => StreamEvent.Nested(child, StreamEvent.LiveGap(0)))
     else None
 
   /** The body of `frame`, when it can be read and is this thread's, each event its claim's. */
@@ -235,7 +237,10 @@ final private[graph] class RelayReceiver(
           .filter(body =>
             Seq[Any](body.sentAt, body.token, body.origin, body.tenantId).forall(_ != null) &&
               body.threadId == threadId && body.firstIndex >= 0 &&
-              body.events.forall(e => e.threadId == threadId.value && e.token == body.token)
+              body.events.forall(e =>
+                e.threadId == threadId.value && e.token == body.token &&
+                  Seq(e.runId, e.taskId, e.nodeId, e.name).forall(_ != null)
+              )
           )
           .toOption
       )

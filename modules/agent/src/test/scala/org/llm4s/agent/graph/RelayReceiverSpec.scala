@@ -357,10 +357,15 @@ class RelayReceiverSpec extends AnyFlatSpec with Matchers:
   it should "refuse a frame with a null where a value belongs, whether it has room for it or not" in {
     val nulls = Vector("events" -> ujson.Null, "events" -> ujson.Arr(ujson.Null)) ++
       Vector("sentAt", "threadId", "token", "origin").map(_ -> ujson.Null)
+    val inEvent = Vector("threadId", "runId", "token", "taskId", "nodeId", "name")
     def frames(f: Fixture) =
       nulls.map { (name, value) =>
         val frame = RelayFrame.of(f.body(5, 2, 1, 1000, Seq("x")))
         frame.envelope(name) = value
+        frame
+      } ++ inEvent.map { name =>
+        val frame = RelayFrame.of(f.body(5, 2, 1, 1000, Seq("x")))
+        frame.envelope("events")(0)(name) = ujson.Null
         frame
       } :+ RelayFrame(RelayRoute.of(Thread), ujson.Null)
 
@@ -368,7 +373,7 @@ class RelayReceiverSpec extends AnyFlatSpec with Matchers:
     roomy.delivered(1, 5)
     frames(roomy).foreach(roomy.receiver.offer)
     roomy.receiver.next(1) shouldBe empty
-    roomy.rejected("seal") shouldBe nulls.size + 1.0
+    roomy.rejected("seal") shouldBe nulls.size + inEvent.size + 1.0
 
     val full = Fixture(settings = RelaySettings.default.withOutboundFrames(1))
     full.delivered(1, 5)
@@ -376,6 +381,16 @@ class RelayReceiverSpec extends AnyFlatSpec with Matchers:
     frames(full).foreach(full.receiver.offer)
     full.texts(full.receiver.next(1)) shouldBe Vector("a")
     full.receiver.lostBefore(full.record(2, 5, RunEvent.RunCompleted)) shouldBe None
+  }
+
+  it should "show a nested subscriber a child's start that names no child, and tell of none" in {
+    Seq(ujson.Null, ujson.Obj("child" -> ujson.Null), ujson.Str("no child")).foreach { payload =>
+      val f = Fixture(nested = true)
+      f.delivered(1, 5)
+      val started = f.event(5, "").withName("agent.task_started").withPayload(payload)
+      f.offer(f.body(5, 1, 1, 0, Seq.empty).withEvents(Vector(started)))
+      f.receiver.next(1) shouldBe Vector(StreamEvent.Live(started))
+    }
   }
 
   it should "tell a nested subscriber that a relayed child's live events are not sent to it" in {
