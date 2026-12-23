@@ -472,6 +472,7 @@ lazy val llm4s = (project in file("."))
     ragLoaderApi,
     ragLoaderTestkit,
     ragCore,
+    ragS3,
     rag,
     ragTestkit,
     vectorstoreElasticsearch,
@@ -1224,7 +1225,6 @@ lazy val ragCore = (project in file("modules/rag-core"))
     media,
     core % "compile->compile;test->test",
     ragLoaderApi,
-    ragLoaderTestkit % Test, // S3DocumentSource passes the SourceConnectorContract (#4290)
     llm4sEval,
     knowledgegraph,
     prompt, // GraphRAG fences questions and graph text in its prompts (#2982)
@@ -1252,13 +1252,11 @@ lazy val ragCore = (project in file("modules/rag-core"))
     Compile / mainClass             := None,
     Compile / discoveredMainClasses := Seq.empty,
     libraryDependencies ++= Seq(
-      // The six heavy dependencies this carve takes off `llm4s-core`.
+      // The heavy dependencies this carve takes off `llm4s-core`.
       Deps.tika,
       Deps.poi,
       Deps.pdfbox,
       Deps.jsoup,
-      Deps.awsS3,
-      Deps.awsSts,
       Deps.ujson,
       // No longer inherited from `commonSettings` (see the note there). `vectorstore` and
       // `rag.permissions.pg` open both SQLite and Postgres connections, pooled by Hikari.
@@ -1271,9 +1269,26 @@ lazy val ragCore = (project in file("modules/rag-core"))
     )
   )
 
+// `llm4s-rag-s3` (#4300): the S3 loader and connector, and the only RAG module with the AWS SDK.
+lazy val ragS3 = (project in file("modules/rag-s3"))
+  // `openai` is test-only: the specs build from `RAGConfig.default`, which names it
+  .dependsOn(ragCore, core % "test->test", ragLoaderTestkit % Test, openai % "test->compile")
+  .settings(
+    name := "llm4s-rag-s3",
+    commonSettings,
+    // Measured 75.84% statement coverage (`sbt "coverage; ragS3/test; ragS3/coverageReport"`) as carved out of
+    // `llm4s-rag-core`. Floor is the measured value rounded down to the nearest 5. Never lower it.
+    coverageFloor(75),
+    libraryDependencies ++= Seq(
+      Deps.awsS3,
+      Deps.awsSts,
+      Deps.scalatest % Test
+    )
+  )
+
 // `llm4s-rag` (#4300): no code of its own, only the dependency on all of RAG.
 lazy val rag = (project in file("modules/rag"))
-  .dependsOn(ragCore)
+  .dependsOn(ragCore, ragS3)
   .settings(
     name := "llm4s-rag",
     commonSettings,
@@ -3110,6 +3125,7 @@ lazy val docs = (project in file("modules/docs"))
     ragLoaderApi,
     ragLoaderTestkit,
     ragCore,
+    ragS3,
     rag,
     ragTestkit,
     vectorstoreElasticsearch,
@@ -3195,6 +3211,7 @@ lazy val docs = (project in file("modules/docs"))
       (ragLoaderApi / Compile / sources).value,
       (ragLoaderTestkit / Compile / sources).value,
       (ragCore / Compile / sources).value,
+      (ragS3 / Compile / sources).value,
       (rag / Compile / sources).value,
       (ragTestkit / Compile / sources).value,
       (vectorstoreElasticsearch / Compile / sources).value,

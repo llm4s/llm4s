@@ -134,6 +134,7 @@ object ModulesCatalogue {
       "llm4s-workspace-shared"          -> Meta("Agents and tools", "reference/workspace-sandbox", "0.4.0"),
       "llm4s-rag"                       -> Meta("RAG, memory and knowledge graphs", "guide/rag", "0.5.0"),
       "llm4s-rag-core"                  -> Meta("RAG, memory and knowledge graphs", "guide/rag", NextRelease),
+      "llm4s-rag-s3"         -> Meta("RAG, memory and knowledge graphs", "guide/document-loaders", NextRelease),
       "llm4s-rag-loader-api" -> Meta("RAG, memory and knowledge graphs", "guide/writing-a-connector", NextRelease),
       "llm4s-vectorstore-elasticsearch" -> Meta("RAG, memory and knowledge graphs", "guide/vector-store", "0.6.0"),
       "llm4s-vectorstore-redis"         -> Meta("RAG, memory and knowledge graphs", "guide/vector-store", "0.6.0"),

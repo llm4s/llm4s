@@ -7,7 +7,7 @@ parent: RAG and Data
 nav_order: 303
 grand_parent: User Guide
 type: guide
-module: llm4s-rag
+module: [llm4s-rag, llm4s-rag-s3]
 ---
 
 # Document Loaders
@@ -319,8 +319,8 @@ pages it links to were never seen, so a `sync` with a crawler skips its deletion
 
 ### S3Loader
 
-Objects in a bucket, extracted like files. It needs the AWS SDK, which `llm4s-rag` already depends
-on.
+Objects in a bucket, extracted like files. It is in `llm4s-rag-s3`, which
+brings the AWS SDK; `llm4s-rag` already depends on it, and an application on `llm4s-rag-core` adds it.
 
 ```scala
 import org.llm4s.rag.loader.s3.S3Loader

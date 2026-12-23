@@ -1326,7 +1326,7 @@ categories:
         description: "Advanced example showing custom S3 configuration."
         needs: "none"
         needs_detail: ""
-        modules: ["llm4s-rag-core"]
+        modules: ["llm4s-rag-s3"]
         run: "sbt \"samples/runMain org.llm4s.samples.rag.S3LoaderAdvancedExample\""
       - name: "S3LoaderExample"
         anchor: "s3-loader"
@@ -1335,7 +1335,7 @@ categories:
         description: "Example demonstrating S3 document loading and ingestion."
         needs: "service"
         needs_detail: "an S3 bucket with AWS credentials, or LocalStack (`docker run -d -p 4566:4566 localstack/localstack`), and an embedding model (`EMBEDDING_MODEL`)"
-        modules: ["llm4s-rag-core"]
+        modules: ["llm4s-rag-s3"]
         run: "sbt \"samples/runMain org.llm4s.samples.rag.S3LoaderExample\""
       - name: "WebCrawlerExample"
         anchor: "webcrawlerexample"

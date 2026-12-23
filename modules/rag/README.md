@@ -14,7 +14,8 @@ libraryDependencies += "org.llm4s" %% "llm4s-rag" % "<version>"
 Which release carries which module is in the
 [installation guide](../../docs/getting-started/installation.md); this README describes `main`.
 
-**The code is in `llm4s-rag-core`** ([`modules/rag-core`](../rag-core)), and this artifact depends on it. As parts of RAG
+**The code is in `llm4s-rag-core`** ([`modules/rag-core`](../rag-core)) and `llm4s-rag-s3` ([`modules/rag-s3`](../rag-s3)),
+and this artifact depends on both. As parts of RAG
 move to modules of their own ([#4300](https://github.com/llm4s/llm4s/issues/4300)), `llm4s-rag` depends on each of them
 and so keeps bringing everything; an application that wants less names `llm4s-rag-core` and the modules it uses.
 

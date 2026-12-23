@@ -27,7 +27,7 @@ object FrozenDependencies {
     Ban("org.jsoup", "HTML parsing; belongs to llm4s-rag"),
     Ban("com.alphacephei", "speech recognition (Vosk); belongs to llm4s-speech"),
     Ban("net.java.dev.jna", "native access for speech; belongs to llm4s-speech"),
-    Ban("software.amazon.awssdk", "cloud SDK; belongs to llm4s-rag or llm4s-bedrock"),
+    Ban("software.amazon.awssdk", "cloud SDK; belongs to llm4s-rag-s3 or llm4s-bedrock"),
     Ban("org.postgresql", "database driver; belongs to llm4s-memory-postgres or llm4s-rag"),
     Ban("org.xerial", "SQLite driver; belongs to llm4s-memory"),
     Ban("com.zaxxer", "connection pool; belongs to the Postgres modules"),
