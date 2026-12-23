@@ -10,6 +10,7 @@ import org.llm4s.vectorstore.{
   KeywordSearchResult,
   MetadataFilter,
   PgDataSources,
+  PgHnswIndex,
   ScoredRecord,
   VectorRecord
 }
@@ -160,13 +161,14 @@ final class PgSearchIndex private (
       val (whereClause, bind) = permissionFilter(auth, collectionIds, additionalFilter)
 
       // only rows of the query's dimension compare; the distance becomes (1 + cos) / 2, as in PgVectorStore (#3006)
-      val dim = queryVector.length
+      val dim     = queryVector.length
+      val ordered = PgHnswIndex.searchType(conn, vectorTableName, dim)
       val sql = s"""
         SELECT id, embedding, embedding_dim, content, metadata,
                (embedding::vector($dim)) <=> ?::vector($dim) AS distance
         FROM $vectorTableName
         WHERE embedding_dim = $dim AND ($whereClause)
-        ORDER BY (embedding::vector($dim)) <=> ?::vector($dim)
+        ORDER BY (embedding::$ordered) <=> ?::$ordered
         LIMIT ?
       """
 
@@ -474,34 +476,47 @@ final class PgSearchIndex private (
    * index on `(embedding::vector(n))` for the rows of dimension `n`, the expression [[query]] orders by. The same
    * indexes `PgVectorStore.createHnswIndex` builds on a table the two share (#3351). Call it after bulk loading; a
    * dimension added later needs another call. An index is rebuilt under a new name before the old one is dropped, so a
-   * failed build leaves the old one in place.
+   * failed build leaves the old one in place. For 2,001 to 4,000 dimensions the index is on `(embedding::halfvec(n))`,
+   * which needs pgvector 0.7 or later (#4283).
    *
    * @param m maximum connections per layer (pgvector's default 16)
    * @param efConstruction size of the candidate list while building (pgvector's default 64)
+   * @param concurrently build without blocking writes to the table (`CREATE INDEX CONCURRENTLY`): slower, and for a
+   *                     table in use
    */
-  def createHnswIndex(m: Int = 16, efConstruction: Int = 64): Result[Unit] =
-    Try(
-      withConnection(conn => org.llm4s.vectorstore.PgHnswIndex.buildAll(conn, vectorTableName, m, efConstruction))
-    ).toEither.left
-      .map(e =>
-        ProcessingError("pg-search-index", s"Failed to create HNSW index: ${Redaction.scrubKnown(e.getMessage)}")
-      )
+  def createHnswIndex(m: Int = 16, efConstruction: Int = 64, concurrently: Boolean = false): Result[Unit] =
+    hnsw("create HNSW index") { conn =>
+      val options = PgHnswIndex.Build(m, efConstruction, concurrently)
+      PgHnswIndex.buildAll(conn, vectorTableName, options, "pg-search-index")
+    }
 
   /**
    * Creates the HNSW index for the rows of dimension `dimensions` (see the other overload), whether or not the table
-   * holds any yet: 1 to 2,000 dimensions, pgvector's limit.
+   * holds any yet: 1 to 4,000 dimensions, pgvector's limit.
    */
   def createHnswIndex(dimensions: Int, m: Int, efConstruction: Int): Result[Unit] =
-    org.llm4s.vectorstore.PgHnswIndex.checkDimensions(dimensions, "pg-search-index").flatMap { _ =>
-      Try(
-        withConnection(conn =>
-          org.llm4s.vectorstore.PgHnswIndex.build(conn, vectorTableName, dimensions, m, efConstruction)
-        )
-      ).toEither.left
-        .map(e =>
-          ProcessingError("pg-search-index", s"Failed to create HNSW index: ${Redaction.scrubKnown(e.getMessage)}")
-        )
+    createHnswIndex(dimensions, m, efConstruction, concurrently = false)
+
+  /** Creates the HNSW index for the rows of dimension `dimensions`, blocking no writes if `concurrently`. */
+  def createHnswIndex(dimensions: Int, m: Int, efConstruction: Int, concurrently: Boolean): Result[Unit] =
+    PgHnswIndex.checkDimensions(dimensions, "pg-search-index").flatMap { _ =>
+      hnsw("create HNSW index") { conn =>
+        val options = PgHnswIndex.Build(m, efConstruction, concurrently)
+        PgHnswIndex.build(conn, vectorTableName, dimensions, options, "pg-search-index")
+      }
     }
+
+  /**
+   * Whether the table has an HNSW index for the rows of dimension `dimensions` that searches can use, so that an
+   * application can create it only when it is missing: `createHnswIndex` builds it again each time.
+   */
+  def hasHnswIndex(dimensions: Int): Result[Boolean] =
+    hnsw("look up HNSW index")(conn => Right(PgHnswIndex.exists(conn, vectorTableName, dimensions)))
+
+  private def hnsw[A](action: String)(f: Connection => Result[A]): Result[A] =
+    Try(withConnection(f)).toEither.left
+      .map(e => ProcessingError("pg-search-index", s"Failed to $action: ${Redaction.scrubKnown(e.getMessage)}"))
+      .flatMap(identity)
 
   override def initializeSchema(): Result[Unit] =
     Try {

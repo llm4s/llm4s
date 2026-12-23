@@ -54,6 +54,44 @@ builds a partial index on `(embedding::vector(n))` for each dimension `n`, and a
 over the rows of its query's dimension only. A rebuild builds the new index before dropping the old one. A search
 sets `hnsw.ef_search` to at least `topK` (pgvector's default, 40, would cap an indexed search at 40 rows).
 
+On a table in use, build with `concurrently = true` (`CREATE INDEX CONCURRENTLY`): a plain build blocks inserts, updates
+and deletes until it is done, which takes longer the larger the table is. A concurrent build takes longer still, and
+waits for the transactions already open on the table. If it fails, the old index stays and searches go on using it. If
+the process stops halfway, searches still have an index, and the next call clears what was left.
+
+One session at a time builds an index: a second call for the same dimension returns a `Left` at once. A session-level
+advisory lock sees to that, so behind a pooler in transaction mode, such as PgBouncer, build over a direct connection.
+
+`createHnswIndex` builds the index again each time it is called. To create it only when it is missing, ask first:
+
+```scala
+import org.llm4s.types.Result
+import org.llm4s.vectorstore.PgVectorStore
+
+def ensureIndex(store: PgVectorStore, dimensions: Int): Result[Unit] =
+  store.hasHnswIndex(dimensions).flatMap {
+    case true  => Right(())
+    case false => store.createHnswIndex(dimensions, m = 16, efConstruction = 64, concurrently = true)
+  }
+```
+
+pgvector indexes a `vector` of up to 2,000 dimensions. For 2,001 to 4,000, such as the 3,072 of OpenAI's
+`text-embedding-3-large`, the index is on `(embedding::halfvec(n))`, half precision, which needs pgvector 0.7 or later.
+The stored vectors stay as they are and the scores are computed from them. Above 4,000 dimensions a search compares
+every row.
+
+What half precision costs, as recall@10 against an exact search at full precision (200 queries over 19,800
+`text-embedding-3-large` vectors of 3,072 dimensions, an index with the default settings):
+
+| Search | Recall@10 |
+|---|---|
+| Every row, at half precision | 1.000 |
+| Index, `hnsw.ef_search` 40 (pgvector's default) | 0.971 |
+| Index, `hnsw.ef_search` 100 | 0.994 |
+| Index, `hnsw.ef_search` 200 | 0.996 |
+
+So the loss comes from the approximate index, not from the rounding. Expect lower figures on a larger table.
+
 Every store scores a search hit `(1 + cos) / 2`: identical vectors 1, orthogonal 0.5, opposite 0. A zero vector has
 no direction and scores 0. On Elasticsearch's default quantised index an opposite vector scores 0.5 (see
 [Elasticsearch](vector-store-elasticsearch)).
@@ -62,7 +100,7 @@ Every store's `list` returns records in insertion order, oldest first (a record 
 write), and pages that together hold every record once. `getBatch` and `deleteBatch` take any number of ids, and
 `upsertBatch` any number of records: pgvector binds the ids as one array, and the HTTP stores send a large batch in
 chunks (500 records, or 1,000 ids, per request). A permission index (`PgSearchIndex`) on a pgvector table builds the
-same HNSW indexes with its own `createHnswIndex()`.
+same HNSW indexes with its own `createHnswIndex()`, and has the same `hasHnswIndex`.
 
 **Setup:** Requires PostgreSQL with pgvector extension:
 ```sql

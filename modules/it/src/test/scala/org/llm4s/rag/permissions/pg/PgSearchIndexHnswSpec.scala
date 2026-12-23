@@ -6,8 +6,11 @@ import org.llm4s.rag.permissions._
 import org.llm4s.security.Secret
 import org.llm4s.error.ProcessingError
 import org.scalatest.BeforeAndAfterAll
+import org.scalatest.concurrent.Eventually
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
+
+import scala.concurrent.duration.DurationInt
 
 /**
  * `PgSearchIndex.createHnswIndex` builds the partial per-dimension HNSW index (#3351), and a permission search over
@@ -19,7 +22,9 @@ import org.scalatest.matchers.should.Matchers
  *   sbt "it/testOnly org.llm4s.rag.permissions.pg.PgSearchIndexHnswSpec"
  */
 @Docker
-class PgSearchIndexHnswSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll {
+class PgSearchIndexHnswSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll with Eventually {
+
+  implicit override val patienceConfig: PatienceConfig = PatienceConfig(10.seconds, 100.millis)
 
   private val pgUrl      = sys.env.get("PGVECTOR_TEST_URL")
   private val pgUser     = sys.env.getOrElse("PGVECTOR_USER", "postgres")
@@ -87,6 +92,19 @@ class PgSearchIndexHnswSpec extends AnyFlatSpec with Matchers with BeforeAndAfte
       }
     }
 
+  private def scans(indexName: String): Long =
+    scala.util.Using.resource(java.sql.DriverManager.getConnection(pgUrl.get, pgUser, pgPassword.reveal)) { conn =>
+      scala.util.Using.resource(
+        conn.prepareStatement("SELECT coalesce(sum(idx_scan), 0) FROM pg_stat_user_indexes WHERE indexrelname = ?")
+      ) { stmt =>
+        stmt.setString(1, indexName)
+        scala.util.Using.resource(stmt.executeQuery()) { rs =>
+          rs.next()
+          rs.getLong(1)
+        }
+      }
+    }
+
   "createHnswIndex" should "build a partial HNSW index for the rows of one dimension" in {
     Tier.require(searchIndex.isDefined, "PostgreSQL with pgvector not available")
     val indexes = hnswIndexes()
@@ -105,7 +123,42 @@ class PgSearchIndexHnswSpec extends AnyFlatSpec with Matchers with BeforeAndAfte
     Tier.require(searchIndex.isDefined, "PostgreSQL with pgvector not available")
     searchIndex.get.createHnswIndex(dimensions = 0, m = 16, efConstruction = 64).left.toOption.get shouldBe
       a[ProcessingError]
-    searchIndex.get.createHnswIndex(dimensions = 2001, m = 16, efConstruction = 64).isLeft shouldBe true
+    searchIndex.get.createHnswIndex(dimensions = 4001, m = 16, efConstruction = 64).isLeft shouldBe true
+  }
+
+  it should "build concurrently, and say which dimensions have an index (#4283)" in {
+    Tier.require(searchIndex.isDefined, "PostgreSQL with pgvector not available")
+    searchIndex.get.createHnswIndex(concurrently = true) shouldBe Right(())
+    hnswIndexes().keySet shouldBe Set(s"idx_${tableName}_hnsw_3")
+    searchIndex.get.hasHnswIndex(3) shouldBe Right(true)
+    searchIndex.get.hasHnswIndex(4) shouldBe Right(false)
+  }
+
+  it should "serve a permission search over 2,000 dimensions from a half-precision index (#4283)" in {
+    Tier.require(searchIndex.isDefined && reader.isDefined, "PostgreSQL with pgvector not available")
+    val dim = 2100
+    def wide(i: Int): Array[Float] =
+      Array.tabulate(dim)(d => if (d == 0) 1f else if (d == i + 1) 0.1f * (i + 1) else 0f)
+    (0 until 10).foreach { i =>
+      val path = if (i % 2 == 0) under("open") else under("closed")
+      searchIndex.get.ingest(path, s"wide-$i", Seq(ChunkWithEmbedding(s"wide $i", wide(i), 0))).isRight shouldBe true
+    }
+    def found(index: PgSearchIndex) = index
+      .query(reader.get, CollectionPattern.AllDescendants(root), wide(4), topK = 3)
+      .map(_.map(r => r.record.metadata.get("docId") -> r.score))
+
+    val before = found(searchIndex.get)
+    searchIndex.get.createHnswIndex(dimensions = dim, m = 16, efConstruction = 64) shouldBe Right(())
+    hnswIndexes()(s"idx_${tableName}_hnsw_$dim") should include("halfvec_cosine_ops")
+    found(searchIndex.get) shouldBe before
+
+    // so few rows are read and sorted unless the server is told not to
+    val url = s"${pgUrl.get}?options=-c%20enable_seqscan=off%20-c%20enable_sort=off"
+    scala.util.Using.resource(PgSearchIndex.fromJdbcUrl(url, pgUser, pgPassword, tableName).toOption.get) { indexed =>
+      found(indexed) shouldBe before
+    }(using _.close())
+    eventually(scans(s"idx_${tableName}_hnsw_$dim") should be > 0L)
+    before.map(_.flatMap(_._1)) shouldBe Right(Seq("wide-4", "wide-0", "wide-2"))
   }
 
   "A permission search" should "return topK authorised rows when topK is above the default scan budget" in {
