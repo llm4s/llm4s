@@ -1391,11 +1391,17 @@ private[llm4s] class JdkHttpClient(
         giveUp()
         throw if (connected()) new HttpTimeoutException("request timed out")
         else new HttpConnectTimeoutException("HTTP connect timed out")
-      case e: ExecutionException => throw e.getCause
+      case e: ExecutionException =>
+        // the stack of the thread that sent it says nothing of the application's call: this one's does
+        e.getCause.addSuppressed(new JdkHttpClient.CalledFrom)
+        throw e.getCause
   }
 }
 
 private[llm4s] object JdkHttpClient {
+
+  /** Suppressed in the failure of a call that was sent on another thread, for its stack: who made the call. */
+  final private class CalledFrom extends Exception("the call was made here")
 
   /** Whether a request's `timeout` covers the response's body on a JDK of this feature version (JDK-8208693). */
   def timeoutCoversBody(feature: Int): Boolean = feature >= 26
