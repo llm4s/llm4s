@@ -372,7 +372,7 @@ documentation and navigation. Packaging the pointer runs no Scaladoc, so `sbt ci
 
 Each of those files goes up with its `.asc` signature and its `.md5` and `.sha1` checksums, which is what Central
 requires, and nothing else: 16 files a module, 4 for the BOM and each relocation stub. Sonatype limits the organisation
-to **1,100 uploaded files a month** (1,000 until November 2026), and 0.6.0 uploaded 1,752. Two things that used to go up no longer do:
+to **1,500 uploaded files a month** (1,000 until November 2026, then 1,100 until December), and 0.6.0 uploaded 1,752. Two things that used to go up no longer do:
 
 - **Checksums of the signatures** (`.asc.md5`, `.asc.sha1`). sbt checksums every file it stages, the signatures
   included, and Central says "`.asc` files don't need checksum files"
@@ -385,7 +385,7 @@ to **1,100 uploaded files a month** (1,000 until November 2026), and 0.6.0 uploa
   every module's.
 
 The bundle is checked as it is built: `sonaBundle` fails on a checksum of a signature, a CycloneDX file, a file other
-than a POM or jar, a file without its `.asc`, `.md5` and `.sha1`, more than 16 files for one artifact, or more than 1,100
+than a POM or jar, a file without its `.asc`, `.md5` and `.sha1`, more than 16 files for one artifact, or more than 1,500
 in all. CI's `Kotlin, Java and framework consumers` job builds the same bundle on every pull request (`publishSigned sonaBundle` at a release version,
 signed with a throwaway key, never uploaded). What a release uploads follows from
 `sbt listPublishedArtifacts`: 16 files for each `artifact` line (the Scala 3 modules, and `llm4s-scalafix_2.13`, the
