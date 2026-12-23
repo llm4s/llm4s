@@ -57,6 +57,11 @@ class StructuredOutputSpec extends AnyFlatSpec with Matchers {
       Right(Invoice("Acme Supplies Ltd", 1250.0, "GBP", "office furniture"))
   }
 
+  it should "read a reply that cites a source before the object, as completeStructured does" in {
+    new Scripted(s"According to source [1]: $invoiceJson").completeStructuredOf[Invoice](conversation) shouldBe
+      Right(Invoice("Acme Supplies Ltd", 1250.0, "GBP", "office furniture"))
+  }
+
   it should "fail with a ValidationError for a reply that is not the type" in {
     val result = new Scripted("""{"vendor":"Acme"}""").completeStructuredOf[Invoice](conversation)
     result.left.map(_.getClass) shouldBe Left(classOf[ValidationError])
