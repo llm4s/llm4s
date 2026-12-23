@@ -231,6 +231,45 @@ class BenchmarkReportEdgeCasesSpec extends AnyFlatSpec with Matchers {
     report should include("answer_relevancy")
   }
 
+  it should "say which side has no score for a metric, not count it as 0" in {
+    val full    = createResult("full", 0.8, Map("faithfulness" -> 0.9, "context_recall" -> 0.8))
+    val partial = createResult("partial", 0.8, Map("faithfulness" -> 0.8))
+
+    metricLines(full, partial) should contain theSameElementsAs Seq(
+      "  faithfulness         -0.1000",
+      "  context_recall       N/A (no score in comparison)"
+    )
+    metricLines(partial, full) should contain theSameElementsAs Seq(
+      "  faithfulness         +0.1000",
+      "  context_recall       N/A (no score in baseline)"
+    )
+  }
+
+  it should "show the difference when a metric did score 0" in {
+    val base = createResult("base", 0.8, Map("context_recall" -> 0.8))
+    val zero = createResult("zero", 0.0, Map("context_recall" -> 0.0))
+
+    metricLines(base, zero) shouldBe Seq("  context_recall       -0.8000")
+    metricLines(zero, base) shouldBe Seq("  context_recall       +0.8000")
+  }
+
+  it should "show no metric differences against an experiment that failed" in {
+    val base = createResult("base", 0.8, Map("faithfulness" -> 0.9))
+
+    metricLines(base, ExperimentResult.failed(RAGExperimentConfig("failed"), "Error")) shouldBe
+      Seq("  faithfulness         N/A (no score in comparison)")
+  }
+
+  // the lines under "Per-Metric Differences:"
+  private def metricLines(baseline: ExperimentResult, comparison: ExperimentResult): Seq[String] =
+    BenchmarkReport
+      .comparison(ExperimentComparison(baseline, comparison))
+      .linesIterator
+      .dropWhile(_ != "Per-Metric Differences:")
+      .drop(1)
+      .takeWhile(_.nonEmpty)
+      .toSeq
+
   private def createResult(name: String, score: Double, metrics: Map[String, Double]): ExperimentResult = {
     val summary = EvalSummary(Seq.empty, metrics, score, 10)
     ExperimentResult(RAGExperimentConfig(name), Some(summary))

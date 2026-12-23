@@ -350,8 +350,12 @@ object BenchmarkReport {
 
     sb.append("Per-Metric Differences:\n")
     comparison.metricDiffs.foreach { case (metric, diff) =>
-      val sign = if (diff >= 0) "+" else ""
-      sb.append(f"  $metric%-20s $sign${Fixed(diff, 4)}\n")
+      // `metricDiffs` counts a metric with no score as 0, which reads here as a large gain or loss
+      val change =
+        if (comparison.baseline.metricScore(metric).isEmpty) "N/A (no score in baseline)"
+        else if (comparison.comparison.metricScore(metric).isEmpty) "N/A (no score in comparison)"
+        else s"${if (diff >= 0) "+" else ""}${Fixed(diff, 4)}"
+      sb.append(f"  $metric%-20s $change\n")
     }
 
     sb.append("\n" + "=" * 50 + "\n")
