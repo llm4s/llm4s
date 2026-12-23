@@ -413,29 +413,63 @@ class MCPClosedTransportSpec extends AnyFlatSpec with TestTimeLimit with Matcher
     }
   }
 
-  "Closing a client that another thread is closing" should "wait for that close, which its HTTP client is needed for" in
-    withSessionServer { (server, url) =>
-      val http            = Llm4sHttpClient.create()
-      val (asked, closes) = (new CountDownLatch(1), new AtomicBoolean(false))
-      // the first close is held up here, before it has sent the end of the session
-      val keys = new ApiKeyProvider {
-        def current(): Result[ApiKey] = {
-          if (closes.get) { asked.countDown(); Thread.sleep(200) }
-          Right(ApiKey("k"))
-        }
-      }
-      val options = MCPHttpOptions().withApiKey(keys).withHttpClient(http)
-      withClient(MCPServerConfig("http", StreamableHTTPTransport(url, "http", options), 10.seconds)) { client =>
-        client.initialize().isRight shouldBe true
-        closes.set(true)
-        val first = Thread.ofVirtual().start(() => client.close())
-        asked.await(5, TimeUnit.SECONDS) shouldBe true
-        client.close()
-        http.close() // the application's own, which it may close once its close of the MCP client has returned
-        first.join(5000)
-        eventually(server.sessions.asScala shouldBe empty)
+  /**
+   * A client that already ends its session on another thread, begun by `first`, is closed here, and right after that the
+   * HTTP client it was given, which the end of the session is still to be sent with. `closing` runs around the two.
+   */
+  private def closeBeside(first: MCPClientImpl => Unit, server: SessionServer, url: String)(
+    closing: (() => Unit) => Unit
+  ): Unit = {
+    val http  = Llm4sHttpClient.create()
+    val asked = new CountDownLatch(1)
+    // held up while the session is being ended, for which the key is asked for again
+    @volatile var ending = false
+    val keys = new ApiKeyProvider {
+      def current(): Result[ApiKey] = {
+        if (ending || server.handshake != Handshake && server.opened.get > 0) { asked.countDown(); Thread.sleep(300) }
+        Right(ApiKey("k"))
       }
     }
+    val options = MCPHttpOptions().withApiKey(keys).withHttpClient(http)
+    withClient(MCPServerConfig("http", StreamableHTTPTransport(url, "http", options), 10.seconds)) { client =>
+      // with another version the handshake is what ends the session, once the server has opened it
+      if (server.handshake == Handshake) {
+        client.initialize().isRight shouldBe true
+        ending = true
+      }
+      val other = Thread.ofVirtual().start(() => first(client))
+      asked.await(5, TimeUnit.SECONDS) shouldBe true
+      closing { () =>
+        client.close(); http.close()
+      }
+      other.join(5000)
+      server.opened.get shouldBe 1
+      eventually(server.sessions.asScala shouldBe empty)
+    }
+  }
+
+  "Closing a client that another thread is closing" should "wait for that close, which its HTTP client is needed for" in
+    withSessionServer((server, url) => closeBeside(_.close(), server, url)(_()))
+
+  it should "wait for it when interrupted meanwhile too, and keep the interrupt" in withSessionServer { (server, url) =>
+    closeBeside(_.close(), server, url) { close =>
+      val kept = new AtomicBoolean(false)
+      val closer = Thread.ofPlatform().start { () =>
+        close()
+        kept.set(Thread.currentThread().isInterrupted)
+      }
+      eventually(closer.getState shouldBe Thread.State.TIMED_WAITING)
+      closer.interrupt()
+      closer.join(5000)
+      kept.get shouldBe true
+    }
+  }
+
+  it should "wait for a handshake that is giving its session up over the protocol version" in withSessionServer {
+    (server, url) =>
+      server.handshake = Handshake.replace("2024-11-05", "1999-01-01")
+      closeBeside(_.initialize(): Unit, server, url)(_())
+  }
 
   "Closing a client on an interrupted thread" should "still end its session, and keep the interrupt" in
     withSessionServer { (server, url) =>

@@ -59,7 +59,7 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
   // Closes begun and ended. A handshake refuses to begin between the two, and gives up what it opened if one began since
   private val closesBegun                = new AtomicLong(0)
   private val closesEnded                = new AtomicLong(0)
-  private val closeLock                  = new ReentrantLock // held by a close while it runs
+  private val closeLock                  = new ReentrantLock // held while a transport is being closed
   private val sessionLock                = new ReentrantLock
   private var sessionEpoch               = 0L                // guarded by sessionLock
   private var lastRecovery: Result[Unit] = Right(())         // shared with waiters; guarded by sessionLock
@@ -102,9 +102,27 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
   }
 
   /** Closes `t`, which is then no longer the client's transport if it was. */
-  private def giveUp(t: MCPTransportImpl): Unit = {
+  private def giveUp(t: MCPTransportImpl): Unit = closing {
     transportRef.updateAndGet(current => current.filterNot(_ eq t)): Unit
     t.close()
+  }
+
+  /**
+   * Runs `body`, which closes a transport of this client: every close of one is made here, and they take turns. One that
+   * finds another under way waits for it, a second at most and on an interrupted thread too, whose interrupt is kept.
+   * For once a close has returned, its caller may close the HTTP client it supplied, which the other still needs.
+   */
+  private def closing(body: => Unit): Unit = {
+    val until       = System.nanoTime() + TimeUnit.SECONDS.toNanos(1)
+    var interrupted = Thread.interrupted()
+    var held        = false
+    while (!held && System.nanoTime() < until)
+      CancelledError.catchInterrupt(closeLock.tryLock(until - System.nanoTime(), TimeUnit.NANOSECONDS)) match {
+        case Right(got) => held = got
+        case Left(_)    => interrupted = true
+      }
+    if (interrupted) Thread.currentThread().interrupt()
+    Using.resource(new AutoCloseable { def close(): Unit = if (held) closeLock.unlock() })(_ => body)
   }
 
   private def wasClosed: LLMError = SimpleError(s"MCP client for ${config.name} was closed")
@@ -520,27 +538,12 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
   // Closes the transport connection and resets initialization state
   override def close(): Unit = {
     closesBegun.incrementAndGet(): Unit
-    val held = lockClose()
-    Using.resource(new AutoCloseable {
-      def close(): Unit = {
-        closesEnded.incrementAndGet(): Unit
-        if (held) closeLock.unlock()
+    Using.resource(new AutoCloseable { def close(): Unit = closesEnded.incrementAndGet(): Unit }) { _ =>
+      closing {
+        transportRef.getAndSet(None).foreach(_.close())
+        forgetTools()
       }
-    }) { _ =>
-      transportRef.getAndSet(None).foreach(_.close())
-      forgetTools()
     }
-  }
-
-  /**
-   * Waits for a close another thread is running, a second at most and on an interrupted thread too, whose interrupt is
-   * kept: once a close has returned, its caller may close the HTTP client it supplied, which the other still needs.
-   */
-  private def lockClose(): Boolean = {
-    val interrupted = Thread.interrupted()
-    val held        = CancelledError.catchInterrupt(closeLock.tryLock(1, TimeUnit.SECONDS))
-    if (interrupted || held.isLeft) Thread.currentThread().interrupt()
-    held.contains(true)
   }
 
   private def forgetTools(): Unit = {
