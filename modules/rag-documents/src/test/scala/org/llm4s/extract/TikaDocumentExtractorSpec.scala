@@ -107,14 +107,14 @@ class TikaDocumentExtractorSpec extends AnyFunSuite with Matchers {
   test("normalizePath should strip only a matching pair of quotes") {
     // Compared against the unquoted form rather than a literal: normalizePath resolves to an
     // absolute path, and what that looks like is platform-specific.
-    val plain = TikaDocumentExtractor.normalizePath("/tmp/a.txt")
-    TikaDocumentExtractor.normalizePath("\"/tmp/a.txt\"") shouldBe plain
-    TikaDocumentExtractor.normalizePath("'/tmp/a.txt'") shouldBe plain
-    TikaDocumentExtractor.normalizePath("  /tmp/a.txt  ") shouldBe plain
+    val plain = DocumentExtractor.normalizePath("/tmp/a.txt")
+    DocumentExtractor.normalizePath("\"/tmp/a.txt\"") shouldBe plain
+    DocumentExtractor.normalizePath("'/tmp/a.txt'") shouldBe plain
+    DocumentExtractor.normalizePath("  /tmp/a.txt  ") shouldBe plain
 
     // An apostrophe in the filename is part of the name, not a quote to strip.
-    TikaDocumentExtractor.normalizePath("/tmp/rory's.txt").getName shouldBe "rory's.txt"
-    TikaDocumentExtractor.normalizePath("\"/tmp/rory's.txt\"").getName shouldBe "rory's.txt"
+    DocumentExtractor.normalizePath("/tmp/rory's.txt").getName shouldBe "rory's.txt"
+    DocumentExtractor.normalizePath("\"/tmp/rory's.txt\"").getName shouldBe "rory's.txt"
   }
 
   // ================================= canExtract =================================

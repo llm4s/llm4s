@@ -472,6 +472,7 @@ lazy val llm4s = (project in file("."))
     ragLoaderApi,
     ragLoaderTestkit,
     ragCore,
+    ragDocuments,
     ragS3,
     rag,
     ragTestkit,
@@ -1253,9 +1254,6 @@ lazy val ragCore = (project in file("modules/rag-core"))
     Compile / discoveredMainClasses := Seq.empty,
     libraryDependencies ++= Seq(
       // The heavy dependencies this carve takes off `llm4s-core`.
-      Deps.tika,
-      Deps.poi,
-      Deps.pdfbox,
       Deps.jsoup,
       Deps.ujson,
       // No longer inherited from `commonSettings` (see the note there). `vectorstore` and
@@ -1264,7 +1262,25 @@ lazy val ragCore = (project in file("modules/rag-core"))
       Deps.sqlite,
       Deps.hikariCP,
       Deps.scalatest % Test,
-      Deps.scalamock % Test,
+      Deps.scalamock % Test
+    )
+  )
+
+// `llm4s-rag-documents` (#4300): PDF, Word and the formats Tika parses, registered as `DocumentExtractor.default`
+// through `META-INF/services`, and the only RAG module with Tika, POI and PDFBox.
+lazy val ragDocuments = (project in file("modules/rag-documents"))
+  .dependsOn(ragCore)
+  .settings(
+    name := "llm4s-rag-documents",
+    commonSettings,
+    // Measured 80.56% statement coverage (`sbt "coverage; ragDocuments/test; ragDocuments/coverageReport"`) as carved
+    // out of `llm4s-rag-core`. Floor is the measured value rounded down to the nearest 5. Never lower it.
+    coverageFloor(80),
+    libraryDependencies ++= Seq(
+      Deps.tika,
+      Deps.poi,
+      Deps.pdfbox,
+      Deps.scalatest % Test,
       Deps.tikaMiscOfficeTest
     )
   )
@@ -1288,7 +1304,7 @@ lazy val ragS3 = (project in file("modules/rag-s3"))
 
 // `llm4s-rag` (#4300): no code of its own, only the dependency on all of RAG.
 lazy val rag = (project in file("modules/rag"))
-  .dependsOn(ragCore, ragS3)
+  .dependsOn(ragCore, ragDocuments, ragS3)
   .settings(
     name := "llm4s-rag",
     commonSettings,
@@ -3125,6 +3141,7 @@ lazy val docs = (project in file("modules/docs"))
     ragLoaderApi,
     ragLoaderTestkit,
     ragCore,
+    ragDocuments,
     ragS3,
     rag,
     ragTestkit,
@@ -3211,6 +3228,7 @@ lazy val docs = (project in file("modules/docs"))
       (ragLoaderApi / Compile / sources).value,
       (ragLoaderTestkit / Compile / sources).value,
       (ragCore / Compile / sources).value,
+      (ragDocuments / Compile / sources).value,
       (ragS3 / Compile / sources).value,
       (rag / Compile / sources).value,
       (ragTestkit / Compile / sources).value,

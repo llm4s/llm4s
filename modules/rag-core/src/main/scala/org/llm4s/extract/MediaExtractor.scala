@@ -12,16 +12,16 @@ import scala.util.{ Failure, Success, Try }
 
 /**
  * Media-aware extraction: reads a file and returns it as text, an image, audio samples
- * or video frames, discriminated by the MIME type Tika sniffs from its content.
+ * or video frames, discriminated by the MIME type detected from its content and name.
  *
  * Kept separate from [[DocumentExtractor]] on purpose. Document loading wants text and
  * metadata from anything text-bearing; multimodal embedding wants the decoded media
- * itself. The two share only the initial Tika sniff, and the audio and video cases
+ * itself. The two share only the initial type detection, and the audio and video cases
  * overlap `llm4s-speech` and `llm4s-image` rather than RAG, so this may not stay here.
  *
- * The sniff stays here because it needs Tika; the vocabulary it resolves to
+ * The vocabulary it resolves to
  * ([[org.llm4s.media.MediaCategory]]) lives in `llm4s-media`, so the modules that would
- * consume audio and video branches can name the same categories without inheriting Tika.
+ * consume audio and video branches can name the same categories without depending on RAG.
  */
 object MediaExtractor {
 
@@ -49,11 +49,11 @@ object MediaExtractor {
    * @return the extracted content, or a [[org.llm4s.error.ProcessingError]]
    */
   def extractAny(inputPath: String): Result[Extracted] = {
-    val file = TikaDocumentExtractor.normalizePath(inputPath)
+    val file = DocumentExtractor.normalizePath(inputPath)
     if (!file.exists() || !file.isFile)
       Left(ProcessingError("media-extraction", s"File not found: ${file.getPath}"))
     else {
-      val mimeType = TikaDocumentExtractor.detectMimeType(file)
+      val mimeType = DocumentExtractor.default.detectMimeType(file)
       logger.debug(s"[ExtractAny] Processing: ${file.getPath} (MIME: $mimeType)")
 
       MediaCategory.fromMimeType(mimeType) match {
@@ -62,9 +62,9 @@ object MediaExtractor {
           unsupported("audio", file, s"Audio extraction not yet implemented (MIME: $mimeType)")
         case Some(MediaCategory.Video) =>
           unsupported("video", file, s"Video extraction not yet implemented (MIME: $mimeType)")
-        // Text, application and anything Tika reports that we do not categorise all go to the
+        // Text, application and anything detected that we do not categorise all go to the
         // document extractor, which is the only branch that can make sense of them.
-        case _ => TikaDocumentExtractor.extractFromPath(inputPath).map(doc => TextContent(doc.text))
+        case _ => DocumentExtractor.default.extractFromPath(inputPath).map(doc => TextContent(doc.text))
       }
     }
   }

@@ -2,7 +2,7 @@
 package org.llm4s.rag.embed
 
 import org.llm4s.error.EmbeddingError
-import org.llm4s.extract.TikaDocumentExtractor
+import org.llm4s.extract.DocumentExtractor
 import org.llm4s.llmconnect.EmbeddingClient
 import org.llm4s.llmconnect.config.{ EmbeddingModelConfig, LocalEmbeddingModels }
 import org.llm4s.llmconnect.model._
@@ -62,11 +62,11 @@ final case class FileEmbeddingConfig(
  *
  * Encodes files of arbitrary MIME types into embedding vector sequences.
  *
- * MIME type is detected automatically via Apache Tika. Dispatch then
+ * MIME type is detected automatically. Dispatch then
  * depends on the media type:
  *
  *  - **Text-like files** (plain text, HTML, PDF, source code, …): text is
- *    extracted by [[org.llm4s.extract.TikaDocumentExtractor]], optionally chunked,
+ *    extracted by [[org.llm4s.extract.DocumentExtractor.default]], optionally chunked,
  *    then embedded via the supplied `EmbeddingClient`. Real embeddings are always
  *    produced.
  *
@@ -126,10 +126,10 @@ object FileEmbedder {
     val f = path.toFile
     if (!f.exists() || !f.isFile) return Left(EmbeddingError(None, s"File not found: $path", ProviderId("extractor")))
 
-    val mime = TikaDocumentExtractor.detectMimeType(f)
+    val mime = DocumentExtractor.default.detectMimeType(f)
     logger.debug(s"[FileEmbedder] MIME detected: $mime")
 
-    if (TikaDocumentExtractor.canExtract(mime)) encodeTextFile(f, mime, client, config)
+    if (DocumentExtractor.default.canExtract(mime)) encodeTextFile(f, mime, client, config)
     else if (mime.startsWith("image/")) encodeMediaFile(f, mime, Modality.Image, multimodal, config, seedXor = 0L)
     else if (mime.startsWith("audio/")) encodeMediaFile(f, mime, Modality.Audio, multimodal, config, AudioSeedXor)
     else if (mime.startsWith("video/")) encodeMediaFile(f, mime, Modality.Video, multimodal, config, VideoSeedXor)
@@ -143,7 +143,7 @@ object FileEmbedder {
     config: FileEmbeddingConfig
   ): Result[Seq[EmbeddingVector]] =
     // the exact file: a name ending in whitespace is not trimmed (#3027)
-    TikaDocumentExtractor.extractFromFile(file) match {
+    DocumentExtractor.extractFromFile(file) match {
       case Left(e) => Left(EmbeddingError(None, e.message, ProviderId("extractor")))
       case Right(document) =>
         val chunking = config.chunking

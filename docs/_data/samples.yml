@@ -1209,7 +1209,7 @@ categories:
         description: "Inspect what `llm4s-rag`'s document extraction makes of a file or a directory of files."
         needs: "none"
         needs_detail: ""
-        modules: ["llm4s-rag-core"]
+        modules: ["llm4s-rag-documents"]
         run: "sbt \"samples/runMain org.llm4s.samples.rag.DocumentExtractionInspector [file-or-directory]\""
       - name: "DocumentLoaderExample"
         anchor: "documentloaderexample"
@@ -1227,7 +1227,7 @@ categories:
         description: "This example demonstrates a complete RAG pipeline."
         needs: "provider"
         needs_detail: "a configured provider for the answers; embeddings are mocked unless `EMBEDDING_MODEL` names a real model"
-        modules: ["llm4s-memory", "llm4s-rag-core"]
+        modules: ["llm4s-memory", "llm4s-rag-documents"]
         run: "sbt \"samples/runMain org.llm4s.samples.rag.DocumentQAExample [docs-dir]\""
       - name: "EvalDatasetExample"
         anchor: "evaldatasetexample"

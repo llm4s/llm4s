@@ -48,6 +48,10 @@ flags:
     paths:
       - modules/rag-loader-testkit/src/main/scala
     carryforward: true
+  rag-documents:
+    paths:
+      - modules/rag-documents/src/main/scala
+    carryforward: true
   rag-s3:
     paths:
       - modules/rag-s3/src/main/scala

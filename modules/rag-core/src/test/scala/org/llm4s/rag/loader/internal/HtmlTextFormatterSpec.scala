@@ -1,7 +1,7 @@
 package org.llm4s.rag.loader.internal
 
 import org.llm4s.chunking.{ ChunkingConfig, MarkdownChunker }
-import org.llm4s.extract.TikaDocumentExtractor
+import org.llm4s.extract.DocumentExtractor
 import org.llm4s.testutil.LinearTime
 import org.scalatest.EitherValues
 import org.scalatest.flatspec.AnyFlatSpec
@@ -231,7 +231,7 @@ class HtmlTextFormatterSpec extends AnyFlatSpec with Matchers with EitherValues 
 
   it should "reach every consumer: an HTML file is extracted the same way" in {
     val html = "<html><body><ol><li>Stop<ul><li>Wait</li></ul></li><li>Start</li></ol></body></html>"
-    TikaDocumentExtractor
+    DocumentExtractor.default
       .extract(html.getBytes(StandardCharsets.UTF_8), "steps.html", Some("text/html"))
       .value
       .text shouldBe "1. Stop\n  • Wait\n2. Start"

@@ -7,7 +7,7 @@ parent: RAG and Data
 nav_order: 303
 grand_parent: User Guide
 type: guide
-module: [llm4s-rag, llm4s-rag-s3]
+module: [llm4s-rag, llm4s-rag-documents, llm4s-rag-s3]
 ---
 
 # Document Loaders
@@ -151,7 +151,9 @@ no `documentId`; a file that exists but cannot be extracted gives a `Failure` na
 
 ### File formats
 
-Every loader extracts a file's text with `TikaDocumentExtractor`, which reads these formats with no
+Every loader extracts a file's text with `TikaDocumentExtractor`, from `llm4s-rag-documents` (part of `llm4s-rag`;
+on `llm4s-rag-core` alone the loaders read text, HTML, XML and JSON, and any other format is a failure that names the
+module to add). It reads these formats with no
 further dependency:
 
 | Format | Read by |
@@ -167,7 +169,7 @@ whose `operation` is `unsupported-format`; its message names the format and the 
 default extension lists leave these formats out.
 
 To read them, add the Apache Tika parser module for the format to your own build, at the
-`tika-core` version `llm4s-rag` resolves, and add the extensions to the loader's `extensions`. Tika
+`tika-core` version `llm4s-rag-documents` resolves, and add the extensions to the loader's `extensions`. Tika
 finds a parser module on the classpath, so nothing else changes:
 
 ```sbt

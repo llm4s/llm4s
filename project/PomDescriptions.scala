@@ -116,6 +116,8 @@ object PomDescriptions {
       "The contract for LLM4S document connectors: paged changes from a cursor, reading by id, and who may read each document.",
     "llm4s-rag-loader-testkit" ->
       "Test suite for authors of LLM4S document connectors: the SourceConnector contract.",
+    "llm4s-rag-documents" ->
+      "PDF, Word and other document parsing for LLM4S RAG, with Apache Tika, POI and PDFBox.",
     "llm4s-rag-s3" ->
       "Amazon S3 document loader and connector for LLM4S RAG, also for LocalStack and MinIO.",
     "llm4s-rag-testkit" ->

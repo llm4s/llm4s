@@ -9,10 +9,8 @@ import org.apache.tika.mime.MediaType
 import org.apache.tika.parser.{ CompositeParser, ParseContext, Parser }
 import org.llm4s.error.ProcessingError
 import org.llm4s.types.Result
-import org.slf4j.LoggerFactory
 
-import java.io.{ ByteArrayInputStream, File, InputStream }
-import java.nio.file.Files
+import java.io.{ ByteArrayInputStream, File }
 import scala.util.{ Failure, Success, Try, Using }
 
 /**
@@ -24,11 +22,11 @@ import scala.util.{ Failure, Success, Try, Using }
  *   - Text files, in the charset their byte-order mark or Content-Type names, else UTF-8
  *   - HTML (as its text), XML and JSON
  *
- * `llm4s-rag` depends on `tika-core` alone, which detects formats but parses none (#3013). Any other format, such as
+ * `llm4s-rag-documents` depends on `tika-core` alone, which detects formats but parses none (#3013). Any other format, such as
  * `.doc`, `.rtf`, `.pptx`, `.xlsx`, `.odt` or `.epub`, is read only when the application adds the Apache Tika parser
  * module for it to its own build (`org.apache.tika:tika-parser-microsoft-module` for the Microsoft formats,
  * `tika-parser-miscoffice-module` for OpenDocument and EPUB, or `tika-parsers-standard-package` for all of them, at
- * the `tika-core` version `llm4s-rag` uses): Tika finds a parser module on the classpath. Without one, such a format
+ * the `tika-core` version `llm4s-rag-documents` uses): Tika finds a parser module on the classpath. Without one, such a format
  * is a `ProcessingError` whose `operation` is `unsupported-format` and whose message names the format and the module
  * to add. Text over 50 million characters is an error (`extracted-text-too-long`), never silently truncated.
  *
@@ -37,9 +35,7 @@ import scala.util.{ Failure, Success, Try, Using }
  * `org.llm4s.llmconnect.extractors.UniversalExtractor`, which were independent
  * implementations of the same job.
  */
-object TikaDocumentExtractor extends DocumentExtractor {
-
-  private val logger = LoggerFactory.getLogger(getClass)
+object TikaDocumentExtractor extends BytesDocumentExtractor {
 
   /** The most characters a Tika parser's extraction returns; a longer text is an error, not cut short (#3013). */
   val MaxExtractedChars: Int = 50 * 1000 * 1000
@@ -65,85 +61,17 @@ object TikaDocumentExtractor extends DocumentExtractor {
     )
 
   /** The largest file `extractFromPath` reads: 256 MiB. A larger one is refused before it is read (#3012). */
-  val MaxFileBytes: Long = 256L * 1024 * 1024
+  val MaxFileBytes: Long = DocumentExtractor.MaxFileBytes
 
   // MIME type constants -- the single source of truth for format dispatch.
   private val PdfMime  = "application/pdf"
   private val DocxMime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
-  override def extract(
-    content: Array[Byte],
-    filename: String,
-    mimeType: Option[String] = None
-  ): Result[ExtractedDocument] = {
-    val detectedMime = mimeType.getOrElse(detectMimeType(content, filename))
-    val format       = DocumentFormat.fromMimeType(detectedMime)
-
-    logger.debug(s"Extracting document: $filename (MIME: $detectedMime, format: ${format.name})")
-
-    extractText(content, detectedMime, filename).map { text =>
-      ExtractedDocument(
-        text = text,
-        metadata = Map(
-          "filename"   -> filename,
-          "mimeType"   -> detectedMime,
-          "byteLength" -> content.length.toString
-        ),
-        format = format
-      )
-    }
-  }
-
-  override def extractFromStream(
-    input: InputStream,
-    filename: String,
-    mimeType: Option[String] = None
-  ): Result[ExtractedDocument] =
-    // For streams, we need to read into bytes for MIME detection
-    // In the future, we could optimize by buffering only what's needed for detection
-    Try(input.readAllBytes()) match {
-      case Success(bytes) => extract(bytes, filename, mimeType)
-      case Failure(ex) =>
-        Left(ProcessingError("document-extraction", s"Failed to read input stream: ${ex.getMessage}", Some(ex)))
-    }
-
-  override def extractFromPath(path: String): Result[ExtractedDocument] = extractFromFile(normalizePath(path))
-
-  /**
-   * [[extractFromPath]] for a file named exactly, with no trimming or unquoting: what the loaders and `FileEmbedder`
-   * read, since a file name may end in whitespace (#3027).
-   */
-  private[llm4s] def extractFromFile(file: File): Result[ExtractedDocument] =
-    if (!file.exists() || !file.isFile)
-      Left(
-        ProcessingError(
-          "document-extraction",
-          s"File not found or not a regular file: ${file.getPath} " +
-            s"(exists=${file.exists()}, isFile=${file.isFile}, isDirectory=${file.isDirectory})"
-        )
-      )
-    else if (file.length() > MaxFileBytes)
-      Left(
-        ProcessingError(
-          "document-extraction",
-          s"'${file.getPath}' is ${file.length()} bytes, over the ${MaxFileBytes}-byte limit: not read"
-        )
-      )
-    else
-      Try(Files.readAllBytes(file.toPath)) match {
-        case Success(bytes) => extract(bytes, file.getName)
-        case Failure(ex) =>
-          logger.error(s"Failed to read ${file.getPath}: ${ex.getMessage}", ex)
-          Left(
-            ProcessingError("document-extraction", s"Failed to read '${file.getPath}': ${ex.getMessage}", Some(ex))
-          )
-      }
-
   override def detectMimeType(content: Array[Byte], filename: String): String =
     tika.detect(content, filename)
 
   /** Detect the MIME type of a file on disk, from its content and name. */
-  def detectMimeType(file: File): String =
+  override def detectMimeType(file: File): String =
     Try(tika.detect(file)).getOrElse("application/octet-stream")
 
   /**
@@ -154,61 +82,21 @@ object TikaDocumentExtractor extends DocumentExtractor {
     val mime = mimeType.toLowerCase(java.util.Locale.ROOT)
     mime == PdfMime ||
     mime == DocxMime ||
-    mime.startsWith("text/") ||
-    mime == "application/json" ||
-    mime == "application/xml" ||
+    TextDocumentExtractor.canExtract(mime) ||
     (!isMedia(mime) && hasTikaParser(mime))
   }
 
-  /**
-   * Resolve a user-supplied path, tolerating the whitespace and quoting that comes with
-   * paths pasted from a shell or typed at a prompt.
-   */
-  private[llm4s] def normalizePath(raw: String): File = {
-    val trimmed = raw.trim
-    val unquoted =
-      if (trimmed.length >= 2 && trimmed.startsWith("\"") && trimmed.endsWith("\""))
-        trimmed.substring(1, trimmed.length - 1)
-      else if (trimmed.length >= 2 && trimmed.startsWith("'") && trimmed.endsWith("'"))
-        trimmed.substring(1, trimmed.length - 1)
-      else trimmed
-    new File(unquoted).getAbsoluteFile
-  }
-
-  private def extractText(content: Array[Byte], mimeType: String, filename: String): Result[String] =
-    (mimeType match {
-      case PdfMime =>
-        extractPDF(content, filename)
-
-      case DocxMime =>
-        extractDocx(content, filename)
-
-      case mt if mt.startsWith("text/html") || mt == "application/xhtml+xml" =>
-        // the text of the page, not its markup, scripts and styles (#3013)
-        extractPlainText(content, filename, mt).map(html =>
-          org.llm4s.rag.loader.internal.HtmlContentExtractor.extract(html, "").content
-        )
-
-      case mt if mt.startsWith("text/") =>
-        // a text file is its content as written, a final newline included
-        extractPlainText(content, filename, mt)
-
-      case "application/json" | "application/xml" =>
-        extractPlainText(content, filename, mimeType)
-
+  override protected def extractText(content: Array[Byte], mimeType: String, filename: String): Result[String] =
+    // a derived text's trailing whitespace is the extractor's (PDFBox and POI end with a line break), not the document's
+    mimeType match {
+      case PdfMime  => extractPDF(content, filename).map(_.stripTrailing)
+      case DocxMime => extractDocx(content, filename).map(_.stripTrailing)
       case _ =>
-        // a parser module the application added, if it has one for this format
-        extractWithTika(content, filename, mimeType)
-    }).map(text => if (isDerived(mimeType)) text.stripTrailing else text)
-
-  /**
-   * A format whose text an extractor derives (PDF, Word, HTML, anything through Tika), as opposed to a text file read
-   * as it is: its trailing whitespace is the extractor's (PDFBox and POI end with a line break), not the document's,
-   * so every derived format ends at its last character.
-   */
-  private def isDerived(mimeType: String): Boolean =
-    mimeType.startsWith("text/html") || mimeType == "application/xhtml+xml" ||
-      !(mimeType.startsWith("text/") || mimeType == "application/json" || mimeType == "application/xml")
+        TextDocumentExtractor
+          .textOf(content, mimeType, filename)
+          // a parser module the application added, if it has one for this format
+          .getOrElse(extractWithTika(content, filename, mimeType).map(_.stripTrailing))
+    }
 
   private def extractPDF(content: Array[Byte], filename: String): Result[String] =
     Try {
@@ -251,17 +139,6 @@ object TikaDocumentExtractor extends DocumentExtractor {
             Some(ex)
           )
         )
-    }
-
-  /** `content` as text, in the charset its byte-order mark or `mimeType` names, else UTF-8 (#3013). */
-  private def extractPlainText(content: Array[Byte], filename: String, mimeType: String): Result[String] =
-    Try(org.llm4s.rag.loader.internal.TextDecoding.decode(content, mimeType)) match {
-      case Success(text) =>
-        logger.debug(s"Plain text extraction successful for $filename: ${text.length} characters")
-        Right(text)
-      case Failure(ex) =>
-        logger.error(s"Plain text extraction failed for $filename: ${ex.getMessage}", ex)
-        Left(ProcessingError("text-extraction", s"Failed to read text from '$filename': ${ex.getMessage}", Some(ex)))
     }
 
   private def isMedia(mime: String): Boolean =
@@ -321,4 +198,9 @@ object TikaDocumentExtractor extends DocumentExtractor {
   }
 
   private lazy val tikaVersion: String = Option(classOf[Tika].getPackage.getImplementationVersion).getOrElse("3.x")
+}
+
+/** Registers [[TikaDocumentExtractor]] as [[DocumentExtractor.default]] (`META-INF/services`). */
+final private[llm4s] class TikaDocumentExtractorProvider extends DocumentExtractorProvider {
+  override def extractor: DocumentExtractor = TikaDocumentExtractor
 }

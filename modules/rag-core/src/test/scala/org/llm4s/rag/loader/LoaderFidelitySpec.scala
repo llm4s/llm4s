@@ -1,13 +1,11 @@
 package org.llm4s.rag.loader
 
 import com.sun.net.httpserver.{ HttpExchange, HttpServer }
-import org.llm4s.extract.TikaDocumentExtractor
 import org.llm4s.rag.loader.internal.{ GlobPatternMatcher, HtmlContentExtractor, PinnedHttpClient, TextDecoding }
 import org.scalatest.EitherValues
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
-import java.io.ByteArrayOutputStream
 import java.net.{ InetAddress, InetSocketAddress }
 import java.nio.charset.StandardCharsets
 import scala.concurrent.duration.*
@@ -214,28 +212,5 @@ class LoaderFidelitySpec extends AnyFlatSpec with Matchers with EitherValues {
         }
       }
     }
-  }
-
-  "TikaDocumentExtractor" should "read a DOCX table's text, and an HTML file's text rather than its markup" in {
-    val out = new ByteArrayOutputStream()
-    scala.util.Using.resource(new org.apache.poi.xwpf.usermodel.XWPFDocument()) { doc =>
-      doc.createParagraph().createRun().setText("Body text")
-      val table = doc.createTable(1, 2)
-      table.getRow(0).getCell(0).setText("cell one")
-      table.getRow(0).getCell(1).setText("cell two")
-      doc.write(out)
-    }
-    val docx = TikaDocumentExtractor.extract(out.toByteArray, "t.docx").value.text
-    docx should include("Body text")
-    docx should include("cell one")
-    docx should include("cell two")
-    docx shouldBe docx.stripTrailing // derived text ends at its last character, as every format's does
-
-    val htmlText = TikaDocumentExtractor
-      .extract("<html><body><script>var x=1</script><p>Visible</p></body></html>".getBytes, "p.html", Some("text/html"))
-      .value
-      .text
-    htmlText should include("Visible")
-    (htmlText should not).include("var x")
   }
 }
