@@ -1,7 +1,7 @@
 package org.llm4s.config
 
 import org.llm4s.error.ConfigurationError
-import org.llm4s.llmconnect.auth.{ AuthConfig, IdentitySource }
+import org.llm4s.llmconnect.auth.{ AuthConfig, IdentitySource, SpiffeSocket }
 import org.llm4s.llmconnect.config.ProviderTimeouts
 import org.llm4s.llmconnect.spi.ProviderRegistry
 import org.llm4s.security.Secret
@@ -68,7 +68,7 @@ private[config] object NamedProviderConfigNormalizer:
             case (None, None) if usesSocket =>
               audience
                 .toRight(ConfigurationError(s"$path needs ${AuthConfig.IdentityTokenAudienceKey} with a SPIFFE socket"))
-                .map(a => Some(AuthConfig(IdentitySource.Socket(socket, a, spiffeId), rest)))
+                .map(a => Some(AuthConfig(IdentitySource.Socket(SpiffeSocket(a, socket, spiffeId)), rest)))
             case (Some(file), None) =>
               Try(Path.of(file).toAbsolutePath.normalize).toEither.left
                 .map(e =>

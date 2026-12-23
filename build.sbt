@@ -2083,18 +2083,19 @@ lazy val spiffe = (project in file("modules/spiffe"))
   .settings(
     name := "llm4s-spiffe",
     commonSettings,
+    coverageFloor(70),
     Test / fork                     := true,
     Compile / mainClass             := None,
     Compile / discoveredMainClasses := Seq.empty,
     libraryDependencies ++= Seq(
       Deps.spiffeCore,
-      Deps.spiffeNettyLinux % Runtime,
-      Deps.spiffeNettyMac   % Runtime,
+      Deps.spiffeNettyLinux  % Runtime,
+      Deps.spiffeNettyMac    % Runtime,
       Deps.spiffeNettyMacArm % Runtime,
-      Deps.grpcApi          % Test,
-      Deps.grpcStub         % Test,
-      Deps.grpcProtobuf     % Test,
-      Deps.scalatest        % Test
+      Deps.grpcApi           % Test,
+      Deps.grpcStub          % Test,
+      Deps.grpcProtobuf      % Test,
+      Deps.scalatest         % Test
     )
   )
 

@@ -496,6 +496,10 @@ object StabilityTiers {
     GrowthExempt("org.llm4s.context.tokens.TokenizerId", "a single-name identifier"),
     GrowthExempt("org.llm4s.llmconnect.ProviderExchangeLogging.Enabled", "a single-value wrapper over the sink"),
     GrowthExempt(
+      "org.llm4s.llmconnect.auth.IdentitySource.Socket",
+      "an identity source case holding only its settings class, which may grow"
+    ),
+    GrowthExempt(
       "org.llm4s.llmconnect.auth.IdentitySource.File",
       "an identity source case holding only the token file's path"
     ),

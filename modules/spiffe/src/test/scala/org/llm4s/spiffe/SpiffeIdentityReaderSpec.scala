@@ -4,7 +4,7 @@ import io.grpc.{ Server, ServerBuilder, Status }
 import io.grpc.stub.StreamObserver
 import io.spiffe.workloadapi.grpc.{ SpiffeWorkloadAPIGrpc, Workload }
 import org.llm4s.error.{ AuthenticationError, ConfigurationError }
-import org.llm4s.llmconnect.auth.{ IdentitySource, IdentityTokenProvider }
+import org.llm4s.llmconnect.auth.{ IdentitySource, IdentityTokenProvider, SpiffeSocket }
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -58,7 +58,7 @@ class SpiffeIdentityReaderSpec extends AnyFlatSpec with Matchers:
     new String(Base64.getUrlDecoder.decode(token.split('.')(1)), StandardCharsets.UTF_8)
 
   private def provider(socket: String, spiffeId: Option[String] = None): IdentityTokenProvider =
-    IdentityTokenProvider.from(IdentitySource.Socket(Some(socket), "databricks", spiffeId))
+    IdentityTokenProvider.from(IdentitySource.Socket(SpiffeSocket("databricks", Some(socket), spiffeId)))
 
   "A SPIFFE socket source" should "read a new SVID on every fetch" in withAgent(Behaviour.Answer) { socket =>
     val source = provider(socket)
