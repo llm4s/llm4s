@@ -230,13 +230,16 @@ final private[graph] class RelayReceiver(
   private def read(frame: RelayFrame): Option[RelayBody] =
     Option
       .when(Text.depthWithin(frame.envelope, BoundedJson.MaxDepth + EnvelopeDepth))(
-        Try(upickle.default.read[RelayBody](frame.envelope)).toOption
+        // a JSON null is read as a null: checked within the `Try`, so that what throws on one is a frame that cannot be read
+        Try(upickle.default.read[RelayBody](frame.envelope))
+          .filter(body =>
+            Seq[Any](body.sentAt, body.token, body.origin, body.tenantId).forall(_ != null) &&
+              body.threadId == threadId && body.firstIndex >= 0 &&
+              body.events.forall(e => e.threadId == threadId.value && e.token == body.token)
+          )
+          .toOption
       )
       .flatten
-      .filter(body =>
-        body.threadId == threadId && body.firstIndex >= 0 &&
-          body.events.forall(e => e.threadId == threadId.value && e.token == body.token)
-      )
 
   private def within(at: Instant, now: Instant, ages: Int): Boolean =
     java.time.Duration.between(at, now).abs.compareTo(java.time.Duration.ofNanos(settings.maxAge.toNanos * ages)) <= 0

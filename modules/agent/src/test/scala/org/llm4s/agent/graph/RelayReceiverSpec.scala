@@ -354,6 +354,30 @@ class RelayReceiverSpec extends AnyFlatSpec with Matchers:
     f.receiver.lostBefore(end) shouldBe Some(StreamEvent.LiveGap(1))
   }
 
+  it should "refuse a frame with a null where a value belongs, whether it has room for it or not" in {
+    val nulls = Vector("events" -> ujson.Null, "events" -> ujson.Arr(ujson.Null)) ++
+      Vector("sentAt", "threadId", "token", "origin").map(_ -> ujson.Null)
+    def frames(f: Fixture) =
+      nulls.map { (name, value) =>
+        val frame = RelayFrame.of(f.body(5, 2, 1, 1000, Seq("x")))
+        frame.envelope(name) = value
+        frame
+      } :+ RelayFrame(RelayRoute.of(Thread), ujson.Null)
+
+    val roomy = Fixture()
+    roomy.delivered(1, 5)
+    frames(roomy).foreach(roomy.receiver.offer)
+    roomy.receiver.next(1) shouldBe empty
+    roomy.rejected("seal") shouldBe nulls.size + 1.0
+
+    val full = Fixture(settings = RelaySettings.default.withOutboundFrames(1))
+    full.delivered(1, 5)
+    full.offer(full.body(5, 1, 1, 0, Seq("a")))
+    frames(full).foreach(full.receiver.offer)
+    full.texts(full.receiver.next(1)) shouldBe Vector("a")
+    full.receiver.lostBefore(full.record(2, 5, RunEvent.RunCompleted)) shouldBe None
+  }
+
   it should "tell a nested subscriber that a relayed child's live events are not sent to it" in {
     val child = ChildRef(ThreadId("relayed/~task/c/1"), RunId("c"), AgentId.unsafe("c"), None, 1)
     def started(f: Fixture) =

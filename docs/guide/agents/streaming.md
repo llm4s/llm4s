@@ -594,11 +594,12 @@ stable carried in the payload, such as the tool call's `IdempotencyKey`, never b
   wait for them. `InMemoryLiveRelay` connects runtimes of one process; between processes you need a transport.
 - **A relayed run's last events can be lost** without a gap when the frame that carries them never arrives: nothing
   comes after it to count them. (One that finds the queue of a slow subscription full, `inbox_full`, is counted: a
-  `LiveGap` comes before the run's terminal event.) A subscription holds a run's terminal event for them only once it
-  has some of the run's live events, so it can get the terminal event first and lose them (counted as `hold_expired`):
-  when a run's live events all come in its last step, when a subscription joins in that step, and when its replay
-  reaches the run's end before it has taken any of them. In that last case it loses all of the run's live events, even
-  if it was made before the run began. The answer is in the run's result and the thread.
+  `LiveGap` comes before the run's terminal event, unless another runtime has taken the run over since.) A subscription
+  holds a run's terminal event for them only once it has some of the run's live events, so it can get the terminal
+  event first and lose them (counted as `hold_expired`): when a run's live events all come in its last step, when a
+  subscription joins in that step, and when its replay reaches the run's end before it has taken any of them. In that
+  last case it loses all of the run's live events, even if it was made before the run began. The answer is in the run's
+  result and the thread.
 
 See also the [observability guide](../observability/), the
 [migration note](../../reference/migration.html), and
