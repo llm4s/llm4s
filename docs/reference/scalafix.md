@@ -139,9 +139,10 @@ to 12), `GraphQAConfig` (7 to 15), `GraphRAGConfig` (7 to 10), `MCPTool` (4 to 5
 each), `ImageAnalysisResult` (7 to 8), `STTConfig` (5 to 6), `TTSConfig` (6 to 7), `ExtractionConfig` (4 to 7),
 `SourceTrackedGraph` (4 to 5), `GraphQuery.FindPath` (3 to 4), `GraphQueryResult` (4 to 5), `GraphHybridSearchResult`
 (4 to 5), `Neo4jGraphStore.Config` (5 to 6), `CrawlerConfig` (13 to 14), `SyncStats` (4 to 6),
-`BenchmarkRunnerOptions` (4 to 6), `MigrationStats` (4 to 5), `PgKeywordIndex.Config` (8 to 9),
+`BenchmarkRunnerOptions` (4 to 6), `MigrationStats` (4 to 5), `PgKeywordIndex.Config` (8 to 10),
+`SearchIndex.PgConfig` (8 to 9),
 `SQLiteKeywordIndex.Config` (2 to 3), `LangfuseConfig` (7 to 8), and the workspace protocol's `ExecuteCommandResponse`
-(6 to 7), `GetWorkspaceInfoResponse` (4 to 6) and `WorkspaceSandboxConfig` (8 to 15): 75 types, every public case
+(6 to 7), `GetWorkspaceInfoResponse` (4 to 6) and `WorkspaceSandboxConfig` (8 to 15): 76 types, every public case
 class of a published module whose constructor is longer than in 1.0.0. A pattern with any other number of arguments is
 left alone.
 

@@ -12,7 +12,7 @@ import org.llm4s.rag.{ RAG, RAGConfig }
 import org.llm4s.rag.permissions._
 import org.llm4s.security.Secret
 import org.llm4s.types.Result
-import org.llm4s.vectorstore.{ PgVectorStore, VectorRecord }
+import org.llm4s.vectorstore.{ KeywordMatch, PgKeywordRanking, PgKeywordSearchOptions, PgVectorStore, VectorRecord }
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -186,6 +186,55 @@ class PgSearchIndexRagConsistencySpec extends AnyFlatSpec with Matchers with Bef
       ids(UserAuthorization.Admin, "monday").toSet shouldBe Set("open", "secret")
       ids(UserAuthorization.Admin, "   ") shouldBe empty
     } finally pipeline.close()
+  }
+
+  it should "answer a question whose rare word only a collection the caller cannot read holds (#4291)" in {
+    val url        = requirePg()
+    val (index, _) = newIndex(url, "rare")
+    def reopen(options: PgKeywordSearchOptions): PgSearchIndex = {
+      val opened =
+        PgSearchIndex(index.pgConfig.get.copy(keywordSearch = options)).fold(e => fail(e.formatted), identity)
+      openIndexes += opened
+      opened
+    }
+    val anyTerm    = PgKeywordSearchOptions().withMatching(KeywordMatch.AnyTerm)
+    val open       = collection(index, "rare-open")
+    val restricted = collection(index, "rare-restricted", Set(user1))
+    val pipeline   = rag(index)
+    try {
+      (1 to 3).foreach { i =>
+        pipeline.ingestWithPermissions(open, s"open$i", "Invoice refund, refund of an invoice.").isRight shouldBe true
+      }
+      pipeline.ingestWithPermissions(restricted, "secret", "Zephyr is a courier.").isRight shouldBe true
+
+      val question = "How do I get a refund when my invoice was charged twice by Zephyr?"
+      def ids(index: PgSearchIndex, auth: UserAuthorization): Seq[String] =
+        index
+          .keywordQuery(auth, CollectionPattern.All, question, 3, None)
+          .fold(e => fail(e.formatted), _.flatMap(_.metadata.get("docId")))
+
+      ids(index, UserAuthorization.Admin) shouldBe empty // by default a chunk must hold every word
+      // with one candidate the rare word alone chooses the documents, until too few of them may be read
+      Seq(reopen(anyTerm), reopen(anyTerm.withMaxCandidates(1))).foreach { searched =>
+        ids(searched, outsiderAuth).toSet shouldBe Set("open1", "open2", "open3")
+        ids(searched, user1Auth).head shouldBe "secret"
+        ids(searched, UserAuthorization.Admin).head shouldBe "secret"
+      }
+    } finally pipeline.close()
+  }
+
+  it should "learn which words are rare from the statistics of its full-text index (#4291)" in {
+    val url              = requirePg()
+    val (index, vectors) = newIndex(url, "stats")
+    val open             = collection(index, "stats-open")
+    val chunks           = (0 until 1200).map(i => ChunkWithEmbedding(s"common number$i", Array(0.1f, 0.2f, 0.3f), i))
+    index.ingest(open, "doc", chunks, Map.empty, Set.empty).isRight shouldBe true
+    Using.resource(connect(url)) { conn =>
+      Using.resource(conn.createStatement())(_.execute(s"ANALYZE $vectors"))
+      val terms = PgKeywordRanking.Terms(Seq("common"), Seq.empty)
+      // the sample read without statistics is 1,000 rows
+      PgKeywordRanking.weigh(conn, PgSearchIndex.target(vectors), terms)._1.map(_.documents) shouldBe Seq(1200.0)
+    }
   }
 
   it should "be served by the full-text index initializeSchema creates" in {

@@ -15,27 +15,28 @@ import scala.util.{ Try, Using }
 /**
  * PostgreSQL-based keyword index implementation using native full-text search.
  *
- * Uses PostgreSQL's tsvector/tsquery for efficient text indexing and ranking.
- * Provides BM25-like scoring via ts_rank_cd (cover density ranking).
+ * Uses PostgreSQL's tsvector/tsquery for efficient text indexing and ranking. A document must hold every word of
+ * the query, unless [[PgKeywordSearchOptions]] ask for any or some of them (#4291): those holding more of the words,
+ * and rarer ones, then rank first.
  *
  * Requirements:
  * - PostgreSQL 16+ (18+ recommended for best performance)
  *
  * Features:
  * - Native PostgreSQL full-text search with tsvector
- * - ts_rank_cd scoring for relevance ranking
+ * - ts_rank_cd scoring; BM25-like when not every word must match, a word's rarity read from PostgreSQL's own
+ *   statistics (kept by autovacuum, or `ANALYZE`)
  * - ts_headline for snippet highlighting
  * - GIN indexing for fast full-text lookups
  * - JSONB metadata storage with GIN index
  * - Connection pooling via HikariCP
  *
- * Query syntax (via websearch_to_tsquery):
- * - "hello world" - documents containing both terms
+ * Query syntax:
+ * - "hello world" - documents containing both terms, or either under [[KeywordMatch.AnyTerm]]
  * - "hello OR world" - documents containing either term
  * - "-hello" - exclude documents with hello
  * - "\"hello world\"" - exact phrase match
  *
- * @param dataSource JDBC connection pool: one the index created (HikariCP), or a caller-owned `javax.sql.DataSource`
  * The text search configuration (`language`) is fixed when the table is created: opening the table with another one
  * is a `Left`. PostgreSQL's parser makes a run of Chinese or Japanese text one word; a custom configuration such as
  * zhparser's segments it.
@@ -44,12 +45,14 @@ import scala.util.{ Try, Using }
  * @param tableName Base table name (creates {tableName}_keyword table, its name fitted to 63 bytes)
  * @param language PostgreSQL text search configuration (default: "english"), built-in or custom
  * @param ownsDataSource Whether to close dataSource on close()
+ * @param searchOptions How a query matches and ranks documents
  */
 final class PgKeywordIndex private (
   private val dataSource: DataSource,
   val tableName: String,
   val language: String,
-  val ownsDataSource: Boolean
+  val ownsDataSource: Boolean,
+  val searchOptions: PgKeywordSearchOptions
 ) extends KeywordIndex {
 
   /** `<tableName>_keyword`, fitted to Postgres's 63-byte identifiers (#3374). */
@@ -230,38 +233,7 @@ final class PgKeywordIndex private (
     topK: Int,
     filter: Option[MetadataFilter]
   ): Result[Seq[KeywordSearchResult]] =
-    Try {
-      if (query.trim.isEmpty) {
-        Seq.empty[KeywordSearchResult]
-      } else {
-        withConnection { conn =>
-          val (filterClause, filterParams) = filter.map(filterToSql).getOrElse(("TRUE", Seq.empty))
-
-          val sql = s"""
-            SELECT id, content, metadata, ts_rank_cd(content_tsv, query) AS score
-            FROM $keywordTableName, websearch_to_tsquery('$language', ?) AS query
-            WHERE content_tsv @@ query AND $filterClause
-            ORDER BY score DESC
-            LIMIT ?
-          """
-
-          Using.resource(conn.prepareStatement(sql)) { stmt =>
-            var paramIdx = 1
-            stmt.setString(paramIdx, query)
-            paramIdx += 1
-
-            filterParams.foreach { param =>
-              setParameter(stmt, paramIdx, param)
-              paramIdx += 1
-            }
-
-            stmt.setInt(paramIdx, topK)
-
-            Using.resource(stmt.executeQuery())(rs => collectResults(rs, includeHighlights = false))
-          }
-        }
-      }
-    }.toEither.left.map(e =>
+    find(query, topK, filter, snippetWords = None).toEither.left.map(e =>
       ProcessingError("pg-keyword-index", s"Search failed: ${Redaction.scrubKnown(e.getMessage)}")
     )
 
@@ -271,48 +243,66 @@ final class PgKeywordIndex private (
     snippetLength: Int,
     filter: Option[MetadataFilter]
   ): Result[Seq[KeywordSearchResult]] =
-    Try {
-      if (query.trim.isEmpty) {
-        Seq.empty[KeywordSearchResult]
-      } else {
-        withConnection { conn =>
-          val (filterClause, filterParams) = filter.map(filterToSql).getOrElse(("TRUE", Seq.empty))
-
-          // ts_headline options:
-          // StartSel/StopSel - highlight markers
-          // MaxFragments - number of fragments to return
-          // MaxWords - maximum words per fragment
-          val maxWords = math.max(10, snippetLength / 5) // Approximate words from snippet length
-          val sql = s"""
-            SELECT id, content, metadata,
-                   ts_rank_cd(content_tsv, query) AS score,
-                   ts_headline('$language', content, query,
-                     'StartSel=<b>, StopSel=</b>, MaxFragments=3, MaxWords=$maxWords, MinWords=5, FragmentDelimiter=...') AS highlight
-            FROM $keywordTableName, websearch_to_tsquery('$language', ?) AS query
-            WHERE content_tsv @@ query AND $filterClause
-            ORDER BY score DESC
-            LIMIT ?
-          """
-
-          Using.resource(conn.prepareStatement(sql)) { stmt =>
-            var paramIdx = 1
-            stmt.setString(paramIdx, query)
-            paramIdx += 1
-
-            filterParams.foreach { param =>
-              setParameter(stmt, paramIdx, param)
-              paramIdx += 1
-            }
-
-            stmt.setInt(paramIdx, topK)
-
-            Using.resource(stmt.executeQuery())(rs => collectResults(rs, includeHighlights = true))
-          }
-        }
-      }
-    }.toEither.left.map(e =>
+    // ts_headline's MaxWords, approximated from the snippet length
+    find(query, topK, filter, snippetWords = Some(math.max(10, snippetLength / 5))).toEither.left.map(e =>
       ProcessingError("pg-keyword-index", s"Search with highlights failed: ${Redaction.scrubKnown(e.getMessage)}")
     )
+
+  private def find(
+    query: String,
+    topK: Int,
+    filter: Option[MetadataFilter],
+    snippetWords: Option[Int]
+  ): Try[Seq[KeywordSearchResult]] =
+    Try {
+      if (query.trim.isEmpty) Seq.empty[KeywordSearchResult]
+      else
+        withConnection { conn =>
+          val (filterClause, filterParams) = filter.map(filterToSql).getOrElse(("TRUE", Seq.empty))
+          val bind = (_: Connection, stmt: PreparedStatement, from: Int) => {
+            filterParams.zipWithIndex.foreach { case (param, i) => setParameter(stmt, from + i, param) }
+            from + filterParams.size
+          }
+          val ranked =
+            if (searchOptions.matching == KeywordMatch.AllTerms) None
+            else {
+              val condition = PgKeywordRanking.Condition(filterClause, bind)
+              PgKeywordRanking.search(conn, target, query, topK, searchOptions, condition, snippetWords)
+            }
+          ranked.getOrElse(websearch(conn, query, topK, filterClause, bind, snippetWords))
+        }
+    }
+
+  private def target: PgKeywordRanking.Target =
+    PgKeywordRanking.Target(keywordTableName, "content_tsv", (keywordTableName, Some("content_tsv")), language)
+
+  /** Every term required, ranked with `ts_rank_cd`; and a query with no term to rank by, such as `-word`. */
+  private def websearch(
+    conn: Connection,
+    query: String,
+    topK: Int,
+    filterClause: String,
+    bind: (Connection, PreparedStatement, Int) => Int,
+    snippetWords: Option[Int]
+  ): Seq[KeywordSearchResult] = {
+    val highlight = snippetWords.fold("") { words =>
+      s""",
+                 ts_headline('$language', content, query,
+                   'StartSel=<b>, StopSel=</b>, MaxFragments=3, MaxWords=$words, MinWords=5, FragmentDelimiter=...') AS highlight"""
+    }
+    val sql = s"""
+          SELECT id, content, metadata, ts_rank_cd(content_tsv, query) AS score$highlight
+          FROM $keywordTableName, websearch_to_tsquery('$language', ?) AS query
+          WHERE content_tsv @@ query AND $filterClause
+          ORDER BY score DESC
+          LIMIT ?
+        """
+    Using.resource(conn.prepareStatement(sql)) { stmt =>
+      stmt.setString(1, query)
+      stmt.setInt(bind(conn, stmt, 2), topK)
+      Using.resource(stmt.executeQuery())(rs => collectResults(rs, includeHighlights = snippetWords.isDefined))
+    }
+  }
 
   override def get(id: String): Result[Option[KeywordDocument]] =
     Try {
@@ -563,6 +553,7 @@ object PgKeywordIndex {
    * @param url The JDBC URL to connect to, when given whole ([[Config.fromJdbc]]): it is used as it is, and `host`,
    *            `port` and `database` are then only what could be read from it. `withHost`, `withPort` and
    *            `withDatabase` clear it.
+   * @param searchOptions How a query matches and ranks documents
    */
   final case class Config(
     host: String = "localhost",
@@ -573,7 +564,8 @@ object PgKeywordIndex {
     tableName: String = "documents",
     maxPoolSize: Int = 10,
     language: String = "english",
-    url: Option[String] = None
+    url: Option[String] = None,
+    searchOptions: PgKeywordSearchOptions = PgKeywordSearchOptions.default
   ) {
     def jdbcUrl: String = url.getOrElse(s"jdbc:postgresql://$host:$port/$database")
 
@@ -585,6 +577,8 @@ object PgKeywordIndex {
     def withDatabase(db: String): Config              = copy(database = db, url = None)
     def withCredentials(u: String, p: Secret): Config = copy(user = u, password = p)
     def withJdbcUrl(jdbcUrl: String): Config          = copy(url = Some(jdbcUrl))
+
+    def withSearchOptions(options: PgKeywordSearchOptions): Config = copy(searchOptions = options)
   }
 
   object Config {
@@ -639,10 +633,11 @@ object PgKeywordIndex {
         }.toEither.left
           .map(createFailure)
           .flatMap { dataSource =>
-            open(dataSource, config.tableName, validatedLanguage, ownsDataSource = true).left.map { e =>
-              dataSource.close()
-              e
-            }
+            open(dataSource, config.tableName, validatedLanguage, ownsDataSource = true, config.searchOptions).left
+              .map { e =>
+                dataSource.close()
+                e
+              }
           }
       }
     }
@@ -652,11 +647,14 @@ object PgKeywordIndex {
     dataSource: DataSource,
     tableName: String,
     language: String,
-    ownsDataSource: Boolean
+    ownsDataSource: Boolean,
+    searchOptions: PgKeywordSearchOptions
   ): Result[PgKeywordIndex] =
-    Try(new PgKeywordIndex(dataSource, tableName, language, ownsDataSource)).toEither.left
-      .map(createFailure)
-      .flatMap(index => index.initializeSchema().map(_ => index))
+    searchOptions.validated("pg-keyword-index").flatMap { options =>
+      Try(new PgKeywordIndex(dataSource, tableName, language, ownsDataSource, options)).toEither.left
+        .map(createFailure)
+        .flatMap(index => index.initializeSchema().map(_ => index))
+    }
 
   private[vectorstore] def createFailure(e: Throwable): LLMError =
     ProcessingError("pg-keyword-index", s"Failed to create index: ${Redaction.scrubKnown(e.getMessage)}")
@@ -675,9 +673,26 @@ object PgKeywordIndex {
    * @return The keyword index or error
    */
   def apply(dataSource: DataSource, tableName: String, language: String): Result[PgKeywordIndex] =
+    apply(dataSource, tableName, language, PgKeywordSearchOptions.default)
+
+  /**
+   * Create a PgKeywordIndex with an existing `javax.sql.DataSource`, which is NOT closed when the index is closed.
+   *
+   * @param dataSource Existing `javax.sql.DataSource`, owned by the caller
+   * @param tableName Base table name
+   * @param language PostgreSQL text search configuration: a built-in one, or a custom one's name
+   * @param searchOptions How a query matches and ranks documents
+   * @return The keyword index or error
+   */
+  def apply(
+    dataSource: DataSource,
+    tableName: String,
+    language: String,
+    searchOptions: PgKeywordSearchOptions
+  ): Result[PgKeywordIndex] =
     SqlIdentifier.validate(tableName, "pg-keyword-index").flatMap { _ =>
       validateLanguage(language, "pg-keyword-index").flatMap { validatedLanguage =>
-        open(dataSource, tableName, validatedLanguage, ownsDataSource = false)
+        open(dataSource, tableName, validatedLanguage, ownsDataSource = false, searchOptions)
       }
     }
 

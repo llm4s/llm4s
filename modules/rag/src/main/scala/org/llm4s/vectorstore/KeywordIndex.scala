@@ -207,7 +207,7 @@ object KeywordIndex {
    * Create a PostgreSQL-based keyword index.
    *
    * Uses PostgreSQL native full-text search with tsvector/tsquery.
-   * Provides BM25-like scoring via ts_rank_cd (cover density ranking).
+   * Requires every word of a query, unless the configuration's [[PgKeywordSearchOptions]] say otherwise.
    *
    * @param config PostgreSQL configuration
    * @return New keyword index
