@@ -22,7 +22,7 @@ source modules/observability-prometheus/src/main/resources/reference.conf ff1830
 source modules/observability/src/main/resources/reference.conf d08a57e39eb1f2d46a77cf644e178f67d46a82d13e354917101108bae15c7686
 source modules/ollama/src/main/resources/reference.conf dcee125f6b6ba9f163c85bfc6a57a21b6a1d7fdaed87a201bb56ed561a8c41c1
 source modules/openai-compatible/src/main/resources/reference.conf deb6fcd604d35138d16c4485264cd5fc1333a22e295bfa1b6c4bce6d2761d7c6
-source modules/openai/src/main/resources/reference.conf fac0cf46399b9b8d1d5b5019f120eb232978cb2886f8518994ff549c1753a72c
+source modules/openai/src/main/resources/reference.conf 96ca0342de55de317755870d01ad334d4e5f35ce1d0071fe873b68996033a4ac
 source modules/providers/bedrock/src/main/resources/reference.conf 6ac10619771864e3d576fe9859f01729e18b2945afcd69566f6bbbf73ebfa7f2
 source modules/providers/cohere/src/main/resources/reference.conf 8fbf2fd8280f583cc5f75245224d931a2ec887fafe55c4f84e64a796620595d6
 source modules/providers/jev/src/main/resources/reference.conf 3b0d79f8bcc57f2ef014a9769b46bbd13cde53015bd200324502f01552647378
@@ -37,7 +37,7 @@ source modules/trace-opentelemetry/src/main/resources/reference.conf 0caaaaf2b78
 source modules/vectorstore-elasticsearch/src/main/resources/reference.conf a87eff0908a8fa705b01109e104768dd4da0f0f95eb8d91d779aa0bb11ad6469
 source modules/vectorstore-redis/src/main/resources/reference.conf e33a52da149c04730d536a2176975e9d775a9eb9509d2e48f2d45908759aa322
 source modules/workspace/workspaceClient/src/main/resources/reference.conf dbbe5a3723d9727c0b187ebecd876977952c1f7c2177fa6924232d8c8942680e
-page 7e173c2c8c4cecb5b8a867c11a309857acfa36a4f58077fb73be463fee1c59c9
+page 1d4d75611e5cc29656157b0d96fadbb6e18ff766f5ac4a07bec64bb05d6bd35f
 -->
 
 # Configuration Keys
@@ -59,7 +59,7 @@ sections under `llm4s.providers`, which the application declares. Their keys are
 [configuration guide](../getting-started/configuration), and the same guide lists
 [every environment variable llm4s reads](../getting-started/configuration#environment-variables-llm4s-reads).
 
-212 keys from 28 `reference.conf` files.
+213 keys from 28 `reference.conf` files.
 
 1. TOC
 {:toc}
@@ -161,6 +161,7 @@ The embedding model and each embedding provider's block, keyed by provider id.
 | `llm4s.embeddings.model` | - | - | `EMBEDDING_MODEL` | `llm4s-core` | The embedding model, as provider/model, such as "openai/text-embedding-3-small". |
 | `llm4s.embeddings.ollama.baseUrl` | - | - | `OLLAMA_EMBEDDING_BASE_URL` | `llm4s-ollama` | The Ollama embeddings API's base URL; default http://localhost:11434. |
 | `llm4s.embeddings.openai.baseUrl` | - | - | `OPENAI_EMBEDDING_BASE_URL` | `llm4s-openai` | The OpenAI embeddings API's base URL; default https://api.openai.com/v1. |
+| `llm4s.embeddings.openai.path` | - | - | `OPENAI_EMBEDDING_PATH` | `llm4s-openai` | The path under baseUrl that embedding requests go to, for a gateway that serves them elsewhere; default /embeddings when baseUrl ends in /v1, else /v1/embeddings. |
 | `llm4s.embeddings.voyage.baseUrl` | - | - | `VOYAGE_EMBEDDING_BASE_URL` | `llm4s-voyage` | The Voyage AI embeddings API's base URL; default https://api.voyageai.com/v1. |
 
 ## Reranker
