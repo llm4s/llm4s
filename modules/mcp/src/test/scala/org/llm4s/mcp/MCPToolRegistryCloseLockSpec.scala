@@ -6,7 +6,7 @@ import org.llm4s.types.Result
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
-import java.util.concurrent.{ CopyOnWriteArrayList, CountDownLatch, Semaphore, TimeUnit }
+import java.util.concurrent.{ ConcurrentHashMap, CopyOnWriteArrayList, CountDownLatch, Semaphore, TimeUnit }
 import java.util.concurrent.atomic.{ AtomicBoolean, AtomicInteger }
 import scala.concurrent.duration.*
 
@@ -102,14 +102,21 @@ class MCPToolRegistryCloseLockSpec extends AnyFlatSpec with Matchers {
   /** A registry with one connected client, whose `close` lasts until `release` has a permit, interrupted or not. */
   final private class SlowClose {
     val closing = new CountDownLatch(1)
+    val closed  = new CountDownLatch(1)
     val release = new Semaphore(0)
     val kept    = new AtomicBoolean(false)
+    val hurried = new AtomicBoolean(false) // whether the close was interrupted
 
     private val registry = new MCPToolRegistry(Seq(server), initializeOnStartup = false) {
       override private[mcp] def createMCPClient(s: MCPServerConfig): MCPClient = new MCPClient {
         override def initialize(): Result[Unit]               = Right(())
         override def getTools(): Result[Seq[ToolFunction[?]]] = Right(Seq.empty)
-        override def close(): Unit = { closing.countDown(); release.acquireUninterruptibly() }
+        override def close(): Unit = {
+          closing.countDown()
+          release.acquireUninterruptibly()
+          hurried.set(Thread.currentThread().isInterrupted)
+          closed.countDown()
+        }
       }
     }
     registry.refreshCache()
@@ -153,6 +160,48 @@ class MCPToolRegistryCloseLockSpec extends AnyFlatSpec with Matchers {
     waiting shouldBe true
     returned shouldBe true
     f.kept.get shouldBe true
+    // it has not been left to hang: the client's close was interrupted, which ends a server's process at once
+    f.closed.await(5, TimeUnit.SECONDS) shouldBe true
+    f.hurried.get shouldBe true
+  }
+
+  it should "leave alone a client that a lookup made after its server was closed" in {
+    val slow    = MCPServerConfig.streamableHTTP("slow", "http://127.0.0.1:1/mcp", 5.seconds)
+    val entered = new CountDownLatch(1)
+    val release = new CountDownLatch(1)
+    val clients = new ConcurrentHashMap[String, CopyOnWriteArrayList[StubClient]]()
+    val registry = new MCPToolRegistry(Seq(server, slow), initializeOnStartup = false) {
+      override private[mcp] def createMCPClient(s: MCPServerConfig): MCPClient = {
+        val client = new StubClient(gated = s.name == "slow", entered, release)
+        clients.computeIfAbsent(s.name, _ => new CopyOnWriteArrayList()).add(client)
+        client
+      }
+    }
+    def daemon(body: => Unit): Thread = {
+      val thread = new Thread(() => body)
+      thread.setDaemon(true)
+      thread.start()
+      thread
+    }
+    def stubs   = clients.get("stub")
+    val refresh = daemon(registry.refreshCache()) // still at the slow server, whose lock it holds
+    entered.await(5, TimeUnit.SECONDS) shouldBe true
+    val deadline                      = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+    def until(done: => Boolean): Unit = while (!done && System.nanoTime() < deadline) Thread.sleep(5)
+    until(stubs != null && stubs.size == 1)
+
+    val closer = daemon(registry.closeMCPClients())
+    until(stubs.get(0).closed.get == 1)
+    registry.withServerLock(server)(registry.createAndInitializeClient(server).isValid) shouldBe Some(true)
+    stubs.size shouldBe 2
+    closer.interrupt()
+    until(clients.get("slow").get(0).closed.get > 0)
+    release.countDown()
+    closer.join(5000)
+    refresh.join(5000)
+    stubs.get(1).closed.get shouldBe 0
+    registry.closeMCPClients()
+    stubs.get(1).closed.get shouldBe 1
   }
 
   it should "leave no client that a refresh was about to create when its wait is interrupted" in {

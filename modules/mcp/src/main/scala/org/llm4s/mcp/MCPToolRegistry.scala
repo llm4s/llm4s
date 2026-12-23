@@ -89,7 +89,7 @@ class MCPToolRegistry(
   // A server's last failures: how many in a row, and when it may be dialled again (#3080)
   private val failures: ConcurrentHashMap[String, FailedRefresh]     = new ConcurrentHashMap()
   private val refreshLocks: ConcurrentHashMap[String, ReentrantLock] = new ConcurrentHashMap()
-  // held while a server's client is closed, by a close that does not hold the server's refresh lock too
+  // held while a server's client is closed, by `closeMCPClients`: it does not always hold the server's refresh lock too
   private val closeLocks: ConcurrentHashMap[String, ReentrantLock] = new ConcurrentHashMap()
   // each server's pinned tool definitions (#3405), kept when its client is replaced or closed
   private val toolPins: ConcurrentHashMap[String, MCPClientImpl.ToolPins] = new ConcurrentHashMap()
@@ -260,16 +260,24 @@ class MCPToolRegistry(
    * interrupted (the caller then reports a cancellation, as for an interrupted refresh).
    */
   private[mcp] def withServerLock[A](server: MCPServerConfig)(body: => A): Option[A] = {
-    val lock = refreshLocks.computeIfAbsent(server.name, _ => new ReentrantLock())
+    val lock = lockOf(refreshLocks, server)
     CancelledError.catchInterrupt(lock.lockInterruptibly()) match {
       case Left(_) =>
         Thread.currentThread().interrupt()
         None
-      case Right(()) =>
-        // released whatever `body` throws, a fatal error included: a lock left held blocks every later lookup (#3992)
-        Using.resource(new AutoCloseable { def close(): Unit = lock.unlock() })(_ => Some(body))
+      case Right(()) => Some(unlocking(lock)(body))
     }
   }
+
+  private def lockOf(locks: ConcurrentHashMap[String, ReentrantLock], server: MCPServerConfig): ReentrantLock =
+    locks.computeIfAbsent(server.name, _ => new ReentrantLock())
+
+  /**
+   * Runs `body` and then unlocks `lock`, which this thread holds, whatever `body` throws, a fatal error included: a
+   * lock left held blocks every later lookup (#3992).
+   */
+  private def unlocking[A](lock: ReentrantLock)(body: => A): A =
+    Using.resource(new AutoCloseable { def close(): Unit = lock.unlock() })(_ => body)
 
   /**
    * `tool` as the registry hands it out (#3072): its handler finds the server's tool of that name when it is
@@ -394,24 +402,40 @@ class MCPToolRegistry(
    * server's `timeout`) and no client it created is left open; a server's failure backoff is cleared with its
    * client. A refresh includes `initialize` and each `tools/list` page, so a close may wait several timeouts.
    *
-   * Once this returns, no client of the registry is being closed any more, by another thread either, so the caller may
-   * close an HTTP client it supplied, which the end of a session is sent with. An interrupt changes that in one way: the
-   * clients are then closed without waiting for the refresh locks, and this waits 3 seconds more at most, for the
-   * closes and for whoever holds a lock. It logs a warning if they are not done by then, and they go on without the
-   * caller. The interrupt flag stays set (#3992).
+   * Once this returns, the clients are closed, by another thread that was at it too, and the caller may close an HTTP
+   * client it supplied, which the end of a session is sent with. Two ends of a session can still be on their way: one a
+   * server takes over a second to answer, and that of a session which a tool call was just opening, having lost its own.
+   *
+   * On a thread that is or gets interrupted, the clients are closed without waiting for the refresh locks (#3992). This
+   * still waits for those closes, and for whoever holds a lock, but 3 seconds at most. It then interrupts the closes,
+   * which kills a server process at once and gives up on an API key that is still being fetched, and waits a second
+   * more. What is not over by then goes on without the caller, and is logged as a warning. The interrupt flag stays set.
    */
   def closeMCPClients(): Unit = {
     logger.info(s"Closing ${mcpClients.size} MCP clients")
-    // The closing threads are never interrupted: that would fail the request that ends a session, or the fetch of its key
-    val inTurn = mcpServers.map(s => Thread.ofVirtual().start(() => withServerLock(s)(closeClientOf(s)): Unit))
-    CancelledError.catchInterrupt(inTurn.foreach(_.join())) match {
+    // Not interrupted with the caller: an interrupt fails the fetch of the key that the end of a session is sent with
+    val inTurn = mcpServers.map { server =>
+      server -> Thread.ofVirtual().start { () =>
+        val lock = lockOf(refreshLocks, server)
+        lock.lock()
+        unlocking(lock)(closeClientOf(server)(Option(mcpClients.remove(server.name))))
+      }
+    }
+    CancelledError.catchInterrupt(inTurn.foreach { case (_, thread) => thread.join() }) match {
       case Right(()) => logger.info("All MCP clients closed")
       case Left(_)   =>
-        // a connection left open at shutdown is worse than a race with the refresh that holds the lock
-        val atOnce = mcpServers.map(s => Thread.ofVirtual().start(() => closeClientOf(s)))
-        if (joined(inTurn ++ atOnce, MCPToolRegistry.CloseGrace)) logger.info("All MCP clients closed")
-        else
-          logger.warn(s"MCP clients are still being closed after ${MCPToolRegistry.CloseGrace}; not waiting any longer")
+        // A connection left open at shutdown is worse than a race with the refresh that holds the lock. Only the client
+        // of now is closed so, and not one that a lookup makes once its server is closed
+        val atOnce = inTurn.flatMap { case (server, thread) =>
+          val client = Option(mcpClients.get(server.name))
+          Option.when(thread.isAlive)(
+            Thread.ofVirtual().start(() => closeClientOf(server)(client.filter(mcpClients.remove(server.name, _))))
+          )
+        }
+        val closing = inTurn.map(_._2) ++ atOnce
+        if (!joined(closing, MCPToolRegistry.CloseGrace)) closing.foreach(_.interrupt())
+        if (joined(closing, MCPToolRegistry.HurriedGrace)) logger.info("All MCP clients closed")
+        else logger.warn("Not waiting any longer for MCP clients to close, or for a refresh of theirs to end")
         Thread.currentThread().interrupt()
     }
   }
@@ -438,12 +462,15 @@ class MCPToolRegistry(
     answered
   }
 
-  /** Closes `server`'s client. One that another thread is closing is waited for: its close has to be over for either. */
-  private def closeClientOf(server: MCPServerConfig): Unit = {
-    val closing = closeLocks.computeIfAbsent(server.name, _ => new ReentrantLock())
-    closing.lock()
-    Using.resource(new AutoCloseable { def close(): Unit = closing.unlock() }) { _ =>
-      Option(mcpClients.remove(server.name)).foreach { client =>
+  /**
+   * Closes the client of `server` that `taken` takes out of the registry, if any. A close of another thread's is waited
+   * for first: who finds no client may still rely on its being closed.
+   */
+  private def closeClientOf(server: MCPServerConfig)(taken: => Option[MCPClient]): Unit = {
+    val lock = lockOf(closeLocks, server)
+    lock.lock()
+    unlocking(lock) {
+      taken.foreach { client =>
         Try(client.close()).failed.foreach(e =>
           logger.warn(s"Error closing the MCP client for ${server.name}: ${e.getMessage}")
         )
@@ -542,10 +569,13 @@ class MCPToolRegistry(
 object MCPToolRegistry {
 
   /**
-   * How long an interrupted close waits for its clients: over HTTP a close has up to three waits of a second each,
-   * besides an API key provider's own time.
+   * How long an interrupted close leaves its clients to close in good order: over HTTP that is up to three waits of a
+   * second each, besides an API key provider's own time.
    */
   private val CloseGrace: FiniteDuration = 3.seconds
+
+  /** How long it then waits for the closes it has interrupted. */
+  private val HurriedGrace: FiniteDuration = 1.second
 
   /**
    * A registry of the servers declared under `llm4s.mcp.servers` in `config` (see
