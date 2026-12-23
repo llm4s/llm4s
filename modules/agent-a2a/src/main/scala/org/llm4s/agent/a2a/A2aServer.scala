@@ -47,8 +47,9 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
    * The reply to one JSON-RPC request `body`, made in `scope` by a client that names `version`: the value of the
    * request's `A2A-Version` header (or request parameter), `None` when it has none. A version other than
    * [[A2aAgentCard.ProtocolVersion]] is answered `VersionNotSupported` and nothing runs; a patch number (`1.0.1`) is
-   * ignored, and a missing or empty version is 0.3, as A2A has it (specification 3.6). A server over HTTP calls this
-   * one: a client of another version is then told so, where it would otherwise get an error about its method or message.
+   * ignored, and a missing or empty version is 0.3, as A2A has it (specification 3.6). A caller in the same process
+   * passes `Some(A2aAgentCard.ProtocolVersion)`. A body longer than [[A2aOptions.maxRequestChars]], or whose JSON nests
+   * deeper than 64 levels, is refused unparsed (`InvalidRequest`).
    */
   def handle(body: String, scope: A2aScope, version: Option[String]): A2aReply =
     A2aServer.unsupported(version) match
@@ -59,12 +60,8 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
           case Left(Some((id, broken))) => A2aReply.Single(Wire.error(id, broken))
           case Right(request)           => A2aReply.Single(Wire.error(request.id, error))
 
-  /**
-   * The reply to one JSON-RPC request `body`, made in `scope`, taken to be of the version the adapter speaks: for a
-   * caller that has no version to pass on, or has checked it. A body longer than [[A2aOptions.maxRequestChars]], or
-   * whose JSON nests deeper than 64 levels, is refused unparsed (`InvalidRequest`).
-   */
-  def handle(body: String, scope: A2aScope): A2aReply =
+  /** The reply to a request whose version is already checked. Internal, so that no server skips the check. */
+  private[a2a] def handle(body: String, scope: A2aScope): A2aReply =
     Request.parse(body, options.maxRequestChars) match
       case Left(None)              => A2aReply.NoReply
       case Left(Some((id, error))) => A2aReply.Single(Wire.error(id, error))

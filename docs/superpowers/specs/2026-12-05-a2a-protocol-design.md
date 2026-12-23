@@ -85,7 +85,7 @@ The module is named `llm4s-agent-a2a`, not the issue's `llm4s-a2a`: every module
 ### 1. A module of its own, transport-free
 
 **Decision.** `llm4s-agent-a2a` holds the protocol: JSON-RPC parsing, the A2A objects, the mapping onto the agent,
-the agent card, SSE framing. `A2aServer.handle(body, scope)` returns `A2aReply.Single(json)` or
+the agent card, SSE framing. `A2aServer.handle(body, scope, version)` returns `A2aReply.Single(json)` or
 `A2aReply.Events(write)`; a server writes the first as `application/json` and runs the second, framing each response
 with `A2aSse.frame`. One parse decides which, so a server knows the content type before it writes anything.
 
@@ -237,7 +237,6 @@ All `@Experimental`, in `org.llm4s.agent.a2a`.
 
 ```scala
 final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2aOptions):
-  def handle(body: String, scope: A2aScope): A2aReply
   def handle(body: String, scope: A2aScope, version: Option[String]): A2aReply                // slice A4
 object A2aServer:
   def apply(agent: Agent, card: A2aAgentCard, options: A2aOptions = A2aOptions.default): Result[A2aServer]

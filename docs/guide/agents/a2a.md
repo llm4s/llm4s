@@ -92,8 +92,8 @@ tasks.
 
 **Pass on the client's `A2A-Version`.** `handle` answers `VersionNotSupported` to any version but 1.0 and runs
 nothing. As A2A has it, a missing or empty version means 0.3, and a patch number is ignored. A client may also send the
-version as a request parameter of the same name. Without the `version` argument, `handle` takes the request to be 1.0,
-and a 0.3 client gets an error about its method name instead.
+version as a request parameter of the same name. A caller in the same process passes
+`Some(A2aAgentCard.ProtocolVersion)`.
 
 **Cap the request body in your server.** `handle` refuses a body longer than `A2aOptions.maxRequestChars` (1,048,576
 characters) or nested deeper than 64 levels, with `InvalidRequest` and before parsing it, but by then your server has
