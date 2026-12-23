@@ -179,6 +179,20 @@ class RelayReceiverSpec extends AnyFlatSpec with Matchers:
     f.receiver.awaits(f.record(4, 6, RunEvent.RunSuspended(Vector.empty))) shouldBe true
   }
 
+  it should "not hold a run's terminal event for a last frame it had no room for" in {
+    val f   = Fixture(settings = RelaySettings.default.withOutboundFrames(1))
+    val end = f.record(3, 5, RunEvent.RunCompleted)
+    f.delivered(1, 5)
+    f.offer(f.body(5, 1, 1, 0, Seq("a")))
+    f.offer(f.body(5, 2, 1, 1, Seq("b")))
+    f.texts(f.receiver.next(1)) shouldBe Vector("a")
+    f.receiver.awaits(end) shouldBe true // one was lost, but the last may still come
+    f.offer(f.body(5, 3, 1, 2, Seq("c")))
+    f.offer(f.body(5, 4, 1, 3, Seq.empty, last = true))
+    f.texts(f.receiver.next(1)) shouldBe Vector("gap 1", "c")
+    f.receiver.awaits(end) shouldBe false
+  }
+
   it should "refuse a frame sent more than maxAge from its clock, either way" in {
     val f = Fixture(settings = RelaySettings.default.withMaxAge(30.seconds))
     f.delivered(1, 5)
