@@ -6,7 +6,7 @@ import com.github.sbt.sbom.BomSbtPlugin
 /**
  * What a release uploads to Maven Central, and how many files that is.
  *
- * Sonatype limits the organisation to 1,500 uploaded files a month, and 0.6.0 uploaded 1,752: every module published
+ * Sonatype limits the organisation to 3,000 uploaded files a month, and 0.6.0 uploaded 1,752: every module published
  * five files (POM, jar, sources, javadoc, and sbt-sbom's `-cyclonedx.json`), and each of them came with six (the
  * file, its `.asc`, `.md5` and `.sha1`, and `.asc.md5` and `.asc.sha1`, because sbt checksums every file it publishes,
  * the signatures included). Central requires a signature, an MD5 and a SHA-1 of each file, and says that "`.asc` files
@@ -20,7 +20,7 @@ import com.github.sbt.sbom.BomSbtPlugin
  */
 object CentralBundle {
 
-  /** The most files one release may upload: Sonatype's monthly limit for the organisation. */
+  /** The most files one release may upload: half of Sonatype's 3,000 a month, so that a month has room for two. */
   val MaxFiles = 1500
 
   /**
@@ -39,8 +39,8 @@ object CentralBundle {
     if (bundleFiles <= MaxFiles && total > MaxFiles)
       Some(
         s"The release uploads $total files ($bundleFiles in this bundle and $FilesOutsideBundle from " +
-          s"llm4s-kotlin-api), over Sonatype's monthly limit of $MaxFiles for the organisation as " +
-          "CentralBundle.MaxFiles records it: confirm the limit Sonatype allows and set MaxFiles to it before tagging"
+          s"llm4s-kotlin-api), over the $MaxFiles that CentralBundle.MaxFiles " +
+          "allows one release: publish fewer files, or confirm Sonatype's monthly limit and change MaxFiles before tagging"
       )
     else None
   }
@@ -87,7 +87,7 @@ object CentralBundle {
     }
     val total =
       if (paths.size > MaxFiles)
-        Seq(s"${paths.size} files in the bundle, over Sonatype's monthly limit of $MaxFiles for the organisation")
+        Seq(s"${paths.size} files in the bundle, over the limit of $MaxFiles for one release")
       else Nil
     perDir ++ total
   }

@@ -818,7 +818,7 @@ lazy val llm4s = (project in file("."))
       (samples / Compile / runMain).toTask(" org.llm4s.samples.docs.CapabilityMatrixMain").value
     },
     // The bundle `sonaRelease` (the last step of `sbt ci-release`) uploads: the staging directory `publishSigned` wrote,
-    // without the checksums of the `.asc` signatures, checked file by file and capped at Sonatype's monthly limit
+    // without the checksums of the `.asc` signatures, checked file by file and capped at half of Sonatype's monthly limit
     // (project/CentralBundle.scala). Replaces sbt's own `sonaBundle`, which zipped the directory as it was.
     ThisBuild / sonaBundle := CentralBundle.make(
       (ThisBuild / Keys.stagingDirectory).value,
