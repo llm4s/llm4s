@@ -509,7 +509,7 @@ client.callCount shouldBe 2
 
 ## Streaming
 
-`streamComplete` replays the reply as chunks: the text in pieces of at most `chunkSize` characters (16 unless you change it), each tool call, then a last chunk that carries the finish reason (`stop`, or `tool_calls` when the reply calls tools).
+`streamComplete` replays the reply as chunks: the text in pieces of at most `chunkSize` characters (16 unless you change it; a piece is one character longer when a cut would split an emoji or another surrogate pair), each tool call, then a last chunk that carries the finish reason (`stop`, or `tool_calls` when the reply calls tools).
 
 ```scala
 import scala.collection.mutable.ArrayBuffer
