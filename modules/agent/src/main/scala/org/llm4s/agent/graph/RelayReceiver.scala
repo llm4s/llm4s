@@ -1,9 +1,7 @@
 package org.llm4s.agent.graph
 
 import org.llm4s.agent.events.SubagentEvents
-import org.llm4s.agent.harness.Text
 import org.llm4s.agent.metrics.RelayMetrics
-import org.llm4s.util.BoundedJson
 
 import java.time.{ Clock, Instant }
 import java.util.concurrent.locks.ReentrantLock
@@ -234,7 +232,7 @@ final private[graph] class RelayReceiver(
   /** The body of `frame`, when it can be read and is this thread's, each event its claim's. */
   private def read(frame: RelayFrame): Option[RelayBody] =
     Option
-      .when(Text.depthWithin(frame.envelope, BoundedJson.MaxDepth + EnvelopeDepth))(
+      .when(RelayFrame.withinDepth(frame))(
         // a JSON null is read as a null: checked within the `Try`, so that what throws on one is a frame that cannot be read
         Try(upickle.default.read[RelayBody](frame.envelope))
           .filter(body =>
@@ -260,9 +258,6 @@ private[graph] object RelayReceiver:
         RunEvent.RunTimedOut(_) =>
       true
     case _ => false
-
-  /** How deep an event's payload is in an envelope: the envelope, its events, the event. */
-  private val EnvelopeDepth = 3
 
   /** The most claims whose frames are remembered; a thread has one at a time. */
   private val MaxClaims = 64

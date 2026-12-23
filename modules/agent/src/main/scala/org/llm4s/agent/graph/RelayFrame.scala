@@ -1,12 +1,14 @@
 package org.llm4s.agent.graph
 
+import org.llm4s.agent.harness.Text
 import org.llm4s.annotation.Experimental
 import org.llm4s.error.ValidationError
 import org.llm4s.types.Result
-import org.llm4s.util.Hex
+import org.llm4s.util.{ BoundedJson, Hex }
 import upickle.default.ReadWriter
 
 import java.time.Instant
+import scala.util.Try
 
 /**
  * Which thread a [[RelayFrame]] is for, as a transport may see it: 16 hex digits, the first 64 bits of the SHA-256 of the
@@ -73,6 +75,13 @@ object RelayFrame:
   private[agent] def events(frame: RelayFrame): Int =
     frame.envelope.objOpt.flatMap(_.get("events")).flatMap(_.arrOpt).fold(1)(_.size)
 
+  /** How deep an event's payload is in an envelope: the envelope, its events, the event. */
+  private val EnvelopeDepth = 3
+
+  /** Whether `frame`'s envelope nests no deeper than one a run sent, found without recursion: checked before it is read. */
+  private[agent] def withinDepth(frame: RelayFrame): Boolean =
+    Text.depthWithin(frame.envelope, BoundedJson.MaxDepth + EnvelopeDepth)
+
   given ReadWriter[RelayFrame] = upickle.default.macroRW
 
 /**
@@ -131,3 +140,14 @@ object RelayBody:
   private given ReadWriter[TenantId] = upickle.default.readwriter[String].bimap(_.value, TenantId(_))
 
   given ReadWriter[RelayBody] = upickle.default.macroRW
+
+  final private case class Addressee(threadId: ThreadId, tenantId: Option[TenantId])
+  private object Addressee:
+    given upickle.default.Reader[Addressee] = upickle.default.macroR
+
+  /** The thread and tenant of `frame`, whose events are not read; `None` when its envelope is not a body in plain. */
+  private[agent] def addressee(frame: RelayFrame): Option[(ThreadId, Option[TenantId])] =
+    Try(upickle.default.read[Addressee](frame.envelope)).toOption
+      // a JSON null is read as a null
+      .filter(a => Seq[Any](a.threadId, a.tenantId).forall(_ != null))
+      .map(a => (a.threadId, a.tenantId))

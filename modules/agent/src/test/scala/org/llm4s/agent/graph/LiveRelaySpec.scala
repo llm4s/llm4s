@@ -1,5 +1,13 @@
 package org.llm4s.agent.graph
 
+import org.llm4s.agent.encryption.{
+  EncryptingLiveRelay,
+  EncryptionError,
+  EncryptionKey,
+  EncryptionKeySource,
+  KeyId,
+  StaticKeySource
+}
 import org.llm4s.agent.graph.GraphTestSupport.*
 import org.llm4s.agent.metrics.{ AgentMetrics, RecordingMetrics }
 import org.llm4s.config.RuntimeConfigLoader
@@ -482,6 +490,47 @@ class LiveRelaySpec extends AnyFlatSpec with TestTimeLimit with Matchers with Ei
     Thread.sleep(100)
     seen.texts shouldBe Vector("0.1", "0.2", "1.1", "1.2")
     relay.sentEvents shouldBe 4
+    sub.cancel()
+  }
+
+  // Gated sees each frame as the runtime sent it, and the relay under it only what is sealed (slice R2)
+  "A relay that encrypts" should "bring a run's live events to another runtime, and show its channel none of them" in {
+    val channel = new InMemoryLiveRelay(fast)
+    val relay   = Gated(EncryptingLiveRelay(channel, StaticKeySource(EncryptionKey.generate(KeyId("k")))))
+    val (a, b)  = runtimes(relay)
+    val thread  = newThread()
+    val seen    = Seen()
+    val wire    = new CopyOnWriteArrayList[RelayFrame]()
+    val tap     = channel.subscribe(thread)(wire.add(_): Unit).value
+    val sub     = following(b, thread)(seen)
+    run(a, thread, chain(steps = 2, live = 2))
+    eventually(seen.ended shouldBe true)
+    seen.texts shouldBe Vector("0.1", "0.2", "1.1", "1.2")
+    wire.asScala should not be empty
+    wire.asScala.foreach(f => f.envelope.obj.keySet shouldBe Set("llm4s:enc"))
+    sub.cancel()
+    tap.cancel()
+  }
+
+  it should "tell a subscriber of the events of frames it had no key for" in {
+    val only  = EncryptionKey.generate(KeyId("k"))
+    val asked = new AtomicInteger()
+    // the second and third frames find none: a step's one event is a frame of its own
+    val keys = new EncryptionKeySource:
+      def current(tenantId: Option[TenantId]): Result[EncryptionKey] =
+        if Set(2, 3)(asked.incrementAndGet()) then Left(EncryptionError.NoCurrentKey(tenantId)) else Right(only)
+      def key(keyId: KeyId): Result[EncryptionKey] = Right(only)
+    val (a, b) = runtimes(EncryptingLiveRelay(new InMemoryLiveRelay(fast.withHoldFor(60.seconds)), keys))
+    val thread = newThread()
+    val seen   = Seen()
+    val first  = new CountDownLatch(1)
+    val sub = following(b, thread) { event =>
+      seen(event); if seen.texts.contains("0.1") then first.countDown()
+    }
+    // the run goes on once its first event has come: from then on its end waits for its last frame
+    run(a, thread, chain(steps = 4, live = 1, gate = Some((1, first))))
+    eventually(seen.ended shouldBe true)
+    seen.texts shouldBe Vector("0.1", "gap 2", "3.1")
     sub.cancel()
   }
 
