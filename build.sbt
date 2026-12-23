@@ -2147,6 +2147,8 @@ lazy val deployService = (project in file("modules/deploy-service"))
     observabilityPrometheus,
     // POST /agui/threads/{threadId} and GET /agui/runs/{entryId}: the AG-UI example routes (#2451, slice U4)
     agentAgui,
+    // GET /.well-known/agent-card.json and POST /a2a: the A2A example routes (#2450, slice A4)
+    agentA2a,
     providerTestkit % Test
   )
   .enablePlugins(JavaAppPackaging, DockerPlugin)

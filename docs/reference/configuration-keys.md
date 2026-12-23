@@ -15,7 +15,7 @@ source modules/agent-tools/src/main/resources/reference.conf 9cbae52a8d04b142a1e
 source modules/agent/src/main/resources/reference.conf 24864c40cf8a5372ba0cd985cb87ea66d1fe81a01344cc7876ee042a6e543d40
 source modules/anthropic/src/main/resources/reference.conf e686e73eab8f79586048b9c5c9c5ab26d8bcec3f3a47844f96b720f0980e2925
 source modules/core/src/main/resources/reference.conf 378b2a490ff4ef3567a07601b1f194875ff6047bf90e1e7336fa465c38353bf6
-source modules/deploy-service/src/main/resources/reference.conf 977c6f368b94508f19530cea6401e21ebd4e945105f7d778bd6f225444559ef0
+source modules/deploy-service/src/main/resources/reference.conf 4171c50029f2d7ad9df289a68a04fd838a8a16872cd143ca38c4a87d60ccff26
 source modules/gemini/src/main/resources/reference.conf 04f3d28ff8020605023b89659ce533936b0656bb1c29061f3acf55ab19d4dc6e
 source modules/mcp/src/main/resources/reference.conf d623b675417e02db0662b3f63e34f6ba481c971e136cb9ff74c1f5a5ffa23b3b
 source modules/observability-prometheus/src/main/resources/reference.conf ff1830a0a2624c84a35bc69f3c1e8951ef20169b1c9a5d39be4b26cc7c8bc815
@@ -37,7 +37,7 @@ source modules/trace-opentelemetry/src/main/resources/reference.conf 0caaaaf2b78
 source modules/vectorstore-elasticsearch/src/main/resources/reference.conf a87eff0908a8fa705b01109e104768dd4da0f0f95eb8d91d779aa0bb11ad6469
 source modules/vectorstore-redis/src/main/resources/reference.conf e33a52da149c04730d536a2176975e9d775a9eb9509d2e48f2d45908759aa322
 source modules/workspace/workspaceClient/src/main/resources/reference.conf dbbe5a3723d9727c0b187ebecd876977952c1f7c2177fa6924232d8c8942680e
-page f8cd8c9dd8c75e9d69d8bfee80817e07cf9f8fa48df72792fb0537f0ce48460b
+page 1626b85d33c7d0c46f12728e60288e309e583374427ce10b97e26d6cc1eb3888
 -->
 
 # Configuration Keys
@@ -59,7 +59,7 @@ sections under `llm4s.providers`, which the application declares. Their keys are
 [configuration guide](../getting-started/configuration), and the same guide lists
 [every environment variable llm4s reads](../getting-started/configuration#environment-variables-llm4s-reads).
 
-211 keys from 28 `reference.conf` files.
+212 keys from 28 `reference.conf` files.
 
 1. TOC
 {:toc}
@@ -70,24 +70,24 @@ Each vendor's shared API key, keyed by provider id. A chat section, embeddings b
 
 | Key | Type | Default | Environment variable | Artifact | Meaning |
 |---|---|---|---|---|---|
-| `llm4s.credentials.anthropic.apiKey` | - | - | `ANTHROPIC_API_KEY` | `llm4s-anthropic` | Anthropic's shared API key. |
-| `llm4s.credentials.azure-speech.apiKey` | - | - | `AZURE_SPEECH_KEY` | `llm4s-speech` | An Azure Speech resource's key, which is not Azure OpenAI's. |
-| `llm4s.credentials.azure.apiKey` | - | - | `AZURE_OPENAI_API_KEY` | `llm4s-openai` | Azure OpenAI's shared API key, bound to the variable the openai SDK's AzureOpenAI client reads. |
-| `llm4s.credentials.cohere.apiKey` | - | - | `COHERE_API_KEY` | `llm4s-openai-compatible`, `llm4s-cohere`, `llm4s-rag` | Cohere's shared API key. |
-| `llm4s.credentials.deepseek.apiKey` | - | - | `DEEPSEEK_API_KEY` | `llm4s-openai-compatible` | DeepSeek's shared API key. |
-| `llm4s.credentials.elevenlabs.apiKey` | - | - | `ELEVENLABS_API_KEY` | `llm4s-speech` | ElevenLabs' shared API key. |
-| `llm4s.credentials.gemini.apiKey` | - | - | `GEMINI_API_KEY`, `GOOGLE_API_KEY` | `llm4s-gemini` | The Gemini API's shared key. |
-| `llm4s.credentials.jina.apiKey` | - | - | `JINA_API_KEY` | `llm4s-jina` | Jina AI's shared API key. |
-| `llm4s.credentials.mistral.apiKey` | - | - | `MISTRAL_API_KEY` | `llm4s-openai-compatible` | Mistral's shared API key. |
-| `llm4s.credentials.openai.apiKey` | - | - | `OPENAI_API_KEY` | `llm4s-openai`, `llm4s-speech` | OpenAI's shared API key. |
-| `llm4s.credentials.openrouter.apiKey` | - | - | `OPENROUTER_API_KEY` | `llm4s-openai-compatible` | OpenRouter's shared API key. |
-| `llm4s.credentials.perplexity.apiKey` | - | - | `PERPLEXITY_API_KEY` | `llm4s-perplexity` | Perplexity's API key. |
-| `llm4s.credentials.requesty.apiKey` | - | - | `REQUESTY_API_KEY` | `llm4s-openai` | Requesty's shared API key. |
-| `llm4s.credentials.typesafe.apiKey` | - | - | `TYPESAFE_API_KEY` | `llm4s-jev` | TypeSafe's API key, keyed by the vendor (a TypeSafe account's key, not a Jev-only one), bound to the variable TypeSafe's own SDKs read. |
-| `llm4s.credentials.voyage.apiKey` | - | - | `VOYAGE_API_KEY` | `llm4s-voyage` | Voyage AI's shared API key, the variable Voyage's own SDK reads. |
-| `llm4s.credentials.watsonx.apiKey` | - | - | `WATSONX_API_KEY` | `llm4s-watsonx` | IBM Cloud's shared API key, exchanged for an IAM bearer token. |
-| `llm4s.credentials.xai.apiKey` | - | - | `XAI_API_KEY` | `llm4s-openai-compatible` | XAI's shared API key. |
-| `llm4s.credentials.zai.apiKey` | - | - | `ZAI_API_KEY` | `llm4s-openai-compatible` | Z.ai's shared API key. |
+| `llm4s.credentials.anthropic.apiKey` | - | - | `ANTHROPIC_API_KEY` | `modules/anthropic` (unpublished) | Anthropic's shared API key. |
+| `llm4s.credentials.azure-speech.apiKey` | - | - | `AZURE_SPEECH_KEY` | `modules/speech` (unpublished) | An Azure Speech resource's key, which is not Azure OpenAI's. |
+| `llm4s.credentials.azure.apiKey` | - | - | `AZURE_OPENAI_API_KEY` | `modules/openai` (unpublished) | Azure OpenAI's shared API key, bound to the variable the openai SDK's AzureOpenAI client reads. |
+| `llm4s.credentials.cohere.apiKey` | - | - | `COHERE_API_KEY` | `modules/openai-compatible` (unpublished), `modules/providers/cohere` (unpublished), `modules/rag` (unpublished) | Cohere's shared API key. |
+| `llm4s.credentials.deepseek.apiKey` | - | - | `DEEPSEEK_API_KEY` | `modules/openai-compatible` (unpublished) | DeepSeek's shared API key. |
+| `llm4s.credentials.elevenlabs.apiKey` | - | - | `ELEVENLABS_API_KEY` | `modules/speech` (unpublished) | ElevenLabs' shared API key. |
+| `llm4s.credentials.gemini.apiKey` | - | - | `GEMINI_API_KEY`, `GOOGLE_API_KEY` | `modules/gemini` (unpublished) | The Gemini API's shared key. |
+| `llm4s.credentials.jina.apiKey` | - | - | `JINA_API_KEY` | `modules/providers/jina` (unpublished) | Jina AI's shared API key. |
+| `llm4s.credentials.mistral.apiKey` | - | - | `MISTRAL_API_KEY` | `modules/openai-compatible` (unpublished) | Mistral's shared API key. |
+| `llm4s.credentials.openai.apiKey` | - | - | `OPENAI_API_KEY` | `modules/openai` (unpublished), `modules/speech` (unpublished) | OpenAI's shared API key. |
+| `llm4s.credentials.openrouter.apiKey` | - | - | `OPENROUTER_API_KEY` | `modules/openai-compatible` (unpublished) | OpenRouter's shared API key. |
+| `llm4s.credentials.perplexity.apiKey` | - | - | `PERPLEXITY_API_KEY` | `modules/providers/perplexity` (unpublished) | Perplexity's API key. |
+| `llm4s.credentials.requesty.apiKey` | - | - | `REQUESTY_API_KEY` | `modules/openai` (unpublished) | Requesty's shared API key. |
+| `llm4s.credentials.typesafe.apiKey` | - | - | `TYPESAFE_API_KEY` | `modules/providers/jev` (unpublished) | TypeSafe's API key, keyed by the vendor (a TypeSafe account's key, not a Jev-only one), bound to the variable TypeSafe's own SDKs read. |
+| `llm4s.credentials.voyage.apiKey` | - | - | `VOYAGE_API_KEY` | `modules/providers/voyage` (unpublished) | Voyage AI's shared API key, the variable Voyage's own SDK reads. |
+| `llm4s.credentials.watsonx.apiKey` | - | - | `WATSONX_API_KEY` | `modules/providers/watsonx` (unpublished) | IBM Cloud's shared API key, exchanged for an IAM bearer token. |
+| `llm4s.credentials.xai.apiKey` | - | - | `XAI_API_KEY` | `modules/openai-compatible` (unpublished) | XAI's shared API key. |
+| `llm4s.credentials.zai.apiKey` | - | - | `ZAI_API_KEY` | `modules/openai-compatible` (unpublished) | Z.ai's shared API key. |
 
 ## Process
 
@@ -95,9 +95,9 @@ Where the shell tool and the workspace runner look a program up.
 
 | Key | Type | Default | Environment variable | Artifact | Meaning |
 |---|---|---|---|---|---|
-| `llm4s.process.path` | - | - | `Path`, `path`, `PATH` | `llm4s-core` | The directories searched for a program, separated as the host's PATH is; on Windows, after the system directories. |
-| `llm4s.process.systemRoot` | - | - | `SYSTEMROOT`, `SystemRoot` | `llm4s-core` | Windows only: the Windows directory, an absolute path; it and its System32 are searched before `path`. |
-| `llm4s.process.windir` | - | - | `WINDIR`, `windir` | `llm4s-core` | Windows only: the Windows directory when systemRoot is unset; with neither, C:\Windows. |
+| `llm4s.process.path` | - | - | `Path`, `path`, `PATH` | `modules/core` (unpublished) | The directories searched for a program, separated as the host's PATH is; on Windows, after the system directories. |
+| `llm4s.process.systemRoot` | - | - | `SYSTEMROOT`, `SystemRoot` | `modules/core` (unpublished) | Windows only: the Windows directory, an absolute path; it and its System32 are searched before `path`. |
+| `llm4s.process.windir` | - | - | `WINDIR`, `windir` | `modules/core` (unpublished) | Windows only: the Windows directory when systemRoot is unset; with neither, C:\Windows. |
 
 ## HTTP proxy and TLS
 
@@ -105,14 +105,14 @@ Proxy and TLS settings for every provider client. A provider section's own `http
 
 | Key | Type | Default | Environment variable | Artifact | Meaning |
 |---|---|---|---|---|---|
-| `llm4s.http.proxy.nonProxyHosts` | - | - | `NO_PROXY` | `llm4s-core` | Hosts reached directly, not through the proxy: a list, or a comma-separated string as NO_PROXY is. |
-| `llm4s.http.proxy.password` | - | - | `LLM4S_PROXY_PASSWORD` | `llm4s-core` | That user's password. |
-| `llm4s.http.proxy.url` | - | - | `HTTPS_PROXY` | `llm4s-core` | The proxy every provider request goes through, such as http://proxy.corp:3128. |
-| `llm4s.http.proxy.username` | - | - | `LLM4S_PROXY_USER` | `llm4s-core` | The user the proxy authenticates, if it asks for one. |
-| `llm4s.http.tls.keyStore` | - | - | `LLM4S_KEYSTORE` | `llm4s-core` | A key store file holding the client certificate, for servers that ask for mutual TLS. |
-| `llm4s.http.tls.keyStorePassword` | - | - | `LLM4S_KEYSTORE_PASSWORD` | `llm4s-core` | The key store's password. |
-| `llm4s.http.tls.trustStore` | - | - | `LLM4S_TRUSTSTORE` | `llm4s-core` | A trust store file whose certificates are trusted besides the JDK's defaults, such as a corporate CA. |
-| `llm4s.http.tls.trustStorePassword` | - | - | `LLM4S_TRUSTSTORE_PASSWORD` | `llm4s-core` | The trust store's password. |
+| `llm4s.http.proxy.nonProxyHosts` | - | - | `NO_PROXY` | `modules/core` (unpublished) | Hosts reached directly, not through the proxy: a list, or a comma-separated string as NO_PROXY is. |
+| `llm4s.http.proxy.password` | - | - | `LLM4S_PROXY_PASSWORD` | `modules/core` (unpublished) | That user's password. |
+| `llm4s.http.proxy.url` | - | - | `HTTPS_PROXY` | `modules/core` (unpublished) | The proxy every provider request goes through, such as http://proxy.corp:3128. |
+| `llm4s.http.proxy.username` | - | - | `LLM4S_PROXY_USER` | `modules/core` (unpublished) | The user the proxy authenticates, if it asks for one. |
+| `llm4s.http.tls.keyStore` | - | - | `LLM4S_KEYSTORE` | `modules/core` (unpublished) | A key store file holding the client certificate, for servers that ask for mutual TLS. |
+| `llm4s.http.tls.keyStorePassword` | - | - | `LLM4S_KEYSTORE_PASSWORD` | `modules/core` (unpublished) | The key store's password. |
+| `llm4s.http.tls.trustStore` | - | - | `LLM4S_TRUSTSTORE` | `modules/core` (unpublished) | A trust store file whose certificates are trusted besides the JDK's defaults, such as a corporate CA. |
+| `llm4s.http.tls.trustStorePassword` | - | - | `LLM4S_TRUSTSTORE_PASSWORD` | `modules/core` (unpublished) | The trust store's password. |
 
 ## Exchange logging
 
@@ -120,8 +120,8 @@ Raw provider request and response logging, for local debugging.
 
 | Key | Type | Default | Environment variable | Artifact | Meaning |
 |---|---|---|---|---|---|
-| `llm4s.exchangeLogging.dir` | - | - | `LLM4S_EXCHANGE_LOGGING_DIR` | `llm4s-core` | The directory the per-run JSONL files are written to, such as "/tmp/llm4s/provider-exchanges"; required when enabled. |
-| `llm4s.exchangeLogging.enabled` | boolean | `false` | `LLM4S_EXCHANGE_LOGGING_ENABLED` | `llm4s-core` | Whether completed provider exchanges, the raw requests and responses, are logged. |
+| `llm4s.exchangeLogging.dir` | - | - | `LLM4S_EXCHANGE_LOGGING_DIR` | `modules/core` (unpublished) | The directory the per-run JSONL files are written to, such as "/tmp/llm4s/provider-exchanges"; required when enabled. |
+| `llm4s.exchangeLogging.enabled` | boolean | `false` | `LLM4S_EXCHANGE_LOGGING_ENABLED` | `modules/core` (unpublished) | Whether completed provider exchanges, the raw requests and responses, are logged. |
 
 ## Model registry
 
@@ -129,9 +129,9 @@ Where the model registry's metadata comes from.
 
 | Key | Type | Default | Environment variable | Artifact | Meaning |
 |---|---|---|---|---|---|
-| `llm4s.modelRegistry.filePath` | - | - | `LLM4S_MODEL_REGISTRY_FILE` | `llm4s-core` | A file to read the registry from, instead of the bundled catalogue. |
-| `llm4s.modelRegistry.resourcePath` | - | - | `LLM4S_MODEL_REGISTRY_RESOURCE` | `llm4s-core` | A classpath resource to read the registry from, instead of the bundled catalogue. |
-| `llm4s.modelRegistry.url` | - | - | `LLM4S_MODEL_REGISTRY_URL` | `llm4s-core` | A URL to fetch the registry from, instead of the bundled catalogue. |
+| `llm4s.modelRegistry.filePath` | - | - | `LLM4S_MODEL_REGISTRY_FILE` | `modules/core` (unpublished) | A file to read the registry from, instead of the bundled catalogue. |
+| `llm4s.modelRegistry.resourcePath` | - | - | `LLM4S_MODEL_REGISTRY_RESOURCE` | `modules/core` (unpublished) | A classpath resource to read the registry from, instead of the bundled catalogue. |
+| `llm4s.modelRegistry.url` | - | - | `LLM4S_MODEL_REGISTRY_URL` | `modules/core` (unpublished) | A URL to fetch the registry from, instead of the bundled catalogue. |
 
 ## Provider sections
 
@@ -139,7 +139,7 @@ Keys shipped under `llm4s.providers`. Chat providers are named sections the appl
 
 | Key | Type | Default | Environment variable | Artifact | Meaning |
 |---|---|---|---|---|---|
-| `llm4s.providers` | object | `{}` | - | `llm4s-anthropic`, `llm4s-core`, `llm4s-gemini`, `llm4s-ollama`, `llm4s-openai`, `llm4s-openai-compatible`, `llm4s-bedrock`, `llm4s-jlama`, `llm4s-perplexity`, `llm4s-watsonx` | Named providers. |
+| `llm4s.providers` | object | `{}` | - | `modules/anthropic` (unpublished), `modules/core` (unpublished), `modules/gemini` (unpublished), `modules/ollama` (unpublished), `modules/openai` (unpublished), `modules/openai-compatible` (unpublished), `modules/providers/bedrock` (unpublished), `modules/providers/jlama` (unpublished), `modules/providers/perplexity` (unpublished), `modules/providers/watsonx` (unpublished) | Named providers. |
 
 ## Vertex AI
 
@@ -147,8 +147,8 @@ Where Vertex AI finds Application Default Credentials.
 
 | Key | Type | Default | Environment variable | Artifact | Meaning |
 |---|---|---|---|---|---|
-| `llm4s.vertexai.adc.appData` | - | - | `APPDATA` | `llm4s-gemini` | Windows only: the directory holding gcloud\application_default_credentials.json. |
-| `llm4s.vertexai.adc.cloudSdkConfig` | - | - | `CLOUDSDK_CONFIG` | `llm4s-gemini` | The gcloud config directory, on every OS; wins over appData when set. |
+| `llm4s.vertexai.adc.appData` | - | - | `APPDATA` | `modules/gemini` (unpublished) | Windows only: the directory holding gcloud\application_default_credentials.json. |
+| `llm4s.vertexai.adc.cloudSdkConfig` | - | - | `CLOUDSDK_CONFIG` | `modules/gemini` (unpublished) | The gcloud config directory, on every OS; wins over appData when set. |
 
 ## Embeddings
 
@@ -156,12 +156,12 @@ The embedding model and each embedding provider's block, keyed by provider id.
 
 | Key | Type | Default | Environment variable | Artifact | Meaning |
 |---|---|---|---|---|---|
-| `llm4s.embeddings.cohere.baseUrl` | - | - | `COHERE_EMBEDDING_BASE_URL` | `llm4s-cohere` | The Cohere embeddings API's base URL; default https://api.cohere.com. |
-| `llm4s.embeddings.jina.baseUrl` | - | - | `JINA_EMBEDDING_BASE_URL` | `llm4s-jina` | The Jina AI embeddings API's base URL; default https://api.jina.ai/v1. |
-| `llm4s.embeddings.model` | - | - | `EMBEDDING_MODEL` | `llm4s-core` | The embedding model, as provider/model, such as "openai/text-embedding-3-small". |
-| `llm4s.embeddings.ollama.baseUrl` | - | - | `OLLAMA_EMBEDDING_BASE_URL` | `llm4s-ollama` | The Ollama embeddings API's base URL; default http://localhost:11434. |
-| `llm4s.embeddings.openai.baseUrl` | - | - | `OPENAI_EMBEDDING_BASE_URL` | `llm4s-openai` | The OpenAI embeddings API's base URL; default https://api.openai.com/v1. |
-| `llm4s.embeddings.voyage.baseUrl` | - | - | `VOYAGE_EMBEDDING_BASE_URL` | `llm4s-voyage` | The Voyage AI embeddings API's base URL; default https://api.voyageai.com/v1. |
+| `llm4s.embeddings.cohere.baseUrl` | - | - | `COHERE_EMBEDDING_BASE_URL` | `modules/providers/cohere` (unpublished) | The Cohere embeddings API's base URL; default https://api.cohere.com. |
+| `llm4s.embeddings.jina.baseUrl` | - | - | `JINA_EMBEDDING_BASE_URL` | `modules/providers/jina` (unpublished) | The Jina AI embeddings API's base URL; default https://api.jina.ai/v1. |
+| `llm4s.embeddings.model` | - | - | `EMBEDDING_MODEL` | `modules/core` (unpublished) | The embedding model, as provider/model, such as "openai/text-embedding-3-small". |
+| `llm4s.embeddings.ollama.baseUrl` | - | - | `OLLAMA_EMBEDDING_BASE_URL` | `modules/ollama` (unpublished) | The Ollama embeddings API's base URL; default http://localhost:11434. |
+| `llm4s.embeddings.openai.baseUrl` | - | - | `OPENAI_EMBEDDING_BASE_URL` | `modules/openai` (unpublished) | The OpenAI embeddings API's base URL; default https://api.openai.com/v1. |
+| `llm4s.embeddings.voyage.baseUrl` | - | - | `VOYAGE_EMBEDDING_BASE_URL` | `modules/providers/voyage` (unpublished) | The Voyage AI embeddings API's base URL; default https://api.voyageai.com/v1. |
 
 ## Reranker
 
@@ -169,9 +169,9 @@ The Cohere reranker that `llm4s-rag` builds.
 
 | Key | Type | Default | Environment variable | Artifact | Meaning |
 |---|---|---|---|---|---|
-| `llm4s.rerank.cohere.baseUrl` | - | - | `COHERE_RERANK_BASE_URL` | `llm4s-rag` | The Cohere rerank API's base URL; default https://api.cohere.com. |
-| `llm4s.rerank.cohere.model` | - | - | `COHERE_RERANK_MODEL` | `llm4s-rag` | The Cohere rerank model; default rerank-english-v3.0. |
-| `llm4s.rerank.provider` | - | - | `RERANK_PROVIDER` | `llm4s-rag` | The reranker: cohere or none. |
+| `llm4s.rerank.cohere.baseUrl` | - | - | `COHERE_RERANK_BASE_URL` | `modules/rag` (unpublished) | The Cohere rerank API's base URL; default https://api.cohere.com. |
+| `llm4s.rerank.cohere.model` | - | - | `COHERE_RERANK_MODEL` | `modules/rag` (unpublished) | The Cohere rerank model; default rerank-english-v3.0. |
+| `llm4s.rerank.provider` | - | - | `RERANK_PROVIDER` | `modules/rag` (unpublished) | The reranker: cohere or none. |
 
 ## RAG
 
@@ -179,14 +179,14 @@ Retrieval-augmented generation settings read by `llm4s-rag`.
 
 | Key | Type | Default | Environment variable | Artifact | Meaning |
 |---|---|---|---|---|---|
-| `llm4s.rag.permissions.pg.database` | string | `"postgres"` | `PGVECTOR_DATABASE` | `llm4s-rag` | The database holding the tables. |
-| `llm4s.rag.permissions.pg.host` | string | `"localhost"` | `PGVECTOR_HOST` | `llm4s-rag` | The PostgreSQL host. |
-| `llm4s.rag.permissions.pg.keywordTableName` | string | `"documents"` | `PGVECTOR_KEYWORD_TABLE` | `llm4s-rag` | The base name of the keyword index's table: it creates &lt;name&gt;_keyword. |
-| `llm4s.rag.permissions.pg.maxPoolSize` | int | `10` | `PGVECTOR_MAX_POOL_SIZE` | `llm4s-rag` | The most connections the index's pool opens. |
-| `llm4s.rag.permissions.pg.password` | string | - | `PGVECTOR_PASSWORD` | `llm4s-rag` | That role's password. |
-| `llm4s.rag.permissions.pg.port` | int | `5432` | `PGVECTOR_PORT` | `llm4s-rag` | The PostgreSQL port. |
-| `llm4s.rag.permissions.pg.user` | string | `"postgres"` | `PGVECTOR_USER` | `llm4s-rag` | The role the index connects as. |
-| `llm4s.rag.permissions.pg.vectorTableName` | string | `"vectors"` | `PGVECTOR_TABLE` | `llm4s-rag` | The table the vectors are stored in. |
+| `llm4s.rag.permissions.pg.database` | string | `"postgres"` | `PGVECTOR_DATABASE` | `modules/rag` (unpublished) | The database holding the tables. |
+| `llm4s.rag.permissions.pg.host` | string | `"localhost"` | `PGVECTOR_HOST` | `modules/rag` (unpublished) | The PostgreSQL host. |
+| `llm4s.rag.permissions.pg.keywordTableName` | string | `"documents"` | `PGVECTOR_KEYWORD_TABLE` | `modules/rag` (unpublished) | The base name of the keyword index's table: it creates &lt;name&gt;_keyword. |
+| `llm4s.rag.permissions.pg.maxPoolSize` | int | `10` | `PGVECTOR_MAX_POOL_SIZE` | `modules/rag` (unpublished) | The most connections the index's pool opens. |
+| `llm4s.rag.permissions.pg.password` | string | - | `PGVECTOR_PASSWORD` | `modules/rag` (unpublished) | That role's password. |
+| `llm4s.rag.permissions.pg.port` | int | `5432` | `PGVECTOR_PORT` | `modules/rag` (unpublished) | The PostgreSQL port. |
+| `llm4s.rag.permissions.pg.user` | string | `"postgres"` | `PGVECTOR_USER` | `modules/rag` (unpublished) | The role the index connects as. |
+| `llm4s.rag.permissions.pg.vectorTableName` | string | `"vectors"` | `PGVECTOR_TABLE` | `modules/rag` (unpublished) | The table the vectors are stored in. |
 
 ## Vector stores
 
@@ -194,22 +194,22 @@ The Elasticsearch, OpenSearch and Redis vector stores.
 
 | Key | Type | Default | Environment variable | Artifact | Meaning |
 |---|---|---|---|---|---|
-| `llm4s.vectorstore.elasticsearch.apiKey` | - | - | `ELASTICSEARCH_API_KEY` | `llm4s-vectorstore-elasticsearch` | An API key (its `encoded` value); set it, or username and password, not both. |
-| `llm4s.vectorstore.elasticsearch.baseUrl` | - | - | `ELASTICSEARCH_URL` | `llm4s-vectorstore-elasticsearch` | The Elasticsearch cluster's URL; default http://localhost:9200. |
-| `llm4s.vectorstore.elasticsearch.index` | - | - | `ELASTICSEARCH_INDEX` | `llm4s-vectorstore-elasticsearch` | The index the vectors are stored in; default llm4s-vectors. |
-| `llm4s.vectorstore.elasticsearch.password` | - | - | `ELASTICSEARCH_PASSWORD` | `llm4s-vectorstore-elasticsearch` | That user's password. |
-| `llm4s.vectorstore.elasticsearch.username` | - | - | `ELASTICSEARCH_USERNAME` | `llm4s-vectorstore-elasticsearch` | The user for basic authentication, with password. |
-| `llm4s.vectorstore.opensearch.baseUrl` | - | - | `OPENSEARCH_URL` | `llm4s-vectorstore-elasticsearch` | The OpenSearch cluster's URL; default http://localhost:9200. |
-| `llm4s.vectorstore.opensearch.index` | - | - | `OPENSEARCH_INDEX` | `llm4s-vectorstore-elasticsearch` | The index the vectors are stored in; default llm4s-vectors. |
-| `llm4s.vectorstore.opensearch.password` | - | - | `OPENSEARCH_PASSWORD` | `llm4s-vectorstore-elasticsearch` | That user's password. |
-| `llm4s.vectorstore.opensearch.token` | - | - | `OPENSEARCH_TOKEN` | `llm4s-vectorstore-elasticsearch` | A bearer token (JWT), instead of username and password. |
-| `llm4s.vectorstore.opensearch.username` | - | - | `OPENSEARCH_USERNAME` | `llm4s-vectorstore-elasticsearch` | The user for basic authentication, with password; set them, or token, not both. |
-| `llm4s.vectorstore.redis.host` | - | - | `REDIS_HOST` | `llm4s-vectorstore-redis` | The Redis host; default localhost. |
-| `llm4s.vectorstore.redis.index` | - | - | `REDIS_VECTOR_INDEX` | `llm4s-vectorstore-redis` | The search index the vectors are stored in; default llm4s-vectors. |
-| `llm4s.vectorstore.redis.password` | - | - | `REDIS_PASSWORD` | `llm4s-vectorstore-redis` | The password (AUTH); unset: no authentication. |
-| `llm4s.vectorstore.redis.port` | - | - | `REDIS_PORT` | `llm4s-vectorstore-redis` | The Redis port; default 6379. |
-| `llm4s.vectorstore.redis.tls` | - | - | `REDIS_TLS` | `llm4s-vectorstore-redis` | Whether to connect over TLS; default false. |
-| `llm4s.vectorstore.redis.username` | - | - | `REDIS_USERNAME` | `llm4s-vectorstore-redis` | The ACL user; unset: the default user. |
+| `llm4s.vectorstore.elasticsearch.apiKey` | - | - | `ELASTICSEARCH_API_KEY` | `modules/vectorstore-elasticsearch` (unpublished) | An API key (its `encoded` value); set it, or username and password, not both. |
+| `llm4s.vectorstore.elasticsearch.baseUrl` | - | - | `ELASTICSEARCH_URL` | `modules/vectorstore-elasticsearch` (unpublished) | The Elasticsearch cluster's URL; default http://localhost:9200. |
+| `llm4s.vectorstore.elasticsearch.index` | - | - | `ELASTICSEARCH_INDEX` | `modules/vectorstore-elasticsearch` (unpublished) | The index the vectors are stored in; default llm4s-vectors. |
+| `llm4s.vectorstore.elasticsearch.password` | - | - | `ELASTICSEARCH_PASSWORD` | `modules/vectorstore-elasticsearch` (unpublished) | That user's password. |
+| `llm4s.vectorstore.elasticsearch.username` | - | - | `ELASTICSEARCH_USERNAME` | `modules/vectorstore-elasticsearch` (unpublished) | The user for basic authentication, with password. |
+| `llm4s.vectorstore.opensearch.baseUrl` | - | - | `OPENSEARCH_URL` | `modules/vectorstore-elasticsearch` (unpublished) | The OpenSearch cluster's URL; default http://localhost:9200. |
+| `llm4s.vectorstore.opensearch.index` | - | - | `OPENSEARCH_INDEX` | `modules/vectorstore-elasticsearch` (unpublished) | The index the vectors are stored in; default llm4s-vectors. |
+| `llm4s.vectorstore.opensearch.password` | - | - | `OPENSEARCH_PASSWORD` | `modules/vectorstore-elasticsearch` (unpublished) | That user's password. |
+| `llm4s.vectorstore.opensearch.token` | - | - | `OPENSEARCH_TOKEN` | `modules/vectorstore-elasticsearch` (unpublished) | A bearer token (JWT), instead of username and password. |
+| `llm4s.vectorstore.opensearch.username` | - | - | `OPENSEARCH_USERNAME` | `modules/vectorstore-elasticsearch` (unpublished) | The user for basic authentication, with password; set them, or token, not both. |
+| `llm4s.vectorstore.redis.host` | - | - | `REDIS_HOST` | `modules/vectorstore-redis` (unpublished) | The Redis host; default localhost. |
+| `llm4s.vectorstore.redis.index` | - | - | `REDIS_VECTOR_INDEX` | `modules/vectorstore-redis` (unpublished) | The search index the vectors are stored in; default llm4s-vectors. |
+| `llm4s.vectorstore.redis.password` | - | - | `REDIS_PASSWORD` | `modules/vectorstore-redis` (unpublished) | The password (AUTH); unset: no authentication. |
+| `llm4s.vectorstore.redis.port` | - | - | `REDIS_PORT` | `modules/vectorstore-redis` (unpublished) | The Redis port; default 6379. |
+| `llm4s.vectorstore.redis.tls` | - | - | `REDIS_TLS` | `modules/vectorstore-redis` (unpublished) | Whether to connect over TLS; default false. |
+| `llm4s.vectorstore.redis.username` | - | - | `REDIS_USERNAME` | `modules/vectorstore-redis` (unpublished) | The ACL user; unset: the default user. |
 
 ## Speech
 
@@ -217,15 +217,15 @@ Speech-to-text and text-to-speech.
 
 | Key | Type | Default | Environment variable | Artifact | Meaning |
 |---|---|---|---|---|---|
-| `llm4s.speech.azure.region` | - | - | `AZURE_SPEECH_REGION` | `llm4s-speech` | The Azure Speech resource's region, such as eastus; required for an azure model. |
-| `llm4s.speech.azure.sttBaseUrl` | - | - | `AZURE_SPEECH_STT_BASE_URL` | `llm4s-speech` | Optional speech-to-text endpoint override; by default derived from the region. |
-| `llm4s.speech.azure.ttsBaseUrl` | - | - | `AZURE_SPEECH_TTS_BASE_URL` | `llm4s-speech` | Optional text-to-speech endpoint override; by default derived from the region. |
-| `llm4s.speech.elevenlabs.baseUrl` | string | `"https://api.elevenlabs.io"` | `ELEVENLABS_BASE_URL` | `llm4s-speech` | The ElevenLabs API's base URL. |
-| `llm4s.speech.elevenlabs.modelId` | string | `"eleven_multilingual_v2"` | `ELEVENLABS_MODEL_ID` | `llm4s-speech` | Model id sent with every synthesis request. |
-| `llm4s.speech.openai.baseUrl` | string | `"https://api.openai.com"` | `OPENAI_SPEECH_BASE_URL` | `llm4s-speech` | The OpenAI speech API's base URL. |
-| `llm4s.speech.stt.model` | - | - | `SPEECH_STT_MODEL` | `llm4s-speech` | The speech-to-text provider and model, such as openai/whisper-1; loading the STT config fails without it. |
-| `llm4s.speech.tts.model` | - | - | `SPEECH_TTS_MODEL` | `llm4s-speech` | The text-to-speech provider and model, such as openai/tts-1; loading the TTS config fails without it. |
-| `llm4s.speech.tts.voice` | - | - | `SPEECH_TTS_VOICE` | `llm4s-speech` | Optional voice override; OpenAI defaults to "alloy", ElevenLabs/Azure take the voice from the model spec. |
+| `llm4s.speech.azure.region` | - | - | `AZURE_SPEECH_REGION` | `modules/speech` (unpublished) | The Azure Speech resource's region, such as eastus; required for an azure model. |
+| `llm4s.speech.azure.sttBaseUrl` | - | - | `AZURE_SPEECH_STT_BASE_URL` | `modules/speech` (unpublished) | Optional speech-to-text endpoint override; by default derived from the region. |
+| `llm4s.speech.azure.ttsBaseUrl` | - | - | `AZURE_SPEECH_TTS_BASE_URL` | `modules/speech` (unpublished) | Optional text-to-speech endpoint override; by default derived from the region. |
+| `llm4s.speech.elevenlabs.baseUrl` | string | `"https://api.elevenlabs.io"` | `ELEVENLABS_BASE_URL` | `modules/speech` (unpublished) | The ElevenLabs API's base URL. |
+| `llm4s.speech.elevenlabs.modelId` | string | `"eleven_multilingual_v2"` | `ELEVENLABS_MODEL_ID` | `modules/speech` (unpublished) | Model id sent with every synthesis request. |
+| `llm4s.speech.openai.baseUrl` | string | `"https://api.openai.com"` | `OPENAI_SPEECH_BASE_URL` | `modules/speech` (unpublished) | The OpenAI speech API's base URL. |
+| `llm4s.speech.stt.model` | - | - | `SPEECH_STT_MODEL` | `modules/speech` (unpublished) | The speech-to-text provider and model, such as openai/whisper-1; loading the STT config fails without it. |
+| `llm4s.speech.tts.model` | - | - | `SPEECH_TTS_MODEL` | `modules/speech` (unpublished) | The text-to-speech provider and model, such as openai/tts-1; loading the TTS config fails without it. |
+| `llm4s.speech.tts.voice` | - | - | `SPEECH_TTS_VOICE` | `modules/speech` (unpublished) | Optional voice override; OpenAI defaults to "alloy", ElevenLabs/Azure take the voice from the model spec. |
 
 ## Tracing
 
@@ -233,21 +233,21 @@ The tracing mode and each tracing backend's block.
 
 | Key | Type | Default | Environment variable | Artifact | Meaning |
 |---|---|---|---|---|---|
-| `llm4s.tracing.console.captureContent` | boolean | `false` | `LLM4S_TRACING_CONSOLE_CAPTURE_CONTENT` | `llm4s-core` | Whether the console tracer also prints content: queries, model output, tool input and output, event data and errors. |
-| `llm4s.tracing.file.captureContent` | boolean | `false` | `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` | `llm4s-observability-otel` | Record message content (prompts, completions, tool input and output), redacted, as the opentelemetry block does. |
-| `llm4s.tracing.file.dir` | string | `"llm4s-traces"` | `LLM4S_TRACE_DIR` | `llm4s-observability-otel` | The directory the trace files are written to, created if missing. |
-| `llm4s.tracing.file.serviceName` | string | `"llm4s-agent"` | `OTEL_SERVICE_NAME` | `llm4s-observability-otel` | The service.name resource attribute every span carries. |
-| `llm4s.tracing.langfuse.captureContent` | boolean | `false` | `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` | `llm4s-observability` | Whether traces record an agent run's content: its model calls' messages and its tool calls' arguments and results. |
-| `llm4s.tracing.langfuse.env` | - | - | `LANGFUSE_ENV` | `llm4s-observability` | The environment traces are tagged with; default "production". |
-| `llm4s.tracing.langfuse.publicKey` | - | - | `LANGFUSE_PUBLIC_KEY` | `llm4s-observability` | The Langfuse project's public key. |
-| `llm4s.tracing.langfuse.release` | - | - | `LANGFUSE_RELEASE` | `llm4s-observability` | The release traces are tagged with; default "1.0.0". |
-| `llm4s.tracing.langfuse.secretKey` | - | - | `LANGFUSE_SECRET_KEY` | `llm4s-observability` | The Langfuse project's secret key. |
-| `llm4s.tracing.langfuse.url` | - | - | `LANGFUSE_URL` | `llm4s-observability` | The Langfuse host; default https://cloud.langfuse.com. |
-| `llm4s.tracing.langfuse.version` | - | - | `LANGFUSE_VERSION` | `llm4s-observability` | The version traces are tagged with; default "1.0.0". |
-| `llm4s.tracing.mode` | string | `"console"` | `TRACING_MODE` | `llm4s-core` | Where traces go: console, none, or a tracing backend's mode such as langfuse or opentelemetry. |
-| `llm4s.tracing.opentelemetry.captureContent` | boolean | `false` | `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` | `llm4s-observability-otel` | Record message content (prompts, completions, an agent's query, tool input and output) on spans, redacted, as gen_ai.input.messages / gen_ai.output.messages. |
-| `llm4s.tracing.opentelemetry.endpoint` | string | `"http://localhost:4317"` | `OTEL_EXPORTER_OTLP_ENDPOINT` | `llm4s-observability-otel` | The OTLP gRPC collector spans are exported to. |
-| `llm4s.tracing.opentelemetry.serviceName` | string | `"llm4s-agent"` | `OTEL_SERVICE_NAME` | `llm4s-observability-otel` | The service.name resource attribute every span carries. |
+| `llm4s.tracing.console.captureContent` | boolean | `false` | `LLM4S_TRACING_CONSOLE_CAPTURE_CONTENT` | `modules/core` (unpublished) | Whether the console tracer also prints content: queries, model output, tool input and output, event data and errors. |
+| `llm4s.tracing.file.captureContent` | boolean | `false` | `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` | `modules/trace-opentelemetry` (unpublished) | Record message content (prompts, completions, tool input and output), redacted, as the opentelemetry block does. |
+| `llm4s.tracing.file.dir` | string | `"llm4s-traces"` | `LLM4S_TRACE_DIR` | `modules/trace-opentelemetry` (unpublished) | The directory the trace files are written to, created if missing. |
+| `llm4s.tracing.file.serviceName` | string | `"llm4s-agent"` | `OTEL_SERVICE_NAME` | `modules/trace-opentelemetry` (unpublished) | The service.name resource attribute every span carries. |
+| `llm4s.tracing.langfuse.captureContent` | boolean | `false` | `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` | `modules/observability` (unpublished) | Whether traces record an agent run's content: its model calls' messages and its tool calls' arguments and results. |
+| `llm4s.tracing.langfuse.env` | - | - | `LANGFUSE_ENV` | `modules/observability` (unpublished) | The environment traces are tagged with; default "production". |
+| `llm4s.tracing.langfuse.publicKey` | - | - | `LANGFUSE_PUBLIC_KEY` | `modules/observability` (unpublished) | The Langfuse project's public key. |
+| `llm4s.tracing.langfuse.release` | - | - | `LANGFUSE_RELEASE` | `modules/observability` (unpublished) | The release traces are tagged with; default "1.0.0". |
+| `llm4s.tracing.langfuse.secretKey` | - | - | `LANGFUSE_SECRET_KEY` | `modules/observability` (unpublished) | The Langfuse project's secret key. |
+| `llm4s.tracing.langfuse.url` | - | - | `LANGFUSE_URL` | `modules/observability` (unpublished) | The Langfuse host; default https://cloud.langfuse.com. |
+| `llm4s.tracing.langfuse.version` | - | - | `LANGFUSE_VERSION` | `modules/observability` (unpublished) | The version traces are tagged with; default "1.0.0". |
+| `llm4s.tracing.mode` | string | `"console"` | `TRACING_MODE` | `modules/core` (unpublished) | Where traces go: console, none, or a tracing backend's mode such as langfuse or opentelemetry. |
+| `llm4s.tracing.opentelemetry.captureContent` | boolean | `false` | `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` | `modules/trace-opentelemetry` (unpublished) | Record message content (prompts, completions, an agent's query, tool input and output) on spans, redacted, as gen_ai.input.messages / gen_ai.output.messages. |
+| `llm4s.tracing.opentelemetry.endpoint` | string | `"http://localhost:4317"` | `OTEL_EXPORTER_OTLP_ENDPOINT` | `modules/trace-opentelemetry` (unpublished) | The OTLP gRPC collector spans are exported to. |
+| `llm4s.tracing.opentelemetry.serviceName` | string | `"llm4s-agent"` | `OTEL_SERVICE_NAME` | `modules/trace-opentelemetry` (unpublished) | The service.name resource attribute every span carries. |
 
 ## Metrics
 
@@ -255,9 +255,9 @@ The Prometheus metrics endpoint.
 
 | Key | Type | Default | Environment variable | Artifact | Meaning |
 |---|---|---|---|---|---|
-| `llm4s.metrics.enabled` | boolean | `false` | - | `llm4s-observability-prometheus` | Whether metrics are collected and served. |
-| `llm4s.metrics.prometheus.enabled` | boolean | `true` | - | `llm4s-observability-prometheus` | Only consulted when llm4s.metrics.enabled = true. |
-| `llm4s.metrics.prometheus.port` | int | `9090` | - | `llm4s-observability-prometheus` | Port for the /metrics endpoint Prometheus scrapes. |
+| `llm4s.metrics.enabled` | boolean | `false` | - | `modules/observability-prometheus` (unpublished) | Whether metrics are collected and served. |
+| `llm4s.metrics.prometheus.enabled` | boolean | `true` | - | `modules/observability-prometheus` (unpublished) | Only consulted when llm4s.metrics.enabled = true. |
+| `llm4s.metrics.prometheus.port` | int | `9090` | - | `modules/observability-prometheus` (unpublished) | Port for the /metrics endpoint Prometheus scrapes. |
 
 ## Agent runtime
 
@@ -265,84 +265,84 @@ The agent runtime: checkpoint stores, the run queue, workers and webhooks.
 
 | Key | Type | Default | Environment variable | Artifact | Meaning |
 |---|---|---|---|---|---|
-| `llm4s.agent.checkpointer.kind` | string | `"memory"` | `LLM4S_CHECKPOINTER` | `llm4s-agent` | The checkpoint store: memory, sqlite, postgres, or another CheckpointerBackend's kind. |
-| `llm4s.agent.checkpointer.postgres.callTimeout` | duration | `5 seconds` | - | `llm4s-agent-checkpoint-postgres` | How long one call may hold its connection (the server's statement and lock timeouts); every call returns within the sum of this and connectionTimeout. |
-| `llm4s.agent.checkpointer.postgres.connectionTimeout` | duration | `5 seconds` | - | `llm4s-agent-checkpoint-postgres` | How long a call waits for a connection from the pool. |
-| `llm4s.agent.checkpointer.postgres.maxPoolSize` | int | `10` | - | `llm4s-agent-checkpoint-postgres` | The most connections the store's own pool opens. |
-| `llm4s.agent.checkpointer.postgres.migrationTimeout` | duration | `10 minutes` | - | `llm4s-agent-checkpoint-postgres` | How long opening the store may take to migrate the schema to this build's version, waiting for another instance's migration included; an open that finds the schema current is bounded like any call. |
-| `llm4s.agent.checkpointer.postgres.password` | - | - | `LLM4S_CHECKPOINTER_POSTGRES_PASSWORD` | `llm4s-agent-checkpoint-postgres` | The role's password; unset for none. |
-| `llm4s.agent.checkpointer.postgres.schema` | string | `"llm4s"` | - | `llm4s-agent-checkpoint-postgres` | The schema the store's tables live in, created if missing. |
-| `llm4s.agent.checkpointer.postgres.url` | - | - | `LLM4S_CHECKPOINTER_POSTGRES_URL` | `llm4s-agent-checkpoint-postgres` | The database, as jdbc:postgresql://host:port/database. |
-| `llm4s.agent.checkpointer.postgres.user` | - | - | `LLM4S_CHECKPOINTER_POSTGRES_USER` | `llm4s-agent-checkpoint-postgres` | The role the store connects as. |
-| `llm4s.agent.checkpointer.sqlite.busyTimeout` | duration | `5 seconds` | - | `llm4s-agent-checkpoint-sqlite` | How long a write waits for the file's write lock; every call returns within twice this. |
-| `llm4s.agent.checkpointer.sqlite.path` | - | - | `LLM4S_CHECKPOINTER_SQLITE_PATH` | `llm4s-agent-checkpoint-sqlite` | The database file, created if it does not exist (its directory must). |
-| `llm4s.agent.harness.instructions.enabled` | boolean | `true` | - | `llm4s-agent` | Whether the agent is shown its instruction files. |
-| `llm4s.agent.harness.instructions.maxCachedRuns` | int | `64` | - | `llm4s-agent` | How many runs' instruction files are cached. |
-| `llm4s.agent.harness.instructions.maxFileTokens` | int | `1000` | - | `llm4s-agent` | The most estimated tokens read from one file. |
-| `llm4s.agent.harness.instructions.maxTotalTokens` | int | `2000` | - | `llm4s-agent` | The most estimated tokens the instructions section of the prompt may take. |
-| `llm4s.agent.harness.instructions.paths` | list | `["/AGENTS.md"]` | - | `llm4s-agent` | The instruction files, in order: a later file refines an earlier one. |
-| `llm4s.agent.harness.offload.enabled` | boolean | `true` | - | `llm4s-agent` | Whether large tool results are offloaded. |
-| `llm4s.agent.harness.offload.maxResultBytes` | int | `1048576` | - | `llm4s-agent` | The most bytes of one stored result. |
-| `llm4s.agent.harness.offload.maxTotalBytes` | int | `4194304` | - | `llm4s-agent` | The most bytes all stored results take together; the oldest are evicted past it. |
-| `llm4s.agent.harness.offload.thresholdTokens` | int | `20000` | - | `llm4s-agent` | A result over this many estimated tokens is offloaded; at least 1000. |
-| `llm4s.agent.harness.retention.maxCheckpoints` | int | `20` | - | `llm4s-agent` | After each turn, a thread keeps its latest maxCheckpoints checkpoints: each is a full snapshot. |
-| `llm4s.agent.harness.skills.enabled` | boolean | `true` | - | `llm4s-agent` | Whether the agent gets its skills listed. |
-| `llm4s.agent.harness.skills.maxCachedRuns` | int | `64` | - | `llm4s-agent` | How many runs' skill lists are cached. |
-| `llm4s.agent.harness.skills.maxDescriptionChars` | int | `256` | - | `llm4s-agent` | The longest a skill's description is shown, in code points. |
-| `llm4s.agent.harness.skills.maxScanned` | int | `100` | - | `llm4s-agent` | The most skill folders examined across all sources. |
-| `llm4s.agent.harness.skills.maxSectionTokens` | int | `1500` | - | `llm4s-agent` | The most estimated tokens the skills section of the prompt may take. |
-| `llm4s.agent.harness.skills.maxSkills` | int | `20` | - | `llm4s-agent` | The most skills listed. |
-| `llm4s.agent.harness.skills.sources` | list | `["/skills"]` | - | `llm4s-agent` | The directories searched for skills, in order; a later source's skill replaces an earlier one of the same name. |
-| `llm4s.agent.harness.subagents.childRetention` | int | `64` | - | `llm4s-agent` | Settled child threads each parent thread keeps |
-| `llm4s.agent.harness.subagents.generalPurpose.enabled` | boolean | `true` | - | `llm4s-agent` | Whether the agent can delegate to the general-purpose subagent through the task tool. |
-| `llm4s.agent.harness.subagents.maxConcurrentChildren` | int | `4` | - | `llm4s-agent` | Child runs one parent run has live at once; a task call over it waits for a slot |
-| `llm4s.agent.harness.subagents.maxDepth` | int | `1` | - | `llm4s-agent` | How deep delegation nests: 1 lets the agent delegate and its children not |
-| `llm4s.agent.harness.subagents.maxReportBytes` | int | `65536` | - | `llm4s-agent` | The most a task's tool message may be, in UTF-8 bytes; at least 64 |
-| `llm4s.agent.harness.subagents.maxTasksPerTurn` | int | `16` | - | `llm4s-agent` | Task calls one parent turn may make |
-| `llm4s.agent.harness.summarization.enabled` | boolean | `true` | - | `llm4s-agent` | Whether older messages are summarised. |
-| `llm4s.agent.harness.summarization.keepRecent` | int | `10` | - | `llm4s-agent` | How many of the latest messages are kept as they are, never summarised. |
-| `llm4s.agent.harness.summarization.max` | int | `100000` | - | `llm4s-agent` | The size, in tokens or messages as `trigger` says, past which a request is summarised. |
-| `llm4s.agent.harness.summarization.maxSummaryTokens` | int | `2000` | - | `llm4s-agent` | The longest a summary may be, in estimated tokens. |
-| `llm4s.agent.harness.summarization.trigger` | string | `"tokens"` | - | `llm4s-agent` | What `max` counts: tokens or messages. |
-| `llm4s.agent.harness.systemPrompt.mode` | string | `"default"` | - | `llm4s-agent` | Default (the harness's prompt), replace (text instead) or suffix (the harness's prompt, then text). |
-| `llm4s.agent.harness.systemPrompt.text` | string | `""` | - | `llm4s-agent` | The text `mode` = replace or suffix uses. |
-| `llm4s.agent.harness.todos.enabled` | boolean | `true` | - | `llm4s-agent` | Whether the agent gets the todo list. |
-| `llm4s.agent.harness.todos.maxTodoChars` | int | `200` | - | `llm4s-agent` | The longest one entry may be, in code points. |
-| `llm4s.agent.harness.todos.maxTodos` | int | `50` | - | `llm4s-agent` | The most entries the list may hold. |
-| `llm4s.agent.harness.tools.mode` | string | `"all"` | - | `llm4s-agent` | Which harness tools the agent gets: all, only (the names below) or except (all but the names below). |
-| `llm4s.agent.harness.tools.names` | list | `[]` | - | `llm4s-agent` | The tool names `mode` = only or except refers to. |
-| `llm4s.agent.queue.lease.renewEvery` | duration | `10 seconds` | - | `llm4s-agent` | How often a held lease is renewed; at most a third of ttl. |
-| `llm4s.agent.queue.lease.ttl` | duration | `30 seconds` | - | `llm4s-agent` | How long a worker's lease on an entry lasts unless renewed. |
-| `llm4s.agent.queue.maxAttempts` | int | `5` | - | `llm4s-agent` | Attempts an entry makes before it is closed failed (a dead letter); fixed on each entry when it is submitted |
-| `llm4s.agent.queue.maxInputBytes` | size | `4 MiB` | - | `llm4s-agent` | The longest a queued input may be, its stored JSON with history included; a longer one is refused (InputTooLarge) |
-| `llm4s.agent.queue.maxOpenPerThread` | int | `1000` | - | `llm4s-agent` | The most open entries one tenant may have on one thread; a submission past it is refused (ThreadQueueFull) |
-| `llm4s.agent.queue.ticketLifetime` | duration | `24 hours` | - | `llm4s-agent` | How long a closed entry - its input, attempts and outcome - is kept before the retention sweep reclaims it; waiting on a reclaimed ticket answers TicketExpired |
-| `llm4s.agent.runtime.claims.label` | - | - | `LLM4S_RUNTIME_LABEL` | `llm4s-agent` | The name of this runtime in the logs, such as a host or pod name. |
-| `llm4s.agent.runtime.claims.renewEvery` | duration | `10 seconds` | - | `llm4s-agent` | How often a running claim is renewed; at most a third of ttl. |
-| `llm4s.agent.runtime.claims.ttl` | duration | `30 seconds` | - | `llm4s-agent` | How long a run's claim on its thread lasts unless renewed. |
-| `llm4s.agent.runtime.watch.enabled` | boolean | `true` | - | `llm4s-agent` | Whether live subscriptions read the store for other runtimes' commits. |
-| `llm4s.agent.runtime.watch.pollInterval` | duration | `250 milliseconds` | - | `llm4s-agent` | The longest a live subscription waits between reads of the store. |
-| `llm4s.agent.webhooks.attemptTimeout` | duration | `10 seconds` | - | `llm4s-agent` | The longest one attempt waits to connect, send and read the response's status line; each attempt is leased for this plus 20 seconds |
-| `llm4s.agent.webhooks.backoff.initial` | duration | `10 seconds` | - | `llm4s-agent` | How long a failed delivery waits before its first retry; the wait doubles with each attempt after it. |
-| `llm4s.agent.webhooks.backoff.max` | duration | `1 hour` | - | `llm4s-agent` | The longest a delivery waits between attempts, a Retry-After header included. |
-| `llm4s.agent.webhooks.concurrency` | int | `4` | - | `llm4s-agent` | The most deliveries one dispatcher sends at once |
-| `llm4s.agent.webhooks.deliveryLifetime` | duration | `7 days` | - | `llm4s-agent` | How long a delivered or dead delivery is kept before the dispatcher reclaims it; a pending one never is |
-| `llm4s.agent.webhooks.endpoints` | object | `{}` | - | `llm4s-agent` | The endpoints a submission may name, by WebhookName: none by default. |
-| `llm4s.agent.webhooks.pollInterval` | duration | `1 second` | - | `llm4s-agent` | How long the dispatcher waits before asking the outbox again when nothing was due |
-| `llm4s.agent.webhooks.retryFor` | duration | `24 hours` | - | `llm4s-agent` | A delivery whose next retry would fall more than this after its entry closed is settled dead instead |
-| `llm4s.agent.worker.concurrency` | int | `4` | - | `llm4s-agent` | The most runs one worker has at once |
-| `llm4s.agent.worker.drain.exitTimeout` | duration | `10 seconds` | - | `llm4s-agent` | How long a cancelled run then has to exit. |
-| `llm4s.agent.worker.drain.grace` | duration | `30 seconds` | - | `llm4s-agent` | How long running runs have, on shutdown, to reach a suspension or their end before they are cancelled. |
-| `llm4s.agent.worker.label` | - | - | `LLM4S_WORKER_LABEL` | `llm4s-agent` | Names the worker in its lease holder and logs, such as a host or pod name |
-| `llm4s.agent.worker.maxCrashes` | int | `5` | - | `llm4s-agent` | How many of an entry's attempts may end in a crash (the lease lapsed, its worker gone) before a worker closes it failed; a crash is given back to the entry's maxAttempts, so restarts never use those up |
-| `llm4s.agent.worker.metrics.queueDepthEvery` | duration | `15 seconds` | - | `llm4s-agent` | For a worker given a MetricsCollector (design 4.59): how often it samples its agents' queue depth |
-| `llm4s.agent.worker.pollInterval` | duration | `1 second` | - | `llm4s-agent` | How long the worker waits before asking the queue again when it found nothing to take |
-| `llm4s.agent.worker.retry.delay` | duration | `30 seconds` | - | `llm4s-agent` | How long an entry waits after its first failed attempt; the wait doubles with each attempt after it. |
-| `llm4s.agent.worker.retry.maxDelay` | duration | `10 minutes` | - | `llm4s-agent` | The longest an entry waits between attempts. |
-| `llm4s.agent.worker.sweep.batchSize` | int | `100` | - | `llm4s-agent` | The most threads one call of the sweep visits; the sweep pages through the store. |
-| `llm4s.agent.worker.sweep.enabled` | boolean | `true` | - | `llm4s-agent` | Whether this worker runs the store-wide retention sweep. |
-| `llm4s.agent.worker.sweep.every` | duration | `5 minutes` | - | `llm4s-agent` | How often this worker runs the sweep. |
-| `llm4s.agent.worker.unrunnableAfter` | duration | `1 hour` | - | `llm4s-agent` | How long an entry may wait for a worker whose graph version can restore its thread before it is closed failed (Unrunnable): long enough for a rolling upgrade's old workers to finish their runs |
+| `llm4s.agent.checkpointer.kind` | string | `"memory"` | `LLM4S_CHECKPOINTER` | `modules/agent` (unpublished) | The checkpoint store: memory, sqlite, postgres, or another CheckpointerBackend's kind. |
+| `llm4s.agent.checkpointer.postgres.callTimeout` | duration | `5 seconds` | - | `modules/agent-checkpoint-postgres` (unpublished) | How long one call may hold its connection (the server's statement and lock timeouts); every call returns within the sum of this and connectionTimeout. |
+| `llm4s.agent.checkpointer.postgres.connectionTimeout` | duration | `5 seconds` | - | `modules/agent-checkpoint-postgres` (unpublished) | How long a call waits for a connection from the pool. |
+| `llm4s.agent.checkpointer.postgres.maxPoolSize` | int | `10` | - | `modules/agent-checkpoint-postgres` (unpublished) | The most connections the store's own pool opens. |
+| `llm4s.agent.checkpointer.postgres.migrationTimeout` | duration | `10 minutes` | - | `modules/agent-checkpoint-postgres` (unpublished) | How long opening the store may take to migrate the schema to this build's version, waiting for another instance's migration included; an open that finds the schema current is bounded like any call. |
+| `llm4s.agent.checkpointer.postgres.password` | - | - | `LLM4S_CHECKPOINTER_POSTGRES_PASSWORD` | `modules/agent-checkpoint-postgres` (unpublished) | The role's password; unset for none. |
+| `llm4s.agent.checkpointer.postgres.schema` | string | `"llm4s"` | - | `modules/agent-checkpoint-postgres` (unpublished) | The schema the store's tables live in, created if missing. |
+| `llm4s.agent.checkpointer.postgres.url` | - | - | `LLM4S_CHECKPOINTER_POSTGRES_URL` | `modules/agent-checkpoint-postgres` (unpublished) | The database, as jdbc:postgresql://host:port/database. |
+| `llm4s.agent.checkpointer.postgres.user` | - | - | `LLM4S_CHECKPOINTER_POSTGRES_USER` | `modules/agent-checkpoint-postgres` (unpublished) | The role the store connects as. |
+| `llm4s.agent.checkpointer.sqlite.busyTimeout` | duration | `5 seconds` | - | `modules/agent-checkpoint-sqlite` (unpublished) | How long a write waits for the file's write lock; every call returns within twice this. |
+| `llm4s.agent.checkpointer.sqlite.path` | - | - | `LLM4S_CHECKPOINTER_SQLITE_PATH` | `modules/agent-checkpoint-sqlite` (unpublished) | The database file, created if it does not exist (its directory must). |
+| `llm4s.agent.harness.instructions.enabled` | boolean | `true` | - | `modules/agent` (unpublished) | Whether the agent is shown its instruction files. |
+| `llm4s.agent.harness.instructions.maxCachedRuns` | int | `64` | - | `modules/agent` (unpublished) | How many runs' instruction files are cached. |
+| `llm4s.agent.harness.instructions.maxFileTokens` | int | `1000` | - | `modules/agent` (unpublished) | The most estimated tokens read from one file. |
+| `llm4s.agent.harness.instructions.maxTotalTokens` | int | `2000` | - | `modules/agent` (unpublished) | The most estimated tokens the instructions section of the prompt may take. |
+| `llm4s.agent.harness.instructions.paths` | list | `["/AGENTS.md"]` | - | `modules/agent` (unpublished) | The instruction files, in order: a later file refines an earlier one. |
+| `llm4s.agent.harness.offload.enabled` | boolean | `true` | - | `modules/agent` (unpublished) | Whether large tool results are offloaded. |
+| `llm4s.agent.harness.offload.maxResultBytes` | int | `1048576` | - | `modules/agent` (unpublished) | The most bytes of one stored result. |
+| `llm4s.agent.harness.offload.maxTotalBytes` | int | `4194304` | - | `modules/agent` (unpublished) | The most bytes all stored results take together; the oldest are evicted past it. |
+| `llm4s.agent.harness.offload.thresholdTokens` | int | `20000` | - | `modules/agent` (unpublished) | A result over this many estimated tokens is offloaded; at least 1000. |
+| `llm4s.agent.harness.retention.maxCheckpoints` | int | `20` | - | `modules/agent` (unpublished) | After each turn, a thread keeps its latest maxCheckpoints checkpoints: each is a full snapshot. |
+| `llm4s.agent.harness.skills.enabled` | boolean | `true` | - | `modules/agent` (unpublished) | Whether the agent gets its skills listed. |
+| `llm4s.agent.harness.skills.maxCachedRuns` | int | `64` | - | `modules/agent` (unpublished) | How many runs' skill lists are cached. |
+| `llm4s.agent.harness.skills.maxDescriptionChars` | int | `256` | - | `modules/agent` (unpublished) | The longest a skill's description is shown, in code points. |
+| `llm4s.agent.harness.skills.maxScanned` | int | `100` | - | `modules/agent` (unpublished) | The most skill folders examined across all sources. |
+| `llm4s.agent.harness.skills.maxSectionTokens` | int | `1500` | - | `modules/agent` (unpublished) | The most estimated tokens the skills section of the prompt may take. |
+| `llm4s.agent.harness.skills.maxSkills` | int | `20` | - | `modules/agent` (unpublished) | The most skills listed. |
+| `llm4s.agent.harness.skills.sources` | list | `["/skills"]` | - | `modules/agent` (unpublished) | The directories searched for skills, in order; a later source's skill replaces an earlier one of the same name. |
+| `llm4s.agent.harness.subagents.childRetention` | int | `64` | - | `modules/agent` (unpublished) | Settled child threads each parent thread keeps |
+| `llm4s.agent.harness.subagents.generalPurpose.enabled` | boolean | `true` | - | `modules/agent` (unpublished) | Whether the agent can delegate to the general-purpose subagent through the task tool. |
+| `llm4s.agent.harness.subagents.maxConcurrentChildren` | int | `4` | - | `modules/agent` (unpublished) | Child runs one parent run has live at once; a task call over it waits for a slot |
+| `llm4s.agent.harness.subagents.maxDepth` | int | `1` | - | `modules/agent` (unpublished) | How deep delegation nests: 1 lets the agent delegate and its children not |
+| `llm4s.agent.harness.subagents.maxReportBytes` | int | `65536` | - | `modules/agent` (unpublished) | The most a task's tool message may be, in UTF-8 bytes; at least 64 |
+| `llm4s.agent.harness.subagents.maxTasksPerTurn` | int | `16` | - | `modules/agent` (unpublished) | Task calls one parent turn may make |
+| `llm4s.agent.harness.summarization.enabled` | boolean | `true` | - | `modules/agent` (unpublished) | Whether older messages are summarised. |
+| `llm4s.agent.harness.summarization.keepRecent` | int | `10` | - | `modules/agent` (unpublished) | How many of the latest messages are kept as they are, never summarised. |
+| `llm4s.agent.harness.summarization.max` | int | `100000` | - | `modules/agent` (unpublished) | The size, in tokens or messages as `trigger` says, past which a request is summarised. |
+| `llm4s.agent.harness.summarization.maxSummaryTokens` | int | `2000` | - | `modules/agent` (unpublished) | The longest a summary may be, in estimated tokens. |
+| `llm4s.agent.harness.summarization.trigger` | string | `"tokens"` | - | `modules/agent` (unpublished) | What `max` counts: tokens or messages. |
+| `llm4s.agent.harness.systemPrompt.mode` | string | `"default"` | - | `modules/agent` (unpublished) | Default (the harness's prompt), replace (text instead) or suffix (the harness's prompt, then text). |
+| `llm4s.agent.harness.systemPrompt.text` | string | `""` | - | `modules/agent` (unpublished) | The text `mode` = replace or suffix uses. |
+| `llm4s.agent.harness.todos.enabled` | boolean | `true` | - | `modules/agent` (unpublished) | Whether the agent gets the todo list. |
+| `llm4s.agent.harness.todos.maxTodoChars` | int | `200` | - | `modules/agent` (unpublished) | The longest one entry may be, in code points. |
+| `llm4s.agent.harness.todos.maxTodos` | int | `50` | - | `modules/agent` (unpublished) | The most entries the list may hold. |
+| `llm4s.agent.harness.tools.mode` | string | `"all"` | - | `modules/agent` (unpublished) | Which harness tools the agent gets: all, only (the names below) or except (all but the names below). |
+| `llm4s.agent.harness.tools.names` | list | `[]` | - | `modules/agent` (unpublished) | The tool names `mode` = only or except refers to. |
+| `llm4s.agent.queue.lease.renewEvery` | duration | `10 seconds` | - | `modules/agent` (unpublished) | How often a held lease is renewed; at most a third of ttl. |
+| `llm4s.agent.queue.lease.ttl` | duration | `30 seconds` | - | `modules/agent` (unpublished) | How long a worker's lease on an entry lasts unless renewed. |
+| `llm4s.agent.queue.maxAttempts` | int | `5` | - | `modules/agent` (unpublished) | Attempts an entry makes before it is closed failed (a dead letter); fixed on each entry when it is submitted |
+| `llm4s.agent.queue.maxInputBytes` | size | `4 MiB` | - | `modules/agent` (unpublished) | The longest a queued input may be, its stored JSON with history included; a longer one is refused (InputTooLarge) |
+| `llm4s.agent.queue.maxOpenPerThread` | int | `1000` | - | `modules/agent` (unpublished) | The most open entries one tenant may have on one thread; a submission past it is refused (ThreadQueueFull) |
+| `llm4s.agent.queue.ticketLifetime` | duration | `24 hours` | - | `modules/agent` (unpublished) | How long a closed entry - its input, attempts and outcome - is kept before the retention sweep reclaims it; waiting on a reclaimed ticket answers TicketExpired |
+| `llm4s.agent.runtime.claims.label` | - | - | `LLM4S_RUNTIME_LABEL` | `modules/agent` (unpublished) | The name of this runtime in the logs, such as a host or pod name. |
+| `llm4s.agent.runtime.claims.renewEvery` | duration | `10 seconds` | - | `modules/agent` (unpublished) | How often a running claim is renewed; at most a third of ttl. |
+| `llm4s.agent.runtime.claims.ttl` | duration | `30 seconds` | - | `modules/agent` (unpublished) | How long a run's claim on its thread lasts unless renewed. |
+| `llm4s.agent.runtime.watch.enabled` | boolean | `true` | - | `modules/agent` (unpublished) | Whether live subscriptions read the store for other runtimes' commits. |
+| `llm4s.agent.runtime.watch.pollInterval` | duration | `250 milliseconds` | - | `modules/agent` (unpublished) | The longest a live subscription waits between reads of the store. |
+| `llm4s.agent.webhooks.attemptTimeout` | duration | `10 seconds` | - | `modules/agent` (unpublished) | The longest one attempt waits to connect, send and read the response's status line; each attempt is leased for this plus 20 seconds |
+| `llm4s.agent.webhooks.backoff.initial` | duration | `10 seconds` | - | `modules/agent` (unpublished) | How long a failed delivery waits before its first retry; the wait doubles with each attempt after it. |
+| `llm4s.agent.webhooks.backoff.max` | duration | `1 hour` | - | `modules/agent` (unpublished) | The longest a delivery waits between attempts, a Retry-After header included. |
+| `llm4s.agent.webhooks.concurrency` | int | `4` | - | `modules/agent` (unpublished) | The most deliveries one dispatcher sends at once |
+| `llm4s.agent.webhooks.deliveryLifetime` | duration | `7 days` | - | `modules/agent` (unpublished) | How long a delivered or dead delivery is kept before the dispatcher reclaims it; a pending one never is |
+| `llm4s.agent.webhooks.endpoints` | object | `{}` | - | `modules/agent` (unpublished) | The endpoints a submission may name, by WebhookName: none by default. |
+| `llm4s.agent.webhooks.pollInterval` | duration | `1 second` | - | `modules/agent` (unpublished) | How long the dispatcher waits before asking the outbox again when nothing was due |
+| `llm4s.agent.webhooks.retryFor` | duration | `24 hours` | - | `modules/agent` (unpublished) | A delivery whose next retry would fall more than this after its entry closed is settled dead instead |
+| `llm4s.agent.worker.concurrency` | int | `4` | - | `modules/agent` (unpublished) | The most runs one worker has at once |
+| `llm4s.agent.worker.drain.exitTimeout` | duration | `10 seconds` | - | `modules/agent` (unpublished) | How long a cancelled run then has to exit. |
+| `llm4s.agent.worker.drain.grace` | duration | `30 seconds` | - | `modules/agent` (unpublished) | How long running runs have, on shutdown, to reach a suspension or their end before they are cancelled. |
+| `llm4s.agent.worker.label` | - | - | `LLM4S_WORKER_LABEL` | `modules/agent` (unpublished) | Names the worker in its lease holder and logs, such as a host or pod name |
+| `llm4s.agent.worker.maxCrashes` | int | `5` | - | `modules/agent` (unpublished) | How many of an entry's attempts may end in a crash (the lease lapsed, its worker gone) before a worker closes it failed; a crash is given back to the entry's maxAttempts, so restarts never use those up |
+| `llm4s.agent.worker.metrics.queueDepthEvery` | duration | `15 seconds` | - | `modules/agent` (unpublished) | For a worker given a MetricsCollector (design 4.59): how often it samples its agents' queue depth |
+| `llm4s.agent.worker.pollInterval` | duration | `1 second` | - | `modules/agent` (unpublished) | How long the worker waits before asking the queue again when it found nothing to take |
+| `llm4s.agent.worker.retry.delay` | duration | `30 seconds` | - | `modules/agent` (unpublished) | How long an entry waits after its first failed attempt; the wait doubles with each attempt after it. |
+| `llm4s.agent.worker.retry.maxDelay` | duration | `10 minutes` | - | `modules/agent` (unpublished) | The longest an entry waits between attempts. |
+| `llm4s.agent.worker.sweep.batchSize` | int | `100` | - | `modules/agent` (unpublished) | The most threads one call of the sweep visits; the sweep pages through the store. |
+| `llm4s.agent.worker.sweep.enabled` | boolean | `true` | - | `modules/agent` (unpublished) | Whether this worker runs the store-wide retention sweep. |
+| `llm4s.agent.worker.sweep.every` | duration | `5 minutes` | - | `modules/agent` (unpublished) | How often this worker runs the sweep. |
+| `llm4s.agent.worker.unrunnableAfter` | duration | `1 hour` | - | `modules/agent` (unpublished) | How long an entry may wait for a worker whose graph version can restore its thread before it is closed failed (Unrunnable): long enough for a rolling upgrade's old workers to finish their runs |
 
 ## Agent tools
 
@@ -350,16 +350,16 @@ The built-in search tools.
 
 | Key | Type | Default | Environment variable | Artifact | Meaning |
 |---|---|---|---|---|---|
-| `llm4s.tools.brave.apiKey` | - | - | `BRAVE_SEARCH_API_KEY` | `llm4s-agent-tools` | Brave Search's API key; required for the Brave tool. |
-| `llm4s.tools.brave.apiUrl` | string | `"https://api.search.brave.com/res/v1"` | `BRAVE_SEARCH_API_URL` | `llm4s-agent-tools` | The Brave Search API's base URL. |
-| `llm4s.tools.brave.count` | int | `5` | `BRAVE_SEARCH_COUNT` | `llm4s-agent-tools` | How many results one search returns. |
-| `llm4s.tools.brave.safeSearch` | string | `"moderate"` | `BRAVE_SAFE_SEARCH` | `llm4s-agent-tools` | Brave's safe-search level: off, moderate or strict. |
-| `llm4s.tools.duckduckgo.apiUrl` | string | `"https://api.duckduckgo.com/"` | `DUCK_DUCK_GO_SEARCH_API_URL` | `llm4s-agent-tools` | The DuckDuckGo API's base URL. |
-| `llm4s.tools.exa.apiKey` | - | - | `EXA_API_KEY` | `llm4s-agent-tools` | Exa's API key; required for the Exa tool. |
-| `llm4s.tools.exa.apiUrl` | string | `"https://api.exa.ai"` | `EXA_API_URL` | `llm4s-agent-tools` | The Exa API's base URL. |
-| `llm4s.tools.exa.maxCharacters` | int | `500` | `EXA_MAX_CHARACTERS` | `llm4s-agent-tools` | The most characters of each result's text returned. |
-| `llm4s.tools.exa.numResults` | int | `10` | `EXA_NUM_RESULTS` | `llm4s-agent-tools` | How many results one search returns. |
-| `llm4s.tools.exa.searchType` | string | `"auto"` | `EXA_SEARCH_TYPE` | `llm4s-agent-tools` | Exa's search type: auto, neural, fast or deep. |
+| `llm4s.tools.brave.apiKey` | - | - | `BRAVE_SEARCH_API_KEY` | `modules/agent-tools` (unpublished) | Brave Search's API key; required for the Brave tool. |
+| `llm4s.tools.brave.apiUrl` | string | `"https://api.search.brave.com/res/v1"` | `BRAVE_SEARCH_API_URL` | `modules/agent-tools` (unpublished) | The Brave Search API's base URL. |
+| `llm4s.tools.brave.count` | int | `5` | `BRAVE_SEARCH_COUNT` | `modules/agent-tools` (unpublished) | How many results one search returns. |
+| `llm4s.tools.brave.safeSearch` | string | `"moderate"` | `BRAVE_SAFE_SEARCH` | `modules/agent-tools` (unpublished) | Brave's safe-search level: off, moderate or strict. |
+| `llm4s.tools.duckduckgo.apiUrl` | string | `"https://api.duckduckgo.com/"` | `DUCK_DUCK_GO_SEARCH_API_URL` | `modules/agent-tools` (unpublished) | The DuckDuckGo API's base URL. |
+| `llm4s.tools.exa.apiKey` | - | - | `EXA_API_KEY` | `modules/agent-tools` (unpublished) | Exa's API key; required for the Exa tool. |
+| `llm4s.tools.exa.apiUrl` | string | `"https://api.exa.ai"` | `EXA_API_URL` | `modules/agent-tools` (unpublished) | The Exa API's base URL. |
+| `llm4s.tools.exa.maxCharacters` | int | `500` | `EXA_MAX_CHARACTERS` | `modules/agent-tools` (unpublished) | The most characters of each result's text returned. |
+| `llm4s.tools.exa.numResults` | int | `10` | `EXA_NUM_RESULTS` | `modules/agent-tools` (unpublished) | How many results one search returns. |
+| `llm4s.tools.exa.searchType` | string | `"auto"` | `EXA_SEARCH_TYPE` | `modules/agent-tools` (unpublished) | Exa's search type: auto, neural, fast or deep. |
 
 ## MCP
 
@@ -367,7 +367,7 @@ Model Context Protocol servers.
 
 | Key | Type | Default | Environment variable | Artifact | Meaning |
 |---|---|---|---|---|---|
-| `llm4s.mcp.servers` | object | `{}` | - | `llm4s-mcp` | The MCP servers an application connects to, one section per server, named by its key. |
+| `llm4s.mcp.servers` | object | `{}` | - | `modules/mcp` (unpublished) | The MCP servers an application connects to, one section per server, named by its key. |
 
 ## Jev
 
@@ -375,8 +375,8 @@ The Jev decision client.
 
 | Key | Type | Default | Environment variable | Artifact | Meaning |
 |---|---|---|---|---|---|
-| `llm4s.jev.baseUrl` | - | - | `TYPESAFE_BASE_URL` | `llm4s-jev` | The Jev API's base URL; default https://api.typesafe.ai. |
-| `llm4s.jev.model` | - | - | `TYPESAFE_DEFAULT_MODEL` | `llm4s-jev` | The Jev model asked; default jev-latest. |
+| `llm4s.jev.baseUrl` | - | - | `TYPESAFE_BASE_URL` | `modules/providers/jev` (unpublished) | The Jev API's base URL; default https://api.typesafe.ai. |
+| `llm4s.jev.model` | - | - | `TYPESAFE_DEFAULT_MODEL` | `modules/providers/jev` (unpublished) | The Jev model asked; default jev-latest. |
 
 ## Workspace
 
@@ -384,9 +384,9 @@ The containerized workspace the workspace client talks to.
 
 | Key | Type | Default | Environment variable | Artifact | Meaning |
 |---|---|---|---|---|---|
-| `llm4s.workspace.dir` | - | - | `WORKSPACE_DIR` | `llm4s-workspace-client` | Workspace directory for codegen tools (defaults to ~/code-workspace) |
-| `llm4s.workspace.image` | - | - | `WORKSPACE_IMAGE` | `llm4s-workspace-client` | Workspace Docker image (defaults to WorkspaceSettings.DefaultImage) |
-| `llm4s.workspace.port` | - | - | `WORKSPACE_PORT` | `llm4s-workspace-client` | Workspace service port (defaults to WorkspaceSettings.DefaultPort) |
+| `llm4s.workspace.dir` | - | - | `WORKSPACE_DIR` | `modules/workspace/workspaceClient` (unpublished) | Workspace directory for codegen tools (defaults to ~/code-workspace) |
+| `llm4s.workspace.image` | - | - | `WORKSPACE_IMAGE` | `modules/workspace/workspaceClient` (unpublished) | Workspace Docker image (defaults to WorkspaceSettings.DefaultImage) |
+| `llm4s.workspace.port` | - | - | `WORKSPACE_PORT` | `modules/workspace/workspaceClient` (unpublished) | Workspace service port (defaults to WorkspaceSettings.DefaultPort) |
 
 ## Deploy service
 
@@ -394,15 +394,16 @@ The example agent service in `modules/deploy-service` (not published).
 
 | Key | Type | Default | Environment variable | Artifact | Meaning |
 |---|---|---|---|---|---|
+| `llm4s.deploy-service.a2a.url` | string | `"http://localhost:8080/a2a"` | `PORT`, `LLM4S_SERVICE_A2A_URL` | `modules/deploy-service` (unpublished) | The URL of POST /a2a as A2A clients reach it, which the agent card names: set it when the service is not on localhost. |
 | `llm4s.deploy-service.agent.approval` | boolean | `false` | `LLM4S_SERVICE_APPROVAL` | `modules/deploy-service` (unpublished) | Whether each tool call waits for a person's approval: the run suspends, and an answer resumes it (`"answers"` in POST /threads/{threadId}/runs, or an AG-UI `resume`). |
 | `llm4s.deploy-service.agent.id` | string | `"assistant"` | - | `modules/deploy-service` (unpublished) | The id queue entries name. |
 | `llm4s.deploy-service.agent.model` | string | `"demo"` | `LLM4S_SERVICE_MODEL` | `modules/deploy-service` (unpublished) | The model the agent calls: demo or provider. |
 | `llm4s.deploy-service.agent.toolDelay` | duration | `2 seconds` | `LLM4S_SERVICE_TOOL_DELAY` | `modules/deploy-service` (unpublished) | How long the demo model's tool call takes: long enough to cancel, interrupt or kill a run part-way. |
-| `llm4s.deploy-service.agui.keepAlive` | duration | `15 seconds` | - | `modules/deploy-service` (unpublished) | How often a response sends a keep-alive comment; a write that fails ends the request, so a client that left is found while a tool call runs, and its in-process run is cancelled. |
+| `llm4s.deploy-service.agui.keepAlive` | duration | `15 seconds` | - | `modules/deploy-service` (unpublished) | How often a response, or a streamed one of POST /a2a, sends a keep-alive comment; a write that fails ends the request, so a client that left is found while a tool call runs, and its in-process run is cancelled. |
 | `llm4s.deploy-service.events.pageSize` | int | `100` | - | `modules/deploy-service` (unpublished) | The most events one read returns. |
 | `llm4s.deploy-service.events.wait` | duration | `15 seconds` | - | `modules/deploy-service` (unpublished) | How long one read of the store waits for a commit before the stream sends a keep-alive comment. |
 | `llm4s.deploy-service.host` | string | `"0.0.0.0"` | - | `modules/deploy-service` (unpublished) | The address the HTTP server binds. |
-| `llm4s.deploy-service.maxBodyBytes` | size | `10 MiB` | `LLM4S_SERVICE_MAX_BODY_BYTES` | `modules/deploy-service` (unpublished) | The longest request body POST /threads/{threadId}/runs and POST /agui/threads/{threadId} read. |
+| `llm4s.deploy-service.maxBodyBytes` | size | `10 MiB` | `LLM4S_SERVICE_MAX_BODY_BYTES` | `modules/deploy-service` (unpublished) | The longest request body POST /threads/{threadId}/runs, POST /agui/threads/{threadId} and POST /a2a read. |
 | `llm4s.deploy-service.metrics.enabled` | boolean | `true` | `LLM4S_SERVICE_METRICS` | `modules/deploy-service` (unpublished) | Whether GET /metrics is served. |
 | `llm4s.deploy-service.port` | int | `8080` | `PORT` | `modules/deploy-service` (unpublished) | The port the HTTP server listens on. |
 | `llm4s.deploy-service.schedule.cron` | - | - | `LLM4S_SERVICE_SCHEDULE_CRON` | `modules/deploy-service` (unpublished) | When it fires: a five-field cron expression, such as "0 9 * * MON-FRI". |

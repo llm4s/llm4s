@@ -522,13 +522,13 @@ class AguiRoutesHttpSpec extends AnyFlatSpec with TestTimeLimit with Matchers wi
       val out = new java.io.OutputStream {
         override def write(b: Int): Unit = ()
         override def write(b: Array[Byte], off: Int, len: Int): Unit =
-          if Thread.currentThread().getName == "agui-keep-alive" then {
+          if Thread.currentThread().getName == "sse-keep-alive" then {
             writing.countDown()
             if org.llm4s.error.CancelledError.catchInterrupt(Thread.sleep(100)).isLeft then
               interrupted.incrementAndGet(): Unit
           }
       }
-      new AguiRoutes.AguiStream(5.millis, _ => writing.await(5, java.util.concurrent.TimeUnit.SECONDS): Unit)
+      new SseStream(5.millis, _ => writing.await(5, java.util.concurrent.TimeUnit.SECONDS): Unit)
         .writeBytesTo(out)
       writing.getCount shouldBe 0
     }
@@ -540,7 +540,7 @@ class AguiRoutesHttpSpec extends AnyFlatSpec with TestTimeLimit with Matchers wi
     val escaped  = new java.util.concurrent.atomic.AtomicInteger(0)
     val previous = Thread.getDefaultUncaughtExceptionHandler
     Thread.setDefaultUncaughtExceptionHandler { (thread, error) =>
-      if thread.getName == "agui-keep-alive" then escaped.incrementAndGet(): Unit
+      if thread.getName == "sse-keep-alive" then escaped.incrementAndGet(): Unit
       else if previous != null then previous.uncaughtException(thread, error)
     }
     val out = new java.io.ByteArrayOutputStream()
@@ -550,7 +550,7 @@ class AguiRoutesHttpSpec extends AnyFlatSpec with TestTimeLimit with Matchers wi
       (1 to 3).foreach { _ =>
         // the body outlasts a few keep-alives, so the request ends while the keep-alive sleeps; the stream joins the
         // keep-alive before it returns, and a thread runs its uncaught handler before it ends
-        new AguiRoutes.AguiStream(20.millis, _ => Thread.sleep(110)).writeBytesTo(out)
+        new SseStream(20.millis, _ => Thread.sleep(110)).writeBytesTo(out)
         Thread.currentThread().isInterrupted shouldBe false
       }
       escaped.get shouldBe 0
