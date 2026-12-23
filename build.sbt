@@ -798,7 +798,7 @@ lazy val llm4s = (project in file("."))
         .all(ScopeFilter(inAnyProject))
         .value
       val dirOf = projects.map { case (ref, dir, _, _) =>
-        ref -> IO.relativize(root, dir.getCanonicalFile).getOrElse("")
+        ref -> IO.relativize(root, dir.getCanonicalFile).getOrElse("").replace('\\', '/')
       }.toMap
       val modules = projects.map { case (ref, _, artifact, skipped) =>
         dirOf(ref) -> Option(artifact).filterNot(_ => skipped)
