@@ -1,6 +1,7 @@
 package org.llm4s.rag.loader.internal
 
 import org.jsoup.nodes.{ Element, Node, TextNode }
+import org.llm4s.chunking.CodeFence
 
 import scala.annotation.tailrec
 import scala.collection.mutable.ArrayBuffer
@@ -64,7 +65,10 @@ final private[internal] class HtmlTextFormatter {
     PreToken.findFirstMatchIn(line) match {
       case None => Seq(render(line)).filter(_.trim.nonEmpty)
       case Some(m) =>
-        val block = preText(m.group(1)).toSeq.flatMap(code => Seq("```", code, "```"))
+        val block = preText(m.group(1)).toSeq.flatMap { code =>
+          val fence = CodeFence.around(code)
+          Seq(fence, code, fence)
+        }
         Seq(render(line.substring(0, m.start)).stripTrailing()).filter(_.nonEmpty) ++ block ++
           expand(line.substring(m.end).trim)
     }

@@ -1,5 +1,6 @@
 package org.llm4s.rag.loader.internal
 
+import org.llm4s.chunking.{ ChunkingConfig, MarkdownChunker }
 import org.llm4s.extract.TikaDocumentExtractor
 import org.llm4s.testutil.LinearTime
 import org.scalatest.EitherValues
@@ -191,6 +192,27 @@ class HtmlTextFormatterSpec extends AnyFlatSpec with Matchers with EitherValues 
     text("<ul><li>A<ul><li>Run:<pre>x\n  y</pre>then</li></ul></li></ul>") shouldBe
       "• A\n  • Run:\n```\nx\n  y\n```\nthen"
     text("<ul><li>A<ul><li>B</li></ul><pre>x\n  y</pre></li></ul>") shouldBe "• A\n  • B\n```\nx\n  y\n```"
+  }
+
+  it should "be fenced with more backticks than any line of them it holds, as a page about Markdown shows one" in {
+    text("<pre>```bash\nnpm install\n```</pre>") shouldBe "````\n```bash\nnpm install\n```\n````"
+    text("<pre>  `````\nx\n  `````</pre>") shouldBe "``````\n  `````\nx\n  `````\n``````"
+    // none of these lines would close a fence of three
+    text("<pre>```bash\n    ```\na ``` b</pre>") shouldBe "```\n```bash\n    ```\na ``` b\n```"
+  }
+
+  it should "leave the rest of the page as it was for MarkdownChunker when it shows a fenced block" in {
+    val page = text(
+      "<p>Write a block:</p><pre>```bash\nnpm install\n```</pre><p>Then run it.</p><pre>npm start</pre><p>Done.</p>"
+    )
+    val config = ChunkingConfig(targetSize = 40, maxSize = 80, overlap = 0, minChunkSize = 0)
+    MarkdownChunker().chunk(page, config).map(c => c.metadata.isCodeBlock -> c.content) shouldBe Seq(
+      false -> "Write a block:",
+      true  -> "````\n```bash\nnpm install\n```\n````",
+      false -> "Then run it.",
+      true  -> "```\nnpm start\n```",
+      false -> "Done."
+    )
   }
 
   "Extraction" should "leave out a <template>, which a browser never shows" in {

@@ -344,11 +344,10 @@ private case class MarkdownSection(
   def fenceLabel: Option[String] = info.filterNot(_.contains('`')).orElse(language)
 
   /**
-   * The fence a code block is wrapped in again: three backticks, or one more than the longest line of backticks in its
-   * content, since such a line would close a fence no longer than itself (CommonMark 4.5). A block fenced with four
-   * backticks, or with tildes, can hold a line of three: the example of a fenced block in a page about Markdown.
+   * The fence a code block is wrapped in again. A block fenced with four backticks, or with tildes, can hold a line of
+   * three, so this is not always three.
    */
-  def fence: String = "`" * math.max(3, MarkdownSection.longestBacktickLine(content) + 1)
+  def fence: String = CodeFence.around(content)
 }
 
 private object MarkdownSection {
@@ -360,22 +359,6 @@ private object MarkdownSection {
     start: Int,
     end: Int
   ): MarkdownSection = MarkdownSection(content, headings, isCodeBlock, language, start, end, start)
-
-  /**
-   * The length of the longest line of `content` that is a closing backtick fence: backticks alone, indented by at
-   * most three spaces, as the parser reads one. 0 when there is none.
-   */
-  private def longestBacktickLine(content: String): Int =
-    content
-      .split("\n", -1)
-      .iterator
-      .map { line =>
-        val unindented = line.dropWhile(_ == ' ')
-        val run        = unindented.trim
-        if (line.length - unindented.length <= 3 && run.nonEmpty && run.forall(_ == '`')) run.length else 0
-      }
-      .maxOption
-      .getOrElse(0)
 }
 
 /**
