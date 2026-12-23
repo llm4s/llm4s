@@ -617,7 +617,7 @@ When you update your document corpus, re-run benchmarks to verify quality.
 
 ## API Reference
 
-The signatures below are copied from `modules/rag/src/main/scala/org/llm4s/rag/`; Scaladoc and
+The signatures below are copied from `modules/rag-core/src/main/scala/org/llm4s/rag/`; Scaladoc and
 method bodies are omitted.
 
 ### RAGASEvaluator

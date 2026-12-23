@@ -44,10 +44,24 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
   private val tasks = new TaskStore(options.maxTasks, options.inputTimeout)
 
   /**
-   * The reply to one JSON-RPC request `body`, made in `scope`. A body longer than [[A2aOptions.maxRequestChars]], or
-   * whose JSON nests deeper than 64 levels, is refused unparsed (`InvalidRequest`).
+   * The reply to one JSON-RPC request `body`, made in `scope` by a client that names `version`: the value of the
+   * request's `A2A-Version` header (or request parameter), `None` when it has none. A version other than
+   * [[A2aAgentCard.ProtocolVersion]] is answered `VersionNotSupported` and nothing runs; a patch number (`1.0.1`) is
+   * ignored, and a missing or empty version is 0.3, as A2A has it (specification 3.6). A caller in the same process
+   * passes `Some(A2aAgentCard.ProtocolVersion)`. A body longer than [[A2aOptions.maxRequestChars]], or whose JSON nests
+   * deeper than 64 levels, is refused unparsed (`InvalidRequest`).
    */
-  def handle(body: String, scope: A2aScope): A2aReply =
+  def handle(body: String, scope: A2aScope, version: Option[String]): A2aReply =
+    A2aServer.unsupported(version) match
+      case None => handle(body, scope)
+      case Some(error) =>
+        Request.parse(body, options.maxRequestChars) match
+          case Left(None)               => A2aReply.NoReply
+          case Left(Some((id, broken))) => A2aReply.Single(Wire.error(id, broken))
+          case Right(request)           => A2aReply.Single(Wire.error(request.id, error))
+
+  /** The reply to a request whose version is already checked. Internal, so that no server skips the check. */
+  private[a2a] def handle(body: String, scope: A2aScope): A2aReply =
     Request.parse(body, options.maxRequestChars) match
       case Left(None)              => A2aReply.NoReply
       case Left(Some((id, error))) => A2aReply.Single(Wire.error(id, error))
@@ -329,6 +343,19 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
 object A2aServer:
 
   private val TextModes = Set("text/plain", "text/*", "*/*")
+
+  /** The `Major.Minor` of a version, with the patch number A2A says to ignore. */
+  private val Version = """(\d+\.\d+)(?:\.\d+)?""".r
+
+  /** The error for a request of `version`, or `None` when it is the one the adapter speaks. */
+  private def unsupported(version: Option[String]): Option[RpcError] =
+    val speaks = s"this agent speaks A2A ${A2aAgentCard.ProtocolVersion}"
+    version.map(_.trim).filter(_.nonEmpty) match
+      case Some(Version(A2aAgentCard.ProtocolVersion)) => None
+      case Some(Version(other)) => Some(RpcError.versionNotSupported(s"A2A $other is not supported: $speaks"))
+      case Some(_) => Some(RpcError.versionNotSupported(s"the A2A-Version is not a Major.Minor version: $speaks"))
+      case None =>
+        Some(RpcError.versionNotSupported(s"the request has no A2A-Version, which means 0.3: $speaks"))
 
   /**
    * An accepted output mode as the media type it names: without parameters such as `; charset=utf-8`, and in lower

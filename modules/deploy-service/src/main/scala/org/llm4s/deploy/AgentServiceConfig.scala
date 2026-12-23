@@ -39,6 +39,7 @@ final case class ExampleSchedule(
  *   agent   { id = "assistant", model = "demo", toolDelay = 2 seconds }  # LLM4S_SERVICE_MODEL, LLM4S_SERVICE_TOOL_DELAY
  *   agent.approval = false                                                 # LLM4S_SERVICE_APPROVAL
  *   agui    { keepAlive = 15 seconds }
+ *   a2a     { url = "http://localhost:8080/a2a" }                          # LLM4S_SERVICE_A2A_URL
  *   maxBodyBytes = 10 MiB                                                  # LLM4S_SERVICE_MAX_BODY_BYTES
  *   events  { wait = 15 seconds, pageSize = 100 }
  *   metrics { enabled = true }                                             # LLM4S_SERVICE_METRICS
@@ -66,8 +67,10 @@ final case class ExampleSchedule(
  * @param schedule       the schedule the service creates at start; `None` when no `cron` is set
  * @param approval       whether each tool call waits for a person's approval, so a run suspends on it: the demo model's
  *                       `pause`, and a front end's own tools
- * @param aguiKeepAlive  how often an AG-UI response sends a keep-alive comment, which also finds a client that left
+ * @param aguiKeepAlive  how often an AG-UI response, or a streamed A2A one, sends a keep-alive comment, which also finds
+ *                       a client that left
  * @param maxBodyBytes   the longest body a POST route reads; a longer one is answered `413` and is not parsed
+ * @param a2aUrl         the URL of `POST /a2a` as A2A clients reach it, which the agent card names
  */
 final case class AgentServiceConfig(
   agentId: AgentId,
@@ -80,7 +83,8 @@ final case class AgentServiceConfig(
   schedule: Option[ExampleSchedule] = None,
   approval: Boolean = false,
   aguiKeepAlive: FiniteDuration = 15.seconds,
-  maxBodyBytes: Int = AgentServiceConfig.DefaultMaxBodyBytes
+  maxBodyBytes: Int = AgentServiceConfig.DefaultMaxBodyBytes,
+  a2aUrl: String = AgentServiceConfig.DefaultA2aUrl
 ):
   // built in code too, not only by `load`: no event stream may stay silent long enough for the write timeout.
   // A thrown `require`, not a `Result`, deliberately: this is an unpublished example, `load` already returns these
@@ -121,6 +125,9 @@ object AgentServiceConfig:
    * before [[default]], which is built with it.
    */
   val DefaultMaxBodyBytes: Int = 10 * 1024 * 1024
+
+  /** `a2a.url` when the configuration does not set it. Defined before [[default]], which is built with it. */
+  val DefaultA2aUrl: String = "http://localhost:8080/a2a"
 
   /** The defaults of `reference.conf`, for tests that build a service in code. */
   val default: AgentServiceConfig =
@@ -172,6 +179,8 @@ object AgentServiceConfig:
           (),
           invalid(s"$Path.maxBodyBytes", s"must be 1 to ${Int.MaxValue} bytes, was $maxBody")
         )
+        a2aUrl <- if c.hasPath("a2a.url") then field("a2a.url")(c.getString("a2a.url")) else Right(DefaultA2aUrl)
+        _      <- A2aRoutes.card(a2aUrl).validated.left.map(e => invalid(s"$Path.a2a.url", e.message))
       yield AgentServiceConfig(
         agentId,
         model,
@@ -183,7 +192,8 @@ object AgentServiceConfig:
         schedule,
         approval,
         keepAlive,
-        maxBody.toInt
+        maxBody.toInt,
+        a2aUrl
       )
     }
 
