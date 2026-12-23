@@ -153,6 +153,48 @@ class MarkdownChunkerSpec extends AnyFlatSpec with Matchers {
     allContent should include("# New Top")
   }
 
+  // the heading path of each section of `text`, whether or not its sections share a chunk
+  private def headingPaths(text: String): Seq[Seq[String]] =
+    chunker
+      .chunk(text, ChunkingConfig(targetSize = 400, maxSize = 800, overlap = 0))
+      .flatMap(_.metadata.allHeadings)
+
+  it should "leave a heading's closing sequence of #s out of its text (#4257)" in {
+    val closed = Seq("## Install ##", "## Install #", "## Install ########", "## Install ##   ", "## Install ##\r")
+
+    closed.foreach(line => withClue(line)(headingPaths(s"$line\n\nGet it.") shouldBe Seq(Seq("Install"))))
+  }
+
+  it should "keep a # that is part of the heading's text (#4257)" in {
+    val headings = Seq("About C#", "Issue #12", "# of retries", "Escaped \\#")
+
+    headings.foreach(text => withClue(text)(headingPaths(s"# $text\n\nBody.") shouldBe Seq(Seq(text))))
+  }
+
+  it should "read a heading indented by up to three spaces (#4257)" in {
+    (1 to 3).foreach { indent =>
+      val text   = s"# Guide\n\nIntro.\n\n${" " * indent}## Install\n\nGet it."
+      val chunks = chunker.chunk(text, ChunkingConfig(targetSize = 30, maxSize = 40, overlap = 0, minChunkSize = 0))
+
+      withClue(s"indent $indent: ") {
+        chunks.map(_.metadata.headings) shouldBe Seq(Seq("Guide"), Seq("Guide", "Install"))
+        chunks.map(_.content) shouldBe Seq("# Guide\n\nIntro.", "## Install\n\nGet it.")
+        chunks.map(c => c.metadata.startOffset.zip(c.metadata.endOffset).map(text.substring(_, _))) shouldBe
+          chunks.map(c => Some(c.content))
+      }
+    }
+  }
+
+  it should "read a line indented by four spaces as text, not a heading (#4257)" in {
+    headingPaths("# Guide\n\n    ## Install\n\nGet it.") shouldBe Seq(Seq("Guide"))
+  }
+
+  it should "read a heading line with no text but a closing sequence as text, as it does ## alone (#4257)" in {
+    Seq("##", "## ##", "##   ").foreach { line =>
+      withClue(s"'$line': ")(headingPaths(s"# Guide\n\n$line\n\nBody.") shouldBe Seq(Seq("Guide")))
+    }
+  }
+
   it should "handle unclosed code blocks" in {
     val text = """```scala
                  |val x = 1

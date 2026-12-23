@@ -27,8 +27,8 @@ import scala.util.matching.Regex
  */
 class MarkdownChunker extends DocumentChunker {
 
-  // Pattern to detect markdown headings
-  private val headingPattern: Regex = """^(#{1,6})\s+(.+)$""".r
+  // A heading as CommonMark 4.2 has it (#4257): up to three spaces of indent, then one to six #s and its text
+  private val headingPattern: Regex = """^ {0,3}(#{1,6})\s+(.+)$""".r
 
   // A fenced code block as CommonMark has it (#3010): up to three spaces of indent, then three or more backticks or
   // tildes and an optional info string; it closes on a fence of the same character, at least as long, with nothing
@@ -53,6 +53,19 @@ class MarkdownChunker extends DocumentChunker {
       .zipWithIndex
       .map { case (chunk, idx) => chunk.toDocumentChunk(idx) }
   }
+
+  /**
+   * The level and text of `line`, if it is a heading. A closing sequence of #s with a space before it is not part of the
+   * text: `## Install ##` is `Install`, and `# About C#` keeps its # (#4257). A line left with no text is not a heading,
+   * as `##` alone is not.
+   */
+  private def headingOf(line: String): Option[(Int, String)] =
+    headingPattern.findFirstMatchIn(line).flatMap { m =>
+      val text        = m.group(2).trim
+      val beforeClose = text.take(text.lastIndexWhere(_ != '#') + 1)
+      val unclosed    = if (beforeClose.lastOption.forall(_.isWhitespace)) beforeClose.trim else text
+      Option.when(unclosed.nonEmpty)(m.group(1).length -> unclosed)
+    }
 
   /**
    * Parse markdown text into structural sections, each with its span of `text`.
@@ -137,15 +150,12 @@ class MarkdownChunker extends DocumentChunker {
 
           case None =>
             // Check for heading
-            headingPattern.findFirstMatchIn(line) match {
-              case Some(m) =>
+            headingOf(line) match {
+              case Some((level, headingText)) =>
                 // Save any accumulated content before heading
                 flushProse()
 
                 // Update heading hierarchy
-                val level       = m.group(1).length
-                val headingText = m.group(2).trim
-
                 openHeadings = openHeadings.filter(_._1 < level) :+ (level -> headingText)
 
                 // Add heading as its own section (will be merged with following content)
