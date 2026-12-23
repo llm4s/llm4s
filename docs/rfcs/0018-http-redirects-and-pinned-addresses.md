@@ -11,7 +11,7 @@ module: llm4s-core
 
 # RFC 0018: Redirect policy and vetted addresses
 
-- **Status:** Proposed
+- **Status:** Final comment period (ends 2026-12-30)
 - **Author(s):** @parthparmar07
 - **Tracking issue:** [#3712](https://github.com/llm4s/llm4s/issues/3712)
 - **Pull request:** [#4197](https://github.com/llm4s/llm4s/pull/4197)
@@ -168,7 +168,9 @@ be added later, if it gains explicit network settings for them.
 **When a proxy applies.** The JDK client and the dispatcher decide this by the same rule as the JDK client routes a
 request today: the proxy in `HttpClientOptions.network` when one is configured, honouring its bypass list, and
 otherwise the JVM's default `ProxySelector` (so `-Dhttps.proxyHost` and `-Dhttp.nonProxyHosts` count). A proxy applies
-when that rule picks anything other than a direct connection for the URL.
+when that rule picks an HTTP proxy for the URL. A SOCKS proxy does not count: `java.net.http.HttpClient` ignores one
+and connects directly today, so the pinned socket is opened with `Proxy.NO_PROXY` and connects directly too, rather
+than through a SOCKS proxy the JDK client never used.
 
 Requests the JDK client refuses with `Left(ConfigurationError)` when they have a resolved address, rather than sending
 them unpinned:
@@ -194,8 +196,9 @@ refused but the address not pinned:
   Scaladoc keeps its warning for URLs tenants register when a proxy applies.
 
 Its client parameter becomes public again. A caller's client must support `NoRedirects`, and must also support
-`ResolvedAddress` unless every endpoint allows private addresses; otherwise the delivery fails with a
-`ConfigurationError` that names the missing feature. The proxy exception above applies only to the dispatcher's own
+`ResolvedAddress` unless every endpoint allows private addresses; otherwise the delivery is settled as `Dead`, with a
+`ConfigurationError` that names the missing feature as its reason. Retrying cannot help, since the client does not
+change between attempts. The proxy exception above applies only to the dispatcher's own
 client: it cannot see a caller's client's proxy, so a caller's client behind a proxy returns the `ConfigurationError`
 for a pinned request, and the caller passes a client without a proxy.
 
@@ -229,7 +232,9 @@ for a pinned request, and the caller passes a client without a proxy.
 - **Binary:** `HttpRequest`'s private constructor gains two parameters. `HttpRequest.apply` keeps its current
   signature and fills the new fields with their defaults, so it needs no old overload. `supports` is a concrete trait
   member, which compiles to a default method, so implementations compiled against 1.1 keep linking and inherit
-  `false`. To be confirmed with `sbt mimaReportBinaryIssues`.
+  `false`. `SttpLlm4sHttpClient` shipped in 1.1.0 with the constructor `(backend: SyncBackend)`; adding a defaulted
+  parameter would remove that constructor from the bytecode, so the class keeps `def this(backend: SyncBackend)`
+  beside the new one. To be confirmed with `sbt mimaReportBinaryIssues`.
 - **Source:** additive. A positional pattern on `HttpRequest` (`case HttpRequest(m, u, h, q, b, r, i)`) no longer
   compiles, because the pattern gains two fields. This needs a `PositionalPatternsGainFields` row in
   `modules/scalafix-rules` and a migration-guide line, as earlier field additions had.
@@ -237,8 +242,8 @@ for a pinned request, and the caller passes a client without a proxy.
   `supports(...)` with `false`, and is refused by callers that need the features, rather than silently ignoring them.
 - **`WebhookDispatcher` (shipped in 1.1.0):** a delivery to an endpoint that does not allow private addresses, with no
   proxy applying, now goes to the address `validateUrl` vetted, over HTTP/1.1. A `3xx` stays `Dead`, as today: its own
-  JDK client already follows no redirects. Deliveries to private-address endpoints or through the configured proxy are
-  sent unpinned as today. This goes in the changelog and the migration guide.
+  JDK client already follows no redirects. Deliveries to private-address endpoints, or through a proxy that applies (the
+  configured `settings.network` proxy, or otherwise the JVM's default proxy selector), are sent unpinned as today. This goes in the changelog and the migration guide.
 - **Wire formats:** none.
 
 ## Migration
@@ -288,6 +293,7 @@ else
 - **Refusals, JDK client:** a resolved address with a proxy that applies, or with an `https` host containing an
   underscore, is a `Left(ConfigurationError)` and nothing is sent. "A proxy applies" is tested both ways: a proxy in
   `HttpClientOptions.network`, and none there with the JVM's proxy set by system properties (`-Dhttps.proxyHost`).
+  With only `-DsocksProxyHost` set, a pinned request is not refused and connects directly to the vetted address.
 - **Limits, pinned transport:** a server that sends its status line and headers one byte at a time, each inside the
   per-read timeout, fails at `responseTimeout`; a body read stalled past `idleTimeout` fails; an interrupted request
   is a `CancelledError` with the interrupt flag kept.
