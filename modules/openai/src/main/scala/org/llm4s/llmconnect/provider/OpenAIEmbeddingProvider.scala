@@ -9,15 +9,23 @@ import org.llm4s.http.{ HttpClientOptions, HttpHeaders, Llm4sHttpClient }
 import org.llm4s.llmconnect.auth.AccessTokenProvider
 import org.llm4s.security.{ Secret, TokenGenerations }
 import org.llm4s.llmconnect.config.{ EmbeddingProviderConfig, ProviderConfig }
-import org.llm4s.llmconnect.spi.{ EmbeddingBuildContext, EmbeddingConfigSpec, EmbeddingProviderDescriptor }
+import org.llm4s.llmconnect.spi.{
+  EmbeddingBuildContext,
+  EmbeddingConfigContext,
+  EmbeddingConfigSpec,
+  EmbeddingProviderDescriptor,
+  EmbeddingProviderSection,
+  ProviderConfigKey
+}
 import org.llm4s.types.ProviderModelTypes.ProviderId
 import org.llm4s.types.Result
 import org.llm4s.llmconnect.model._
-import org.llm4s.error.{ EmbeddingError, RateLimitError }
+import org.llm4s.error.{ ConfigurationError, EmbeddingError, RateLimitError }
 import org.llm4s.util.Redaction
 import org.slf4j.LoggerFactory
 import ujson.{ Arr, Obj, read }
 
+import java.net.URI
 import scala.concurrent.duration.DurationInt
 import scala.util.Try
 
@@ -49,6 +57,9 @@ object OpenAIEmbeddingProvider extends EmbeddingProviderDescriptor {
 
   val id: ProviderId = ProviderId("openai")
 
+  /** The key for the path under `baseUrl` that embedding requests go to, when it is not OpenAI's (#4295). */
+  private val PathKey = "path"
+
   /**
    * The key is `llm4s.embeddings.openai.apiKey` when that is set, and otherwise OpenAI's
    * shared `llm4s.credentials.openai.apiKey`, which this module's `reference.conf` binds to
@@ -57,7 +68,10 @@ object OpenAIEmbeddingProvider extends EmbeddingProviderDescriptor {
   override val configSpec: EmbeddingConfigSpec = EmbeddingConfigSpec(
     requiresApiKey = true,
     defaultBaseUrl = Some(BaseUrl("https://api.openai.com/v1")),
-    apiKeyEnv = Seq(OpenAIConfigKeys.OPENAI_API_KEY)
+    apiKeyEnv = Seq(OpenAIConfigKeys.OPENAI_API_KEY),
+    extras = Seq(
+      ProviderConfigKey.optional(PathKey, "the path under baseUrl that embedding requests go to, e.g. /embeddings")
+    )
   )
 
   override val modelDimensions: Map[ModelName, Int] = Map(
@@ -72,12 +86,30 @@ object OpenAIEmbeddingProvider extends EmbeddingProviderDescriptor {
    * The default base URL, like the chat providers', is the versioned API root
    * (`https://api.openai.com/v1`), so a base URL ending in `/v1` gets `/embeddings`. One without it
    * (`https://api.openai.com`, a proxy root) gets `/v1/embeddings`, as before; appending that to the
-   * default produced `/v1/v1/embeddings`.
+   * default produced `/v1/v1/embeddings`. A configured `path` is used as it is, with no `/v1` added.
    */
-  private[provider] def embeddingsUrl(baseUrl: String): String = {
+  private[provider] def embeddingsUrl(baseUrl: String, path: Option[String] = None): String = {
     val root = baseUrl.trim.stripSuffix("/")
-    if (root.endsWith("/v1")) s"$root/embeddings" else s"$root/v1/embeddings"
+    path.map(_.trim).filter(_.nonEmpty) match {
+      case Some(own)                    => s"$root/${own.stripPrefix("/")}"
+      case None if root.endsWith("/v1") => s"$root/embeddings"
+      case None                         => s"$root/v1/embeddings"
+    }
   }
+
+  /** The default config, once the section's `path` is known to be one: a full URL or an invalid path is refused. */
+  override def buildConfig(
+    section: EmbeddingProviderSection,
+    context: EmbeddingConfigContext
+  ): Result[EmbeddingProviderConfig] =
+    if (section.extra(PathKey).forall(path => Try(new URI(path)).toOption.exists(!_.isAbsolute)))
+      super.buildConfig(section, context)
+    else
+      Left(
+        ConfigurationError(
+          s"${EmbeddingConfigSpec.fieldPath(id, PathKey)} must be a valid path under baseUrl, e.g. /embeddings, not a full URL"
+        )
+      )
 
   /** Builds the provider for the SPI; see [[fromConfig]] for the direct route. */
   def build(config: EmbeddingProviderConfig, context: EmbeddingBuildContext): Result[EmbeddingProvider] =
@@ -144,8 +176,8 @@ object OpenAIEmbeddingProvider extends EmbeddingProviderDescriptor {
         "model" -> model
       )
 
-      val url = embeddingsUrl(cfg.baseUrl.asUrl)
-      logger.debug(s"[OpenAIEmbeddingProvider] POST $url model=$model inputs=${input.size}")
+      val url = embeddingsUrl(cfg.baseUrl.asUrl, cfg.extra(PathKey))
+      logger.debug(s"[OpenAIEmbeddingProvider] POST ${Redaction.url(url)} model=$model inputs=${input.size}")
 
       // The client never throws: a timeout, I/O failure or interruption (flag restored) is a Left.
       // A cancellation (design section 4.4), a network failure and a timeout pass through as they are; any other
