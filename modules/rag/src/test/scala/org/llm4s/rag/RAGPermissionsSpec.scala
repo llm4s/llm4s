@@ -776,6 +776,77 @@ class RAGPermissionsSpec extends AnyFlatSpec with Matchers {
       Right(0)
   }
 
+  "RAG.moveChunksWithPermissions" should "leave the document only in the new collection, with the given chunks (#4301)" in {
+    val (from, to, index) = documentInFirstOfTwo()
+    val rag               = permissionRag(index)
+    val chunks = Seq(
+      DocumentChunk("Intro to widgets.", 0, ChunkMetadata(headings = Seq("Guide", "Intro"))),
+      DocumentChunk("val w = Widget()", 1, ChunkMetadata.empty.asCodeBlock(Some("scala")))
+    )
+
+    val moved = rag.moveChunksWithPermissions(to, "doc-1", chunks, Map("source" -> "wiki")).toOption.get
+
+    moved.map(c => (c.index, c.content)) shouldBe chunks.map(c => (c.index, c.content))
+    stored(index, from) shouldBe empty
+    val inNew = stored(index, to)
+    inNew.map(_.id) should contain theSameElementsAs moved.map(_.id)
+    moved.zip(chunks).foreach { case (at, chunk) =>
+      val metadata = inNew.find(_.id == at.id).get.metadata
+      metadata("source") shouldBe "wiki"
+      ChunkMetadata.fromRecordMetadata(metadata) shouldBe chunk.metadata
+    }
+  }
+
+  it should "take the document's visibility explicitly" in {
+    val (_, to, index) = documentInFirstOfTwo()
+    val chunks         = DocumentChunk.fromTexts(Seq("Some text."))
+    permissionRag(index)
+      .moveChunksWithPermissions(to, "doc-1", chunks, Map.empty, Visibility.Nobody)
+      .map(_.size) shouldBe Right(1)
+
+    stored(index, to) should have size 1
+    index.query(UserAuthorization.Anonymous, CollectionPattern.All, Array(0.1f, 0.2f, 0.3f)) shouldBe Right(Seq.empty)
+  }
+
+  it should "leave the old copy as it was when embedding fails or the chunk indices are wrong" in {
+    val (from, to, index) = documentInFirstOfTwo()
+    val before            = stored(index, from)
+    val failing = new EmbeddingProvider {
+      override def embed(request: EmbeddingRequest): Result[EmbeddingResponse] =
+        Left(ConfigurationError("embedding unavailable"))
+    }
+    val broken =
+      RAG.buildWithClient(RAGConfig.default.withSearchIndex(index), EmbeddingClient(failing)).toOption.get
+
+    broken.moveChunksWithPermissions(to, "doc-1", DocumentChunk.fromTexts(Seq("new"))).isLeft shouldBe true
+    permissionRag(index)
+      .moveChunksWithPermissions(to, "doc-1", Seq(DocumentChunk("x", 0), DocumentChunk("y", 2)))
+      .left
+      .toOption
+      .get shouldBe a[ValidationError]
+
+    stored(index, from) shouldBe before
+    stored(index, to) shouldBe empty
+  }
+
+  /** "doc-1" in the first of two public collections. */
+  private def documentInFirstOfTwo(): (CollectionPath, CollectionPath, MockSearchIndex) = {
+    val index = new MockSearchIndex()
+    val a     = CollectionPath.unsafe("a")
+    val b     = CollectionPath.unsafe("b")
+    index.collections.create(CollectionConfig.publicLeaf(a))
+    index.collections.create(CollectionConfig.publicLeaf(b))
+    index.ingest(a, "doc-1", Seq(ChunkWithEmbedding("Old text.", Array(0.1f, 0.2f, 0.3f), 0)))
+    (a, b, index)
+  }
+
+  private def stored(index: MockSearchIndex, path: CollectionPath) =
+    index
+      .query(UserAuthorization.Admin, CollectionPattern.Exact(path), Array(0.1f, 0.2f, 0.3f))
+      .toOption
+      .get
+      .map(_.record)
+
   // ==========================================================================
   // Fusion, keyword search and reranking in permission queries (#2716)
   // ==========================================================================
