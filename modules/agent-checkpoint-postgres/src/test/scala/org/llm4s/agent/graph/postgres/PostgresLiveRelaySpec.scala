@@ -117,6 +117,54 @@ class PostgresLiveRelaySpec extends AnyFlatSpec with Matchers with EitherValues 
     parts.init.map(_.group).distinct should have size 1
   }
 
+  /** `relay`, sending a first frame that waits, with what is published in `body` behind it until this returns. */
+  private def behind(f: Fixture, relay: PostgresLiveRelay)(body: => Unit): Unit = {
+    val gate = new CountDownLatch(1)
+    f.server.hold = Some(gate)
+    relay.publish(frame(1))
+    eventually(relay.pids._2.isDefined shouldBe true)
+    // taken from the queue, so that nothing of `body` goes with it
+    Thread.sleep(50)
+    body
+    f.server.hold = None
+    gate.countDown()
+  }
+
+  "Frames that wait while another is sent" should "go together in one transaction, in order" in over { f =>
+    val relay = f.relay()
+    val heard = f.heardBy(relay)
+    behind(f, relay)((2 to 50).foreach(n => relay.publish(frame(n))))
+    eventually(heard() shouldBe (1 to 50).toVector)
+    f.server.transactions.asScala.toVector shouldBe Vector(1, 49)
+  }
+
+  it should "go in as many transactions as keep each short" in over { f =>
+    val relay = f.relay()
+    val heard = f.heardBy(relay)
+    // the 100th takes 8 notifications, and is not divided between two transactions
+    behind(f, relay)((2 to 700).foreach(n => relay.publish(frame(n, text = if n == 100 then "x" * 50000 else ""))))
+    eventually(heard() shouldBe (1 to 700).toVector)
+    val sizes = f.server.transactions.asScala.toVector
+    sizes.sum shouldBe 707
+    sizes.max should be <= RelaySender.MaxParts
+    sizes.size shouldBe 4
+  }
+
+  it should "each be counted when their transaction fails, and the next go out" in over { f =>
+    val relay = f.relay()
+    val heard = f.heardBy(relay)
+    behind(f, relay) {
+      (2 to 4).foreach(n => relay.publish(frame(n, events = 3)))
+      f.server.refusing = true
+    }
+    // the one that waited fails too
+    eventually(f.metrics.dropped("send_failed") shouldBe 10.0)
+    f.server.refusing = false
+    f.pass(1.second)
+    relay.publish(frame(5))
+    eventually(heard() shouldBe Vector(5))
+  }
+
   "A relay with no room" should "drop the frame, count its events, and not wait" in over { f =>
     val gate = new CountDownLatch(1)
     f.server.hold = Some(gate)

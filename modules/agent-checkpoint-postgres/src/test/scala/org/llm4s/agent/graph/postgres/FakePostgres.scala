@@ -29,6 +29,12 @@ final private[postgres] class FakePostgres:
   /** Holds each `NOTIFY` until it is released. */
   @volatile var hold: Option[CountDownLatch] = None
 
+  /** Whether a `NOTIFY` fails, as when the server is shutting down. */
+  @volatile var refusing: Boolean = false
+
+  /** How many notifications each transaction held, in order. */
+  val transactions = new CopyOnWriteArrayList[Int]()
+
   val attempts     = new AtomicInteger()
   val usageReads   = new AtomicInteger()
   val payloads     = new CopyOnWriteArrayList[String]()
@@ -89,19 +95,26 @@ final private[postgres] class FakePostgres:
     }
 
     private def prepared(): PreparedStatement =
-      val set = Array.ofDim[String](2)
+      var channel = ""
+      var parts   = Vector.empty[String]
       FakePostgres.proxy(classOf[PreparedStatement]) { (_, method, args) =>
         method.getName match
           case "setString" =>
-            set(args(0).asInstanceOf[Int] - 1) = args(1).asInstanceOf[String]
+            channel = args(1).asInstanceOf[String]
+            null
+          case "setArray" =>
+            parts = args(1).asInstanceOf[java.sql.Array].getArray.asInstanceOf[Array[AnyRef]].toVector.map(_.toString)
             null
           case "execute" =>
             checkOpen()
             // a held one ends when it is released, or fails when its connection is aborted
             hold.foreach(gate => while !gate.await(5, TimeUnit.MILLISECONDS) do checkOpen())
-            if set(1).getBytes(StandardCharsets.UTF_8).length >= 8000 then
+            if refusing then throw new SQLException("terminating connection due to administrator command")
+            // all of a transaction or nothing
+            if parts.exists(_.getBytes(StandardCharsets.UTF_8).length >= 8000) then
               throw new SQLException("payload string too long")
-            FakePostgres.this.notify(set(0), set(1), pid)
+            transactions.add(parts.size)
+            parts.foreach(FakePostgres.this.notify(channel, _, pid))
             java.lang.Boolean.TRUE
           case "close" => null
           case other   => throw new UnsupportedOperationException(other)
@@ -114,7 +127,14 @@ final private[postgres] class FakePostgres:
           case "setAutoCommit"    => null
           case "createStatement"  => statement
           case "prepareStatement" => prepared()
-          case "getBackendPID"    => Integer.valueOf(pid)
+          case "createArrayOf" =>
+            FakePostgres.proxy[java.sql.Array](classOf[java.sql.Array]) { (_, call, _) =>
+              call.getName match
+                case "getArray" => args(1)
+                case "free"     => null
+                case other      => throw new UnsupportedOperationException(other)
+            }
+          case "getBackendPID" => Integer.valueOf(pid)
           case "getNotifications" =>
             val until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(args(0).asInstanceOf[Int].toLong)
             var first = Option.empty[Note]

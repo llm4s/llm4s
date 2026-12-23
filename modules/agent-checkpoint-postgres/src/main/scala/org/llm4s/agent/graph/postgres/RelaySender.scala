@@ -16,10 +16,14 @@ import scala.util.{ Failure, Success, Try, Using }
  * that `NOTIFY`s them in order, on a daemon thread that starts with the first.
  *
  * Whoever offers a frame never waits: one that finds no room, or no connection, or PostgreSQL's notification queue
- * fuller than `queueGuard`, is dropped and counted. The connection is in autocommit, so each part of a frame is a
- * transaction of its own, which holds the lock that every committing `NOTIFY` takes only for an instant: a transaction
- * that writes nothing does not wait for a flush. One that fails is discarded, and another tried after a backoff from
- * 100 ms up to `callTimeout`.
+ * fuller than `queueGuard`, is dropped and counted.
+ *
+ * What waits is sent together, in one statement and so one transaction, of at most `MaxParts` notifications. Every
+ * transaction that notifies takes one lock of the whole server to commit, and a checkpoint's holds it while it is
+ * flushed to disk. The relay's own writes nothing, so it has no flush to wait for and holds the lock for an instant, but
+ * it waits its turn behind them: with a transaction for each frame, a slow disk would let through only as many frames as
+ * the store commits. A connection that fails is discarded, and another tried after a backoff from 100 ms up to
+ * `callTimeout`.
  *
  * @param sending told before each frame is sent
  */
@@ -71,11 +75,18 @@ final private[postgres] class RelaySender(
     }
     current.foreach(sending => ChannelListener.abort(sending.connection))
 
-  /** The next frame, and how many wait behind it; `None` once closed. */
-  private def next(): Option[(RelayFrame, Int)] = withLock(lock) {
+  /** The next frame, once there is one; `None` once closed. */
+  private def next(): Option[RelayFrame] = withLock(lock) {
     while !closed && outbound.isEmpty do offered.awaitUninterruptibly()
-    Option.when(!closed)((outbound.dequeue(), outbound.size))
+    Option.when(!closed)(outbound.dequeue())
   }
+
+  /** Another frame if one waits that has at most `room` parts. */
+  private def another(room: Int): Option[Outgoing] =
+    withLock(lock)(outbound.headOption).map(Outgoing(_)).filter(_.parts.size <= room).filter { _ =>
+      // this thread is the only one to take frames, but `close` may have emptied the queue meanwhile
+      withLock(lock)(outbound.removeHeadOption().isDefined)
+    }
 
   // ---- the sending thread's from here on
 
@@ -90,13 +101,29 @@ final private[postgres] class RelaySender(
     while going do
       next() match
         case None => going = false
-        case Some((frame, waiting)) =>
-          counts.outbound(waiting)
-          send(frame).foreach(reason => counts.dropped(reason, RelayFrame.events(frame)))
+        case Some(frame) =>
+          val batch = together(Outgoing(frame))
+          counts.outbound(withLock(lock)(outbound.size))
+          send(batch.flatMap(_.parts)).foreach { reason =>
+            batch.foreach(sent => counts.dropped(reason, RelayFrame.events(sent.frame)))
+          }
     current.foreach(sending => ChannelListener.abort(sending.connection))
 
-  /** Sends `frame`; why it was dropped, if it was. */
-  private def send(frame: RelayFrame): Option[String] =
+  /** `first`, and what waits behind it, up to `MaxParts` notifications; a longer frame goes alone. */
+  private def together(first: Outgoing): Vector[Outgoing] =
+    val batch = Vector.newBuilder[Outgoing] += first
+    var room  = MaxParts - first.parts.size
+    var going = true
+    while going do
+      another(room) match
+        case Some(more) =>
+          batch += more
+          room -= more.parts.size
+        case None => going = false
+    batch.result()
+
+  /** Sends `parts` in one transaction; why they were dropped, if they were. */
+  private def send(parts: Vector[String]): Option[String] =
     connected() match
       case None => Some("send_failed")
       case Some(to) =>
@@ -104,7 +131,7 @@ final private[postgres] class RelaySender(
           if isCrowded(to) then Some("queue_guard")
           else
             sending()
-            RelayPart.of(frame).foreach(part => notify(to, part.payload))
+            notify(to, parts)
             None
         } match
           case Success(outcome) => outcome
@@ -119,7 +146,7 @@ final private[postgres] class RelaySender(
       Try(connect()).flatMap { c =>
         val opened = Try {
           c.setAutoCommit(true)
-          Sending(c, c.unwrap(classOf[PGConnection]).getBackendPID, c.prepareStatement(ChangeNotifier.NotifySql))
+          Sending(c, c.unwrap(classOf[PGConnection]).getBackendPID, c.prepareStatement(NotifySql))
         }
         if opened.isFailure then ChannelListener.abort(c)
         opened
@@ -142,10 +169,12 @@ final private[postgres] class RelaySender(
         s"cannot send on channel $channel, dropping live events until it can: ${ChannelListener.describe(e)}"
       )
 
-  private def notify(to: Sending, payload: String): Unit = ChannelListener.bounded(to.connection, callTimeout) {
+  private def notify(to: Sending, parts: Vector[String]): Unit = ChannelListener.bounded(to.connection, callTimeout) {
+    val payloads = to.connection.createArrayOf("text", parts.toArray[AnyRef])
     to.statement.setString(1, channel)
-    to.statement.setString(2, payload)
-    to.statement.execute(): Unit
+    to.statement.setArray(2, payloads)
+    to.statement.execute()
+    payloads.free()
   }
 
   /**
@@ -182,7 +211,19 @@ private[postgres] object RelaySender:
   /** The fraction of the server's notification queue that is in use. */
   val UsageSql: String = "SELECT pg_notification_queue_usage()"
 
-  /** How often that is read, at most. */
+  /** Notifies a channel of each text of an array, in the array's order, which is the order they arrive in. */
+  val NotifySql: String =
+    "SELECT count(pg_notify(?, part)) FROM " +
+      "(SELECT part FROM unnest(?) WITH ORDINALITY AS parts(part, place) ORDER BY place) AS ordered"
+
+  /** The most notifications of one transaction, unless one frame takes more: under 2 MB, sent in a few milliseconds. */
+  val MaxParts: Int = 256
+
+  /** How often [[UsageSql]] is read, at most. */
   private val UsageEvery: FiniteDuration = 1.second
+
+  /** A frame, and the payloads of its parts. */
+  final private case class Outgoing(frame: RelayFrame):
+    val parts: Vector[String] = RelayPart.of(frame).map(_.payload)
 
   final private case class Sending(connection: Connection, pid: Int, statement: PreparedStatement)
