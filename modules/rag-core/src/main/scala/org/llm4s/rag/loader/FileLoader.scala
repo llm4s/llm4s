@@ -1,7 +1,7 @@
 package org.llm4s.rag.loader
 
 import org.llm4s.error.ProcessingError
-import org.llm4s.extract.TikaDocumentExtractor
+import org.llm4s.extract.DocumentExtractor
 
 import java.io.File
 import scala.util.Try
@@ -11,7 +11,7 @@ import scala.jdk.CollectionConverters.*
 /**
  * Load a single file as a document.
  *
- * Supports all file types handled by TikaDocumentExtractor:
+ * Supports all file types handled by `DocumentExtractor.default`:
  * - Text files (.txt, .md, .json, .xml, .html)
  * - PDF documents
  * - Word documents (.docx)
@@ -88,7 +88,7 @@ final case class FileLoader(
   private def loadFile(file: File, content: File, docId: String): LoadResult = {
     val absolute = FileLoader.idOf(file.toPath)
     // the exact file, never a trimmed or unquoted form of its name (#3027)
-    TikaDocumentExtractor.extractFromFile(content.getAbsoluteFile) match {
+    DocumentExtractor.extractFromFile(content.getAbsoluteFile) match {
       case Left(error) =>
         LoadResult.failure(
           absolute,

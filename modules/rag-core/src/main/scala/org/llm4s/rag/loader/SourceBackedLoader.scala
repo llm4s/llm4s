@@ -1,7 +1,7 @@
 package org.llm4s.rag.loader
 
 import org.llm4s.error.ProcessingError
-import org.llm4s.extract.{ TikaDocumentExtractor, DocumentExtractor, DocumentFormat }
+import org.llm4s.extract.{ DocumentExtractor, DocumentFormat }
 
 /**
  * Bridge between DocumentSource and DocumentLoader.
@@ -34,13 +34,13 @@ import org.llm4s.extract.{ TikaDocumentExtractor, DocumentExtractor, DocumentFor
  * }}}
  *
  * @param source The document source to load from
- * @param extractor Document extractor for text extraction (default: TikaDocumentExtractor)
+ * @param extractor Document extractor for text extraction (default: `DocumentExtractor.default`)
  * @param additionalMetadata Extra metadata to add to all documents
  * @param defaultHints Default processing hints for documents
  */
 final case class SourceBackedLoader(
   source: DocumentSource,
-  extractor: DocumentExtractor = TikaDocumentExtractor,
+  extractor: DocumentExtractor = DocumentExtractor.default,
   additionalMetadata: Map[String, String] = Map.empty,
   defaultHints: Option[DocumentHints] = None
 ) extends DocumentLoader {

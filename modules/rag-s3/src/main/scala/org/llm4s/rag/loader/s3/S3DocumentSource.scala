@@ -419,7 +419,7 @@ object S3DocumentSource {
   }
 
   /** The largest object read: the same 256 MiB as a local file (`TikaDocumentExtractor.MaxFileBytes`, #3012). */
-  val MaxObjectBytes: Long = org.llm4s.extract.TikaDocumentExtractor.MaxFileBytes
+  val MaxObjectBytes: Long = org.llm4s.extract.DocumentExtractor.MaxFileBytes
 
   /**
    * Default file extensions to include: the formats `llm4s-rag` reads with no Tika parser module (#3013). For `.doc`,

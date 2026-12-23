@@ -97,7 +97,7 @@ class MediaExtractorSpec extends AnyFunSuite with Matchers {
 
   test("extractAny should refuse a WAV file as audio it cannot decode yet, naming the MIME type and the path") {
     withSilentWav(".wav") { file =>
-      val mimeType = TikaDocumentExtractor.detectMimeType(file)
+      val mimeType = DocumentExtractor.default.detectMimeType(file)
       mimeType should startWith("audio/")
 
       // A Left with the audio operation: the file was not handed to the document extractor
@@ -111,7 +111,7 @@ class MediaExtractorSpec extends AnyFunSuite with Matchers {
 
   test("extractAny should refuse an MP4 file as video it cannot decode yet, naming the MIME type and the path") {
     withTempBytes(".mp4", minimalMp4) { file =>
-      val mimeType = TikaDocumentExtractor.detectMimeType(file)
+      val mimeType = DocumentExtractor.default.detectMimeType(file)
       mimeType should startWith("video/")
 
       val error = processingError(MediaExtractor.extractAny(file.getAbsolutePath))
@@ -119,14 +119,6 @@ class MediaExtractorSpec extends AnyFunSuite with Matchers {
       error.message should include("Video extraction not yet implemented")
       error.message should include(s"MIME: $mimeType")
       error.message should include(s"(file: ${file.getAbsolutePath})")
-    }
-  }
-
-  test("extractAny should treat a WAV file saved as .bin as audio, because Tika reads its content") {
-    withSilentWav(".bin") { file =>
-      // Tika reports audio/vnd.wave here, the same as for a .wav name: the content wins over the name
-      TikaDocumentExtractor.detectMimeType(file) should startWith("audio/")
-      processingError(MediaExtractor.extractAny(file.getAbsolutePath)).operation shouldBe "audio-extraction"
     }
   }
 }

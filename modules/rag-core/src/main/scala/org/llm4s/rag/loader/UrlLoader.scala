@@ -190,7 +190,7 @@ object UrlLoader {
 
   /**
    * The text of a response by its Content-Type (#3013): plain text and Markdown decoded in their charset, HTML as the
-   * crawler extracts it, and anything else (a PDF, a DOCX) through `TikaDocumentExtractor`.
+   * crawler extracts it, and anything else (a PDF, a DOCX) through `DocumentExtractor.default`.
    */
   private[loader] def textOf(
     resp: PinnedHttpClient.Response,
@@ -207,7 +207,7 @@ object UrlLoader {
     else if (isText) Right(resp.body)
     else {
       val name = Option(new java.net.URI(resp.url).getPath).map(_.split('/').lastOption.getOrElse("")).getOrElse("")
-      org.llm4s.extract.TikaDocumentExtractor.extract(resp.bodyBytes, name, Some(mime)).map(_.text)
+      org.llm4s.extract.DocumentExtractor.default.extract(resp.bodyBytes, name, Some(mime)).map(_.text)
     }
   }
 

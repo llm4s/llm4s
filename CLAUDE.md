@@ -84,6 +84,7 @@ llm4s/
 │   ├── core/                  # Core library (published)
 │   ├── rag/                   # llm4s-rag: no code, depends on rag-core and every module split out of it (published)
 │   ├── rag-core/              # llm4s-rag-core: RAG, vector stores, chunking, reranking, extraction (published)
+│   ├── rag-documents/         # llm4s-rag-documents: TikaDocumentExtractor, with Tika, POI and PDFBox (published)
 │   ├── rag-s3/                # llm4s-rag-s3: S3Loader and S3DocumentSource, with the AWS SDK (published)
 │   ├── eval/                  # llm4s-eval: evaluation over datasets; org.llm4s.eval.dataset (Beta), DatasetFile, DatasetVersion (published, experimental)
 │   ├── rag-loader-api/        # llm4s-rag-loader-api: SourceConnector, DocumentSource; core only, what a connector depends on (published, experimental)

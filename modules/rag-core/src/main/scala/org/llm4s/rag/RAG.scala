@@ -14,7 +14,7 @@ import org.llm4s.llmconnect.model.*
 import org.llm4s.error.EmbeddingError
 import org.llm4s.llmconnect.spi.{ EmbeddingBuildContext, EmbeddingProviderDescriptor, ProviderRegistry }
 import org.llm4s.model.ModelRegistryService
-import org.llm4s.extract.TikaDocumentExtractor
+import org.llm4s.extract.DocumentExtractor
 import org.llm4s.rag.loader.*
 import org.llm4s.rag.permissions.*
 import org.llm4s.rag.transform.QueryTransformer
@@ -261,7 +261,7 @@ final class RAG private (
    * This enables source-agnostic document ingestion - the same extraction
    * logic works for documents from S3, HTTP responses, databases, etc.
    *
-   * Supported formats: PDF, DOCX, plain text, and anything Apache Tika can handle.
+   * Reads what `DocumentExtractor.default` does: text and HTML, and PDF and DOCX with `llm4s-rag-documents`.
    *
    * @param content Raw document bytes
    * @param filename Filename for format detection (e.g., "report.pdf")
@@ -275,7 +275,7 @@ final class RAG private (
     documentId: String,
     metadata: Map[String, String] = Map.empty
   ): Result[Int] =
-    plainIngestAllowed("ingestBytes").flatMap(_ => TikaDocumentExtractor.extract(content, filename)).flatMap {
+    plainIngestAllowed("ingestBytes").flatMap(_ => DocumentExtractor.default.extract(content, filename)).flatMap {
       extracted =>
         val enrichedMetadata = metadata ++ extracted.metadata + ("format" -> extracted.format.name)
         ingestText(extracted.text, documentId, enrichedMetadata)
@@ -301,7 +301,7 @@ final class RAG private (
     metadata: Map[String, String] = Map.empty,
     readableBy: Set[PrincipalId] = Set.empty
   ): Result[Int] =
-    permissionIndex.flatMap(_ => TikaDocumentExtractor.extract(content, filename)).flatMap { extracted =>
+    permissionIndex.flatMap(_ => DocumentExtractor.default.extract(content, filename)).flatMap { extracted =>
       val enrichedMetadata = metadata ++ extracted.metadata + ("format" -> extracted.format.name)
       ingestWithPermissions(collectionPath, documentId, extracted.text, enrichedMetadata, readableBy)
     }
