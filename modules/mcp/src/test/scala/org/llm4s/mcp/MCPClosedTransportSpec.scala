@@ -676,18 +676,54 @@ class MCPClosedTransportSpec extends AnyFlatSpec with TestTimeLimit with Matcher
       val registry = new MCPToolRegistry(Seq(config), Seq.empty, 1.minute, false)
       registry.refreshCache()
       server.sessions.asScala should have size 1
-      val kept = new AtomicBoolean(false)
+      val kept  = new AtomicBoolean(false)
+      val ended = new AtomicBoolean(false)
       Thread
         .ofVirtual()
         .start { () =>
           Thread.currentThread().interrupt()
           registry.close()
           kept.set(Thread.currentThread().isInterrupted)
+          ended.set(server.sessions.isEmpty)
           http.close() // the application's own, which the end of the session is sent with
         }
         .join(8000)
       kept.get shouldBe true
-      eventually(server.sessions.asScala shouldBe empty)
+      ended.get shouldBe true
+    }
+
+  it should "wait for another thread that is closing them, which the HTTP client is needed for" in
+    withSessionServer { (server, url) =>
+      val http  = Llm4sHttpClient.create()
+      val asked = new CountDownLatch(1)
+      // the first close is held up as it asks for the key, its session not ended yet
+      @volatile var ending = false
+      val keys = new ApiKeyProvider {
+        def current(): Result[ApiKey] = {
+          if (ending) { asked.countDown(); Thread.sleep(600) }
+          Right(ApiKey("k"))
+        }
+      }
+      val options  = MCPHttpOptions().withApiKey(keys).withHttpClient(http)
+      val config   = MCPServerConfig("s", StreamableHTTPTransport(url, "s", options), 10.seconds)
+      val registry = new MCPToolRegistry(Seq(config), Seq.empty, 1.minute, false)
+      registry.refreshCache()
+      server.sessions.asScala should have size 1
+      ending = true
+      val other = Thread.ofVirtual().start(() => registry.close())
+      asked.await(5, TimeUnit.SECONDS) shouldBe true
+      val ended = new AtomicBoolean(false)
+      Thread
+        .ofVirtual()
+        .start { () =>
+          Thread.currentThread().interrupt()
+          registry.close()
+          ended.set(server.sessions.isEmpty)
+          http.close()
+        }
+        .join(8000)
+      other.join(5000)
+      ended.get shouldBe true
     }
 
   // ---- each transport by itself

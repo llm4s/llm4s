@@ -258,16 +258,24 @@ class MCPToolRegistry(
    * interrupted (the caller then reports a cancellation, as for an interrupted refresh).
    */
   private[mcp] def withServerLock[A](server: MCPServerConfig)(body: => A): Option[A] = {
-    val lock = refreshLocks.computeIfAbsent(server.name, _ => new ReentrantLock())
+    val lock = serverLock(server)
     CancelledError.catchInterrupt(lock.lockInterruptibly()) match {
       case Left(_) =>
         Thread.currentThread().interrupt()
         None
-      case Right(()) =>
-        // released whatever `body` throws, a fatal error included: a lock left held blocks every later lookup (#3992)
-        Using.resource(new AutoCloseable { def close(): Unit = lock.unlock() })(_ => Some(body))
+      case Right(()) => Some(holding(lock)(body))
     }
   }
+
+  private def serverLock(server: MCPServerConfig): ReentrantLock =
+    refreshLocks.computeIfAbsent(server.name, _ => new ReentrantLock())
+
+  /**
+   * Runs `body`, then unlocks `lock`, which this thread holds, whatever `body` throws, a fatal error included: a lock
+   * left held blocks every later lookup (#3992).
+   */
+  private def holding[A](lock: ReentrantLock)(body: => A): A =
+    Using.resource(new AutoCloseable { def close(): Unit = lock.unlock() })(_ => body)
 
   /**
    * `tool` as the registry hands it out (#3072): its handler finds the server's tool of that name when it is
@@ -390,9 +398,12 @@ class MCPToolRegistry(
    *
    * Each server is closed under its refresh lock, so a refresh in flight finishes first (it is bounded by the
    * server's `timeout`) and no client it created is left open; a server's failure backoff is cleared with its
-   * client. A wait that is interrupted closes the client all the same, and leaves the interrupt flag set (#3992). That
-   * is waited for too, a few seconds at most: once this returns, the caller may close the HTTP client it supplied.
-   * A refresh includes `initialize` and each `tools/list` page, so a close may wait several timeouts.
+   * client. A refresh includes `initialize` and each `tools/list` page, so a close may wait several timeouts.
+   *
+   * On an interrupted thread it closes the clients without waiting for the locks, and leaves the interrupt flag set
+   * (#3992). It still waits for those closes, and for a refresh or another close that holds a lock, but 3 seconds at
+   * most: what is not done by then goes on without the caller. Unless that happens, the caller may close the HTTP client
+   * it supplied once this returns.
    */
   def closeMCPClients(): Unit = {
     logger.info(s"Closing ${mcpClients.size} MCP clients")
@@ -401,8 +412,8 @@ class MCPToolRegistry(
   }
 
   /**
-   * The answer of `client`, closed again if the registry has let go of it meanwhile: an interrupted close does not wait
-   * for a refresh or a health check, whose call connects a client that was closed anew.
+   * The answer of `client`, closed again if the registry has let go of it meanwhile: an interrupted close closes it
+   * under a refresh or a health check, whose call then connects it anew.
    */
   private def asking[A](server: MCPServerConfig, client: MCPClient)(answer: => A): A = {
     val answered = answer
@@ -420,7 +431,13 @@ class MCPToolRegistry(
       failures.remove(server.name): Unit
     }
     // an interrupted wait closes the client without the lock: a connection left open at shutdown is worse than the race
-    if (withServerLock(server)(close()).isEmpty) close()
+    if (withServerLock(server)(close()).isEmpty) {
+      close()
+      // whoever holds the lock may be closing the client itself, or about to create one: wait for it, and close that one
+      val lock = serverLock(server)
+      lock.lock()
+      holding(lock)(close())
+    }
   }
 
   private[mcp] def createAndInitializeClient(server: MCPServerConfig): ValidatedNel[String, MCPServerConfig] = {
@@ -523,7 +540,10 @@ class MCPToolRegistry(
 
 object MCPToolRegistry {
 
-  /** How long an interrupted close waits for its clients: each of the up to three waits of a close is a second. */
+  /**
+   * How long an interrupted close waits for its clients: each of the up to three waits of a close is a second, besides
+   * an API key provider's own time.
+   */
   private val CloseGrace: FiniteDuration = 3.seconds
 
   /**

@@ -6,8 +6,8 @@ import org.llm4s.types.Result
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
-import java.util.concurrent.{ CopyOnWriteArrayList, CountDownLatch, TimeUnit }
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.{ CopyOnWriteArrayList, CountDownLatch, Semaphore, TimeUnit }
+import java.util.concurrent.atomic.{ AtomicBoolean, AtomicInteger }
 import scala.concurrent.duration.*
 
 /** `closeMCPClients()` and `healthCheck()` work under the server's refresh lock, as a refresh does (#3992). */
@@ -97,6 +97,91 @@ class MCPToolRegistryCloseLockSpec extends AnyFlatSpec with Matchers {
 
     f.clients.get(0).closed.get should be >= 1
     f.finish(refresh, closer)
+  }
+
+  /** A registry with one connected client, whose `close` lasts until `release` has a permit, interrupted or not. */
+  final private class SlowClose {
+    val closing = new CountDownLatch(1)
+    val release = new Semaphore(0)
+    val kept    = new AtomicBoolean(false)
+
+    private val registry = new MCPToolRegistry(Seq(server), initializeOnStartup = false) {
+      override private[mcp] def createMCPClient(s: MCPServerConfig): MCPClient = new MCPClient {
+        override def initialize(): Result[Unit]               = Right(())
+        override def getTools(): Result[Seq[ToolFunction[?]]] = Right(Seq.empty)
+        override def close(): Unit = { closing.countDown(); release.acquireUninterruptibly() }
+      }
+    }
+    registry.refreshCache()
+
+    /** A thread that is interrupted already as it closes the registry, once its client's close has begun. */
+    def interruptedClose(): Thread = {
+      val closer = new Thread(() => {
+        Thread.currentThread().interrupt()
+        registry.closeMCPClients()
+        kept.set(Thread.currentThread().isInterrupted)
+      })
+      closer.setDaemon(true)
+      closer.start()
+      closing.await(5, TimeUnit.SECONDS) shouldBe true
+      closer
+    }
+  }
+
+  it should "wait for its clients to close on an interrupted thread, however often that is interrupted" in {
+    val f      = new SlowClose
+    val closer = f.interruptedClose()
+    closer.join(200)
+    closer.interrupt()
+    closer.join(200)
+    closer.isAlive shouldBe true
+
+    f.release.release()
+    closer.join(5000)
+    closer.isAlive shouldBe false
+    f.kept.get shouldBe true
+  }
+
+  it should "wait a few seconds at most on an interrupted thread" in {
+    val f      = new SlowClose
+    val closer = f.interruptedClose()
+    closer.join(8000)
+    val returned = !closer.isAlive
+    f.release.release()
+    returned shouldBe true
+    f.kept.get shouldBe true
+  }
+
+  it should "leave no client that a refresh was about to create when its wait is interrupted" in {
+    val holding = new CountDownLatch(1)
+    val proceed = new Semaphore(0)
+    val clients = new CopyOnWriteArrayList[StubClient]()
+    val registry = new MCPToolRegistry(Seq(server), initializeOnStartup = false) {
+      // read under the server's lock, before the client is created
+      override private[mcp] def nowMillis(): Long = {
+        if (holding.getCount > 0) { holding.countDown(); proceed.acquireUninterruptibly() }
+        super.nowMillis()
+      }
+      override private[mcp] def createMCPClient(s: MCPServerConfig): MCPClient = {
+        val client = new StubClient(gated = false, holding, holding)
+        clients.add(client)
+        client
+      }
+    }
+    val refresh = new Thread(() => registry.refreshCache())
+    refresh.setDaemon(true)
+    refresh.start()
+    holding.await(5, TimeUnit.SECONDS) shouldBe true
+    val closer = new Thread(() => { Thread.currentThread().interrupt(); registry.closeMCPClients() })
+    closer.setDaemon(true)
+    closer.start()
+    closer.join(200)
+    proceed.release()
+    refresh.join(5000)
+    closer.join(5000)
+
+    clients.size shouldBe 1
+    clients.get(0).closed.get should be >= 1
   }
 
   "healthCheck" should "not run beside a refresh of the same server (#3992)" in {
