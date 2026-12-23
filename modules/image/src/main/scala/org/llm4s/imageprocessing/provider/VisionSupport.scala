@@ -285,6 +285,23 @@ private[imageprocessing] object VisionSupport {
   )
 
   /**
+   * Gemini's `usageMetadata`, read as the chat client reads it: `thoughtsTokenCount` is billed as output but is not
+   * part of `candidatesTokenCount`, which is absent when the model wrote nothing.
+   */
+  private def geminiUsage(metadata: Option[ujson.Value]): Option[TokenUsage] =
+    int(metadata, "promptTokenCount").map { prompt =>
+      val completion = int(metadata, "candidatesTokenCount").getOrElse(0)
+      val thoughts   = int(metadata, "thoughtsTokenCount")
+      TokenUsage(
+        promptTokens = prompt,
+        completionTokens = completion,
+        totalTokens = int(metadata, "totalTokenCount").getOrElse(prompt + completion + thoughts.getOrElse(0)),
+        thinkingTokens = thoughts,
+        cachedTokens = int(metadata, "cachedContentTokenCount")
+      )
+    }
+
+  /**
    * A Gemini generateContent reply: the first candidate's text parts, thoughts left out. A blocked prompt or a filter
    * finish is a `ContentFilteredError`, `MAX_TOKENS` a truncation, and no text or a body that is not JSON a
    * `ServiceError` (200) naming why.
@@ -305,10 +322,7 @@ private[imageprocessing] object VisionSupport {
           .getOrElse("")
         val blockReason = json.get("promptFeedback").flatMap(_.objOpt).flatMap(_.get("blockReason")).flatMap(_.strOpt)
         val finish      = candidate.flatMap(_.get("finishReason")).flatMap(_.strOpt)
-        val used = {
-          val u = json.get("usageMetadata")
-          usage(int(u, "promptTokenCount"), int(u, "candidatesTokenCount"), int(u, "totalTokenCount"))
-        }
+        val used        = geminiUsage(json.get("usageMetadata"))
         (blockReason, finish) match {
           case (Some(b), _) => Left(ContentFilteredError.prompt(provider, b).withUsage(used))
           case (_, Some(f)) if GeminiFilterReasons.contains(f) =>
