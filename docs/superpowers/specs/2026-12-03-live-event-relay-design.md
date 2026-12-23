@@ -500,6 +500,9 @@ Where the code departs from the above or RFC 0015, or settles what they left ope
   first.
 - **A `NOTIFY` that hangs is given up after `callTimeout`**: its connection is aborted, the frame counted as
   `send_failed`, and another connection tried after a backoff from 100 ms.
+- **What waits is sent in one transaction**, of at most 256 parts, not each part in its own: a transaction that notifies
+  waits for the lock that a checkpoint's commit holds while it is flushed, so on a slow disk a part a transaction lost
+  frames (RFC 0015, section 8). A batch that fails is lost whole, and each of its frames counted.
 - **A frame that finds no connection is dropped at once** and not kept for the next one: a live event is worth little
   late, and the queue would hold the newer ones back.
 - **`llm4s.relay.silent` counts each warning.** Its clock starts with the first frame sent while the relay listens, and

@@ -386,9 +386,9 @@ What the PostgreSQL documentation says, and what the relay does about it (checke
   group id per frame and `i of n`. A group not complete within `holdFor` is dropped. One event over `maxEventBytes` is
   not sent and is counted in the next `firstIndex`.
 - **Order.** Notifications of one transaction arrive in the order sent, and those of different transactions in commit
-  order. The sender's autocommit connection makes each part its own transaction, so one publisher's parts arrive in
-  order; nothing is promised across publishers, and nothing needs to be. Identical payloads in one transaction are
-  folded into one; autocommit sends never share a transaction, and each part's header differs.
+  order. One connection sends a relay's parts, so one publisher's parts arrive in order; nothing is promised across
+  publishers, and nothing needs to be. Identical payloads in one transaction are folded into one; each part's header
+  differs, so none are.
 - **Queue size.** The queue is "8GB in a standard installation" and is cluster-wide. From PostgreSQL 17 its size is
   `max_notify_queue_pages` (default 1048576 pages of 8 KB, set at server start); PostgreSQL 16's documentation names
   no setting. "If this queue becomes full, transactions calling `NOTIFY` will fail at commit": the store's own commit
@@ -399,13 +399,14 @@ What the PostgreSQL documentation says, and what the relay does about it (checke
   it until the commit is complete
   ([pgsql-hackers](https://www.postgresql.org/message-id/54e97953-34e2-4400-8ae1-8128671df3a0%40app.fastmail.com)), so
   such commits run one at a time, and every checkpoint commit takes the same lock for its hint. A checkpoint holds it
-  across its WAL flush. The relay's sends do not: a transaction that only notifies writes no WAL record of its own
-  before it commits, and `RecordTransactionCommit` flushes only `if ((wrote_xlog && markXidCommitted && ...`
-  (`xact.c`, read in the 16, 17 and 18 stable branches on 2026-12-24; this RFC first said that each part holds the lock
-  for a flush). So the relay sends in autocommit, each part a transaction of its own, and sets no
-  `synchronous_commit`, which changes nothing for it. Slice R3 still measures checkpoint commit latency with the relay
-  off and on, over a growing number of runs streaming at once, before the guide recommends a load; if the relay slows
-  commits materially at such a load, the channel design comes back to the maintainers before R3 ships.
+  across its WAL flush. The relay's transactions do not: one that only notifies writes no WAL record of its own, and
+  `RecordTransactionCommit` flushes only `if ((wrote_xlog && markXidCommitted && ...` (`xact.c`, read in the 16, 17 and
+  18 stable branches on 2026-12-24; this RFC first said that each part holds the lock for a flush). So the relay hardly
+  delays the store, but the store delays the relay, whose every transaction waits behind the commits before it. With a
+  transaction for each part, a server that takes long to flush lets through little more than a part for each commit,
+  and frames are lost. The relay therefore sends what waits in one transaction, up to 256 parts. It sets no
+  `synchronous_commit`, which changes nothing for it, and `flushEvery` keeps its default. The measurements are in
+  `modules/it/POSTGRES-RELAY-BASELINE.md`.
 - **A stalled listener.** "No cleanup can take place if a session executes `LISTEN` and then enters a transaction for
   a very long time." The listener connection never opens a transaction, and `onFrame` never blocks it.
 - **Silent failures.** A hot standby refuses `LISTEN` and `NOTIFY`
