@@ -312,7 +312,8 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
    * calls saw it.
    *
    * It runs on `transportImpl`, the transport the session was lost on, or not at all: once the client has been closed
-   * that is no longer its transport, and one opened here for a call that is about to fail would never be closed.
+   * that is no longer its transport, and one opened here for a call that is about to fail would never be closed. Nor is
+   * a success on another transport shared then, but a failure is: one over the protocol version closes the transport.
    */
   private def recover(transportImpl: MCPTransportImpl, seenEpoch: Long, lost: MCPSessionLost): Result[Unit] =
     withSessionLock[Unit] {

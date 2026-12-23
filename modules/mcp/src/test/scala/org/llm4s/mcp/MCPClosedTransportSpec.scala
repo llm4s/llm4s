@@ -294,7 +294,7 @@ class MCPClosedTransportSpec extends AnyFlatSpec with TestTimeLimit with Matcher
       withClient(MCPServerConfig.streamableHTTP("http", url, 10.seconds)) { client =>
         val tool = echo(client)
         client.transport = client.transport.map(new LosesSession(_, () => { client.close(); echo(client): Unit }))
-        tool.execute(ujson.Obj()).isLeft shouldBe true
+        tool.execute(ujson.Obj()).left.value.toString should include("was closed during the call")
 
         echo(client).execute(ujson.Obj()) shouldBe Right(ujson.Str("pong"))
         server.opened.get shouldBe 2 // the first connection's session and the second's: no handshake was run again
