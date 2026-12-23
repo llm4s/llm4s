@@ -398,6 +398,59 @@ class LLMRerankerSpec extends AnyFlatSpec with Matchers {
     client.calls shouldBe 3 // an ordinary failure does not stop the later batches
   }
 
+  it should "return a RerankError when the model returns an empty score array (#4246)" in {
+    val reranker = LLMReranker(new MockLLMClient("[]"))
+
+    val result = reranker.rerank(RerankRequest(query = "q", documents = Seq("doc1", "doc2")))
+
+    result.left.toOption.get shouldBe a[RerankError]
+  }
+
+  it should "return a RerankError when the model returns only unusable score entries (#4246)" in {
+    val reranker = LLMReranker(new MockLLMClient("[null, {}]"))
+
+    val result = reranker.rerank(RerankRequest(query = "q", documents = Seq("doc1", "doc2")))
+
+    result.left.toOption.get shouldBe a[RerankError]
+  }
+
+  it should "still succeed when the model returns genuine zero scores (#4246)" in {
+    val reranker = LLMReranker(new MockLLMClient("[0, 0]"))
+
+    val result = reranker.rerank(RerankRequest(query = "q", documents = Seq("doc1", "doc2")))
+
+    result.map(_.results.map(r => r.index -> r.score)) shouldBe Right(Seq(0 -> 0.0, 1 -> 0.0))
+  }
+
+  it should "keep partial usable scores when some entries are unusable (#4246)" in {
+    val reranker = LLMReranker(new MockLLMClient("[null, 0.8]"))
+
+    val result = reranker.rerank(RerankRequest(query = "q", documents = Seq("doc1", "doc2")))
+
+    result.map(_.results.map(r => r.index -> r.score)) shouldBe Right(Seq(1 -> 0.8, 0 -> 0.0))
+  }
+
+  it should "return the batch error when one batch fails and the rest return no usable scores (#4246)" in {
+    val client = new LLMClient {
+      private var call = 0
+      override def complete(conversation: Conversation, options: CompletionOptions): Result[Completion] = {
+        call += 1
+        if (call == 1) Left(RerankError(Some("500"), "boom", "mock"))
+        else Right(mockCompletion("[null]"))
+      }
+      override def streamComplete(conversation: Conversation, options: CompletionOptions)(
+        onChunk: StreamedChunk => Unit
+      ): Result[Completion] = complete(conversation, options)
+      override def contextWindow: Int     = 4096
+      override def reserveCompletion: Int = 1024
+    }
+    val reranker = LLMReranker(client, batchSize = 1)
+
+    val result = reranker.rerank(RerankRequest(query = "q", documents = Seq("doc1", "doc2")))
+
+    result.left.toOption.get shouldBe RerankError(Some("500"), "boom", "mock")
+  }
+
   "RerankerFactory" should "create LLM reranker" in {
     val mockClient = new MockLLMClient("[0.9]")
     val reranker   = RerankerFactory.llm(mockClient)
