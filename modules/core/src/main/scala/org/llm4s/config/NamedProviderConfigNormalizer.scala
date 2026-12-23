@@ -50,10 +50,23 @@ private[config] object NamedProviderConfigNormalizer:
       section.auth match
         case None => Right(None)
         case Some(raw) =>
-          val values = raw.collect { case (key, value) if value.trim.nonEmpty => key -> value.trim }
-          val path   = s"llm4s.providers.${providerName.asName}.auth"
-          val rest   = values -- AuthConfig.ReservedKeys
+          val values   = raw.collect { case (key, value) if value.trim.nonEmpty => key -> value.trim }
+          val path     = s"llm4s.providers.${providerName.asName}.auth"
+          val rest     = values -- AuthConfig.ReservedKeys
+          val socket   = values.get(AuthConfig.IdentityTokenSocketKey)
+          val audience = values.get(AuthConfig.IdentityTokenAudienceKey)
           (values.get(AuthConfig.IdentityTokenFileKey), values.get(AuthConfig.IdentityTokenKey)) match
+            case (file, token) if (socket.isDefined || audience.isDefined) && (file.isDefined || token.isDefined) =>
+              Left(
+                ConfigurationError(
+                  s"$path sets both a SPIFFE socket key and ${AuthConfig.IdentityTokenFileKey} or " +
+                    s"${AuthConfig.IdentityTokenKey}; set only one source"
+                )
+              )
+            case (None, None) if socket.isDefined || audience.isDefined =>
+              audience
+                .toRight(ConfigurationError(s"$path needs ${AuthConfig.IdentityTokenAudienceKey} with a SPIFFE socket"))
+                .map(a => Some(AuthConfig(IdentitySource.Socket(socket, a), rest)))
             case (Some(file), None) =>
               Try(Path.of(file).toAbsolutePath.normalize).toEither.left
                 .map(e =>

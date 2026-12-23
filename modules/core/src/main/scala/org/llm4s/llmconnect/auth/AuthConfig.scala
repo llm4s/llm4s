@@ -25,9 +25,12 @@ final case class AuthConfig private (identityToken: IdentitySource, extras: Map[
     s"AuthConfig($identityToken, ${extras.keys.toSeq.sorted.map(k => s"$k -> ***").mkString("Map(", ", ", ")")})"
 
 object AuthConfig:
-  private[llm4s] val IdentityTokenFileKey: String = "identityTokenFile"
-  private[llm4s] val IdentityTokenKey: String     = "identityToken"
-  private[llm4s] val ReservedKeys: Set[String]    = Set(IdentityTokenFileKey, IdentityTokenKey)
+  private[llm4s] val IdentityTokenFileKey: String     = "identityTokenFile"
+  private[llm4s] val IdentityTokenKey: String         = "identityToken"
+  private[llm4s] val IdentityTokenSocketKey: String   = "identityTokenSocket"
+  private[llm4s] val IdentityTokenAudienceKey: String = "identityTokenAudience"
+  private[llm4s] val ReservedKeys: Set[String] =
+    Set(IdentityTokenFileKey, IdentityTokenKey, IdentityTokenSocketKey, IdentityTokenAudienceKey)
 
   /** Creates an [[AuthConfig]]. Named arguments are the supported way to construct one. */
   def apply(identityToken: IdentitySource, extras: Map[String, String] = Map.empty): AuthConfig =
