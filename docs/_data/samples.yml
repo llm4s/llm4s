@@ -321,7 +321,7 @@ categories:
         description: "Recipe: answer a question from your own documents."
         needs: "none"
         needs_detail: ""
-        modules: ["llm4s-rag"]
+        modules: ["llm4s-rag-core"]
         run: "sbt \"samples/runMain org.llm4s.samples.cookbook.DocumentQaRecipe\""
       - name: "EmailExtractionRecipe"
         anchor: "emailextractionrecipe"
@@ -348,7 +348,7 @@ categories:
         description: "Recipe: answer questions over a folder of files with the RAG pipeline (embeddings, hybrid search, an answer)."
         needs: "none"
         needs_detail: ""
-        modules: ["llm4s-rag"]
+        modules: ["llm4s-rag-core"]
         run: "sbt \"samples/runMain org.llm4s.samples.cookbook.FolderQaRecipe\""
       - name: "GuardrailsRecipe"
         anchor: "guardrailsrecipe"
@@ -420,7 +420,7 @@ categories:
         description: "Recipe: summarise a document longer than you want to send at once, by map-reduce."
         needs: "none"
         needs_detail: ""
-        modules: ["llm4s-rag"]
+        modules: ["llm4s-rag-core"]
         run: "sbt \"samples/runMain org.llm4s.samples.cookbook.SummariseRecipe\""
       - name: "ToolCallingRecipe"
         anchor: "toolcallingrecipe"
@@ -470,7 +470,7 @@ categories:
         description: "Part 4 of the \"Build a support assistant\" tutorial (`docs/tutorials/support-assistant/part-4-help-centre.md`): answers from Acme Shop's help-centre articles with a RAG pipeline (ingest, embed, retrieve, cite), and the help centre as a tool of the Part 3 agent."
         needs: "none"
         needs_detail: ""
-        modules: ["llm4s-agent", "llm4s-rag", "llm4s-schema-derivation", "llm4s-testkit"]
+        modules: ["llm4s-agent", "llm4s-rag-core", "llm4s-schema-derivation", "llm4s-testkit"]
         run: "sbt \"samples/runMain org.llm4s.samples.tutorial.supportassistant.Part4HelpCentre [--live]\""
       - name: "Part5SafetyMemory"
         anchor: "part5safetymemory"
@@ -1159,7 +1159,7 @@ categories:
         description: "Embeds the configured input files, chunked, with the configured embedding model, then ranks the chunks against a query by cosine similarity and prints them as a table."
         needs: "provider"
         needs_detail: "an embedding model, `EMBEDDING_MODEL=<provider>/<model>` (for example `openai/text-embedding-3-small` with `OPENAI_API_KEY`, or `ollama/nomic-embed-text`)"
-        modules: ["llm4s-rag"]
+        modules: ["llm4s-rag-core"]
         run: "sbt \"samples/runMain org.llm4s.samples.embeddingsupport.EmbeddingExample\""
       - name: "OfflineEmbeddingExample"
         anchor: "offline-embedding-example"
@@ -1182,7 +1182,7 @@ categories:
         description: "Example demonstrating the RAG benchmarking harness."
         needs: "provider"
         needs_detail: "a configured provider and an embedding model (`EMBEDDING_MODEL`), and the datasets (`./scripts/download-datasets.sh sample`)"
-        modules: ["llm4s-rag"]
+        modules: ["llm4s-rag-core"]
         run: "sbt \"samples/runMain org.llm4s.samples.rag.BenchmarkExample [--quick] [--suite name] [dataset-path]\""
       - name: "BenchmarkRunnerCli"
         anchor: "benchmarkrunnercli"
@@ -1191,7 +1191,7 @@ categories:
         description: "CLI entrypoint for running RAG benchmarks from the samples module."
         needs: "provider"
         needs_detail: "a configured provider and an embedding model (`EMBEDDING_MODEL`), and a dataset"
-        modules: ["llm4s-rag"]
+        modules: ["llm4s-rag-core"]
         run: "sbt \"samples/runMain org.llm4s.samples.rag.BenchmarkRunnerCli <dataset-path> [--quick]\""
       - name: "ChunkingStrategiesExample"
         anchor: "chunkingstrategiesexample"
@@ -1200,7 +1200,7 @@ categories:
         description: "Runs the three chunkers that need nothing but text - `simple`, `sentence` and `markdown` - over one fixed Markdown document and prints, for each, the number of chunks, every chunk's length and its first 40 characters."
         needs: "none"
         needs_detail: ""
-        modules: ["llm4s-rag"]
+        modules: ["llm4s-rag-core"]
         run: "sbt \"samples/runMain org.llm4s.samples.rag.ChunkingStrategiesExample\""
       - name: "DocumentExtractionInspector"
         anchor: "document-extraction-inspector"
@@ -1209,7 +1209,7 @@ categories:
         description: "Inspect what `llm4s-rag`'s document extraction makes of a file or a directory of files."
         needs: "none"
         needs_detail: ""
-        modules: ["llm4s-rag"]
+        modules: ["llm4s-rag-core"]
         run: "sbt \"samples/runMain org.llm4s.samples.rag.DocumentExtractionInspector [file-or-directory]\""
       - name: "DocumentLoaderExample"
         anchor: "documentloaderexample"
@@ -1218,7 +1218,7 @@ categories:
         description: "Example demonstrating the DocumentLoader API for RAG pipelines."
         needs: "none"
         needs_detail: ""
-        modules: ["llm4s-rag"]
+        modules: ["llm4s-rag-core"]
         run: "sbt \"samples/runMain org.llm4s.samples.rag.DocumentLoaderExample\""
       - name: "DocumentQAExample"
         anchor: "documentqaexample-rag"
@@ -1227,7 +1227,7 @@ categories:
         description: "This example demonstrates a complete RAG pipeline."
         needs: "provider"
         needs_detail: "a configured provider for the answers; embeddings are mocked unless `EMBEDDING_MODEL` names a real model"
-        modules: ["llm4s-memory", "llm4s-rag"]
+        modules: ["llm4s-memory", "llm4s-rag-core"]
         run: "sbt \"samples/runMain org.llm4s.samples.rag.DocumentQAExample [docs-dir]\""
       - name: "EvalDatasetExample"
         anchor: "evaldatasetexample"
@@ -1245,7 +1245,7 @@ categories:
         description: "Sample demonstrating `HybridSearcher`: one query, run with each fusion strategy, to show how vector and keyword search disagree and how the strategies reconcile them."
         needs: "none"
         needs_detail: ""
-        modules: ["llm4s-rag"]
+        modules: ["llm4s-rag-core"]
         run: "sbt \"samples/runMain org.llm4s.samples.rag.HybridSearchExample\""
       - name: "JavaRagExample"
         anchor: "javaragexample"
@@ -1263,7 +1263,7 @@ categories:
         description: "Demonstrates a practical RAG architecture split into independent modules."
         needs: "provider"
         needs_detail: "a configured provider and an embedding model (`EMBEDDING_MODEL`)"
-        modules: ["llm4s-rag"]
+        modules: ["llm4s-rag-core"]
         run: "sbt \"samples/runMain org.llm4s.samples.rag.modular.ModularRAGExample [docs-dir] [question]\""
       - name: "OfflineRAGASExample"
         anchor: "offline-ragas"
@@ -1272,7 +1272,7 @@ categories:
         description: "Score two RAG answers with RAGAS Faithfulness and Context Precision, without a model or an API key."
         needs: "none"
         needs_detail: ""
-        modules: ["llm4s-rag"]
+        modules: ["llm4s-rag-core"]
         run: "sbt \"samples/runMain org.llm4s.samples.rag.OfflineRAGASExample\""
       - name: "PermissionBasedRAGExample"
         anchor: "permissionbasedragexample"
@@ -1281,7 +1281,7 @@ categories:
         description: "This example demonstrates the permission-aware RAG API that enables enterprise-grade access control for document retrieval."
         needs: "service"
         needs_detail: "PostgreSQL with pgvector (`PGVECTOR_*`), and an embedding model (`EMBEDDING_MODEL`)"
-        modules: ["llm4s-rag"]
+        modules: ["llm4s-rag-core"]
         run: "sbt \"samples/runMain org.llm4s.samples.rag.PermissionBasedRAGExample\""
       - name: "QueryTransformerExample"
         anchor: "querytransformerexample"
@@ -1290,7 +1290,7 @@ categories:
         description: "Shows how RAG query transformers change retrieval with abbreviation expansion, a scripted LLM rewriter, chaining, and error propagation."
         needs: "none"
         needs_detail: ""
-        modules: ["llm4s-rag"]
+        modules: ["llm4s-rag-core"]
         run: "sbt \"samples/runMain org.llm4s.samples.rag.QueryTransformerExample\""
       - name: "RAGASEvaluationExample"
         anchor: "ragasevaluationexample"
@@ -1299,7 +1299,7 @@ categories:
         description: "Example demonstrating RAGAS evaluation of RAG pipeline quality."
         needs: "provider"
         needs_detail: "a configured provider and an embedding model (`EMBEDDING_MODEL`)"
-        modules: ["llm4s-rag"]
+        modules: ["llm4s-rag-core"]
         run: "sbt \"samples/runMain org.llm4s.samples.rag.RAGASEvaluationExample\""
       - name: "RAGBuilderExample"
         anchor: "ragbuilderexample"
@@ -1308,7 +1308,7 @@ categories:
         description: "This example demonstrates the fluent RAG Builder API that simplifies creating a complete RAG pipeline with minimal configuration."
         needs: "provider"
         needs_detail: "for its last part only: a configured provider and an embedding model (`EMBEDDING_MODEL`)"
-        modules: ["llm4s-rag"]
+        modules: ["llm4s-rag-core"]
         run: "sbt \"samples/runMain org.llm4s.samples.rag.RAGBuilderExample\""
       - name: "RerankingExample"
         anchor: "rerankingexample"
@@ -1317,7 +1317,7 @@ categories:
         description: "Retrieves documents by vector similarity, re-ranks them with `LLMReranker`, and compares the order before and after."
         needs: "provider"
         needs_detail: ""
-        modules: ["llm4s-memory", "llm4s-rag"]
+        modules: ["llm4s-memory", "llm4s-rag-core"]
         run: "sbt \"samples/runMain org.llm4s.samples.rag.RerankingExample\""
       - name: "S3LoaderAdvancedExample"
         anchor: "s3loaderadvancedexample"
@@ -1326,7 +1326,7 @@ categories:
         description: "Advanced example showing custom S3 configuration."
         needs: "none"
         needs_detail: ""
-        modules: ["llm4s-rag"]
+        modules: ["llm4s-rag-core"]
         run: "sbt \"samples/runMain org.llm4s.samples.rag.S3LoaderAdvancedExample\""
       - name: "S3LoaderExample"
         anchor: "s3-loader"
@@ -1335,7 +1335,7 @@ categories:
         description: "Example demonstrating S3 document loading and ingestion."
         needs: "service"
         needs_detail: "an S3 bucket with AWS credentials, or LocalStack (`docker run -d -p 4566:4566 localstack/localstack`), and an embedding model (`EMBEDDING_MODEL`)"
-        modules: ["llm4s-rag"]
+        modules: ["llm4s-rag-core"]
         run: "sbt \"samples/runMain org.llm4s.samples.rag.S3LoaderExample\""
       - name: "WebCrawlerExample"
         anchor: "webcrawlerexample"
@@ -1344,7 +1344,7 @@ categories:
         description: "Example demonstrating the WebCrawlerLoader for crawling web content into RAG."
         needs: "none"
         needs_detail: ""
-        modules: ["llm4s-rag"]
+        modules: ["llm4s-rag-core"]
         run: "sbt \"samples/runMain org.llm4s.samples.rag.WebCrawlerExample\""
   - name: "Knowledge graphs"
     folder: "knowledge"
@@ -1385,7 +1385,7 @@ categories:
         description: "GraphRAG offline: communities, a global search and a local search over an in-memory graph, answered by a scripted model."
         needs: "none"
         needs_detail: "a scripted model, so no API key and no network"
-        modules: ["llm4s-rag"]
+        modules: ["llm4s-rag-core"]
         run: "sbt \"samples/runMain org.llm4s.samples.knowledge.OfflineGraphRAGExample\""
   - name: "MCP"
     folder: "mcp"

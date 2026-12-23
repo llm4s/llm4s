@@ -154,7 +154,7 @@ class RagValidationGuideSpec extends AnyWordSpec with Matchers with EitherValues
   "docs/guide/hybrid-search.md and document-chunking.md" should {
     "show every block this spec runs, as written" in {
       val pages = Seq("docs/guide/hybrid-search.md", "docs/guide/document-chunking.md")
-      val spec  = "modules/rag/src/test/scala/org/llm4s/rag/RagValidationGuideSpec.scala"
+      val spec  = "modules/rag-core/src/test/scala/org/llm4s/rag/RagValidationGuideSpec.scala"
       // each block is on one of the two pages: the regions (`spec:line`) that neither page shows
       val missing = pages.map(page => GuideMirror.missingFromPage(page, spec).map(_.takeWhile(_ != ' ')).toSet)
       missing.reduce(_ intersect _) shouldBe empty

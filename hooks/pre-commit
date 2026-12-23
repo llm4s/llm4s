@@ -120,6 +120,7 @@ map_file_to_project() {
     modules/vectorstore-redis/*)          echo "vectorstoreRedis" ;;
     modules/rag-loader-api/*)             echo "ragLoaderApi" ;;
     modules/rag-loader-testkit/*)         echo "ragLoaderTestkit" ;;
+    modules/rag-core/*)                   echo "ragCore" ;;
     modules/rag-testkit/*)                echo "ragTestkit" ;;
     modules/reactor/*)                    echo "reactor" ;;
     modules/spring-ai/*)                  echo "springAi" ;;
@@ -300,6 +301,7 @@ propagate_downstream() {
       set_add DOWNSTREAM_COMPILE workspaceSamples
       ;;
     media)
+      set_add DOWNSTREAM_COMPILE ragCore
       set_add DOWNSTREAM_COMPILE rag
       set_add DOWNSTREAM_COMPILE image
       set_add DOWNSTREAM_COMPILE samples
@@ -316,6 +318,7 @@ propagate_downstream() {
       set_add DOWNSTREAM_COMPILE llm4sEval
       set_add DOWNSTREAM_COMPILE ragLoaderApi
       set_add DOWNSTREAM_COMPILE ragLoaderTestkit
+      set_add DOWNSTREAM_COMPILE ragCore
       set_add DOWNSTREAM_COMPILE rag
       set_add DOWNSTREAM_COMPILE memory
       set_add DOWNSTREAM_COMPILE memoryPostgres
@@ -385,6 +388,7 @@ propagate_downstream() {
       set_add DOWNSTREAM_COMPILE ragTestkit
       ;;
     knowledgegraph)
+      set_add DOWNSTREAM_COMPILE ragCore
       set_add DOWNSTREAM_COMPILE rag
       set_add DOWNSTREAM_COMPILE samples
       set_add DOWNSTREAM_COMPILE workspaceSamples
@@ -398,6 +402,7 @@ propagate_downstream() {
       set_add DOWNSTREAM_COMPILE ragTestkit
       ;;
     llm4sEval)
+      set_add DOWNSTREAM_COMPILE ragCore
       set_add DOWNSTREAM_COMPILE rag
       set_add DOWNSTREAM_COMPILE samples
       set_add DOWNSTREAM_COMPILE workspaceSamples
@@ -410,6 +415,7 @@ propagate_downstream() {
       ;;
     ragLoaderApi)
       set_add DOWNSTREAM_COMPILE ragLoaderTestkit
+      set_add DOWNSTREAM_COMPILE ragCore
       set_add DOWNSTREAM_COMPILE rag
       set_add DOWNSTREAM_COMPILE samples
       set_add DOWNSTREAM_COMPILE workspaceSamples
@@ -421,6 +427,18 @@ propagate_downstream() {
       set_add DOWNSTREAM_COMPILE ragTestkit
       ;;
     ragLoaderTestkit)
+      set_add DOWNSTREAM_COMPILE ragCore
+      set_add DOWNSTREAM_COMPILE rag
+      set_add DOWNSTREAM_COMPILE samples
+      set_add DOWNSTREAM_COMPILE workspaceSamples
+      set_add DOWNSTREAM_COMPILE it
+      set_add DOWNSTREAM_COMPILE benchmarks
+      set_add DOWNSTREAM_COMPILE javaRag
+      set_add DOWNSTREAM_COMPILE vectorstoreElasticsearch
+      set_add DOWNSTREAM_COMPILE vectorstoreRedis
+      set_add DOWNSTREAM_COMPILE ragTestkit
+      ;;
+    ragCore)
       set_add DOWNSTREAM_COMPILE rag
       set_add DOWNSTREAM_COMPILE samples
       set_add DOWNSTREAM_COMPILE workspaceSamples
@@ -437,9 +455,6 @@ propagate_downstream() {
       set_add DOWNSTREAM_COMPILE it
       set_add DOWNSTREAM_COMPILE benchmarks
       set_add DOWNSTREAM_COMPILE javaRag
-      set_add DOWNSTREAM_COMPILE vectorstoreElasticsearch
-      set_add DOWNSTREAM_COMPILE vectorstoreRedis
-      set_add DOWNSTREAM_COMPILE ragTestkit
       ;;
     memory)
       set_add DOWNSTREAM_COMPILE memoryPostgres
@@ -506,6 +521,7 @@ propagate_downstream() {
       set_add DOWNSTREAM_COMPILE javaRag
       ;;
     openaiCompatible)
+      set_add DOWNSTREAM_COMPILE ragCore
       set_add DOWNSTREAM_COMPILE rag
       set_add DOWNSTREAM_COMPILE llm4sSttp
       set_add DOWNSTREAM_COMPILE openai
@@ -579,6 +595,7 @@ propagate_downstream() {
       ;;
     openai)
       set_add DOWNSTREAM_COMPILE azureIdentity
+      set_add DOWNSTREAM_COMPILE ragCore
       set_add DOWNSTREAM_COMPILE rag
       set_add DOWNSTREAM_COMPILE samples
       set_add DOWNSTREAM_COMPILE configPolicy
@@ -609,6 +626,7 @@ propagate_downstream() {
       set_add DOWNSTREAM_COMPILE workspaceSamples
       ;;
     observability)
+      set_add DOWNSTREAM_COMPILE ragCore
       set_add DOWNSTREAM_COMPILE rag
       set_add DOWNSTREAM_COMPILE samples
       set_add DOWNSTREAM_COMPILE workspaceSamples
@@ -638,6 +656,7 @@ propagate_downstream() {
       set_add DOWNSTREAM_COMPILE agentMemory
       set_add DOWNSTREAM_COMPILE agentA2a
       set_add DOWNSTREAM_COMPILE agentAgui
+      set_add DOWNSTREAM_COMPILE ragCore
       set_add DOWNSTREAM_COMPILE rag
       set_add DOWNSTREAM_COMPILE workspaceClient
       set_add DOWNSTREAM_COMPILE samples
@@ -683,6 +702,7 @@ propagate_downstream() {
       set_add DOWNSTREAM_COMPILE repl
       ;;
     providerTestkit)
+      set_add DOWNSTREAM_COMPILE ragCore
       set_add DOWNSTREAM_COMPILE rag
       set_add DOWNSTREAM_COMPILE samples
       set_add DOWNSTREAM_COMPILE workspaceSamples

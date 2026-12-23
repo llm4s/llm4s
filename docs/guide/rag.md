@@ -7,7 +7,7 @@ parent: User Guide
 nav_order: 300
 has_children: true
 type: guide
-module: llm4s-rag
+module: [llm4s-rag, llm4s-rag-core]
 ---
 
 # RAG and data pipelines
