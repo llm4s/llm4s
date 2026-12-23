@@ -223,11 +223,11 @@ object AgentMetrics:
 
   /**
    * Live events lost on the way, by `reason`: `outbound_full` (too many frames waiting to be sent), `send_failed`,
-   * `seal_failed` (an `EncryptingLiveRelay` had no key to encrypt them with), `too_large` (over `maxEventBytes`, or
-   * nested too deep), `queue_guard` (a transport protecting its own queue, as the PostgreSQL relay will), `inbox_full` (a
-   * subscriber too slow for the frames that came) and `hold_expired` (they came after their run's terminal event was
-   * delivered). A subscriber is told of each but the last as a `LiveGap`,
-   * by the next frame of the run that reaches it.
+   * `seal_failed` (an `EncryptingLiveRelay` could not encrypt them: it had no key, say), `too_large` (over
+   * `maxEventBytes`, or nested too deep), `queue_guard` (a transport protecting its own queue, as the PostgreSQL relay
+   * will), `inbox_full` (a subscriber too slow for the frames that came) and `hold_expired` (they came after their run's
+   * terminal event was delivered). A subscriber is told of each but the last as a `LiveGap`, by the next frame of the run
+   * that reaches it.
    */
   val RelayDropped: Metric.Counter =
     Metric.counter("llm4s.relay.dropped", "Relayed live events lost, by reason", "reason")

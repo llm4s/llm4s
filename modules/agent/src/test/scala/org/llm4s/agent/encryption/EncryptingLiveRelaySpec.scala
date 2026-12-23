@@ -240,7 +240,7 @@ class EncryptingLiveRelaySpec extends AnyFlatSpec with Matchers with EitherValue
       .map(e => e.getLevel -> e.getFormattedMessage)
   }
 
-  it should "warn of each kind of failure once an hour at most, and never of what a frame says" in {
+  it should "warn of each kind of failure once an hour at most, and never with the text of an event" in {
     var now     = 0L
     val channel = new Channel()
     val keys    = StaticKeySource.tenantsOnly.withTenantKey(acme, newKey)

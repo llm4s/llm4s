@@ -247,9 +247,9 @@ val runtime = GraphRuntime(EncryptingCheckpointer(store, keys), relay = relay)
 - **A recent frame can be sent again** by whoever can read and write the channel. A subscriber that has seen the run
   refuses it. One that has not can be shown the run's own text of the last `RelaySettings.maxAge` (30 seconds).
 - **A failure costs live events, never a run.** A frame that does not open is dropped and counted in
-  `llm4s.relay.rejected` as `seal`. One that cannot be encrypted, because the key source has no key for its tenant, is
-  not sent, and its events are counted in `llm4s.relay.dropped` as `seal_failed`. Each is logged as a warning, once an
-  hour at most. The durable events and the answer still arrive.
+  `llm4s.relay.rejected` as `seal`. One that cannot be encrypted, because the key source has no key for its tenant or
+  fails, is not sent, and its events are counted in `llm4s.relay.dropped` as `seal_failed`. Each of the two is logged as
+  a warning once an hour at most, whatever the cause, so watch the counts. The durable events and the answer still arrive.
 - **Rotation**: every process must be able to read the new key before one of them encrypts with it, so first add it with
   `withRetiredKey`, which only means "read, never written with". The relay itself needs the old key for `maxAge` after
   the last process stopped using it. It keeps nothing, so it has nothing to rewrap. The store has, and needs the old key

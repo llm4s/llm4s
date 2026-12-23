@@ -24,18 +24,19 @@ import scala.util.Try
  *
  * '''What is encrypted''': the whole envelope - the events, and with them the thread, tenant, run and claim, their place
  * and count, and who sent them when - under the key of the thread's tenant, bound to the thread. Nobody without a key can
- * read a frame, forge one, change any part of one, or have one pass for another thread's. '''Any''' key that `keys` can
- * read with will do to forge one, a retired or another tenant's too: a frame names its key, and a key source does not say
- * whose a key is. So once a key has leaked, give the relay a source without it, also while the store still needs it.
+ * read a frame, change any part of one, have one pass for another thread's, or forge one, unless `settings` takes frames
+ * in plain ([[EncryptionSettings.plaintextReads]]). '''Any''' key that `keys` can read with will do to forge one, a
+ * retired or another tenant's too: a frame names its key, and a key source does not say whose a key is. So once a key has
+ * leaked, give the relay a source without it, also while the store still needs it.
  *
  * '''What stays in plain''': the frame's route, a hash of the thread's id, with which a guessed id can be confirmed; the
  * id of the key, so do not name keys after tenants if their names are a secret; and each frame's size and time.
  *
  * A frame that cannot be opened is dropped before the runtime sees it, and counted in `llm4s.relay.rejected` as `seal`:
  * it was altered or forged, it is another thread's with the same route, or its key is missing. A frame that cannot be
- * sealed, because `keys` has no key for its tenant, is not sent, and its events are counted in `llm4s.relay.dropped` as
- * `seal_failed`. Neither fails a run or a subscription. Each is logged as a warning once an hour at most, and otherwise at
- * DEBUG. What `inner` drops it counts as one event a frame, as it cannot see how many a sealed one holds.
+ * sealed, because `keys` has no key for its tenant or fails, is not sent, and its events are counted in
+ * `llm4s.relay.dropped` as `seal_failed`. Neither fails a run or a subscription. Each of the two is logged as a warning
+ * once an hour at most, whatever the cause, and otherwise at DEBUG. What `inner` drops it counts as one event a frame, as it cannot see how many a sealed one holds.
  *
  * '''Rotation''': a frame names the key it was sealed with, and nothing is stored, so nothing is rewrapped. A retired key
  * has to stay readable for [[org.llm4s.agent.graph.RelaySettings.maxAge RelaySettings.maxAge]] after the last runtime
@@ -130,5 +131,5 @@ object EncryptingLiveRelay:
     def log(message: => String): Unit =
       val (now, before) = (nanoTime(), last.get)
       if before.forall(now - _ >= WarnAgainAfter.toNanos) && last.compareAndSet(before, Some(now)) then
-        logger.warn(s"$message. Others like it are logged at DEBUG for $WarnAgainAfter")
+        logger.warn(s"$message. Further ones, whatever the cause, are logged at DEBUG for $WarnAgainAfter")
       else logger.debug(message)

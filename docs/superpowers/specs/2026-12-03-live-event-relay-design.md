@@ -479,7 +479,7 @@ Where the code departs from the above or RFC 0015, or settles what they left ope
   `EncryptionKeySource.key` does not say whose a key is. So "a forged frame is refused" holds against whoever has none of
   them. The guide says what to do once a key has leaked.
 - **The inner relay counts a sealed frame it drops as one event**, as it cannot see how many it holds. The subscriber's
-  `LiveGap` is exact.
+  `LiveGap` is exact, once a later frame of the run arrives.
 - **The depth of a frame is checked before it is opened too**, so that with plaintext reads on a frame nested without end
   is refused as `seal`, as R1 refuses it, and never overflows the relay's thread.
 - **`EncryptionSettings.plaintextReads` takes frames in plain too**, for a deployment that switches sealing on one
