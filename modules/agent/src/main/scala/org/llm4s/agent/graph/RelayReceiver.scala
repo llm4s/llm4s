@@ -70,17 +70,15 @@ final private[graph] class RelayReceiver(
   /** Notes how far the events of `frame` went, if it is one this subscription would have taken. */
   private def turnAway(frame: RelayFrame): Unit =
     val now = clock.instant()
-    // read without its events, which nobody will see
-    val head = frame.withEnvelope(frame.envelope.objOpt.fold(frame.envelope) { fields =>
-      ujson.Obj.from(fields.toSeq.map((name, value) => name -> (if name == "events" then ujson.Arr() else value)))
-    })
-    read(head).filter(body => ofTenant(body) && within(body.sentAt, now, 1)).foreach { body =>
+    read(frame).filter(body => ofTenant(body) && within(body.sentAt, now, 1)).foreach { body =>
       val token = body.token.value
-      val upTo  = body.firstIndex + RelayFrame.events(frame)
+      val upTo  = body.firstIndex + body.events.size
       withLock(lock) {
-        turnedAway = turnedAway.updated(token, math.max(turnedAway.getOrElse(token, 0L), upTo))
-        // as for `claims`: only a forged frame has a claim far above the thread's
-        if turnedAway.size > MaxClaims then turnedAway = turnedAway.removed(turnedAway.lastKey)
+        // one below the bar is of a run that lost the thread, or forged: it must not take the place of the thread's own
+        if token >= bar then
+          turnedAway = turnedAway.updated(token, math.max(turnedAway.getOrElse(token, 0L), upTo))
+          // as for `claims`: only a forged frame has a claim far above the thread's
+          if turnedAway.size > MaxClaims then turnedAway = turnedAway.removed(turnedAway.lastKey)
       }
     }
 
@@ -108,8 +106,8 @@ final private[graph] class RelayReceiver(
   /** Accepted frames whose place has not come, in the order they arrived. */
   private var waiting = Vector.empty[Accepted]
 
-  /** The highest claim among the durable events delivered. */
-  private var bar = Long.MinValue
+  /** The highest claim among the durable events delivered. Set by the dispatcher only, and read by [[offer]] too. */
+  @volatile private var bar = Long.MinValue
 
   /** The claims whose terminal event was delivered, and when: kept as long as a frame of theirs may still be taken. */
   private var ended = Map.empty[Long, Instant]

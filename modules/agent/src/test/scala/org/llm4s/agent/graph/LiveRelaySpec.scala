@@ -567,6 +567,8 @@ class LiveRelaySpec extends AnyFlatSpec with TestTimeLimit with Matchers with Ei
       seen(event)
     }
     run(a, thread, chain(steps = 10, live = 1))
+    // the run's last frame is sent once it has ended: one that came after the listener made room would tell of the gap
+    eventually((a.relayIdle && relay.caughtUp(RelayRoute.of(thread))) shouldBe true)
     over.countDown()
     eventually(seen.ended shouldBe true)
     seen.texts shouldBe Vector("0.1", "1.1", "2.1", "3.1", "gap 6")

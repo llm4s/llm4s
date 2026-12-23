@@ -430,8 +430,8 @@ Where the code departs from the above or RFC 0015, or settles what they left ope
   frames, not bytes: a frame of one event can be `maxEventBytes`, so a subscription can hold `outboundFrames` times that
   at worst.
 - **Events there was no room for are told of at the end of their run.** A frame dropped as `inbox_full` may be the run's
-  last, with none after it whose gap would count it. So the receiver notes how far the events of such a frame went, once
-  it has passed the checks an accepted one does, and a `LiveGap` for what no later frame told of comes before the run's
+  last, with none after it whose gap would count it. So the receiver notes how far the events of such a frame went, if
+  it is one it could have shown (its thread, tenant, age, claim and events), and a `LiveGap` for what no later frame told of comes before the run's
   terminal event.
 - **What a subscription remembers is bounded.** The claims whose terminal event it delivered are kept for twice
   `maxAge`, and let go only as a later run ends, whose claim then refuses their frames as `superseded`. Of claims' frame

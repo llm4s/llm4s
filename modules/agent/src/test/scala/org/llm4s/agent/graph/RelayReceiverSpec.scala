@@ -338,12 +338,18 @@ class RelayReceiverSpec extends AnyFlatSpec with Matchers:
     f.offer(acme(4, 2, 1000))
     f.offer(acme(6, 2, 1000))
     f.receiver.offer(RelayFrame(RelayRoute.of(Thread), ujson.Str("sealed")))
+    f.offer(acme(5, 2, 1000).withEvents(Vector(f.event(6, "of another claim"))))
+    f.offer(acme(5, 2, 1000).withEvents(Vector(f.event(5, "of another thread").withThreadId("another"))))
+    val unreadable = RelayFrame.of(acme(5, 2, 1000))
+    unreadable.envelope("events") = ujson.Arr(1, 2, 3)
+    f.receiver.offer(unreadable)
     f.texts(f.receiver.next(1)) shouldBe Vector("x")
     f.receiver.lostBefore(end) shouldBe None
 
     f.offer(acme(5, 2, 1)) // takes the one place
     f.offer(acme(5, 3, 2))
-    (100L to 300L).foreach(token => f.offer(acme(token, 1, 1000)))
+    // far above the thread's claim, and below it
+    ((100L to 300L) ++ (-200L to 4L)).foreach(token => f.offer(acme(token, 1, 1000)))
     f.texts(f.receiver.next(1)) shouldBe Vector("x")
     f.receiver.lostBefore(end) shouldBe Some(StreamEvent.LiveGap(1))
   }
