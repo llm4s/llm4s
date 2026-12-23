@@ -1,14 +1,19 @@
 package org.llm4s.mcp
 
-import org.llm4s.error.SimpleError
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.classic.{ Level, Logger }
+import ch.qos.logback.core.AppenderBase
+import org.llm4s.error.{ CancelledError, SimpleError }
 import org.llm4s.toolapi.ToolFunction
 import org.llm4s.types.Result
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
+import org.slf4j.LoggerFactory
 
 import java.util.concurrent.{ ConcurrentHashMap, CopyOnWriteArrayList, CountDownLatch, Semaphore, TimeUnit }
 import java.util.concurrent.atomic.{ AtomicBoolean, AtomicInteger }
 import scala.concurrent.duration.*
+import scala.jdk.CollectionConverters.*
 
 /** `closeMCPClients()` and `healthCheck()` work under the server's refresh lock, as a refresh does (#3992). */
 class MCPToolRegistryCloseLockSpec extends AnyFlatSpec with Matchers {
@@ -99,22 +104,41 @@ class MCPToolRegistryCloseLockSpec extends AnyFlatSpec with Matchers {
     f.finish(refresh, closer)
   }
 
-  /** A registry with one connected client, whose `close` lasts until `release` has a permit, interrupted or not. */
-  final private class SlowClose {
+  /**
+   * A registry with one connected client, whose `close` lasts until `release` has a permit; an interrupt ends it too,
+   * unless it is `deaf` to that.
+   */
+  final private class SlowClose(deaf: Boolean = true) {
     val closing = new CountDownLatch(1)
     val closed  = new CountDownLatch(1)
     val release = new Semaphore(0)
     val kept    = new AtomicBoolean(false)
     val hurried = new AtomicBoolean(false) // whether the close was interrupted
 
+    private val messages = new CopyOnWriteArrayList[String]()
+
+    /** What the registry has logged at INFO and above. */
+    def logged: Seq[String] = messages.asScala.toSeq
+
     private val registry = new MCPToolRegistry(Seq(server), initializeOnStartup = false) {
+      private val log = LoggerFactory.getLogger(getClass).asInstanceOf[Logger]
+      log.setLevel(Level.INFO)
+      log.addAppender {
+        val appender = new AppenderBase[ILoggingEvent] {
+          override def append(event: ILoggingEvent): Unit = messages.add(event.getFormattedMessage): Unit
+        }
+        appender.start()
+        appender
+      }
       override private[mcp] def createMCPClient(s: MCPServerConfig): MCPClient = new MCPClient {
         override def initialize(): Result[Unit]               = Right(())
         override def getTools(): Result[Seq[ToolFunction[?]]] = Right(Seq.empty)
         override def close(): Unit = {
           closing.countDown()
-          release.acquireUninterruptibly()
-          hurried.set(Thread.currentThread().isInterrupted)
+          if (deaf) {
+            release.acquireUninterruptibly()
+            hurried.set(Thread.currentThread().isInterrupted)
+          } else hurried.set(CancelledError.catchInterrupt(release.acquire()).isLeft)
           closed.countDown()
         }
       }
@@ -136,7 +160,7 @@ class MCPToolRegistryCloseLockSpec extends AnyFlatSpec with Matchers {
   }
 
   it should "wait for its clients to close on an interrupted thread, however often that is interrupted" in {
-    val f      = new SlowClose
+    val f      = new SlowClose()
     val closer = f.interruptedClose()
     closer.join(200)
     closer.interrupt()
@@ -149,8 +173,8 @@ class MCPToolRegistryCloseLockSpec extends AnyFlatSpec with Matchers {
     f.kept.get shouldBe true
   }
 
-  it should "wait a few seconds at most on an interrupted thread" in {
-    val f      = new SlowClose
+  it should "wait a few seconds at most on an interrupted thread, and say what it gave up on" in {
+    val f      = new SlowClose()
     val closer = f.interruptedClose()
     closer.join(2000)
     val waiting = closer.isAlive
@@ -163,6 +187,21 @@ class MCPToolRegistryCloseLockSpec extends AnyFlatSpec with Matchers {
     // it has not been left to hang: the client's close was interrupted, which ends a server's process at once
     f.closed.await(5, TimeUnit.SECONDS) shouldBe true
     f.hurried.get shouldBe true
+    val said = f.logged
+    said.exists(_.contains("All MCP clients closed")) shouldBe false
+    said.count(_.contains("a session may stay open")) shouldBe 1
+  }
+
+  // as one that is still fetching the API key it needs to end its session
+  it should "not say that all are closed when a client was closed only by being interrupted" in {
+    val f      = new SlowClose(deaf = false)
+    val closer = f.interruptedClose()
+    closer.join(8000)
+    closer.isAlive shouldBe false
+    f.closed.await(5, TimeUnit.SECONDS) shouldBe true
+    f.hurried.get shouldBe true
+    f.logged.exists(_.contains("All MCP clients closed")) shouldBe false
+    f.logged.count(_.contains("a session may stay open")) shouldBe 1
   }
 
   it should "leave alone a client that a lookup made after its server was closed" in {
