@@ -118,6 +118,7 @@ object ModulesCatalogue {
       "llm4s-cohere"                    -> Meta("Providers", "guide/embeddings", "0.5.0"),
       "llm4s-jev"                       -> Meta("Providers", "guide/jev", "0.5.0"),
       "llm4s-azure-identity"            -> Meta("Credentials and HTTP transport", "guide/providers", "0.6.0"),
+      "llm4s-spiffe"                    -> Meta("Credentials and HTTP transport", "guide/providers", "0.6.0"),
       "llm4s-secrets-vault"             -> Meta("Credentials and HTTP transport", "guide/secrets", "0.6.0"),
       "llm4s-secrets-aws"               -> Meta("Credentials and HTTP transport", "guide/secrets", "0.6.0"),
       "llm4s-sttp"                      -> Meta("Credentials and HTTP transport", "guide/http-transport", "0.6.0"),

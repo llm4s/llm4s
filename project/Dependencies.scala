@@ -33,6 +33,10 @@ object Versions {
   val openaiJava = "4.69.3"
   // MIT. Only llm4s-azure-identity (#2274); no frozen module may resolve com.azure.
   val azureIdentity = "1.18.7"
+  // Apache-2.0. Only llm4s-spiffe (#4294).
+  val javaSpiffe = "0.10.1"
+  // The gRPC version java-spiffe is built with; for the fake agent in llm4s-spiffe's tests.
+  val grpc = "1.86.0"
   val anthropic     = "2.65.0"
   val jtokkit       = "1.1.0"
   val websocket     = "1.6.0"
@@ -212,6 +216,13 @@ object Deps {
 
   val openaiJava    = "com.openai"         % "openai-java"    % Versions.openaiJava
   val azureIdentity = "com.azure"          % "azure-identity" % Versions.azureIdentity
+  val spiffeCore = "io.spiffe" % "java-spiffe-core" % Versions.javaSpiffe
+  val grpcApi = "io.grpc" % "grpc-api" % Versions.grpc
+  val grpcStub = "io.grpc" % "grpc-stub" % Versions.grpc
+  val grpcProtobuf = "io.grpc" % "grpc-protobuf" % Versions.grpc
+  val spiffeNettyLinux = "io.spiffe" % "grpc-netty-linux" % Versions.javaSpiffe
+  val spiffeNettyMac = "io.spiffe" % "grpc-netty-macos" % Versions.javaSpiffe
+  val spiffeNettyMacArm = "io.spiffe" % "grpc-netty-macos-aarch64" % Versions.javaSpiffe
   val anthropic     = "com.anthropic"      % "anthropic-java" % Versions.anthropic
   val jtokkit       = "com.knuddels"       % "jtokkit"        % Versions.jtokkit
   val websocket     = "org.java-websocket" % "Java-WebSocket" % Versions.websocket

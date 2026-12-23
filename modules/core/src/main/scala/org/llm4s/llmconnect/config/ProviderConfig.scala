@@ -171,6 +171,12 @@ object ProviderConfig {
         nonEmpty(provider, s"${prefix}identityTokenFile", path.toString)
       case IdentitySource.Literal(token) =>
         nonEmpty(provider, s"${prefix}identityToken", token.reveal)
+      case IdentitySource.Socket(socket, audience, spiffeId) =>
+        for
+          _ <- spiffeId.fold[Result[Unit]](Right(()))(nonEmpty(provider, s"${prefix}identityTokenSpiffeId", _))
+          _ <- socket.fold[Result[Unit]](Right(()))(nonEmpty(provider, s"${prefix}identityTokenSocket", _))
+          _ <- nonEmpty(provider, s"${prefix}identityTokenAudience", audience)
+        yield ()
 
   /**
    * Roots a `fromValues` refusal at the named section it was built from, so the section path

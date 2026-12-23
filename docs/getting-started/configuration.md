@@ -532,6 +532,26 @@ validated on every load.)
 
 ---
 
+### Identity token from the SPIFFE Workload API
+
+When a pod has only the SPIRE agent's socket (for example from the `csi.spiffe.io` driver), add the `llm4s-spiffe`
+module and name the socket instead of a token file:
+
+```hocon
+auth {
+  identityTokenSocket   = "unix:///run/spire/agent.sock"  # optional: defaults to SPIFFE_ENDPOINT_SOCKET
+  identityTokenAudience = "databricks"                    # audience of the SVID
+  identityTokenSpiffeId = "spiffe://example.org/my-app"   # optional: when the workload has several
+  tokenUrl = "https://<workspace>/oidc/v1/token"
+  clientId = "<service principal>"
+  scope    = "all-apis"
+}
+```
+
+Each call to the agent has a 10 second deadline. To wait for the agent at startup, call
+`SpiffeWorkloadApi.await(socket, audience, limit)`. Unix sockets work on Linux and macOS. The Anthropic provider does
+not support the socket, because its SDK reads the token from a file.
+
 ## Corporate networks: a proxy and a custom CA
 
 Behind an outbound proxy, or behind TLS inspection that re-signs traffic with a corporate CA, the first call fails with

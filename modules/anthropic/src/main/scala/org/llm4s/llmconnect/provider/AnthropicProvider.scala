@@ -89,6 +89,14 @@ object AnthropicProvider extends ProviderDescriptor:
         for
           file <- auth.identityToken match
             case IdentitySource.File(path) => Right(path)
+            case IdentitySource.Socket(_, _, _) =>
+              Left(
+                ConfigurationError(
+                  s"llm4s.providers.$providerName.auth: the Anthropic SDK reads the identity token from a file; " +
+                    "a SPIFFE socket is not supported, set identityTokenFile",
+                  List("identityTokenFile")
+                )
+              )
             case IdentitySource.Literal(_) =>
               Left(
                 ConfigurationError(
