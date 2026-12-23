@@ -426,7 +426,7 @@ class MCPClosedTransportSpec extends AnyFlatSpec with TestTimeLimit with Matcher
     @volatile var ending = false
     val keys = new ApiKeyProvider {
       def current(): Result[ApiKey] = {
-        if (ending || server.handshake != Handshake && server.opened.get > 0) { asked.countDown(); Thread.sleep(300) }
+        if (ending || server.handshake != Handshake && server.opened.get > 0) { asked.countDown(); Thread.sleep(600) }
         Right(ApiKey("k"))
       }
     }
