@@ -668,6 +668,28 @@ class MCPClosedTransportSpec extends AnyFlatSpec with TestTimeLimit with Matcher
     openAfterCloseDuring(_.healthCheck(), Right(Seq.empty)) shouldBe false
   }
 
+  "A registry closed on an interrupted thread" should "have ended its sessions when it returns, and keep the interrupt" in
+    withSessionServer { (server, url) =>
+      val http = Llm4sHttpClient.create()
+      val config =
+        MCPServerConfig("s", StreamableHTTPTransport(url, "s", MCPHttpOptions().withHttpClient(http)), 10.seconds)
+      val registry = new MCPToolRegistry(Seq(config), Seq.empty, 1.minute, false)
+      registry.refreshCache()
+      server.sessions.asScala should have size 1
+      val kept = new AtomicBoolean(false)
+      Thread
+        .ofVirtual()
+        .start { () =>
+          Thread.currentThread().interrupt()
+          registry.close()
+          kept.set(Thread.currentThread().isInterrupted)
+          http.close() // the application's own, which the end of the session is sent with
+        }
+        .join(8000)
+      kept.get shouldBe true
+      eventually(server.sessions.asScala shouldBe empty)
+    }
+
   // ---- each transport by itself
 
   private def refusesOnceClosed(transport: MCPTransportImpl): Unit = {

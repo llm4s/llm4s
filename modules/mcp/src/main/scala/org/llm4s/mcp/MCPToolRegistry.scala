@@ -390,12 +390,13 @@ class MCPToolRegistry(
    *
    * Each server is closed under its refresh lock, so a refresh in flight finishes first (it is bounded by the
    * server's `timeout`) and no client it created is left open; a server's failure backoff is cleared with its
-   * client. A wait that is interrupted closes the client all the same, and leaves the interrupt flag set (#3992).
+   * client. A wait that is interrupted closes the client all the same, and leaves the interrupt flag set (#3992). That
+   * is waited for too, a few seconds at most: once this returns, the caller may close the HTTP client it supplied.
    * A refresh includes `initialize` and each `tools/list` page, so a close may wait several timeouts.
    */
   def closeMCPClients(): Unit = {
     logger.info(s"Closing ${mcpClients.size} MCP clients")
-    inParallel(mcpServers)(closeClientOf): Unit
+    inParallel(mcpServers, MCPToolRegistry.CloseGrace)(closeClientOf): Unit
     logger.info("All MCP clients closed")
   }
 
@@ -486,14 +487,25 @@ class MCPToolRegistry(
    * `f` applied to each server on a virtual thread of its own, the results in the servers' order. An interrupt of the
    * calling thread stops the wait, interrupts the workers and stays set; a server whose work did not finish has no
    * result.
+   *
+   * @param grace how long the workers are still waited for once they have been interrupted
    */
-  private def inParallel[A](servers: Seq[MCPServerConfig])(f: MCPServerConfig => A): Seq[A] = {
+  private def inParallel[A](servers: Seq[MCPServerConfig], grace: FiniteDuration = Duration.Zero)(
+    f: MCPServerConfig => A
+  ): Seq[A] = {
     val slots = servers.map(_ => new java.util.concurrent.atomic.AtomicReference[Option[A]](None))
     val workers =
       servers.zip(slots).map { case (server, slot) => Thread.ofVirtual().start(() => slot.set(Some(f(server)))) }
     CancelledError.catchInterrupt(workers.foreach(_.join())) match {
       case Left(_) =>
         workers.foreach(_.interrupt())
+        val until = System.nanoTime() + grace.toNanos
+        workers.foreach { worker =>
+          while (worker.isAlive && System.nanoTime() < until) {
+            val left = java.time.Duration.ofNanos((until - System.nanoTime()).max(1L))
+            CancelledError.catchInterrupt(worker.join(left)): Unit
+          }
+        }
         Thread.currentThread().interrupt()
       case Right(()) => ()
     }
@@ -510,6 +522,9 @@ class MCPToolRegistry(
 }
 
 object MCPToolRegistry {
+
+  /** How long an interrupted close waits for its clients: each of the up to three waits of a close is a second. */
+  private val CloseGrace: FiniteDuration = 3.seconds
 
   /**
    * A registry of the servers declared under `llm4s.mcp.servers` in `config` (see
