@@ -145,9 +145,12 @@ class MCPToolRegistryCloseLockSpec extends AnyFlatSpec with Matchers {
   it should "wait a few seconds at most on an interrupted thread" in {
     val f      = new SlowClose
     val closer = f.interruptedClose()
-    closer.join(8000)
+    closer.join(2000)
+    val waiting = closer.isAlive
+    closer.join(6000)
     val returned = !closer.isAlive
     f.release.release()
+    waiting shouldBe true
     returned shouldBe true
     f.kept.get shouldBe true
   }
@@ -182,6 +185,30 @@ class MCPToolRegistryCloseLockSpec extends AnyFlatSpec with Matchers {
 
     clients.size shouldBe 1
     clients.get(0).closed.get should be >= 1
+  }
+
+  // only a close waits for its servers once it is interrupted
+  "refreshCache" should "return at once when it is interrupted" in {
+    val stuck = new Semaphore(0)
+    val asked = new CountDownLatch(1)
+    val registry = new MCPToolRegistry(Seq(server), initializeOnStartup = false) {
+      override private[mcp] def createMCPClient(s: MCPServerConfig): MCPClient = new MCPClient {
+        override def initialize(): Result[Unit] = Right(())
+        override def getTools(): Result[Seq[ToolFunction[?]]] = {
+          asked.countDown(); stuck.acquireUninterruptibly(); Right(Seq.empty)
+        }
+        override def close(): Unit = ()
+      }
+    }
+    val refresh = new Thread(() => registry.refreshCache())
+    refresh.setDaemon(true)
+    refresh.start()
+    asked.await(5, TimeUnit.SECONDS) shouldBe true
+    refresh.interrupt()
+    refresh.join(2000)
+    val returned = !refresh.isAlive
+    stuck.release()
+    returned shouldBe true
   }
 
   "healthCheck" should "not run beside a refresh of the same server (#3992)" in {

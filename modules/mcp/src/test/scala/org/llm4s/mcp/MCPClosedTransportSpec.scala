@@ -692,38 +692,97 @@ class MCPClosedTransportSpec extends AnyFlatSpec with TestTimeLimit with Matcher
       ended.get shouldBe true
     }
 
+  /**
+   * A registry connected to `server` with an HTTP client of the application's, whose first close is held up for a while
+   * as it asks for the API key, its session not ended yet: `body` is given the registry, a latch that says so, and
+   * what closes the registry and then the HTTP client, answering whether the session had ended in between.
+   */
+  private def heldUpClose(server: SessionServer, url: String)(
+    body: (MCPToolRegistry, MCPServerConfig, CountDownLatch, () => Boolean) => Unit
+  ): Unit = {
+    val http             = Llm4sHttpClient.create()
+    val asked            = new CountDownLatch(1)
+    @volatile var ending = false
+    val keys = new ApiKeyProvider {
+      def current(): Result[ApiKey] = {
+        if (ending) { asked.countDown(); Thread.sleep(600) } // as one that fetches it: an interrupt fails it
+        Right(ApiKey("k"))
+      }
+    }
+    val options  = MCPHttpOptions().withApiKey(keys).withHttpClient(http)
+    val config   = MCPServerConfig("s", StreamableHTTPTransport(url, "s", options), 10.seconds)
+    val registry = new MCPToolRegistry(Seq(config), Seq.empty, 1.minute, false)
+    registry.refreshCache()
+    server.sessions.asScala should have size 1
+    ending = true
+    body(
+      registry,
+      config,
+      asked,
+      () => {
+        registry.close()
+        val ended = server.sessions.isEmpty
+        http.close()
+        ended
+      }
+    )
+  }
+
+  private def interruptedAtOnce(body: => Unit): Thread =
+    Thread.ofVirtual().start { () =>
+      Thread.currentThread().interrupt()
+      body
+    }
+
   it should "wait for another thread that is closing them, which the HTTP client is needed for" in
     withSessionServer { (server, url) =>
-      val http  = Llm4sHttpClient.create()
-      val asked = new CountDownLatch(1)
-      // the first close is held up as it asks for the key, its session not ended yet
-      @volatile var ending = false
-      val keys = new ApiKeyProvider {
-        def current(): Result[ApiKey] = {
-          if (ending) { asked.countDown(); Thread.sleep(600) }
-          Right(ApiKey("k"))
-        }
+      heldUpClose(server, url) { (registry, _, asked, close) =>
+        val other = Thread.ofVirtual().start(() => registry.close())
+        asked.await(5, TimeUnit.SECONDS) shouldBe true
+        val ended = new AtomicBoolean(false)
+        interruptedAtOnce(ended.set(close())).join(8000)
+        other.join(5000)
+        ended.get shouldBe true
       }
-      val options  = MCPHttpOptions().withApiKey(keys).withHttpClient(http)
-      val config   = MCPServerConfig("s", StreamableHTTPTransport(url, "s", options), 10.seconds)
-      val registry = new MCPToolRegistry(Seq(config), Seq.empty, 1.minute, false)
-      registry.refreshCache()
-      server.sessions.asScala should have size 1
-      ending = true
-      val other = Thread.ofVirtual().start(() => registry.close())
-      asked.await(5, TimeUnit.SECONDS) shouldBe true
-      val ended = new AtomicBoolean(false)
-      Thread
-        .ofVirtual()
-        .start { () =>
-          Thread.currentThread().interrupt()
-          registry.close()
-          ended.set(server.sessions.isEmpty)
-          http.close()
+    }
+
+  // that thread did not wait for the server's lock, which a refresh held and has let go of since
+  "A registry closed while an interrupted thread is closing it" should "wait for that close too" in
+    withSessionServer { (server, url) =>
+      heldUpClose(server, url) { (registry, config, asked, close) =>
+        val refreshing = new CountDownLatch(1)
+        val refreshed  = new CountDownLatch(1)
+        val refresh = Thread.ofVirtual().start { () =>
+          registry.withServerLock(config) {
+            refreshing.countDown()
+            refreshed.await(5, TimeUnit.SECONDS)
+          }: Unit
         }
-        .join(8000)
-      other.join(5000)
-      ended.get shouldBe true
+        refreshing.await(5, TimeUnit.SECONDS) shouldBe true
+        val other = interruptedAtOnce(registry.close())
+        asked.await(5, TimeUnit.SECONDS) shouldBe true
+        refreshed.countDown()
+        refresh.join(5000)
+        close() shouldBe true
+        other.join(5000)
+      }
+    }
+
+  "A registry whose close is interrupted while a client is being closed" should "still end its session" in
+    withSessionServer { (server, url) =>
+      heldUpClose(server, url) { (_, _, asked, close) =>
+        val ended = new AtomicBoolean(false)
+        val kept  = new AtomicBoolean(false)
+        val closer = Thread.ofVirtual().start { () =>
+          ended.set(close())
+          kept.set(Thread.currentThread().isInterrupted)
+        }
+        asked.await(5, TimeUnit.SECONDS) shouldBe true
+        closer.interrupt()
+        closer.join(8000)
+        ended.get shouldBe true
+        kept.get shouldBe true
+      }
     }
 
   // ---- each transport by itself
