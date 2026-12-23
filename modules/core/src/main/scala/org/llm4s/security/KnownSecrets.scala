@@ -10,7 +10,7 @@ import java.util.concurrent.atomic.{ AtomicBoolean, AtomicLong, AtomicReference 
  * Every credential llm4s holds, so that diagnostic text can be scrubbed of it by exact match (layer A of
  * the layered redaction design, #1932). A `Secret` registers itself when it is created; a token source
  * registers each token it obtains and forgets the generation before the one it replaced. Scrubbing reads
- * one immutable snapshot, so it takes no lock and is linear in the text.
+ * one immutable snapshot, so it takes no lock once the matcher is built and is linear in the text.
  */
 private[llm4s] object KnownSecrets {
 
