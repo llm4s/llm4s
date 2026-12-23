@@ -235,6 +235,34 @@ class MCPClosedTransportSpec extends AnyFlatSpec with TestTimeLimit with Matcher
       }
     }
 
+  // the first call's recovery fails, and the second is on its way when the client is initialised again
+  "A call that lost its session before the client was initialised again" should "use the new session, not open another" in
+    withSessionServer { (server, url) =>
+      withClient(MCPServerConfig.streamableHTTP("http", url, 10.seconds)) { client =>
+        val tool  = echo(client)
+        val calls = new AtomicInteger()
+        val real  = client.transport.getOrElse(fail("no transport"))
+        client.transport = Some(new LosesSession(real, () => ()) {
+          override def sendRequest(request: JsonRpcRequest): Result[JsonRpcResponse] =
+            if (request.method != "tools/call") real.sendRequest(request)
+            else
+              calls.incrementAndGet() match {
+                case 1 =>
+                  server.down = true
+                  Left(MCPSessionLost.Expired)
+                case 2 =>
+                  server.down = false
+                  client.initialize().isRight shouldBe true
+                  Left(MCPSessionLost.Expired)
+                case _ => real.sendRequest(request)
+              }
+        })
+        tool.execute(ujson.Obj()).isLeft shouldBe true
+        tool.execute(ujson.Obj()) shouldBe Right(ujson.Str("pong"))
+        server.opened.get shouldBe 2 // the first session and the second: a third would leave that one open
+      }
+    }
+
   "A call that lost its session on a client since closed and used again" should "leave the new connection alone" in
     withSessionServer { (server, url) =>
       withClient(MCPServerConfig.streamableHTTP("http", url, 10.seconds)) { client =>

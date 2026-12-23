@@ -209,8 +209,17 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
     withSessionLock[Unit] {
       if (initialized) Right(())
       else if (closesDone < closesSeen || closesBegun.get != closesSeen) Left(wasClosed)
-      else connect(closesSeen).flatMap { case (transportImpl, response) => completeHandshake(transportImpl, response) }
+      else
+        connect(closesSeen)
+          .flatMap { case (transportImpl, response) => completeHandshake(transportImpl, response) }
+          .map(_ => recovered(Right(())))
     }
+  }
+
+  /** Notes a handshake's outcome for the requests that found the session before it lost. Holding `sessionLock`. */
+  private def recovered(outcome: Result[Unit]): Unit = {
+    lastRecovery = outcome
+    sessionEpoch += 1
   }
 
   private def initialized: Boolean = transport.exists(t => ready.exists(_ eq t))
@@ -306,8 +315,9 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
    */
   private def recover(transportImpl: MCPTransportImpl, seenEpoch: Long, lost: MCPSessionLost): Result[Unit] =
     withSessionLock[Unit] {
-      if (sessionEpoch != seenEpoch) lastRecovery
-      else if (!transport.exists(_ eq transportImpl))
+      val current = transport.exists(_ eq transportImpl)
+      if (sessionEpoch != seenEpoch && (current || lastRecovery.isLeft)) lastRecovery
+      else if (!current)
         Left(SimpleError(s"MCP client for ${config.name} was closed during the call"))
       else {
         logger.warn(s"MCP server ${config.name}: ${lost.message}; running the handshake again and retrying once")
@@ -317,8 +327,7 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
           // this caller's own interrupt, not the server's answer: the next call makes its own attempt
           case Left(_: CancelledError) => outcome
           case _ =>
-            lastRecovery = outcome
-            sessionEpoch += 1
+            recovered(outcome)
             outcome
         }
       }
