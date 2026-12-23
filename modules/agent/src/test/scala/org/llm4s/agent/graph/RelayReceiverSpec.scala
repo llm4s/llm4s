@@ -299,6 +299,100 @@ class RelayReceiverSpec extends AnyFlatSpec with Matchers:
     f.texts(f.receiver.next(1)) shouldBe Vector("gap 2", "e")
   }
 
+  it should "tell of the events it had no room for before the end of their run, when no later frame did" in {
+    val f = Fixture(settings = RelaySettings.default.withOutboundFrames(2))
+    f.delivered(1, 5)
+    f.offer(f.body(5, 1, 1, 0, Seq("a")))
+    f.offer(f.body(5, 2, 1, 1, Seq("b")))
+    f.offer(f.body(5, 3, 1, 2, Seq("c", "d")))
+    f.offer(f.body(5, 4, 1, 4, Seq("e"), last = true))
+    f.texts(f.receiver.next(1)) shouldBe Vector("a", "b")
+    f.receiver.lostBefore(f.record(2, 5)) shouldBe None // not the end
+    f.receiver.lostBefore(f.record(3, 5, RunEvent.RunCompleted)) shouldBe Some(StreamEvent.LiveGap(3))
+    f.delivered(3, 5, RunEvent.RunCompleted)
+    f.receiver.lostBefore(f.record(3, 5, RunEvent.RunCompleted)) shouldBe None
+  }
+
+  it should "not tell of them again at the end when a later frame has" in {
+    val f = Fixture(settings = RelaySettings.default.withOutboundFrames(1))
+    f.delivered(1, 5)
+    f.offer(f.body(5, 1, 1, 0, Seq("a")))
+    f.offer(f.body(5, 2, 1, 1, Seq("b", "c")))
+    f.texts(f.receiver.next(1)) shouldBe Vector("a")
+    f.offer(f.body(5, 3, 1, 3, Seq("d"), last = true))
+    f.texts(f.receiver.next(1)) shouldBe Vector("gap 2", "d")
+    f.receiver.lostBefore(f.record(2, 5, RunEvent.RunCompleted)) shouldBe None
+  }
+
+  it should "not tell of a frame it would have refused, nor lose count for forged claims" in {
+    val f = Fixture(tenant = Some(Some("acme")), settings = RelaySettings.default.withOutboundFrames(1))
+    def acme(token: Long, relaySeq: Long, firstIndex: Long) =
+      f.body(token, relaySeq, 1, firstIndex, Seq("x"), tenantId = Some(TenantId("acme")))
+    val end = f.record(2, 5, RunEvent.RunCompleted)
+    f.delivered(1, 5)
+    f.offer(acme(5, 1, 0))
+    f.offer(acme(5, 2, 1000).withTenantId(TenantId("other")))
+    f.offer(acme(5, 2, 1000).withTenantId(None))
+    f.offer(acme(5, 2, 1000).withSentAt(f.clock.instant().minusSeconds(31)))
+    f.offer(acme(5, 2, 1000).withThreadId(ThreadId("another")))
+    f.offer(acme(4, 2, 1000))
+    f.offer(acme(6, 2, 1000))
+    f.receiver.offer(RelayFrame(RelayRoute.of(Thread), ujson.Str("sealed")))
+    f.offer(acme(5, 2, 1000).withEvents(Vector(f.event(6, "of another claim"))))
+    f.offer(acme(5, 2, 1000).withEvents(Vector(f.event(5, "of another thread").withThreadId("another"))))
+    val unreadable = RelayFrame.of(acme(5, 2, 1000))
+    unreadable.envelope("events") = ujson.Arr(1, 2, 3)
+    f.receiver.offer(unreadable)
+    f.texts(f.receiver.next(1)) shouldBe Vector("x")
+    f.receiver.lostBefore(end) shouldBe None
+
+    f.offer(acme(5, 2, 1)) // takes the one place
+    f.offer(acme(5, 3, 2))
+    // far above the thread's claim, and below it
+    ((100L to 300L) ++ (-200L to 4L)).foreach(token => f.offer(acme(token, 1, 1000)))
+    f.texts(f.receiver.next(1)) shouldBe Vector("x")
+    f.receiver.lostBefore(end) shouldBe Some(StreamEvent.LiveGap(1))
+  }
+
+  it should "refuse a frame with a null where a value belongs, whether it has room for it or not" in {
+    val nulls = Vector("events" -> ujson.Null, "events" -> ujson.Arr(ujson.Null)) ++
+      Vector("sentAt", "threadId", "token", "origin").map(_ -> ujson.Null)
+    val inEvent = Vector("threadId", "runId", "token", "taskId", "nodeId", "name")
+    def frames(f: Fixture) =
+      nulls.map { (name, value) =>
+        val frame = RelayFrame.of(f.body(5, 2, 1, 1000, Seq("x")))
+        frame.envelope(name) = value
+        frame
+      } ++ inEvent.map { name =>
+        val frame = RelayFrame.of(f.body(5, 2, 1, 1000, Seq("x")))
+        frame.envelope("events")(0)(name) = ujson.Null
+        frame
+      } :+ RelayFrame(RelayRoute.of(Thread), ujson.Null)
+
+    val roomy = Fixture()
+    roomy.delivered(1, 5)
+    frames(roomy).foreach(roomy.receiver.offer)
+    roomy.receiver.next(1) shouldBe empty
+    roomy.rejected("seal") shouldBe nulls.size + inEvent.size + 1.0
+
+    val full = Fixture(settings = RelaySettings.default.withOutboundFrames(1))
+    full.delivered(1, 5)
+    full.offer(full.body(5, 1, 1, 0, Seq("a")))
+    frames(full).foreach(full.receiver.offer)
+    full.texts(full.receiver.next(1)) shouldBe Vector("a")
+    full.receiver.lostBefore(full.record(2, 5, RunEvent.RunCompleted)) shouldBe None
+  }
+
+  it should "show a nested subscriber a child's start that names no child, and tell of none" in {
+    Seq(ujson.Null, ujson.Obj("child" -> ujson.Null), ujson.Str("no child")).foreach { payload =>
+      val f = Fixture(nested = true)
+      f.delivered(1, 5)
+      val started = f.event(5, "").withName("agent.task_started").withPayload(payload)
+      f.offer(f.body(5, 1, 1, 0, Seq.empty).withEvents(Vector(started)))
+      f.receiver.next(1) shouldBe Vector(StreamEvent.Live(started))
+    }
+  }
+
   it should "tell a nested subscriber that a relayed child's live events are not sent to it" in {
     val child = ChildRef(ThreadId("relayed/~task/c/1"), RunId("c"), AgentId.unsafe("c"), None, 1)
     def started(f: Fixture) =

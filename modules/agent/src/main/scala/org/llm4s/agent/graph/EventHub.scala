@@ -1384,7 +1384,7 @@ final private[graph] class EventHub(
       event match
         case StreamEvent.Durable(record) if listener.isInstanceOf[RunListener] && abandoned(record) => Right(())
         case _ =>
-          screened(event).flatMap { _ =>
+          lostBefore(event).fold[Either[End, Unit]](Right(()))(deliver).flatMap(_ => screened(event)).flatMap { _ =>
             relayed.foreach(_.calling())
             outcome(call(() => listener(event))).map { _ =>
               relayed.foreach(_.returned())
@@ -1395,6 +1395,12 @@ final private[graph] class EventHub(
                 case _ => ()
             }
           }
+
+    /** Before an event that ends its run: that the subscription lost relayed live events of the run, and how many. */
+    private def lostBefore(event: StreamEvent): Option[StreamEvent] =
+      event match
+        case StreamEvent.Durable(record) => relayed.flatMap(_.lostBefore(record))
+        case _                           => None
 
     /** Whether the thread is known to be the subscriber's tenant's ([[TenantScope]]); dispatcher thread only. */
     private var confirmed = scope match
