@@ -274,7 +274,9 @@ end
 root_id = model['root']
 aggregated = Array(projects.dig(root_id, 'aggregate'))
 errors << "the build model names no root project with an aggregate" if aggregated.empty?
-(aggregated - owner.keys - rest).sort.each do |m|
+# llm4s-rag only depends on the RAG modules (#4300): it runs no tests as long as it has no sources.
+no_sources = %w[rag].reject { |m| Dir.exist?(File.join(projects.dig(m, 'base').to_s, 'src')) }
+(aggregated - owner.keys - rest - no_sources).sort.each do |m|
   errors << "#{m} is aggregated by #{root_id} but no job runs its tests: add it to a coverage leg (if it has a " \
             "coverage floor) or to #{TEST_JOB}'s #{TEST_LIST} in #{File.basename(workflow_file)}"
 end
