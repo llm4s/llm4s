@@ -223,6 +223,32 @@ class DeterministicCompressorSpec extends AnyFlatSpec with Matchers {
     result.head.content shouldBe "First step. Second step. Third step."
   }
 
+  it should "keep the line breaks between the sentences it keeps, and end with one full stop" in {
+    val messages = Seq(
+      AssistantMessage("Stop the server.\n\n- Copy the files.\n- Check the disk.\n\nStop the server. Start it again.")
+    )
+
+    val result = CompressionRule.compressRepetitiveContent.transform(messages)
+
+    result.head.content shouldBe
+      "Stop the server [×2].\n\n- Copy the files.\n- Check the disk.\n\nStart it again."
+  }
+
+  it should "still end a paragraph whose last sentence was a dropped copy" in {
+    val messages = Seq(AssistantMessage("Run the tests. Check the logs. Run the tests.\n\nThen deploy."))
+
+    val result = CompressionRule.compressRepetitiveContent.transform(messages)
+
+    result.head.content shouldBe "Run the tests [×2]. Check the logs.\n\nThen deploy."
+  }
+
+  it should "leave a reply with a code block as it is" in {
+    val reply    = "Run this.\n\n```bash\ncd app\nnpm start\n```\n\nRun this. Then open the page."
+    val messages = Seq(AssistantMessage(reply))
+
+    CompressionRule.compressRepetitiveContent.transform(messages) shouldBe messages
+  }
+
   // ============ CompressionRule.truncateVerboseResponses ============
 
   "CompressionRule.truncateVerboseResponses" should "truncate very long assistant responses" in {
