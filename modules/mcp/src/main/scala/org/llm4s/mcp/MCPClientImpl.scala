@@ -295,7 +295,7 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
   ): Result[JsonRpcResponse] =
     // Taken under the lock, so a request made while a recovery runs waits for it (#4093)
     // The epoch is read before the request is built, not taken from the session id the request carried.
-    // If another call recovers to a new session and that one expires too before this request is sent,
+    // If another call recovers, or initialize() runs, and the new session expires too before this request is sent,
     // recover() skips the handshake and this request's one retry fails. That needs two expiries within one
     // request's window, and MCPSessionLost means the server did not run the request, so nothing runs twice.
     withSessionLock[Long](Right(sessionEpoch)).flatMap { epoch =>
@@ -307,8 +307,9 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
     }
 
   /**
-   * Runs the handshake again, unless another request has made an attempt since `seenEpoch`: then that attempt's
-   * outcome, a failure too, is shared, so one loss of the session costs one handshake however many calls saw it.
+   * Runs the handshake again, unless another request has made an attempt since `seenEpoch`, or `initialize()` has
+   * succeeded: then that outcome, a failure too, is shared, so one loss of the session costs one handshake however many
+   * calls saw it.
    *
    * It runs on `transportImpl`, the transport the session was lost on, or not at all: once the client has been closed
    * that is no longer its transport, and one opened here for a call that is about to fail would never be closed.
