@@ -5,7 +5,6 @@ description: "A per-request redirect policy and a vetted address to connect to o
 parent: RFCs
 grand_parent: Reference
 nav_exclude: true
-cites_issues: all
 type: project
 module: llm4s-core
 ---
@@ -22,10 +21,10 @@ module: llm4s-core
 `HttpRequest` gains two optional settings: a redirect policy (`withFollowRedirects(false)`), and an address to connect
 to that keeps the URL's host for the `Host` header, SNI and the certificate check (`withResolvedAddress(address)`).
 `Llm4sHttpClient` gains `supports(feature)`, a concrete member that answers `false` unless a client says otherwise, so a
-caller can tell before sending whether a client will honour a setting. Both built-in clients honour the redirect
-policy. The JDK client also honours the resolved address, sending such a request over a pinned transport generalised
-from `llm4s-rag`'s `PinnedHttpClient`; the sttp client refuses one, because it cannot see its backend's network
-settings. `WebhookDispatcher` uses both where it can, and accepts a caller's client again when the client supports
+caller can tell before sending whether a client will honour a setting. The JDK client honours both settings, sending a
+resolved-address request over a pinned transport generalised from `llm4s-rag`'s `PinnedHttpClient`. The sttp client
+cannot see how its backend is configured, so it refuses a resolved address, and honours the redirect policy only when
+the caller states that the backend's own client follows no redirects. `WebhookDispatcher` uses both where it can, and accepts a caller's client again when the client supports
 what it needs.
 
 ## Motivation
@@ -113,8 +112,10 @@ trait Llm4sHttpClient extends AutoCloseable {
   `https`, verify the certificate against the URL's host and send it as the SNI server name. A request it cannot send
   this way is a `Left(ConfigurationError)`, never a request sent by resolving the name again.
 
-**A client that does not support a feature** sends the request as today. That is why `supports` exists: the caller
-that depends on a setting checks it first.
+**A client written against an earlier version** knows nothing of the settings and sends the request as today; it
+answers `supports(...)` with `false`, which is why `supports` exists: the caller that depends on a setting checks it
+first. **A client that knows the settings but does not support one** returns `Left(ConfigurationError)` for a request
+that uses it, with nothing sent, instead of ignoring it.
 
 ### The built-in clients
 
@@ -122,8 +123,16 @@ that depends on a setting checks it first.
 
 - *JDK client.* It is built with `HttpClient.Redirect.NEVER` and callers cannot change that, so `Never` and
   `ClientDefault` both follow nothing, and `supports(NoRedirects)` is `true`.
-- *sttp client.* `Never` sends `request.followRedirects(false)`; `ClientDefault` leaves the backend's setting.
-  `supports(NoRedirects)` is `true`.
+- *sttp client.* `Never` sends `request.followRedirects(false)`; `ClientDefault` leaves the backend's setting. That
+  option only controls sttp's own redirect handling. If the HTTP client underneath the backend follows redirects
+  itself, sttp never sees the `302`: with sttp 4.0.27, `HttpClientSyncBackend.usingClient(client)` over a JDK client
+  built with `Redirect.NORMAL` returns the redirect target's `200` under `followRedirects(false)`, while
+  `DefaultSyncBackend()` returns the `302`. The sttp client cannot see how its backend is configured, so it does not
+  claim this by default. It gains an `@Experimental` constructor parameter, `backendFollowsNoRedirects: Boolean =
+  false`. A caller that sets it states that the backend's own client follows no redirects; only then is
+  `supports(NoRedirects)` `true`. Otherwise it is `false`, and a request with `RedirectPolicy.Never` is a
+  `Left(ConfigurationError)` with nothing sent. The class's Scaladoc gives the example above as the case the parameter
+  must not be set for.
 
 **Resolved address.** The JDK `HttpClient` cannot do this. It refuses `Host` as a request header (`restricted header
 name: "Host"`, short of the JVM-wide `-Djdk.httpclient.allowRestrictedHeaders=host`, which a library cannot set for
@@ -140,7 +149,11 @@ So the JDK client sends a request that has a resolved address over a **pinned tr
 - the same layered TLS socket: `createSocket(plain, host, port, autoClose = true)` with `HTTPS` endpoint
   identification and SNI set to the URL's host, so the certificate is checked against the name, never the address;
 - HTTP/1.1 for every pinned request, which is enough for webhooks and loaders. Requests without a resolved address
-  are unchanged and still use HTTP/2 where the JDK client negotiates it.
+  are unchanged and still use HTTP/2 where the JDK client negotiates it;
+- the limits `Llm4sHttpClient.send` requires: the JDK client's connect timeout, `responseTimeout` as a limit on the
+  whole wait for the response's status line and headers (not only on each read, as `PinnedHttpClient`'s per-read
+  timeout is), `idleTimeout` on each read of the body, and a `CancelledError` with the interrupt flag kept when the
+  thread is interrupted. A webhook delivery's lease depends on its attempt timeout, so the head limit must hold.
 
 `llm4s-rag`'s `PinnedHttpClient` then keeps only its redirect loop and its `UrlPolicy` checks, and sends each hop
 through `PinnedTransport`. The JDK client answers `supports(ResolvedAddress)` with `true`.
@@ -149,14 +162,19 @@ through `PinnedTransport`. The JDK client answers `supports(ResolvedAddress)` wi
 cannot see the backend's trust, client certificate, proxy or middleware. Sending a pinned request around the backend
 would use the JVM's default trust, connect directly when the backend has a proxy, skip its middleware, and open a real
 connection when the backend is a `SyncBackendStub`. So it answers `supports(ResolvedAddress)` with `false`, and a
-request with a resolved address is a `Left(ConfigurationError)` with nothing sent. It still supports `NoRedirects`.
-Pinned requests through sttp can be added later, if it gains explicit network settings for them.
+request with a resolved address is a `Left(ConfigurationError)` with nothing sent. Pinned requests through sttp can
+be added later, if it gains explicit network settings for them.
+
+**When a proxy applies.** The JDK client and the dispatcher decide this by the same rule as the JDK client routes a
+request today: the proxy in `HttpClientOptions.network` when one is configured, honouring its bypass list, and
+otherwise the JVM's default `ProxySelector` (so `-Dhttps.proxyHost` and `-Dhttp.nonProxyHosts` count). A proxy applies
+when that rule picks anything other than a direct connection for the URL.
 
 Requests the JDK client refuses with `Left(ConfigurationError)` when they have a resolved address, rather than sending
 them unpinned:
 
-- **A proxy applies to the URL.** Through a proxy, the proxy resolves the name, so the vetted address cannot be
-  enforced.
+- **A proxy applies to the URL**, by the rule above. Through a proxy, the proxy resolves the name, so the vetted
+  address cannot be enforced.
 - **The `https` host has an underscore**, such as a Docker Compose service (`docs_site`). Java's `SNIHostName` refuses
   the name, so neither SNI nor the certificate check can name it. Since #4205, `UrlAuthority` reads such a host from
   the URI; a plain-`http` request to it is sent normally.
@@ -169,10 +187,11 @@ refused but the address not pinned:
 
 - **The endpoint allows private addresses.** Such an endpoint skips `validateUrl`, so there is no vetted address to
   pass.
-- **The dispatcher's own client has a proxy that applies to the endpoint's URL.** The dispatcher builds that client
-  from `settings.network`, which includes the application's `llm4s.http` proxy when the settings come from
-  `WebhookConfigLoader`. Pinning would make every delivery fail for a deployment behind a proxy, and the proxy, not
-  the dispatcher, resolves the name there.
+- **A proxy applies to the endpoint's URL for the dispatcher's own client**, by the rule above: the `settings.network`
+  proxy (the application's `llm4s.http` proxy when the settings come from `WebhookConfigLoader`), or otherwise the
+  JVM's default proxy selector. Pinning would make every delivery fail for a deployment behind a proxy, and the proxy,
+  not the dispatcher, resolves the name there. The rebinding gap stays open for these deliveries, so the class's
+  Scaladoc keeps its warning for URLs tenants register when a proxy applies.
 
 Its client parameter becomes public again. A caller's client must support `NoRedirects`, and must also support
 `ResolvedAddress` unless every endpoint allows private addresses; otherwise the delivery fails with a
@@ -203,7 +222,8 @@ for a pinned request, and the caller passes a client without a proxy.
 
 - **Modules:** `llm4s-core` (frozen) gains `RedirectPolicy`, `HttpClientFeature`, the two `HttpRequest` fields and
   setters, `Llm4sHttpClient.supports` and the internal `PinnedTransport`; the JDK client supports both features;
-  `llm4s-sttp` supports `NoRedirects` and refuses a resolved address; `llm4s-rag`'s `PinnedHttpClient` moves onto
+  `llm4s-sttp` (`@Experimental`) gains the `backendFollowsNoRedirects` constructor parameter, supports `NoRedirects`
+  only when it is set, and refuses a resolved address; `llm4s-rag`'s `PinnedHttpClient` moves onto
   `PinnedTransport`; `WebhookDispatcher` in `llm4s-agent` uses them.
 - **Stability:** all new members are `@Experimental`; existing `@Stable` members are unchanged.
 - **Binary:** `HttpRequest`'s private constructor gains two parameters. `HttpRequest.apply` keeps its current
@@ -254,8 +274,11 @@ else
 
 ## Done when
 
-- **Redirects, JDK and sttp clients:** a request to a local server answering `302` returns the `302` under
-  `withFollowRedirects(false)`, and no second request reaches the server.
+- **Redirects:** a request to a local server answering `302` returns the `302` under `withFollowRedirects(false)`, and
+  no second request reaches the server, through the JDK client and through an sttp client built with
+  `backendFollowsNoRedirects = true` over `DefaultSyncBackend()`.
+- **sttp redirects not claimed:** without `backendFollowsNoRedirects`, `supports(NoRedirects)` is `false` and a request
+  with `RedirectPolicy.Never` is a `Left(ConfigurationError)` with nothing sent.
 - **Resolved address, JDK client:** a request with `withResolvedAddress` reaches the vetted address after the name's DNS
   answer changes, and is sent over HTTP/1.1.
 - **TLS identity, JDK client, before the webhook change uses it:** against a local `https` server whose certificate is
@@ -263,11 +286,16 @@ else
   fails with a TLS error and no request sent. The trust store and client certificate come from the client's
   `HttpClientOptions.network`.
 - **Refusals, JDK client:** a resolved address with a proxy that applies, or with an `https` host containing an
-  underscore, is a `Left(ConfigurationError)` and nothing is sent.
+  underscore, is a `Left(ConfigurationError)` and nothing is sent. "A proxy applies" is tested both ways: a proxy in
+  `HttpClientOptions.network`, and none there with the JVM's proxy set by system properties (`-Dhttps.proxyHost`).
+- **Limits, pinned transport:** a server that sends its status line and headers one byte at a time, each inside the
+  per-read timeout, fails at `responseTimeout`; a body read stalled past `idleTimeout` fails; an interrupted request
+  is a `CancelledError` with the interrupt flag kept.
 - **sttp client:** `supports(ResolvedAddress)` is `false`, and a request with a resolved address is a
   `Left(ConfigurationError)` with nothing sent, against a `SyncBackendStub` as well.
 - **Third-party clients:** a client that does not override `supports` answers `false`, and `WebhookDispatcher` refuses
   it with a `ConfigurationError`.
 - **`WebhookDispatcher`:** every delivery refuses redirects; one to a vetted endpoint also sets the resolved address;
-  one to a private-address endpoint, or through its own client's proxy, sets only `withFollowRedirects(false)` and is
-  delivered.
+  one to a private-address endpoint, or through its own client's proxy (configured in `settings.network`, or set by
+  `-Dhttps.proxyHost` when none is configured), sets only `withFollowRedirects(false)` and is delivered through the
+  proxy.
