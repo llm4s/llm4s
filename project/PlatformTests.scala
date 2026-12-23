@@ -47,7 +47,7 @@ object PlatformTests {
     "memoryTestkit",
     "speech",
     "image",
-    "rag"
+    "ragCore"
   )
 
   val suites: Seq[(String, Seq[String])] = Seq(

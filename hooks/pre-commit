@@ -36,6 +36,17 @@ set_is_empty() {
   [ -z "$current" ]
 }
 
+# ── Running sbt ──────────────────────────────────────────────────────────────
+
+# On Windows sbt 2's thin client cannot start its server when java's path has a space, as a default
+# JDK install does, so run sbt in this process there (#3861).
+run_sbt() {
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*) sbt --server "$@" ;;
+    *) sbt "$@" ;;
+  esac
+}
+
 # ── Gather staged files ──────────────────────────────────────────────────────
 
 STAGED_FILES=$(git diff --cached --name-only --diff-filter=d)
@@ -56,7 +67,7 @@ done <<< "$STAGED_FILES"
 
 if [ "$BUILD_CONFIG_CHANGED" = true ]; then
   echo "Build config changed — running full build."
-  sbt "scalafmtCheckAll; scalafixAll; compile; test"
+  run_sbt "scalafmtCheckAll; scalafixAll; compile; test"
   echo "All pre-commit checks passed!"
   exit 0
 fi
@@ -107,6 +118,11 @@ map_file_to_project() {
     modules/java-rag/*)                   echo "javaRag" ;;
     modules/vectorstore-elasticsearch/*)  echo "vectorstoreElasticsearch" ;;
     modules/vectorstore-redis/*)          echo "vectorstoreRedis" ;;
+    modules/rag-loader-api/*)             echo "ragLoaderApi" ;;
+    modules/rag-loader-testkit/*)         echo "ragLoaderTestkit" ;;
+    modules/rag-core/*)                   echo "ragCore" ;;
+    modules/rag-documents/*)              echo "ragDocuments" ;;
+    modules/rag-s3/*)                     echo "ragS3" ;;
     modules/rag-testkit/*)                echo "ragTestkit" ;;
     modules/reactor/*)                    echo "reactor" ;;
     modules/spring-ai/*)                  echo "springAi" ;;
@@ -287,6 +303,9 @@ propagate_downstream() {
       set_add DOWNSTREAM_COMPILE workspaceSamples
       ;;
     media)
+      set_add DOWNSTREAM_COMPILE ragCore
+      set_add DOWNSTREAM_COMPILE ragDocuments
+      set_add DOWNSTREAM_COMPILE ragS3
       set_add DOWNSTREAM_COMPILE rag
       set_add DOWNSTREAM_COMPILE image
       set_add DOWNSTREAM_COMPILE samples
@@ -301,6 +320,11 @@ propagate_downstream() {
     core)
       set_add DOWNSTREAM_COMPILE knowledgegraph
       set_add DOWNSTREAM_COMPILE llm4sEval
+      set_add DOWNSTREAM_COMPILE ragLoaderApi
+      set_add DOWNSTREAM_COMPILE ragLoaderTestkit
+      set_add DOWNSTREAM_COMPILE ragCore
+      set_add DOWNSTREAM_COMPILE ragDocuments
+      set_add DOWNSTREAM_COMPILE ragS3
       set_add DOWNSTREAM_COMPILE rag
       set_add DOWNSTREAM_COMPILE memory
       set_add DOWNSTREAM_COMPILE memoryPostgres
@@ -370,6 +394,9 @@ propagate_downstream() {
       set_add DOWNSTREAM_COMPILE ragTestkit
       ;;
     knowledgegraph)
+      set_add DOWNSTREAM_COMPILE ragCore
+      set_add DOWNSTREAM_COMPILE ragDocuments
+      set_add DOWNSTREAM_COMPILE ragS3
       set_add DOWNSTREAM_COMPILE rag
       set_add DOWNSTREAM_COMPILE samples
       set_add DOWNSTREAM_COMPILE workspaceSamples
@@ -383,6 +410,46 @@ propagate_downstream() {
       set_add DOWNSTREAM_COMPILE ragTestkit
       ;;
     llm4sEval)
+      set_add DOWNSTREAM_COMPILE ragCore
+      set_add DOWNSTREAM_COMPILE ragDocuments
+      set_add DOWNSTREAM_COMPILE ragS3
+      set_add DOWNSTREAM_COMPILE rag
+      set_add DOWNSTREAM_COMPILE samples
+      set_add DOWNSTREAM_COMPILE workspaceSamples
+      set_add DOWNSTREAM_COMPILE it
+      set_add DOWNSTREAM_COMPILE benchmarks
+      set_add DOWNSTREAM_COMPILE javaRag
+      set_add DOWNSTREAM_COMPILE vectorstoreElasticsearch
+      set_add DOWNSTREAM_COMPILE vectorstoreRedis
+      set_add DOWNSTREAM_COMPILE ragTestkit
+      ;;
+    ragLoaderApi)
+      set_add DOWNSTREAM_COMPILE ragLoaderTestkit
+      set_add DOWNSTREAM_COMPILE ragCore
+      set_add DOWNSTREAM_COMPILE ragDocuments
+      set_add DOWNSTREAM_COMPILE ragS3
+      set_add DOWNSTREAM_COMPILE rag
+      set_add DOWNSTREAM_COMPILE samples
+      set_add DOWNSTREAM_COMPILE workspaceSamples
+      set_add DOWNSTREAM_COMPILE it
+      set_add DOWNSTREAM_COMPILE benchmarks
+      set_add DOWNSTREAM_COMPILE javaRag
+      set_add DOWNSTREAM_COMPILE vectorstoreElasticsearch
+      set_add DOWNSTREAM_COMPILE vectorstoreRedis
+      set_add DOWNSTREAM_COMPILE ragTestkit
+      ;;
+    ragLoaderTestkit)
+      set_add DOWNSTREAM_COMPILE ragS3
+      ;;
+    ragDocuments)
+      set_add DOWNSTREAM_COMPILE rag
+      ;;
+    ragS3)
+      set_add DOWNSTREAM_COMPILE rag
+      ;;
+    ragCore)
+      set_add DOWNSTREAM_COMPILE ragDocuments
+      set_add DOWNSTREAM_COMPILE ragS3
       set_add DOWNSTREAM_COMPILE rag
       set_add DOWNSTREAM_COMPILE samples
       set_add DOWNSTREAM_COMPILE workspaceSamples
@@ -399,9 +466,6 @@ propagate_downstream() {
       set_add DOWNSTREAM_COMPILE it
       set_add DOWNSTREAM_COMPILE benchmarks
       set_add DOWNSTREAM_COMPILE javaRag
-      set_add DOWNSTREAM_COMPILE vectorstoreElasticsearch
-      set_add DOWNSTREAM_COMPILE vectorstoreRedis
-      set_add DOWNSTREAM_COMPILE ragTestkit
       ;;
     memory)
       set_add DOWNSTREAM_COMPILE memoryPostgres
@@ -468,6 +532,9 @@ propagate_downstream() {
       set_add DOWNSTREAM_COMPILE javaRag
       ;;
     openaiCompatible)
+      set_add DOWNSTREAM_COMPILE ragCore
+      set_add DOWNSTREAM_COMPILE ragDocuments
+      set_add DOWNSTREAM_COMPILE ragS3
       set_add DOWNSTREAM_COMPILE rag
       set_add DOWNSTREAM_COMPILE llm4sSttp
       set_add DOWNSTREAM_COMPILE openai
@@ -541,6 +608,9 @@ propagate_downstream() {
       ;;
     openai)
       set_add DOWNSTREAM_COMPILE azureIdentity
+      set_add DOWNSTREAM_COMPILE ragCore
+      set_add DOWNSTREAM_COMPILE ragDocuments
+      set_add DOWNSTREAM_COMPILE ragS3
       set_add DOWNSTREAM_COMPILE rag
       set_add DOWNSTREAM_COMPILE samples
       set_add DOWNSTREAM_COMPILE configPolicy
@@ -571,6 +641,9 @@ propagate_downstream() {
       set_add DOWNSTREAM_COMPILE workspaceSamples
       ;;
     observability)
+      set_add DOWNSTREAM_COMPILE ragCore
+      set_add DOWNSTREAM_COMPILE ragDocuments
+      set_add DOWNSTREAM_COMPILE ragS3
       set_add DOWNSTREAM_COMPILE rag
       set_add DOWNSTREAM_COMPILE samples
       set_add DOWNSTREAM_COMPILE workspaceSamples
@@ -600,6 +673,9 @@ propagate_downstream() {
       set_add DOWNSTREAM_COMPILE agentMemory
       set_add DOWNSTREAM_COMPILE agentA2a
       set_add DOWNSTREAM_COMPILE agentAgui
+      set_add DOWNSTREAM_COMPILE ragCore
+      set_add DOWNSTREAM_COMPILE ragDocuments
+      set_add DOWNSTREAM_COMPILE ragS3
       set_add DOWNSTREAM_COMPILE rag
       set_add DOWNSTREAM_COMPILE workspaceClient
       set_add DOWNSTREAM_COMPILE samples
@@ -645,6 +721,9 @@ propagate_downstream() {
       set_add DOWNSTREAM_COMPILE repl
       ;;
     providerTestkit)
+      set_add DOWNSTREAM_COMPILE ragCore
+      set_add DOWNSTREAM_COMPILE ragDocuments
+      set_add DOWNSTREAM_COMPILE ragS3
       set_add DOWNSTREAM_COMPILE rag
       set_add DOWNSTREAM_COMPILE samples
       set_add DOWNSTREAM_COMPILE workspaceSamples
@@ -763,6 +842,6 @@ fi
 
 # Single SBT invocation with all commands
 # One argument: sbt 2's native client would join separate ones into a single command line (#3191)
-sbt "$(IFS=';'; echo "${SBT_CMDS[*]}")"
+run_sbt "$(IFS=';'; echo "${SBT_CMDS[*]}")"
 
 echo "All pre-commit checks passed!"

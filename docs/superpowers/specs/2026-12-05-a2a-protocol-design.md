@@ -26,8 +26,8 @@ A2A agent the same way it calls a tool or a subagent.
 
 - **The HTTP server product**: routes, authentication, CORS, rate limits. The server project (Stage 5 Decision 2). A
   server passes bodies to the adapter and writes its replies.
-- **The client side** (a remote A2A agent as a tool or subagent), **push notifications**, `ListTasks`,
-  `SubscribeToTask`, `returnImmediately`, file parts, the REST and gRPC bindings: later slices (below).
+- **The client side** (a remote A2A agent as a tool or subagent), **push notifications**, `SubscribeToTask`,
+  `returnImmediately`, file parts, the REST and gRPC bindings: later slices (below).
 
 ## The protocol as read (A2A specification 1.0.0, a2a-protocol.org, 2026-12-05)
 
@@ -85,7 +85,7 @@ The module is named `llm4s-agent-a2a`, not the issue's `llm4s-a2a`: every module
 ### 1. A module of its own, transport-free
 
 **Decision.** `llm4s-agent-a2a` holds the protocol: JSON-RPC parsing, the A2A objects, the mapping onto the agent,
-the agent card, SSE framing. `A2aServer.handle(body, scope)` returns `A2aReply.Single(json)` or
+the agent card, SSE framing. `A2aServer.handle(body, scope, version)` returns `A2aReply.Single(json)` or
 `A2aReply.Events(write)`; a server writes the first as `application/json` and runs the second, framing each response
 with `A2aSse.frame`. One parse decides which, so a server knows the content type before it writes anything.
 
@@ -237,7 +237,7 @@ All `@Experimental`, in `org.llm4s.agent.a2a`.
 
 ```scala
 final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2aOptions):
-  def handle(body: String, scope: A2aScope): A2aReply
+  def handle(body: String, scope: A2aScope, version: Option[String]): A2aReply                // slice A4
 object A2aServer:
   def apply(agent: Agent, card: A2aAgentCard, options: A2aOptions = A2aOptions.default): Result[A2aServer]
 
@@ -278,7 +278,7 @@ object A2aSse:
 | **A1** (this) | The module and its checklist; the card; JSON-RPC handling; `SendMessage`, `SendStreamingMessage`, `GetTask`, `CancelTask`; input-required and resume; tenancy; offline specs. |
 | **A2** queue and durability | `returnImmediately` and `SubscribeToTask` over `RunSubmitter` (a task as a queue entry, cancel as `RunSubmitter.cancel`, durable-fidelity streaming); a durable task store (task id to thread and entry), which `ListTasks` (built on the in-memory store, paged by the time of a task's last status) then reads; `historyLength` read from the thread. |
 | **A3** client side | A remote A2A agent as a tool (`A2aTool`: a message in, the artifact's text out) and as a subagent; its card fetched and validated; its failures as `GraphError`s (unreachable and `FAILED` a tool error the model sees, `REJECTED` a refusal, `INPUT_REQUIRED` a question raised in the calling thread, cancel propagated as `CancelTask`); the wire model made public. |
-| **A4** example and auth | `POST /a2a` and the well-known card in `modules/deploy-service`; the card's `securitySchemes` and `securityRequirements`; the `A2A-Version` header (`VersionNotSupported` for anything but 1.0); the parity row moved to *Supported*. |
+| **A4** example and auth | `POST /a2a` and the well-known card in `modules/deploy-service` (built); the card's `securitySchemes` and `securityRequirements`; the `A2A-Version` header (`VersionNotSupported` for anything but 1.0; built); the parity row moved to *Supported*. |
 | **A5** the rest | Push notifications; file parts (`raw`, `url`) as media content parts; extensions; the REST binding. |
 
 ## Prior art

@@ -57,9 +57,16 @@ trait Response:
   def openEvents(): Unit               // 200, text/event-stream
   def write(frame: String): Unit       // one SSE frame, flushed
 
-// POST /a2a, after your server has authenticated the caller
-def route(server: A2aServer, body: String, tenant: String, user: String, response: Response): Unit =
-  server.handle(body, A2aScope.Tenant(TenantId(tenant), Principal(user))) match
+// POST /a2a, after your server has authenticated the caller; `version` is the request's A2A-Version header
+def route(
+  server: A2aServer,
+  body: String,
+  version: Option[String],
+  tenant: String,
+  user: String,
+  response: Response
+): Unit =
+  server.handle(body, A2aScope.Tenant(TenantId(tenant), Principal(user)), version) match
     case A2aReply.Single(json) => response.json(json)
     case A2aReply.Events(write) =>
       response.openEvents()
@@ -82,6 +89,11 @@ for a single-tenant server. A task and a context belong to the scope that create
 another principal of the same tenant gets `TaskNotFound` for the task, and the same `contextId` from them is a
 different thread. Every `Unscoped` request is the same caller, so use it only where each caller may see the others'
 tasks.
+
+**Pass on the client's `A2A-Version`.** `handle` answers `VersionNotSupported` to any version but 1.0 and runs
+nothing. As A2A has it, a missing or empty version means 0.3, and a patch number is ignored. A client may also send the
+version as a request parameter of the same name. A caller in the same process passes
+`Some(A2aAgentCard.ProtocolVersion)`.
 
 **Cap the request body in your server.** `handle` refuses a body longer than `A2aOptions.maxRequestChars` (1,048,576
 characters) or nested deeper than 64 levels, with `InvalidRequest` and before parsing it, but by then your server has
@@ -195,10 +207,30 @@ next message as before. One whose turn was waiting for input or cut short takes 
 `TaskNotFound` and a message on the context `UnsupportedOperation`, telling the client to start a new context. A
 durable task store is a later slice.
 
+## Try it: the example service
+
+`modules/deploy-service` serves the card and the endpoint, over a demo model that needs no provider or key:
+
+```bash
+sbt deployService/run    # LLM4S_SERVICE_APPROVAL=true asks before each tool call
+
+curl localhost:8080/.well-known/agent-card.json
+curl -N localhost:8080/a2a -H 'Content-Type: application/json' -H 'A2A-Version: 1.0' -d '{
+  "jsonrpc": "2.0", "id": 1, "method": "SendStreamingMessage",
+  "params": {"message": {"role": "ROLE_USER", "messageId": "m1", "parts": [{"text": "hello"}]}}}'
+```
+
+An A2A 1.0 client pointed at `http://localhost:8080` works the same way: it reads the card and follows its `url`. Set
+`LLM4S_SERVICE_A2A_URL` when clients reach the service at another address. A streamed reply sends a keep-alive comment
+(`agui.keepAlive`, 15 seconds), which finds a client that left and cancels its turn. `X-Tenant-Id` names the tenant. It
+is **not authentication**, and every caller of a tenant is the same principal, so each can read the others' tasks: the
+example shows the wiring, not a production server. Tasks live in one process, so with several instances a client's
+requests must reach the one that holds its task.
+
 ## Not yet supported
 
 This is the first slice of [#2450](https://github.com/llm4s/llm4s/issues/2450). `SubscribeToTask` and
-`returnImmediately` answer `UnsupportedOperation`; push notifications, the extended card, file parts and the REST and
+`returnImmediately` answer `UnsupportedOperation`; push notifications, the extended card, the card's security schemes, file parts and the REST and
 gRPC bindings are not supported; and calling a remote A2A agent from an llm4s agent is a later slice. The
 [design](https://github.com/llm4s/llm4s/blob/main/docs/superpowers/specs/2026-12-05-a2a-protocol-design.md) has the
 plan.

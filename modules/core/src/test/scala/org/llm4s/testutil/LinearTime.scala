@@ -52,6 +52,10 @@ import scala.concurrent.duration.*
  * 6.25. Each sample being a few ticks, on Windows's 15.6 ms clock the suites that use this stay within
  * seconds of their run on a fine clock.
  *
+ * A measurement over the bound is taken once more, both inputs again, and the check fails only if that one is
+ * over it too (#4238): busy CI runners have read linear operations just above 8x, while a quadratic one reads
+ * about 16x each time.
+ *
  * Every single run of the operation is also held to `hangGuard` in wall time, so a catastrophic
  * regression fails even where the ratio would not show it; calibration, and the doubling after a short
  * small sample, stop at `maxRepeats` or once a sample takes `hangGuard` in wall time, and a large
@@ -280,10 +284,14 @@ object LinearTime {
       case Some(scaling) => scaling
       case None          => measureFrom(math.min(repeats * 2, maxRepeats), remeasures + 1)
     }
-    val scaling = measureFrom(repeats, 0)
-    if (scaling.large.toNanos > scaling.small.toNanos * maxRatio + allowance)
+    def overBound(s: Scaling): Boolean = s.large.toNanos > s.small.toNanos * maxRatio + allowance
+
+    // a failure has to repeat (#4238)
+    val first   = measureFrom(repeats, 0)
+    val scaling = if (overBound(first)) measureFrom(first.repeats, first.remeasures) else first
+    if (overBound(scaling))
       fail(
-        f"$label: not linear: $scaling, more than ${maxRatio}x the small input's cost plus ${allowance / 1e6}%.3f ms"
+        f"$label: not linear on two measurements: $first, then $scaling, more than ${maxRatio}x the small input's cost plus ${allowance / 1e6}%.3f ms"
       )
     scaling
   }
