@@ -20,7 +20,8 @@ import scala.util.Try
  * }}}
  *
  * `unapply` is `None` for another name or version, for a kernel event, and for a payload that does
- * not decode, a JSON `null` included (logged at DEBUG), so a listener never throws on an event it does not know.
+ * not decode (logged at DEBUG), so a listener never throws on an event it does not know. A JSON `null` does not
+ * decode either, unless `A` has a value for it, as `Option` does.
  */
 @Experimental
 final class EventType[A] private (val name: String, val version: Int, codec: ReadWriter[A]):
