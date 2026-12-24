@@ -16,9 +16,13 @@ more names and a limit per name. The result has one list of nodes per name, in t
 - A node matches when its name has all the words of the text. Case and order don't matter, so "corp acme" finds "Acme
   Corp".
 - A word is a run of letters, marks and digits. Everything else separates words, so "node" finds "Node.js".
+- Only the first 200 characters of a word count, in the names and in the text. PostgreSQL can't index a word above 2,712
+  bytes, and 200 characters are at most 800 bytes. Without this rule one very long name would block the upgrade.
 - Names with fewer words come first, then by id.
 - The `name` and `title` properties are searched, with the keys in any case, as Graph QA does. A node that has neither
   is found by its id.
+- A node with both has the words of both put together. A text can match one word from each, and "fewer words" counts
+  both.
 - A text without words, such as "???", finds nothing.
 - Both Unicode forms of "é" match, because names are normalized to NFC first. "Cafe" doesn't find "Café". Dropping all
   marks would break names in languages like Hindi, where vowels can be marks.
@@ -54,7 +58,7 @@ The in-memory and JSON stores search the nodes they hold. Neo4j uses the default
 
 The Postgres schema goes from version 1 to 2 when a new build opens it. This takes two transactions:
 
-1. Add the column as `NOT NULL`, with no default for new rows.
+1. Add the column as `NOT NULL DEFAULT '{}'`, and drop the default in the same transaction.
 2. Fill the column page by page, create the index and write the new version.
 
 I tried this with 200,000 nodes. It took 10 to 12 seconds, and no statement took longer than 1 second. A reader that ran
@@ -63,10 +67,14 @@ that time.
 
 - **Old builds that are still running.** After step 1 their node writes fail, because they don't fill the column.
   PostgreSQL checks `NOT NULL` before `ON CONFLICT`, so this is true for existing nodes too. No node is left with
-  missing or old words. Reads still work. To write nodes again, the instance needs the new build.
+  missing or old words. Reads still work. To write nodes again, the instance needs the new build. `removeDocument`
+  deletes edges before it rewrites the nodes it keeps, so on an old build it can stop half-way, until it is run again on
+  a new build. The PR with the code adds a migration note about this.
 - **Timeouts.** `callTimeout` is per statement, so it doesn't have to cover the whole upgrade. If step 1 can't lock the
   table in time, opening is a `Left` and nothing has changed. If step 2 fails, the next open runs it again. Another new
   instance that opens during the upgrade waits, and is a `Left` after `callTimeout`.
+- **Large graphs.** Creating the index is one statement. On a much larger graph it can take longer than `callTimeout`
+  (30 seconds by default), and then step 2 fails on every open. That open needs a higher `callTimeout`.
 - **New splitting rules.** They are a new schema version, which fills a new column and drops the old one. An older build
   then can't write words made with the old rules.
 
@@ -83,8 +91,9 @@ would return everything. So it gets its own method, and the default of that meth
 
 ## Tests
 
-The cases go into `GraphStoreContract`, so every store runs them. Postgres also gets tests for the upgrade, for a write
-from an old build after it, and for the use of the index.
+The cases go into `GraphStoreContract`, so every store runs them. One of them is a very long word. Postgres also gets
+tests for the upgrade, with a very long name in the graph, for a write from an old build after it, and for the use of
+the index.
 
 ## Not in this slice
 
