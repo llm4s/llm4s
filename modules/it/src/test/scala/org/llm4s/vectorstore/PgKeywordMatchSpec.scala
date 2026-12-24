@@ -1,8 +1,12 @@
 package org.llm4s.vectorstore
 
+import ch.qos.logback.classic.{ Logger => LogbackLogger }
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.read.ListAppender
 import org.llm4s.it.tags.Docker
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
+import org.slf4j.LoggerFactory
 
 import java.sql.DriverManager
 import scala.util.Using
@@ -130,6 +134,64 @@ class PgKeywordMatchSpec extends AnyFlatSpec with Matchers {
       estimated("'frequent'") shouldBe 749.0 +- 1
       estimated("'common' <-> 'word'") shouldBe 1499.0 +- 1
       estimated("'unheard'") should be < 10.0
+    }
+
+  it should "warn when row-level security hides the statistics, and still find documents" in
+    withIndex(options, corpus(50)) { index =>
+      val table = index.keywordTableName
+      val role  = s"${table}_reader"
+      execute(s"ANALYZE $table")
+      execute(s"ALTER TABLE $table ENABLE ROW LEVEL SECURITY")
+      execute(s"CREATE ROLE $role")
+      execute(s"GRANT SELECT ON $table TO $role")
+      execute(s"CREATE POLICY readers ON $table TO $role USING (true)")
+      val logger   = LoggerFactory.getLogger(s"hidden-$table").asInstanceOf[LogbackLogger]
+      val appender = new ListAppender[ILoggingEvent]()
+      appender.start()
+      logger.addAppender(appender)
+      try
+        Using.resource(
+          DriverManager.getConnection(
+            PgContractTables.requireUrl(),
+            PgContractTables.user,
+            PgContractTables.password.reveal
+          )
+        ) { conn =>
+          val target    = PgKeywordRanking.Target(table, "content_tsv", (table, Some("content_tsv")), "english")
+          val condition = PgKeywordRanking.Condition("TRUE", (_, _, next) => next)
+          val warning   = new PgKeywordRanking.StatisticsWarning(logger)
+          def best()    = PgKeywordRanking.search(conn, target, "zephyr", 5, options, condition, warning).get.map(_.id)
+
+          best() shouldBe Seq("rare")
+          appender.list.size shouldBe 0 // the owner reads them
+          Using.resource(conn.createStatement())(_.execute(s"SET ROLE $role"))
+          best() shouldBe Seq("rare")
+          best() shouldBe Seq("rare")
+          appender.list.size shouldBe 1
+        }
+      finally {
+        appender.stop()
+        execute(s"DROP OWNED BY $role")
+        execute(s"DROP ROLE $role")
+      }
+    }
+
+  it should "not warn the owner of a table that was analysed while it was empty" in
+    withIndex(options, Seq.empty) { index =>
+      val table = index.keywordTableName
+      execute(s"ANALYZE $table") // leaves no statistics, but the owner would see them
+      index.indexBatch(animals.map { case (id, text) => KeywordDocument(id, text) }) shouldBe Right(())
+      val logger   = LoggerFactory.getLogger(classOf[PgKeywordIndex]).asInstanceOf[LogbackLogger]
+      val appender = new ListAppender[ILoggingEvent]()
+      appender.start()
+      logger.addAppender(appender)
+      try {
+        ids(index, "red bear wolf").head shouldBe "all"
+        appender.list.size shouldBe 0
+      } finally {
+        logger.detachAppender(appender)
+        appender.stop()
+      }
     }
 
   it should "fill up with documents holding only common words when few hold the rare one" in

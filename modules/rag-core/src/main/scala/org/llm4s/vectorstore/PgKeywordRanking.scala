@@ -1,6 +1,9 @@
 package org.llm4s.vectorstore
 
+import org.slf4j.Logger
+
 import java.sql.{ Connection, PreparedStatement, ResultSet, Types }
+import java.util.concurrent.atomic.AtomicBoolean
 import scala.collection.mutable.ArrayBuffer
 import scala.util.Using
 
@@ -40,7 +43,25 @@ private[llm4s] object PgKeywordRanking {
   /** A term as a `tsquery`, and the documents that hold it. */
   final case class Weighed(tsQuery: String, documents: Double, weight: Double)
 
-  /** Rows read for document frequencies while the table has no statistics. */
+  /**
+   * Warns, once, that a table's statistics exist but the role searching it may not read them, so that every search
+   * samples the table whatever `ANALYZE` does. PostgreSQL shows an index's statistics to the owner of its table only,
+   * and those of a table with row-level security to nobody it applies to.
+   */
+  final class StatisticsWarning(logger: Logger) {
+    private val warned = new AtomicBoolean(false)
+
+    private[PgKeywordRanking] def check(conn: Connection, target: Target): Unit =
+      if (!warned.get && hidden(conn, target) && warned.compareAndSet(false, true))
+        logger.warn(
+          s"The statistics of ${target.table} cannot be read by the database role that searches it. Which words of a " +
+            s"query are rare is counted in the table's first $SampleRows rows on every search instead, which is slower " +
+            "and less exact, and ANALYZE does not change that. Search as the role that owns the table, or as a member " +
+            "of it."
+        )
+  }
+
+  /** Rows read for document frequencies while there are no statistics to read. */
   private[vectorstore] val SampleRows = 1000
 
   /** The most terms of a query that count, the first ones: a page pasted as a query is not thousands of terms. */
@@ -83,6 +104,7 @@ private[llm4s] object PgKeywordRanking {
    * The `topK` best documents for `query` that satisfy `condition`, or `None` when it has no term to rank by: it is
    * blank, holds only stop words, or only excludes.
    *
+   * @param warning told when the table is sampled, to say so if its statistics are out of reach
    * @param snippetWords highlight the terms, in fragments of at most so many words
    */
   def search(
@@ -92,9 +114,10 @@ private[llm4s] object PgKeywordRanking {
     topK: Int,
     options: PgKeywordSearchOptions,
     condition: Condition,
+    warning: StatisticsWarning,
     snippetWords: Option[Int] = None
   ): Option[Seq[KeywordSearchResult]] = {
-    val (wanted, excluded) = weigh(conn, target, terms(query))
+    val (wanted, excluded) = weigh(conn, target, terms(query), () => warning.check(conn, target))
     Option.when(wanted.nonEmpty) {
       val required = options.matching match {
         case KeywordMatch.AtLeast(n) => n.min(wanted.size)
@@ -120,8 +143,16 @@ private[llm4s] object PgKeywordRanking {
   private def not(queries: Seq[String]): Option[String]         = Option.when(queries.nonEmpty)(s"!(${or(queries)})")
   private def and(query: String, other: Option[String]): String = other.fold(query)(o => s"($query) & $o")
 
-  /** The query's terms as `tsquery`s, the wanted ones (the first [[MaxTerms]]) weighed and rarest first. */
-  private[llm4s] def weigh(conn: Connection, target: Target, terms: Terms): (Seq[Weighed], Seq[String]) = {
+  /**
+   * The query's terms as `tsquery`s, the wanted ones (the first [[MaxTerms]]) weighed and rarest first. `onSample` runs
+   * when there were no statistics to weigh them by.
+   */
+  private[llm4s] def weigh(
+    conn: Connection,
+    target: Target,
+    terms: Terms,
+    onSample: () => Unit = () => ()
+  ): (Seq[Weighed], Seq[String]) = {
     val (relation, column) = target.statistics
     // A lexeme missing from the statistics is rarer than the rarest one kept. That is no bound when the table has few
     // distinct lexemes, all common, so it is also taken to be in under 0.5% of the documents.
@@ -161,7 +192,10 @@ private[llm4s] object PgKeywordRanking {
         wanted.map { case (_, term, frequency, total) =>
           (term, frequency.getOrElse(0.0) * total.max(1), total.max(1))
         }
-      else sample(conn, target, wanted.map(_._2))
+      else {
+        onSample()
+        sample(conn, target, wanted.map(_._2))
+      }
 
     val weighed = counted.map { case (term, documents, total) =>
       Weighed(term, documents, math.log(1 + (total - documents + 0.5) / (documents + 0.5)))
@@ -180,6 +214,17 @@ private[llm4s] object PgKeywordRanking {
          |FROM unnest(?::text[]) WITH ORDINALITY AS t(term, ord)
          |ORDER BY t.ord""".stripMargin
     rows(conn, sql, queries)(rs => (rs.getString("term"), rs.getDouble("documents"), rs.getDouble("total")))
+  }
+
+  /** Whether the table has been analysed and `pg_stats` leaves its statistics out for this role. */
+  private def hidden(conn: Connection, target: Target): Boolean = {
+    // the two conditions by which the view pg_stats hides a row
+    val sql =
+      s"""SELECT coalesce(pg_stat_get_last_analyze_time(t.oid), pg_stat_get_last_autoanalyze_time(t.oid)) IS NOT NULL
+         |  AND (NOT has_any_column_privilege(s.oid, 'SELECT') OR row_security_active(s.oid)) AS hidden
+         |FROM pg_class t, pg_class s
+         |WHERE t.oid = to_regclass('${target.table}') AND s.oid = to_regclass('${target.statistics._1}')""".stripMargin
+    Using.resource(conn.prepareStatement(sql))(stmt => collect(stmt)(_.getBoolean("hidden")).contains(true))
   }
 
   private def rows[A](conn: Connection, sql: String, texts: Seq[String])(read: ResultSet => A): Seq[A] =

@@ -361,6 +361,11 @@ Which words are rare comes from the statistics `ANALYZE` collects, which autovac
 load. Until a table has any, each search counts the words in its first 1,000 rows instead; run `ANALYZE <table>` after
 a large first load to have the statistics at once.
 
+PostgreSQL shows those statistics only to some roles. For `PgSearchIndex`, search as the role that owns the table, or as
+a member of it: any other role never sees them, even after `ANALYZE`, and each of its searches counts the first 1,000
+rows. The same happens to a role that row-level security applies to, with either index. A warning is logged, once per
+index, when the table has been analysed but its statistics cannot be read.
+
 Measured on three public [BEIR](https://github.com/beir-cellar/beir) question sets, PostgreSQL 16, keyword search alone,
 recall@10 with the share of questions that found nothing in brackets:
 
@@ -370,7 +375,19 @@ recall@10 with the share of questions that found nothing in brackets:
 | NFCorpus (3,633 documents, 323 questions) | 0.09 (41%) | 0.15 (5%) | 0.15 (8%) |
 | FiQA (57,638 documents, 200 of its questions) | 0.06 (66%) | 0.31 (0%) | 0.33 (0%) |
 
-`AnyTerm` costs more: a median of 10 to 50 ms a search on these sets, against 1 to 2 ms.
+`AnyTerm` costs more: with `PgKeywordIndex`, a median of 10 to 50 ms a search on these sets, against 1 to 2 ms.
+
+`PgSearchIndex` is slower, because it stores no parsed text and parses each candidate again. Median time of a search over
+the same 8,000 made-up chunks of 350 words, `topK` 10:
+
+| Query | `PgKeywordIndex`, `AnyTerm` | `PgSearchIndex`, `AllTerms` | `PgSearchIndex`, `AnyTerm` | the same, `withMaxCandidates(500)` |
+|---|---|---|---|---|
+| one rare and three common words | 9 ms | 26 ms | 60 ms | 58 ms |
+| three words, each in about 9% of the chunks | 49 ms | 26 ms | 408 ms | 185 ms |
+| three words that nearly every chunk holds | 43 ms | 2,367 ms | 1,140 ms | 322 ms |
+
+With long chunks in `PgSearchIndex`, try a `withMaxCandidates` of about 500. Fewer candidates also means that good
+chunks can be missed: of the ten results with the default 2,000, a limit of 500 kept 10, 8 and 2 for these three queries.
 
 **RAG Configuration:**
 

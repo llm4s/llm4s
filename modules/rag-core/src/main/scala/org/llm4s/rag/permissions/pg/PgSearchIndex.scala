@@ -65,6 +65,7 @@ final class PgSearchIndex private (
 
   private val logger            = LoggerFactory.getLogger(getClass)
   private val rateLimitedLogger = RateLimitedLogger(logger, throttle = 60.seconds, throttleCount = 100)
+  private val statisticsWarning = new PgKeywordRanking.StatisticsWarning(logger)
 
   /** Expose PostgreSQL configuration for automatic RAG integration */
   override def pgConfig: Option[SearchIndex.PgConfig] = _pgConfig
@@ -209,7 +210,8 @@ final class PgSearchIndex private (
    * It matches and ranks as `PgKeywordIndex` does, under the `english` text search configuration: a chunk must hold
    * every word, `"..."` is a phrase, `-` excludes, and the index's `PgKeywordSearchOptions` can ask for any or some of
    * the words instead (#4291). `initializeSchema` creates the GIN index this search uses, and `ANALYZE` (autovacuum
-   * runs it) the statistics on it that say which words are rare.
+   * runs it) the statistics on it that say which words are rare. PostgreSQL shows those to the owner of the table only:
+   * for any other role, each search counts words in the first rows instead.
    */
   override def keywordQuery(
     auth: UserAuthorization,
@@ -245,7 +247,8 @@ final class PgSearchIndex private (
             queryText,
             topK,
             keywordSearch,
-            condition
+            condition,
+            statisticsWarning
           )
         }
       ranked.getOrElse(websearch(conn, queryText, topK, whereClause, bind))

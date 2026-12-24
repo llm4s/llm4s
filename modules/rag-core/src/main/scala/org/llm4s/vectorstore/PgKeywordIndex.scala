@@ -6,6 +6,7 @@ import org.llm4s.util.{ SqlIdentifier, Redaction }
 import org.llm4s.security.Secret
 
 import com.zaxxer.hikari.{ HikariConfig, HikariDataSource }
+import org.slf4j.LoggerFactory
 import java.sql.{ Connection, PreparedStatement, ResultSet, SQLException }
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.sql.DataSource
@@ -54,6 +55,8 @@ final class PgKeywordIndex private (
   val ownsDataSource: Boolean,
   val searchOptions: PgKeywordSearchOptions
 ) extends KeywordIndex {
+
+  private val statisticsWarning = new PgKeywordRanking.StatisticsWarning(LoggerFactory.getLogger(getClass))
 
   /** `<tableName>_keyword`, fitted to Postgres's 63-byte identifiers (#3374). */
   private[vectorstore] val keywordTableName: String = PgIdentifiers.derived("", tableName, "_keyword")
@@ -267,7 +270,16 @@ final class PgKeywordIndex private (
             if (searchOptions.matching == KeywordMatch.AllTerms) None
             else {
               val condition = PgKeywordRanking.Condition(filterClause, bind)
-              PgKeywordRanking.search(conn, target, query, topK, searchOptions, condition, snippetWords)
+              PgKeywordRanking.search(
+                conn,
+                target,
+                query,
+                topK,
+                searchOptions,
+                condition,
+                statisticsWarning,
+                snippetWords
+              )
             }
           ranked.getOrElse(websearch(conn, query, topK, filterClause, bind, snippetWords))
         }
