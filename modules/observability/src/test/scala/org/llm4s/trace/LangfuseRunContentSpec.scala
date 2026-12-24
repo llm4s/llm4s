@@ -84,6 +84,16 @@ class LangfuseRunContentSpec extends AnyFlatSpec with Matchers {
     scoped.parentSpanId shouldBe Some(chat.spanId)
   }
 
+  "LangfuseTracing" should "give a failed tool call the level ERROR, and no level to one that succeeded" in {
+    def level(success: Boolean) =
+      tracing(capture = false)
+        .observations(TraceEvent.ToolExecuted("search", "{}", "[]", 1.second, success, t0))
+        .head
+        .level
+    level(success = false) shouldBe Some("ERROR")
+    level(success = true) shouldBe None
+  }
+
   "LangfuseTracing that does not capture content" should "record a run's content spans without their content" in {
     val t = tracing(capture = false)
     Seq(completion, tool).flatMap(t.observations).foreach { o =>

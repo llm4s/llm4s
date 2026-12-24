@@ -306,7 +306,8 @@ class LangfuseTracing(
           input = if (withheld(e)) ujson.Null else ujson.Obj("arguments" -> e.input),
           output = if (withheld(e)) ujson.Null else ujson.Obj("result" -> e.output),
           metadata = ujson.Obj("tool_name" -> e.name, "duration" -> e.duration.toMillis, "success" -> e.success),
-          duration = Some(e.duration)
+          duration = Some(e.duration),
+          level = Option.when(!e.success)("ERROR")
         )
 
       case e: TraceEvent.ErrorOccurred =>
