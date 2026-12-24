@@ -24,7 +24,7 @@ import scala.collection.mutable
  * made with one (#2982).
  *
  * @param maxCommunityLevels The most levels of the community hierarchy; at least 1
- * @param communityIterations Label-propagation iterations per level; at least 1
+ * @param communityIterations The most passes over the nodes that move them between communities, per level; at least 1
  * @param minCommunitySize The smallest community that is summarised; at least 1
  * @param globalTopCommunities How many communities a global search reads; at least 1
  * @param localTraversalDepth How far a local search walks from its seeds; at least 1
@@ -281,6 +281,7 @@ final class GraphRAG(
       _           <- ensureSummaries(communities, communities.hierarchy.allCommunities, strict = false)
       scored = withSummaries(communities).allCommunities
         .filter(_.summary.exists(_.trim.nonEmpty))
+        .distinctBy(_.nodeIds) // a community unchanged at the next level is on both: ask about it once
         .map(c => c -> GraphRAG.lexicalScore(query, c.summary.getOrElse("")))
         .sortBy { case (_, score) => -score }
       ranked = {
@@ -318,6 +319,7 @@ final class GraphRAG(
       traversal = ordered.toSet
       chosen = communities.hierarchy.allCommunities
         .filter(c => c.nodeIds.exists(traversal.contains))
+        .distinctBy(_.nodeIds)
         .sortBy(c => -c.nodeIds.count(traversal.contains))
         .take(config.globalTopCommunities)
       // only the communities this answer reads are summarised
@@ -346,6 +348,7 @@ final class GraphRAG(
       hitIds   = hits.map(_.node.id).toSet
       chosen = communities.hierarchy.allCommunities
         .filter(c => c.nodeIds.exists(hitIds.contains))
+        .distinctBy(_.nodeIds)
         .sortBy(c => -c.nodeIds.count(hitIds.contains))
         .take(config.globalTopCommunities)
       _ <- ensureSummaries(communities, chosen, strict = false)
@@ -580,7 +583,6 @@ private[graphrag] object GraphRAG {
   private val NamePropertyKeys       = Seq("name", "title", "entity", "id")
   private val ProvenancePropertyKeys = Seq("source", "docId", "documentId", "path")
   private val EntityMetadataKeys     = Seq("entityId", "entity", "entity_id", "nodeId")
-  private val UnclusteredKey         = "__small_merged__"
 
   private[graphrag] val logger: Logger = LoggerFactory.getLogger(classOf[GraphRAG])
 
@@ -662,71 +664,71 @@ private[graphrag] object GraphRAG {
       "whom whose why will with would you your yours yourself yourselves"
   ).split(' ').toSet
 
+  /**
+   * The communities of `graph`, finest first: level 0 groups its nodes, and each level after it groups the communities
+   * of the one before by the edges between them, until none join or `maxCommunityLevels` is reached.
+   *
+   * The nodes in no community of `minCommunitySize` are one last entry of every level. That lump is no community, so it
+   * is listed rather than summarised by the model as if it were coherent, and no community joins it.
+   */
   def buildHierarchy(graph: Graph, config: GraphRAGConfig): GraphCommunityHierarchy = {
-    if (graph.nodes.isEmpty) {
-      return GraphCommunityHierarchy(Vector(Vector.empty))
-    }
+    // An edge weighs 1, so nodes related in several ways are closer. A self-loop relates no two nodes.
+    val edges  = graph.edges.collect { case e if e.source != e.target => (e.source, e.target, 1L) }
+    val groups = CommunityDetection.partition(graph.nodes.keys.toVector.sorted, edges, config.communityIterations)
 
-    var levels = Vector.empty[Vector[GraphCommunity]]
+    val (large, small)   = groups.partition(_.size >= config.minCommunitySize)
+    val unclustered      = small.flatten.toSet
+    lazy val lumpSummary = unclusteredSummary(graph, unclustered, config.minCommunitySize)
 
-    val level0Assignment = labelPropagationPartition(
-      nodeIds = graph.nodes.keySet,
-      adjacency = buildAdjacency(graph),
-      iterations = config.communityIterations
-    )
-
-    var currentLevelCommunities = buildCommunitiesForLevel(
-      graph = graph,
-      level = 0,
-      assignment = level0Assignment,
-      minCommunitySize = config.minCommunitySize
-    )
-
-    levels = levels :+ currentLevelCommunities
-
-    var level = 1
-    while (level < config.maxCommunityLevels && currentLevelCommunities.size > 1) {
-      val parentAssignmentTemp = labelPropagationPartition(
-        nodeIds = currentLevelCommunities.map(_.id).toSet,
-        adjacency = buildCommunityAdjacency(graph, currentLevelCommunities),
-        iterations = config.communityIterations
-      )
-
-      val distinctParents = parentAssignmentTemp.values.toSet
-      if (distinctParents.size == currentLevelCommunities.size) {
-        level = config.maxCommunityLevels
-      } else {
-        val parentIdRemap = distinctParents.toSeq.sorted.zipWithIndex.map { case (rawId, idx) =>
-          rawId -> s"L$level-C$idx"
-        }.toMap
-
-        val updatedPrevLevel = currentLevelCommunities.map { community =>
-          community.copy(parentCommunityId = Some(parentIdRemap(parentAssignmentTemp(community.id))))
-        }
-        levels = levels.dropRight(1) :+ updatedPrevLevel
-
-        val grouped = currentLevelCommunities.groupBy(c => parentIdRemap(parentAssignmentTemp(c.id)))
-        val nextLevel = grouped.toSeq
-          .sortBy(_._1)
-          .map { case (communityId, children) =>
-            val nodeIds   = children.flatMap(_.nodeIds).toSet
-            val edgeCount = graph.edges.count(e => nodeIds.contains(e.source) && nodeIds.contains(e.target))
-            GraphCommunity(
-              id = communityId,
-              level = level,
-              nodeIds = nodeIds,
-              edgeCount = edgeCount
-            )
-          }
-          .toVector
-
-        levels = levels :+ nextLevel
-        currentLevelCommunities = nextLevel
-        level += 1
+    def level(number: Int, members: Vector[Set[String]]): Vector[GraphCommunity] = {
+      val all    = if (unclustered.isEmpty) members else members :+ unclustered
+      val inside = edgesBetween(graph, all)
+      all.zipWithIndex.map { case (nodeIds, i) =>
+        GraphCommunity(
+          id = s"L$number-C$i",
+          level = number,
+          nodeIds = nodeIds,
+          edgeCount = inside.getOrElse((i, i), 0),
+          summary = Option.when(i == members.size)(lumpSummary)
+        )
       }
     }
 
-    GraphCommunityHierarchy(levels)
+    @scala.annotation.tailrec
+    def build(below: Vector[Vector[GraphCommunity]], members: Vector[Set[String]]): Vector[Vector[GraphCommunity]] =
+      if (below.size >= config.maxCommunityLevels) below
+      else {
+        val links   = edgesBetween(graph, members).map { case ((i, j), count) => (i, j, count.toLong) }
+        val parents = CommunityDetection.partition(members.indices.toVector, links, config.communityIterations)
+        if (parents.size == members.size) below
+        else {
+          val joined   = parents.map(_.flatMap(members).toSet)
+          val next     = level(below.size, joined)
+          val parentOf = parents.zipWithIndex.flatMap { case (children, i) => children.map(_ -> next(i).id) }.toMap
+          // the unclustered lump, the only one not in `parents`, is the last of both levels
+          val children = below.last.zipWithIndex.map { case (c, i) =>
+            c.copy(parentCommunityId = Some(parentOf.getOrElse(i, next.last.id)))
+          }
+          build(below.init :+ children :+ next, joined)
+        }
+      }
+
+    val members = large.map(_.toSet)
+    GraphCommunityHierarchy(build(Vector(level(0, members)), members))
+  }
+
+  /**
+   * How many edges join each pair of `groups`, by their positions, the smaller first; `(i, i)` counts those inside
+   * group `i`. A pair with none is absent, and an edge with an end in no group is not counted.
+   */
+  private def edgesBetween(graph: Graph, groups: Vector[Set[String]]): Map[(Int, Int), Int] = {
+    val groupOf = groups.iterator.zipWithIndex.flatMap { case (ids, i) => ids.iterator.map(_ -> i) }.toMap
+    val pairs = for {
+      e <- graph.edges.iterator
+      i <- groupOf.get(e.source)
+      j <- groupOf.get(e.target)
+    } yield (math.min(i, j), math.max(i, j))
+    pairs.toSeq.groupMapReduce(identity)(_ => 1)(_ + _)
   }
 
   def mapPartials(
@@ -1037,111 +1039,6 @@ private[graphrag] object GraphRAG {
       map.getOrElseUpdate(edge.target, mutable.Set.empty).add(edge.source)
     }
     map.view.mapValues(_.toSet).toMap
-  }
-
-  private def buildCommunityAdjacency(
-    graph: Graph,
-    communities: Vector[GraphCommunity]
-  ): Map[String, Set[String]] = {
-    val nodeToCommunity = communities.flatMap(c => c.nodeIds.map(_ -> c.id)).toMap
-    val base            = communities.map(_.id -> mutable.Set.empty[String]).toMap
-
-    graph.edges.foreach { edge =>
-      (nodeToCommunity.get(edge.source), nodeToCommunity.get(edge.target)) match {
-        case (Some(left), Some(right)) if left != right =>
-          base(left).add(right)
-          base(right).add(left)
-        case _ =>
-      }
-    }
-
-    base.view.mapValues(_.toSet).toMap
-  }
-
-  private def labelPropagationPartition(
-    nodeIds: Set[String],
-    adjacency: Map[String, Set[String]],
-    iterations: Int
-  ): Map[String, String] = {
-    if (nodeIds.isEmpty) return Map.empty
-
-    val sortedNodes = nodeIds.toSeq.sorted
-    val assignment  = mutable.Map(sortedNodes.map(n => n -> n): _*)
-
-    var iter = 0
-    while (iter < iterations) {
-      var changed = false
-      sortedNodes.foreach { node =>
-        val neighborCommunities = adjacency
-          .getOrElse(node, Set.empty)
-          .toSeq
-          .flatMap(assignment.get)
-          .groupBy(identity)
-          .view
-          .mapValues(_.size)
-          .toMap
-
-        if (neighborCommunities.nonEmpty) {
-          val best = neighborCommunities.toSeq
-            .sortBy { case (communityId, count) => (-count, communityId) }
-            .head
-            ._1
-          if (best != assignment(node)) {
-            assignment.update(node, best)
-            changed = true
-          }
-        }
-      }
-      if (!changed) {
-        iter = iterations
-      } else {
-        iter += 1
-      }
-    }
-
-    // Canonicalize IDs for deterministic output.
-    val canonical = assignment.toSeq
-      .groupBy(_._2)
-      .toSeq
-      .sortBy(_._1)
-      .zipWithIndex
-      .map { case ((rawCommunityId, _), idx) => rawCommunityId -> s"C$idx" }
-      .toMap
-
-    assignment.toSeq.map { case (node, communityId) => node -> canonical(communityId) }.toMap
-  }
-
-  private def buildCommunitiesForLevel(
-    graph: Graph,
-    level: Int,
-    assignment: Map[String, String],
-    minCommunitySize: Int
-  ): Vector[GraphCommunity] = {
-    val grouped = assignment.groupBy(_._2).map { case (cid, entries) =>
-      cid -> entries.keySet
-    }
-
-    val (large, small)     = grouped.partition { case (_, nodes) => nodes.size >= minCommunitySize }
-    val mergedSmallNodeIds = small.values.flatten.toSet
-    val merged =
-      if (mergedSmallNodeIds.nonEmpty) large + (UnclusteredKey -> mergedSmallNodeIds)
-      else large
-
-    merged.toSeq
-      .sortBy(_._1)
-      .zipWithIndex
-      .map { case ((key, nodeIds), idx) =>
-        val edgeCount = graph.edges.count(e => nodeIds.contains(e.source) && nodeIds.contains(e.target))
-        GraphCommunity(
-          id = s"L$level-C$idx",
-          level = level,
-          nodeIds = nodeIds,
-          edgeCount = edgeCount,
-          // The lump is no community, so it is listed rather than summarised by the model as if it were coherent
-          summary = if (key == UnclusteredKey) Some(unclusteredSummary(graph, nodeIds, minCommunitySize)) else None
-        )
-      }
-      .toVector
   }
 
   private def unclusteredSummary(graph: Graph, nodeIds: Set[String], minCommunitySize: Int): String = {

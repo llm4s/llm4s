@@ -60,6 +60,15 @@ val config = RAGConfig.default
   .withGraphRAG(GraphRAGConfig(routeToHybrid = true)) // questions that are not broad run Hybrid
 ```
 
+### How the graph is split into communities
+
+A community is a connected group of nodes with more edges among them than their numbers of edges would give by chance
+(modularity), so two groups joined by one edge stay two communities. Several relationships between two nodes count as
+several edges. Each level above the first joins the communities with the most edges between them, up to
+`maxCommunityLevels` (3). Nodes in no community of `minCommunitySize` (2) are listed together at every level as
+unclustered, and the model is not asked to summarise them. The same graph always gives the same communities;
+`GraphRAG.detectCommunities` returns them without calling the model.
+
 ### Community summaries: build them at ingest, keep them across restarts
 
 Global search reads a model-written summary of every community of the graph; Local and Hybrid read the summaries of
