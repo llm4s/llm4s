@@ -1,6 +1,6 @@
 {
   "generatedBy": "sbt generateCiGraph (project/CiGraph.scala)",
-  "global": "bf3b0b6f7748dfd4",
+  "global": "10dabc32bf7dc6dd",
   "projects": {
     "agent": {"base":"modules/agent","deps":[["anthropic","test"],["core","compile->compile;test->test"],["openai","test"],["providerTestkit","test"]],"borrowed":[],"fp":{"compile":"cb664f7046c869ae","test":"9f1b24c9f0531308"}},
     "agentA2a": {"base":"modules/agent-a2a","deps":[["agent","compile->compile;test->test"]],"borrowed":[],"fp":{"compile":"680cc3628f75371e","test":"a6a33f13c73b5f93"}},
