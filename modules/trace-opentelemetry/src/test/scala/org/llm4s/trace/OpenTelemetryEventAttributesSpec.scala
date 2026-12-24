@@ -2,7 +2,7 @@ package org.llm4s.trace
 
 import org.llm4s.types.ProviderModelTypes.ModelName
 import io.opentelemetry.api.common.{ AttributeKey, Attributes }
-import io.opentelemetry.api.trace.SpanKind
+import io.opentelemetry.api.trace.{ SpanKind, StatusCode }
 import io.opentelemetry.sdk.common.CompletableResultCode
 import io.opentelemetry.sdk.trace.`export`.SpanExporter
 import io.opentelemetry.sdk.trace.data.SpanData
@@ -446,6 +446,48 @@ class OpenTelemetryEventAttributesSpec extends AnyWordSpec with Matchers:
     "be exported as INTERNAL for a cache hit" in withTracing() { (tracing, spans) =>
       tracing.traceEvent(TraceEvent.CacheHit(0.97, 0.9, at)) shouldBe Right(())
       spans().map(_.getKind) shouldBe Vector(SpanKind.INTERNAL)
+    }
+  }
+
+  "The span status" should {
+
+    def status(event: TraceEvent): (StatusCode, String) =
+      val exporter = new Collecting
+      val tracing  = OpenTelemetryTracing.exportingTo("event-attributes-spec", exporter)
+      try tracing.traceEvent(event) shouldBe Right(())
+      finally tracing.close()
+      val recorded = exporter.spans.asScala.toVector.loneElement.getStatus
+      (recorded.getStatusCode, recorded.getDescription)
+
+    def image(success: Boolean, errorMessage: Option[String] = None) =
+      TraceEvent.ImageGenerationCompleted(
+        ModelName("gpt-image-1"),
+        "generate",
+        if (success) 1 else 0,
+        "1024x1024",
+        "hd",
+        1.second,
+        success = success,
+        errorMessage = errorMessage
+      )
+
+    "be ERROR for a failed tool call, without its output" in {
+      status(TraceEvent.ToolExecuted("search", "{}", "secret", 1.second, false, at)) shouldBe (StatusCode.ERROR, "")
+    }
+
+    "be ERROR with the message for a failed image call" in {
+      status(image(success = false, Some("content policy"))) shouldBe (StatusCode.ERROR, "content policy")
+      status(image(success = false)) shouldBe (StatusCode.ERROR, "")
+    }
+
+    "be ERROR with the message for an error outside a model call" in {
+      val error = new IllegalStateException("boom")
+      status(TraceEvent.ErrorOccurred.of(error, "loading config")) shouldBe (StatusCode.ERROR, "boom")
+    }
+
+    "stay unset for a tool call and an image call that succeeded" in {
+      status(TraceEvent.ToolExecuted("search", "{}", "[]", 1.second, true, at))._1 shouldBe StatusCode.UNSET
+      status(image(success = true))._1 shouldBe StatusCode.UNSET
     }
   }
 
