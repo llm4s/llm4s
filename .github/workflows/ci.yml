@@ -1270,6 +1270,17 @@ jobs:
           fail_ci_if_error: false
           verbose: true
 
+      - name: Upload spiffe coverage to Codecov
+        if: contains(matrix.reports, 'spiffe')
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: target/out/jvm/scala-3.7.1/llm4s-spiffe/scoverage-report/scoverage.xml
+          flags: spiffe
+          slug: llm4s/llm4s
+          fail_ci_if_error: false
+          verbose: true
+
       - name: Upload azure-identity coverage to Codecov
         if: contains(matrix.reports, 'azureIdentity')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1

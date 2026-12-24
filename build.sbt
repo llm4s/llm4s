@@ -490,6 +490,7 @@ lazy val llm4s = (project in file("."))
     anthropic,
     openai,
     azureIdentity,
+    spiffe,
     secretsVault,
     secretsAws,
     openaiCompatible,
@@ -2076,6 +2077,26 @@ lazy val azureIdentity = (project in file("modules/providers/azure-identity"))
     )
   )
 
+// JWT-SVIDs from the SPIFFE Workload API (#4294). java-spiffe brings gRPC, so it is a module of its own.
+lazy val spiffe = (project in file("modules/spiffe"))
+  .dependsOn(core % "compile->compile;test->test", providerTestkit % Test, openaiCompatible % Test)
+  .settings(
+    name := "llm4s-spiffe",
+    commonSettings,
+    coverageFloor(70),
+    Test / fork                     := true,
+    Compile / mainClass             := None,
+    Compile / discoveredMainClasses := Seq.empty,
+    libraryDependencies ++= Seq(
+      Deps.spiffeCore,
+      Deps.spiffeNettyLinux % Runtime,
+      Deps.grpcApi          % Test,
+      Deps.grpcStub         % Test,
+      Deps.grpcProtobuf     % Test,
+      Deps.scalatest        % Test
+    )
+  )
+
 // HashiCorp Vault (#2479): an `ApiKeyProvider` reading a provider's API key from Vault's KV secrets engine, cached
 // and read again every refresh interval. One `GET` over llm4s's own HTTP client, so no Vault SDK and no dependency
 // beyond core; `VaultApiKeyProviderSpec` in modules/it runs it against Vault in a container (@Docker).
@@ -2335,6 +2356,7 @@ lazy val samples = (project in file("modules//samples"))
     anthropic,
     openai,
     azureIdentity,
+    spiffe,
     openaiCompatible,
     voyage,
     bedrock,
@@ -2491,6 +2513,7 @@ lazy val configPolicy = (project in file("modules/config-policy"))
     anthropic,
     openai,
     azureIdentity,
+    spiffe,
     openaiCompatible,
     bedrock,
     watsonx,
@@ -3027,6 +3050,7 @@ lazy val it = (project in file("modules/it"))
     anthropic,
     openai,
     azureIdentity,
+    spiffe,
     openaiCompatible,
     voyage,
     bedrock,
@@ -3159,6 +3183,7 @@ lazy val docs = (project in file("modules/docs"))
     anthropic,
     openai,
     azureIdentity,
+    spiffe,
     secretsVault,
     secretsAws,
     openaiCompatible,
@@ -3246,6 +3271,7 @@ lazy val docs = (project in file("modules/docs"))
       (anthropic / Compile / sources).value,
       (openai / Compile / sources).value,
       (azureIdentity / Compile / sources).value,
+      (spiffe / Compile / sources).value,
       (secretsVault / Compile / sources).value,
       (secretsAws / Compile / sources).value,
       (openaiCompatible / Compile / sources).value,

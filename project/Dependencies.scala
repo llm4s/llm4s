@@ -33,16 +33,20 @@ object Versions {
   val openaiJava = "4.69.3"
   // MIT. Only llm4s-azure-identity (#2274); no frozen module may resolve com.azure.
   val azureIdentity = "1.18.7"
-  val anthropic     = "2.65.0"
-  val jtokkit       = "1.1.0"
-  val websocket     = "1.6.0"
-  val ujson         = "4.4.3"
-  val pdfbox        = "3.0.7"
-  val tika          = "3.3.1"
-  val poi           = "5.5.1"
-  val jsoup         = "1.22.2"
-  val jna           = "5.19.1"
-  val vosk          = "0.3.45"
+  // Apache-2.0. Only llm4s-spiffe (#4294).
+  val javaSpiffe = "0.10.1"
+  // The gRPC version java-spiffe is built with; for the fake agent in llm4s-spiffe's tests.
+  val grpc      = "1.86.0"
+  val anthropic = "2.65.0"
+  val jtokkit   = "1.1.0"
+  val websocket = "1.6.0"
+  val ujson     = "4.4.3"
+  val pdfbox    = "3.0.7"
+  val tika      = "3.3.1"
+  val poi       = "5.5.1"
+  val jsoup     = "1.22.2"
+  val jna       = "5.19.1"
+  val vosk      = "0.3.45"
   // Apache-2.0. Only llm4s-jlama (#2284): the pure-Java inference engine on the JDK Vector API.
   val jlama = "0.8.4"
   // Patched versions of jlama-core's transitive jinjava and guava; see Deps.jlamaJinjava.
@@ -210,14 +214,19 @@ object Deps {
   val hikariCP   = "com.zaxxer"             % "HikariCP"        % Versions.hikariCP
   val pureConfig = "com.github.pureconfig" %% "pureconfig-core" % Versions.pureconfig
 
-  val openaiJava    = "com.openai"         % "openai-java"    % Versions.openaiJava
-  val azureIdentity = "com.azure"          % "azure-identity" % Versions.azureIdentity
-  val anthropic     = "com.anthropic"      % "anthropic-java" % Versions.anthropic
-  val jtokkit       = "com.knuddels"       % "jtokkit"        % Versions.jtokkit
-  val websocket     = "org.java-websocket" % "Java-WebSocket" % Versions.websocket
-  val ujson         = "com.lihaoyi"       %% "ujson"          % Versions.ujson
-  val pdfbox        = "org.apache.pdfbox"  % "pdfbox"         % Versions.pdfbox
-  val tika          = "org.apache.tika"    % "tika-core"      % Versions.tika
+  val openaiJava       = "com.openai"         % "openai-java"      % Versions.openaiJava
+  val azureIdentity    = "com.azure"          % "azure-identity"   % Versions.azureIdentity
+  val spiffeCore       = "io.spiffe"          % "java-spiffe-core" % Versions.javaSpiffe
+  val grpcApi          = "io.grpc"            % "grpc-api"         % Versions.grpc
+  val grpcStub         = "io.grpc"            % "grpc-stub"        % Versions.grpc
+  val grpcProtobuf     = "io.grpc"            % "grpc-protobuf"    % Versions.grpc
+  val spiffeNettyLinux = "io.spiffe"          % "grpc-netty-linux" % Versions.javaSpiffe
+  val anthropic        = "com.anthropic"      % "anthropic-java"   % Versions.anthropic
+  val jtokkit          = "com.knuddels"       % "jtokkit"          % Versions.jtokkit
+  val websocket        = "org.java-websocket" % "Java-WebSocket"   % Versions.websocket
+  val ujson            = "com.lihaoyi"       %% "ujson"            % Versions.ujson
+  val pdfbox           = "org.apache.pdfbox"  % "pdfbox"           % Versions.pdfbox
+  val tika             = "org.apache.tika"    % "tika-core"        % Versions.tika
   // Test-only (llm4s-rag): one small Tika parser module (OpenDocument, EPUB), to prove a parser module an application
   // adds is picked up from the classpath; llm4s-rag itself ships tika-core alone (#3013)
   val tikaMiscOfficeTest = "org.apache.tika"  % "tika-parser-miscoffice-module" % Versions.tika % Test
