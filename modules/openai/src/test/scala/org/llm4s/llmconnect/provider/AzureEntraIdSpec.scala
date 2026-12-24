@@ -24,7 +24,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import pureconfig.ConfigSource
 
-import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.{ ConcurrentLinkedQueue, CountDownLatch, TimeUnit }
 import java.util.concurrent.atomic.{ AtomicInteger, AtomicReference }
 import scala.jdk.CollectionConverters.*
 
@@ -345,6 +345,46 @@ class AzureEntraIdSpec extends AnyFlatSpec with Matchers with EitherValues {
     message should include("are refused")
     (message should not).include("opaqueEntraRetry")
   }
+
+  it should "mask the tokens of a request that is answered after newer requests have rotated past them" in KnownSecrets
+    .isolated {
+      // A new token for each request. The first request is answered only when two newer ones are done, and each
+      // error echoes every token sent so far. With a 401 each of the three sends two tokens.
+      Seq(403 -> 3, 401 -> 6).foreach { case (status, requests) =>
+        withClue(s"HTTP $status: ") {
+          val issued = new AtomicInteger()
+          val tokens = new AccessTokenProvider {
+            def current(): Result[Secret] =
+              Right(Secret.unregistered(s"opaqueEntraLate${status}0${issued.incrementAndGet()}"))
+          }
+          val seen      = new ConcurrentLinkedQueue[String]()
+          val firstSent = new CountDownLatch(1)
+          val newerDone = new CountDownLatch(1)
+          val (result, sent) = embedOnce { config =>
+            val provider = withTokens(tokens)(config)
+            val request  = EmbeddingRequest(Seq("b"), EmbeddingModelConfig(config.model, 2))
+            // Started here because a thread of the server would not see this test's own registry of secrets.
+            new Thread(() => {
+              firstSent.await()
+              (1 to 2).foreach(_ => provider.embed(request))
+              newerDone.countDown()
+            }).start()
+            provider
+          } { authorization =>
+            seen.add(authorization.stripPrefix("Bearer "))
+            if (seen.size == 1) {
+              firstSent.countDown()
+              newerDone.await(10, TimeUnit.SECONDS)
+            }
+            (status, s"""{"error":{"message":"refused: ${seen.asScala.mkString(", ")}"}}""")
+          }
+          sent should have size requests
+          val message = result.left.value.message
+          message should include("refused")
+          Seq(sent.head, sent.last).foreach(own => (message should not).include(own.stripPrefix("Bearer ")))
+        }
+      }
+    }
 
   it should "mask a token the service's error echoes bare (#1932)" in KnownSecrets.isolated {
     val token = "opaqueEntraEmbed00001"

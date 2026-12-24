@@ -142,29 +142,35 @@ object OpenAIEmbeddingProvider extends EmbeddingProviderDescriptor {
    * reported too and returned as the error.
    */
   def fromConfig(cfg: EmbeddingProviderConfig, tokenProvider: AccessTokenProvider): EmbeddingProvider = {
-    // The provider may be the caller's own code: each token is registered here, before it is sent.
-    val generations = new TokenGenerations
-    provider(
-      cfg,
-      () =>
-        CachingAccessTokenProvider.guarded(tokenProvider.current()).map { token =>
-          generations.rotate(token.reveal)
-          token.reveal
-        },
-      Some(rejected => Try(tokenProvider.invalidate(Secret.unregistered(rejected))): Unit),
-      None
-    )
+    val tokens = new RefreshedTokens(tokenProvider)
+    provider(cfg, () => tokens.current(), Some(tokens), None)
+  }
+
+  /** The tokens of `source`, which may be the caller's own code: each is registered here, before it is sent. */
+  final private class RefreshedTokens(source: AccessTokenProvider) {
+    private val generations = new TokenGenerations
+
+    def current(): Result[String] =
+      CachingAccessTokenProvider.guarded(source.current()).map { token =>
+        generations.rotate(token.reveal)
+        token.reveal
+      }
+
+    /** Reports a token the service refused. */
+    def rejected(token: String): Unit = Try(source.invalidate(Secret.unregistered(token))): Unit
+
+    /** Keeps `token` registered while `use` runs, however many newer requests rotate past it meanwhile. */
+    def holding[A](token: String)(use: => A): A = generations.holding(token)(use)
   }
 
   /**
-   * The provider; `bearer` gives the token for each request. `rejected`, there when `bearer` can fetch a new
-   * token, hears of one the service refused. Requests go through `supplied`, the caller's HTTP client, when there
-   * is one.
+   * The provider; `bearer` gives the token for each request, and `refreshed` is there when `bearer` can fetch a new
+   * one. Requests go through `supplied`, the caller's HTTP client, when there is one.
    */
   private def provider(
     cfg: EmbeddingProviderConfig,
     bearer: () => Result[String],
-    rejected: Option[String => Unit],
+    refreshed: Option[RefreshedTokens],
     supplied: Option[Llm4sHttpClient]
   ): EmbeddingProvider = new EmbeddingProvider {
     private val httpClient = supplied.getOrElse(Llm4sHttpClient.create(HttpClientOptions(cfg.network)))
@@ -204,18 +210,7 @@ object OpenAIEmbeddingProvider extends EmbeddingProviderDescriptor {
               )
           }
 
-      // A blank key would be sent as `Authorization: Bearer `: `bearer` refuses it before any request. A token the
-      // service refused is reported each time, so that the next call does not send the second one again.
-      def attempt(retry: Boolean): Result[HttpResponse] =
-        bearer().flatMap { token =>
-          send(token).flatMap { response =>
-            val unauthorized = response.statusCode == 401
-            if (unauthorized) rejected.foreach(report => report(token))
-            if (unauthorized && retry) attempt(retry = false) else Right(response)
-          }
-        }
-
-      attempt(retry = rejected.isDefined).flatMap { response =>
+      def reply(response: HttpResponse): Result[EmbeddingResponse] =
         response.statusCode match {
           case 200 =>
             Try {
@@ -251,7 +246,22 @@ object OpenAIEmbeddingProvider extends EmbeddingProviderDescriptor {
             logger.error(s"[OpenAIEmbeddingProvider] HTTP error: $body")
             Left(EmbeddingError(code = Some(status.toString), message = body, provider = ProviderId("openai")))
         }
-      }
+
+      // A blank key would be sent as `Authorization: Bearer `: `bearer` refuses it before any request. A token the
+      // service refused is reported each time, so that the next call does not send the second one again. A token is
+      // held until the reply, the one to the second request included, has been scrubbed and logged.
+      def attempt(retry: Boolean): Result[EmbeddingResponse] =
+        bearer().flatMap { token =>
+          def exchange(): Result[EmbeddingResponse] =
+            send(token).flatMap { response =>
+              val unauthorized = response.statusCode == 401
+              if (unauthorized) refreshed.foreach(_.rejected(token))
+              if (unauthorized && retry) attempt(retry = false) else reply(response)
+            }
+          refreshed.fold(exchange())(_.holding(token)(exchange()))
+        }
+
+      attempt(retry = refreshed.isDefined)
     }
   }
 }
