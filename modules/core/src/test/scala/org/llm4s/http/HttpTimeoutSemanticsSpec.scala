@@ -9,7 +9,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.time.{ Seconds, Span }
 
-import java.net.{ InetAddress, InetSocketAddress, ServerSocket, Socket }
+import java.net.{ ConnectException, InetAddress, InetSocketAddress, ServerSocket, Socket }
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.{ AtomicInteger, AtomicReference }
 import java.util.concurrent.{
@@ -170,7 +170,10 @@ class HttpTimeoutSemanticsSpec extends AnyFlatSpec with Matchers with BeforeAndA
       body(s"http://127.0.0.1:${silent.getLocalPort}/", asked, letGo)
     }
 
-  /** The address of a server whose queue of connections is full, so that one more is never made. */
+  /**
+   * The address of a server whose queue of connections is full, so that one more is never made. The system has to drop
+   * such a connection for it to time out: Windows refuses it at once, so the test is cancelled there.
+   */
   private def withUnreachableServer[A](body: String => A): A =
     Using.resource(new ServerSocket(0, 1, InetAddress.getLoopbackAddress)) { full =>
       val address = new InetSocketAddress(InetAddress.getLoopbackAddress, full.getLocalPort)
@@ -180,6 +183,9 @@ class HttpTimeoutSemanticsSpec extends AnyFlatSpec with Matchers with BeforeAndA
         .takeWhile(s => Try(s.connect(address, 300)).isSuccess || { s.close(); false })
         .toVector
       Using.resource(new AutoCloseable { def close(): Unit = waiting.foreach(_.close()) }) { _ =>
+        val refused =
+          Using(new Socket())(_.connect(address, 300)).failed.toOption.exists(_.isInstanceOf[ConnectException])
+        assume(!refused, "this system refuses a connection its queue has no room for (Windows)")
         body(s"http://127.0.0.1:${full.getLocalPort}/")
       }
     }
@@ -225,6 +231,16 @@ class HttpTimeoutSemanticsSpec extends AnyFlatSpec with Matchers with BeforeAndA
     // The troubleshooting guide tells a wrong URL, proxy or firewall from a slow server by this message
     s"A server that cannot be reached, $how," should "be a connection that timed out, not a request" in
       withUnreachableServer { url =>
+        Seq(http.get(url, timeout = 1.second), http.post(url, body = "{}", timeout = 1.second)).foreach {
+          case Left(error: TimeoutError) => error.message should include("connection timed out")
+          case other                     => fail(s"a TimeoutError expected, got $other")
+        }
+      }
+
+    // The JDK counts a connection as made only once TLS is agreed, so this one times out on Windows too
+    s"A server that never answers the TLS handshake, $how," should "be a connection that timed out, not a request" in
+      Using.resource(new ServerSocket(0, 50, InetAddress.getLoopbackAddress)) { silent =>
+        val url = s"https://127.0.0.1:${silent.getLocalPort}/"
         Seq(http.get(url, timeout = 1.second), http.post(url, body = "{}", timeout = 1.second)).foreach {
           case Left(error: TimeoutError) => error.message should include("connection timed out")
           case other                     => fail(s"a TimeoutError expected, got $other")
