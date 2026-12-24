@@ -153,23 +153,25 @@ private[provider] object GeminiReply {
 
   /**
    * Recursively strip additionalProperties from a JSON schema.
-   * Neither API accepts this field.
+   * Neither API accepts this field in a tool's `parameters`, nor the Gemini API in `responseSchema`.
+   *
+   * @param drop the values of `additionalProperties` to remove: by default, any
    */
-  def stripAdditionalProperties(json: ujson.Value): Unit =
+  def stripAdditionalProperties(json: ujson.Value, drop: ujson.Value => Boolean = _ => true): Unit =
     json match {
       case obj: ujson.Obj =>
         // Remove additionalProperties at this level
-        obj.value.remove("additionalProperties")
+        if (obj.value.get("additionalProperties").exists(drop)) obj.value.remove("additionalProperties")
 
         // Recurse into nested objects
-        obj.value.get("properties").foreach(props => props.obj.values.foreach(stripAdditionalProperties))
+        obj.value.get("properties").foreach(props => props.obj.values.foreach(stripAdditionalProperties(_, drop)))
 
         // Handle items in arrays
-        obj.value.get("items").foreach(stripAdditionalProperties)
+        obj.value.get("items").foreach(stripAdditionalProperties(_, drop))
 
         // Handle anyOf, oneOf, allOf
         Seq("anyOf", "oneOf", "allOf").foreach { key =>
-          obj.value.get(key).foreach(arr => arr.arr.foreach(stripAdditionalProperties))
+          obj.value.get(key).foreach(arr => arr.arr.foreach(stripAdditionalProperties(_, drop)))
         }
       case _ => // Not an object, nothing to do
     }
