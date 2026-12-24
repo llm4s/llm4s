@@ -215,12 +215,24 @@ class DeterministicCompressorSpec extends AnyFlatSpec with Matchers {
     result.head.content shouldBe "The answer is 42 [×3]."
   }
 
-  it should "leave text without repeats unchanged apart from its trailing full stop" in {
-    val messages = Seq(AssistantMessage("First step. Second step. Third step"))
+  it should "leave text without repeats as it is" in
+    Seq(
+      "First step. Second step. Third step",
+      "It is done. Is it ok?",
+      "First step. Second step.\n",
+      "To install:\n1. Open the file.\n2. Save it.\n\nTo remove:\n1. Close the app.\n 2. Delete the file."
+    ).foreach { reply =>
+      val messages = Seq(AssistantMessage(reply))
+
+      CompressionRule.compressRepetitiveContent.transform(messages) shouldBe messages
+    }
+
+  it should "add no full stop to a last sentence without one, and keep the number of a list item with its text" in {
+    val messages = Seq(AssistantMessage("Save it.\n1. Open the file.\n2. Save it.\nSave it. Is it ok?"))
 
     val result = CompressionRule.compressRepetitiveContent.transform(messages)
 
-    result.head.content shouldBe "First step. Second step. Third step."
+    result.head.content shouldBe "Save it [×2].\n1. Open the file.\n2. Save it.\nIs it ok?"
   }
 
   it should "keep the line breaks between the sentences it keeps, and end with one full stop" in {
