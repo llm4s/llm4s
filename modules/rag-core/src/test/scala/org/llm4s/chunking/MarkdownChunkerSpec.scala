@@ -7,6 +7,12 @@ class MarkdownChunkerSpec extends AnyFlatSpec with Matchers {
 
   val chunker: DocumentChunker = MarkdownChunker()
 
+  // each section is a chunk of its own
+  private val sections = ChunkingConfig(targetSize = 1, maxSize = 200, overlap = 0, minChunkSize = 0)
+
+  private def codeAndText(text: String): Seq[(Boolean, String)] =
+    chunker.chunk(text, sections).map(c => c.metadata.isCodeBlock -> c.content)
+
   "MarkdownChunker" should "handle empty text" in {
     val chunks = chunker.chunk("")
 
@@ -255,6 +261,54 @@ class MarkdownChunkerSpec extends AnyFlatSpec with Matchers {
     val code   = chunks.filter(_.metadata.isCodeBlock)
     code.map(_.content) shouldBe Seq("```py\nprint(1)\n```")
     code.map(_.metadata.language) shouldBe Seq(Some("py"))
+  }
+
+  it should "read a fence opened on a list item's line, and the text after the block as text (#4276)" in
+    Seq("1. ", "- ", "* ", "+ ", "2) ", " - ", "10.  ", "- 1. ").foreach { marker =>
+      withClue(s"[$marker] ") {
+        val in     = " " * marker.length
+        val block  = s"```bash\n$in# install deps\n${in}npm i\n$in```"
+        val text   = s"# T\n\n$marker$block\n\nafter"
+        val chunks = chunker.chunk(text, sections)
+
+        chunks.map(c => c.metadata.isCodeBlock -> c.content) shouldBe Seq(
+          false -> s"# T\n\n${marker.stripTrailing}",
+          true  -> s"```bash\n$in# install deps\n${in}npm i\n```",
+          false -> "after"
+        )
+        chunks.map(_.metadata.headings) shouldBe Seq.fill(3)(Seq("T"))
+        chunks(1).metadata.language shouldBe Some("bash")
+        chunks.map(c =>
+          c.metadata.startOffset.zip(c.metadata.endOffset).map { case (a, b) => text.substring(a, b) }
+        ) shouldBe
+          Seq(Some(s"# T\n\n${marker.stripTrailing}"), Some(block), Some("after"))
+      }
+    }
+
+  it should "read the blocks of several list items" in {
+    codeAndText("- ```\n  a\n  ```\n- ~~~\n  b\n  ~~~\n- c") shouldBe
+      Seq(false -> "-", true -> "```\n  a\n```", false -> "-", true -> "```\n  b\n```", false -> "- c")
+  }
+
+  it should "end an unclosed block with the list item it is in" in {
+    codeAndText("- ```\n  a\n\n  b\nafter\n\n# H") shouldBe
+      Seq(false -> "-", true -> "```\n  a\n\n  b\n```", false -> "after", false -> "# H")
+    codeAndText("- ```\n   \nafter") shouldBe Seq(false -> "-", false -> "after")
+  }
+
+  it should "keep a line indented with a tab in the list item's block" in {
+    codeAndText("1. ```make\n\tall:\n   ```\nafter") shouldBe
+      Seq(false -> "1.", true -> "```make\n\tall:\n```", false -> "after")
+  }
+
+  it should "leave a line that only looks like a list item with a fence as text" in
+    Seq("-```\nx", "1.```\nx", "-     ```\nx", "- ```npm i``` then run it\nx").foreach { text =>
+      codeAndText(text) shouldBe Seq(false -> text)
+    }
+
+  it should "read a long line of list markers without overflowing the stack" in {
+    val chunks = chunker.chunk("- " * 50000, ChunkingConfig(targetSize = 200000, maxSize = 200000, overlap = 0))
+    chunks.map(_.metadata.isCodeBlock) shouldBe Seq(false)
   }
 
   it should "fence a block again with more backticks than any line of its content, so that line does not close it" in {

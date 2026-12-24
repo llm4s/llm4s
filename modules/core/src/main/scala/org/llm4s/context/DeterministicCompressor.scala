@@ -182,7 +182,8 @@ final case class CompressionRule private (name: String, transform: Seq[Message] 
  * The text rules leave user messages alone: they rewrite assistant text only.
  *
  *  - '''removeRedundantPhrases''': Removes "as I mentioned before", "like I said"
- *  - '''compressRepetitiveContent''': Deduplicates repeated sentences with "×N" markers
+ *  - '''compressRepetitiveContent''': Deduplicates repeated sentences with "×N" markers, keeping the line breaks
+ *    between the others; text with a code block or JSON in it is left alone
  *  - '''truncateVerboseResponses''': Summarizes very long assistant responses
  *  - '''removeFillerWords''': Cleans "um", "well", "you know" from transcripts
  *  - '''consolidateExamples''': Merges runs of example messages of one type (user, or assistant without tool calls)
@@ -451,29 +452,52 @@ object CompressionRule {
   ).map(phrase => ("(?im)(?:^|(?<=[.!?]\\s{1,16}))" + java.util.regex.Pattern.quote(phrase) + ",\\s*(\\p{L})?").r)
 
   private def reduceRepetition(content: String): String = {
-    val sentences = content.split("\\.\\s+").filter(_.trim.nonEmpty)
-    if (sentences.length <= 1) content
-    else deduplicateWithCounts(sentences.toIndexedSeq).mkString(". ") + "."
+    val sentences = sentencesOf(content)
+    if (sentences.length <= 1 || holdsCodeOrJson(content)) content
+    else deduplicateWithCounts(sentences).map { case (sentence, end) => sentence + end }.mkString.stripTrailing
+  }
+
+  private def holdsCodeOrJson(content: String): Boolean =
+    detectContentStructure(content, content.toLowerCase(Locale.ROOT)) match {
+      case ContentStructure.Code | ContentStructure.Json => true
+      case _                                             => false
+    }
+
+  private val SentenceEnd = "\\.\\s+".r
+
+  /** The sentences of `content`, each with its end as written: the full stop and the white space after it. */
+  private def sentencesOf(content: String): Vector[(String, String)] = {
+    val ends = SentenceEnd.findAllMatchIn(content).toVector
+    val from = ends.lastOption.fold(0)(_.end)
+    val ended = (0 +: ends.map(_.end)).zip(ends).map { case (start, end) =>
+      (content.substring(start, end.start), end.matched)
+    }
+    (ended :+ (content.substring(from).stripSuffix(".") -> ".")).filter(_._1.trim.nonEmpty)
   }
 
   /**
    * Keeps the first occurrence of each sentence, in its original position, and
    * marks it with `[×N]` when the sentence occurs N > 1 times. Later copies are
-   * dropped; every other sentence is kept where it is.
+   * dropped; every other sentence is kept where it is. A dropped copy that ended
+   * a line or a paragraph still ends it.
    */
-  private def deduplicateWithCounts(sentences: Seq[String]): Seq[String] = {
+  private def deduplicateWithCounts(sentences: Seq[(String, String)]): Seq[(String, String)] = {
     val (_, kept, counts) =
-      sentences.foldLeft((Map.empty[String, Int], Vector.empty[String], Vector.empty[Int])) {
-        case ((firstIndex, kept, counts), sentence) =>
+      sentences.foldLeft((Map.empty[String, Int], Vector.empty[(String, String)], Vector.empty[Int])) {
+        case ((firstIndex, kept, counts), (sentence, end)) =>
           val normalized = normalizeSentence(sentence)
           firstIndex.get(normalized) match {
-            case None    => (firstIndex + (normalized -> kept.length), kept :+ sentence, counts :+ 1)
-            case Some(i) => (firstIndex, kept, counts.updated(i, counts(i) + 1))
+            case None => (firstIndex + (normalized -> kept.length), kept :+ (sentence -> end), counts :+ 1)
+            case Some(i) =>
+              val (last, lastEnd) = kept.last
+              val ended =
+                if (end.count(_ == '\n') > lastEnd.count(_ == '\n')) kept.init :+ (last -> end) else kept
+              (firstIndex, ended, counts.updated(i, counts(i) + 1))
           }
       }
     kept.zip(counts).map {
-      case (sentence, 1)     => sentence
-      case (sentence, count) => s"$sentence [×$count]"
+      case (sentence, 1)            => sentence
+      case ((sentence, end), count) => (s"$sentence [×$count]", end)
     }
   }
 

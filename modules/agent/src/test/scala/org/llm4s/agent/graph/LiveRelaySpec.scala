@@ -83,15 +83,29 @@ class LiveRelaySpec extends AnyFlatSpec with TestTimeLimit with Matchers with Ei
     def bodies: Vector[RelayBody] = published.asScala.toVector
     def sentEvents: Int           = bodies.map(_.events.size).sum
 
+    /** This relay for a runtime with `limits` of its own: what it cannot take, the relay still delivers. */
+    def limitedTo(limits: RelaySettings): LiveRelay = new LiveRelay:
+      def settings: RelaySettings          = limits
+      override def metrics                 = Gated.this.metrics
+      def publish(frame: RelayFrame): Unit = Gated.this.publish(frame)
+      def subscribe(id: ThreadId)(onFrame: RelayFrame => Unit): Result[RelaySubscription] =
+        Gated.this.subscribe(id)(onFrame)
+      def close(): Unit = Gated.this.close()
+
   private val watch = WatchPolicy(pollInterval = 20.millis)
 
   /**
    * Two runtimes over `store` and `relay`. With a `Gated` relay, a commit that ends a run waits until every frame closed
    * before it has been sent and reached its subscribers, as over any network that is not slower than the store: the RFC
    * drops a run's last frame for a subscriber that had none of the run's before its terminal event, so which comes first
-   * must not be left to the machine's load.
+   * must not be left to the machine's load. The second runtime uses `second`, when given.
    */
-  private def runtimes(relay: LiveRelay, store: Checkpointer = InMemoryCheckpointer(), gated: Option[Gated] = None) =
+  private def runtimes(
+    relay: LiveRelay,
+    store: Checkpointer = InMemoryCheckpointer(),
+    gated: Option[Gated] = None,
+    second: Option[LiveRelay] = None
+  ) =
     val built = new java.util.concurrent.atomic.AtomicReference[Vector[GraphRuntime]](Vector.empty)
     val settled = gated
       .orElse(relay match
@@ -101,7 +115,7 @@ class LiveRelaySpec extends AnyFlatSpec with TestTimeLimit with Matchers with Ei
       .fold(store)(g => SettledStore(store, g, () => built.get.forall(_.relayIdle)))
     val pair = (
       GraphRuntime(settled, Clock.systemUTC(), ClaimPolicy.default, watch, relay),
-      GraphRuntime(settled, Clock.systemUTC(), ClaimPolicy.default, watch, relay)
+      GraphRuntime(settled, Clock.systemUTC(), ClaimPolicy.default, watch, second.getOrElse(relay))
     )
     built.set(Vector(pair._1, pair._2))
     pair
@@ -605,8 +619,11 @@ class LiveRelaySpec extends AnyFlatSpec with TestTimeLimit with Matchers with Ei
   }
 
   it should "tell a slow listener how many events it had no room for, before the end of their run" in {
-    val relay  = Gated(new InMemoryLiveRelay(fast.withOutboundFrames(4)))
-    val (a, b) = runtimes(relay)
+    val relay = Gated(new InMemoryLiveRelay(fast))
+    // The subscriber's own limit: a relay limited so would lose frames itself when it falls behind the run. And were the
+    // end to wait for the last frame, which is dropped, it would not come within this test.
+    val limits = fast.withOutboundFrames(4).withHoldFor(60.seconds)
+    val (a, b) = runtimes(relay, second = Some(relay.limitedTo(limits)))
     val thread = newThread()
     val seen   = Seen()
     val over   = new CountDownLatch(1)

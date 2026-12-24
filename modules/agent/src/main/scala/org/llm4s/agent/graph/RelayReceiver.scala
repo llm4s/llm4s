@@ -25,7 +25,7 @@ import scala.util.Try
  *
  * @param tenant the tenant whose frames it takes; `None` takes any, for the hub's own tests
  * @param nested whether the subscriber takes delegated children's events: it is told that it misses a relayed child's
- * @param wake called, on the relay's thread, once a frame has been queued
+ * @param wake called, on the relay's thread, once a frame has been queued, or dropped for lack of room
  */
 final private[graph] class RelayReceiver(
   threadId: ThreadId,
@@ -49,7 +49,7 @@ final private[graph] class RelayReceiver(
    * How far each claim's live events went in the frames there was no room for, by token: a later frame tells of them in
    * its gap, but none may come after the last. Guarded by `lock`.
    */
-  private var turnedAway = TreeMap.empty[Long, Long]
+  private var turnedAway = TreeMap.empty[Long, TurnedAway]
 
   /** Queues `frame`, on the relay's thread; dropped when the subscriber is too slow for what comes. */
   def offer(frame: RelayFrame): Unit =
@@ -64,6 +64,7 @@ final private[graph] class RelayReceiver(
       else
         metrics.dropped("inbox_full", RelayFrame.events(frame))
         turnAway(frame)
+        wake() // it may have been the last frame a terminal event waits for
 
   /** Notes how far the events of `frame` went, if it is one this subscription would have taken. */
   private def turnAway(frame: RelayFrame): Unit =
@@ -74,7 +75,8 @@ final private[graph] class RelayReceiver(
       withLock(lock) {
         // one below the bar is of a run that lost the thread, or forged: it must not take the place of the thread's own
         if token >= bar then
-          turnedAway = turnedAway.updated(token, math.max(turnedAway.getOrElse(token, 0L), upTo))
+          val before = turnedAway.getOrElse(token, TurnedAway(0L, last = false))
+          turnedAway = turnedAway.updated(token, TurnedAway(math.max(before.upTo, upTo), before.last || body.last))
           // as for `claims`: only a forged frame has a claim far above the thread's
           if turnedAway.size > MaxClaims then turnedAway = turnedAway.removed(turnedAway.lastKey)
       }
@@ -130,9 +132,10 @@ final private[graph] class RelayReceiver(
   /** Whether a durable event has been delivered, or [[delivered]] told of the thread's last. */
   def placed: Boolean = bar != Long.MinValue
 
-  /** Whether the terminal event `record` is to wait: frames of its run have come, and not yet the last. */
+  /** Whether the terminal event `record` is to wait: frames of its run have come, and its last one still may. */
   def awaits(record: EventRecord): Boolean =
-    terminal(record.event) && claims.get(record.token.value).exists(!_.finished)
+    terminal(record.event) && claims.get(record.token.value).exists(!_.finished) &&
+      !withLock(lock)(turnedAway.get(record.token.value)).exists(_.last)
 
   /**
    * What to deliver before the terminal event `record`: the gap for the live events of its run that came when there was
@@ -143,7 +146,7 @@ final private[graph] class RelayReceiver(
     Option
       .when(terminal(record.event))(withLock(lock)(turnedAway.get(token)))
       .flatten
-      .flatMap(upTo => gapOf(upTo - claims.get(token).fold(0L)(_.accounted)))
+      .flatMap(away => gapOf(away.upTo - claims.get(token).fold(0L)(_.accounted)))
 
   /** The events to deliver now that `seq` is the last durable event delivered, in order. */
   def next(seq: Long): Vector[StreamEvent] =
@@ -221,8 +224,8 @@ final private[graph] class RelayReceiver(
     if nested then
       SubagentEvents.TaskStarted
         .unapply(StreamEvent.Live(event))
-        // decoded from what another runtime sent: a JSON null is read as a null
-        .flatMap(started => Option(started).flatMap(s => Option(s.child)))
+        // decoded from what another runtime sent: a JSON null in it is read as a null
+        .flatMap(started => Option(started.child))
         .map(child => StreamEvent.Nested(child, StreamEvent.LiveGap(0)))
     else None
 
@@ -261,6 +264,9 @@ private[graph] object RelayReceiver:
 
   final private case class Arrived(frame: RelayFrame, at: Instant)
   final private case class Accepted(body: RelayBody, at: Instant)
+
+  /** The frames of a claim there was no room for: how far their events went, and whether its last was one of them. */
+  final private case class TurnedAway(upTo: Long, last: Boolean)
 
   /** What was seen of one claim's frames. */
   final private class Claim:

@@ -72,7 +72,7 @@ trait LLMClient extends AutoCloseable {
    * Anthropic falls back to a best-effort system-prompt instruction, which is not schema-enforced.
    * Clients that do not read `responseFormat` (watsonx, Bedrock) send no schema at all. Because models may wrap
    * JSON in markdown code fences or surround it with prose, the response is normalised
-   * (fence stripped, first balanced `{...}` or `[...]` extracted) before being deserialised with
+   * (fence stripped, first balanced `{...}` outside an array extracted) before being deserialised with
    * uPickle into the expected type `A`. `A` is read from that text, so a `Long` field receives an integer above 2^53 exactly; a reader that goes through `ujson.Value` (such as a
    * bridge to another JSON library) sees it rounded to the nearest double.
    *
@@ -107,7 +107,7 @@ trait LLMClient extends AutoCloseable {
     val opts       = options.withResponseFormat(jsonSchema)
     for {
       completion <- complete(conversation, opts)
-      json = JsonReply.extract(completion.content)
+      json = JsonReply.extractObject(completion.content)
       // The reply is model output: `BoundedJson` refuses a document nested more than 512 levels
       // deep before it is parsed, since reading it into `A` below would overflow the stack (#1562)
       parsed <- BoundedJson
