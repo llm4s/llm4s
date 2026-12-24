@@ -224,14 +224,15 @@ class OpenAIEmbeddingsSpec extends AnyWordSpec with Matchers with EitherValues {
       sent.value shouldBe Some("https://gateway.example/serving/embeddings")
     }
 
-    "be refused when it is a full URL or not valid in one, naming the key and not the value" in {
-      Seq("https://user:pw@other.example/embeddings", "/my embeddings", "/models/{model}/embed").foreach { path =>
-        withClue(s"$path: ") {
-          val error = load(section(s"path = \"$path\"")).left.value
-          error shouldBe a[ConfigurationError]
-          error.message should include("llm4s.embeddings.openai.path")
-          (error.message should not).include(path)
-        }
+    "be refused when it is a full URL, not valid in one or has a fragment, naming the key and not the value" in {
+      Seq("https://user:pw@other.example/embeddings", "/my embeddings", "/models/{model}/embed", "/embed#x").foreach {
+        path =>
+          withClue(s"$path: ") {
+            val error = load(section(s"path = \"$path\"")).left.value
+            error shouldBe a[ConfigurationError]
+            error.message should include("llm4s.embeddings.openai.path")
+            (error.message should not).include(path)
+          }
       }
     }
 
