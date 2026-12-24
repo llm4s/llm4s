@@ -76,6 +76,9 @@ class VertexAIAuthProvider(
   // the `quota_project_id` of the `authorized_user` file the cached token came from
   @volatile private var quotaProjectId: Option[String] = None
   private val refreshLock                              = new Object
+  // Token lifetimes are measured on the monotonic clock, so a wall clock stepped back (NTP, a resumed VM) cannot keep a
+  // token past its life. A test replaces it; `System.nanoTime` has no origin, so only differences mean anything.
+  @volatile private[provider] var nanoTime: () => Long = () => System.nanoTime()
   // Each access token and each signed JWT assertion is registered with KnownSecrets before it is sent, so an
   // error body echoing one is scrubbed; the generation before the previous one is released.
   private val accessTokens = new TokenGenerations
@@ -84,12 +87,12 @@ class VertexAIAuthProvider(
   /** Returns a valid OAuth2 access token, fetching or refreshing as needed. */
   def getAccessToken(): Result[String] =
     cachedToken match {
-      case Some(t) if !t.isExpired => Right(t.token)
+      case Some(t) if !isExpired(t) => Right(t.token)
       case _ =>
         refreshLock.synchronized {
           cachedToken match {
-            case Some(t) if !t.isExpired => Right(t.token)
-            case _                       => fetchAndCacheToken()
+            case Some(t) if !isExpired(t) => Right(t.token)
+            case _                        => fetchAndCacheToken()
           }
         }
     }
@@ -109,6 +112,10 @@ class VertexAIAuthProvider(
    */
   private[llm4s] def quotaProject: Option[String] = quotaProjectId
 
+  private def cached(token: String, life: FiniteDuration): CachedToken = CachedToken(token, nanoTime() + life.toNanos)
+
+  private def isExpired(t: CachedToken): Boolean = nanoTime() - t.expiresAtNanos >= 0 // overflow-safe, as for nanoTime
+
   private def fetchAndCacheToken(): Result[String] =
     fetchToken().map { t =>
       accessTokens.rotate(t.token)
@@ -124,7 +131,7 @@ class VertexAIAuthProvider(
           case Some(tok) =>
             logger.debug("[VertexAI] Using GOOGLE_ACCESS_TOKEN from environment")
             quotaProjectId = None
-            Right(CachedToken(tok, System.currentTimeMillis() + EnvTokenLife.toMillis))
+            Right(cached(tok, EnvTokenLife))
           case None =>
             adcCredentialFilePath() match {
               case Some(path) => fromFile(path)
@@ -193,8 +200,7 @@ class VertexAIAuthProvider(
             val respJson  = ujson.read(response.body)
             val token     = respJson("access_token").str
             val expiresIn = Try(respJson("expires_in").num.toInt).getOrElse(3600)
-            val expiresAt = System.currentTimeMillis() + (expiresIn.toLong - 60) * 1000
-            CachedToken(token, expiresAt)
+            cached(token, (expiresIn.toLong - 60).seconds)
           }.toEither.left.map(_.toLLMError)
         } else {
           Left(
@@ -291,8 +297,7 @@ class VertexAIAuthProvider(
             val respJson  = ujson.read(response.body)
             val token     = respJson("access_token").str
             val expiresIn = Try(respJson("expires_in").num.toInt).getOrElse(3600)
-            val expiresAt = System.currentTimeMillis() + (expiresIn.toLong - 60) * 1000
-            CachedToken(token, expiresAt)
+            cached(token, (expiresIn.toLong - 60).seconds)
           }.toEither.left.map(_.toLLMError)
         } else {
           Left(
@@ -315,8 +320,7 @@ class VertexAIAuthProvider(
           val json      = ujson.read(response.body)
           val token     = json("access_token").str
           val expiresIn = Try(json("expires_in").num.toInt).getOrElse(3600)
-          val expiresAt = System.currentTimeMillis() + (expiresIn.toLong - 60) * 1000
-          CachedToken(token, expiresAt)
+          cached(token, (expiresIn.toLong - 60).seconds)
         }.toEither.left.map(_.toLLMError)
       case Right(response) =>
         logger.debug(s"[VertexAI] Metadata server returned HTTP ${response.statusCode}")
@@ -367,7 +371,6 @@ object VertexAIAuthProvider {
   /** How long a `GOOGLE_ACCESS_TOKEN` from the environment is used before the variable is read again. */
   private[provider] val EnvTokenLife: FiniteDuration = 5.minutes
 
-  private[provider] case class CachedToken(token: String, expiresAtMillis: Long) {
-    def isExpired: Boolean = System.currentTimeMillis() >= expiresAtMillis
-  }
+  /** A token and the `System.nanoTime` reading from which it is expired. */
+  private[provider] case class CachedToken(token: String, expiresAtNanos: Long)
 }
