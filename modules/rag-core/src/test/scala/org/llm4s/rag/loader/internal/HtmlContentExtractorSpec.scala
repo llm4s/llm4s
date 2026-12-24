@@ -104,6 +104,58 @@ class HtmlContentExtractorSpec extends AnyFlatSpec with Matchers {
     (result.content should not).include("Accept cookies")
   }
 
+  it should "keep a heading written as a button, as an accordion's is" in {
+    val html =
+      """<main><h1>FAQ</h1>
+        |<h2 class="accordion-header"><button type="button" aria-expanded="true">How do I get a refund?</button></h2>
+        |<div class="accordion-body">Write to us within 30 days.</div></main>""".stripMargin
+    HtmlContentExtractor.extract(html, "http://example.com").content shouldBe
+      "FAQ\n\nHow do I get a refund?\n\nWrite to us within 30 days."
+  }
+
+  it should "remove a button that is not a heading" in {
+    val html = "<main><p>Run ls.</p><button>Copy</button></main>"
+    HtmlContentExtractor.extract(html, "http://example.com").content shouldBe "Run ls."
+  }
+
+  it should "keep a callout written as an aside in the content" in {
+    val html =
+      """<main><p>Run the command.</p><aside aria-label="Caution"><p>This deletes every backup.</p></aside></main>"""
+    HtmlContentExtractor.extract(html, "http://example.com").content shouldBe
+      "Run the command.\n\nThis deletes every backup."
+  }
+
+  it should "remove an aside of links, or one outside the content" in {
+    val html =
+      """<body><aside>About the author</aside><main><p>Text.</p>
+        |<aside>See also <a href="/a">Another page</a> <a href="/b">One more page</a></aside></main></body>""".stripMargin
+    HtmlContentExtractor.extract(html, "http://example.com").content shouldBe "Text."
+  }
+
+  it should "keep the content of a page or wrapper whose class names its chrome" in {
+    val pages = Seq(
+      """<html><body class="page menu"><p>Lunch is at noon.</p></body></html>""",
+      """<html class="nav"><body><main><p>Lunch is at noon.</p></main></body></html>""",
+      """<body><div class="layout sidebar"><main><p>Lunch is at noon.</p></main></div></body>""",
+      """<body><main class="ad"><p>Lunch is at noon.</p></main></body>"""
+    )
+    pages.foreach { html =>
+      withClue(html)(HtmlContentExtractor.extract(html, "http://example.com").content shouldBe "Lunch is at noon.")
+    }
+  }
+
+  it should "still remove chrome named by a class" in {
+    val html =
+      """<body><div class="header">Logo</div><div class="sidebar"><article>Teaser</article></div>
+        |<div class="menu">Home</div><p>Text.</p><div class="ad">Buy</div></body>""".stripMargin
+    HtmlContentExtractor.extract(html, "http://example.com").content shouldBe "Text."
+  }
+
+  it should "keep an article's title in an element of class header" in {
+    val html = """<article><div class="header"><h1>Release 2.0</h1></div><p>Body.</p></article>"""
+    HtmlContentExtractor.extract(html, "http://example.com").content shouldBe "Release 2.0\n\nBody."
+  }
+
   it should "remove iframe elements" in {
     val html   = """<html><body><iframe src="http://example.com/ad"></iframe><p>Content</p></body></html>"""
     val result = HtmlContentExtractor.extract(html, "http://example.com")
