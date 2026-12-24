@@ -589,7 +589,10 @@ Collection: "hr-docs" (queryableBy: [hr-group])
 4. Return permission-filtered results
 
 `PgSearchIndex.keywordQuery` is PostgreSQL full-text search over the chunks' content, with the `english` text search
-configuration; `initializeSchema()` creates its GIN index. A `SearchIndex` of your own without `keywordQuery` serves
+configuration; `initializeSchema()` creates its GIN index. A chunk must hold every word of the question, unless
+`SearchIndex.PgConfig`'s `keywordSearch` [asks for any or some of them](hybrid-search#which-chunks-a-postgresql-keyword-query-finds).
+A word's rarity is then measured over the whole table, not the caller's collections, so it affects the scores of the
+chunks a caller may read, never which chunks they may read. A `SearchIndex` of your own without `keywordQuery` serves
 only a pipeline configured `.vectorOnly`; a hybrid query on it fails rather than quietly drop the keyword search.
 
 ### Deleting Documents
