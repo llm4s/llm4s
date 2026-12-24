@@ -7,7 +7,10 @@ import org.llm4s.llmconnect.model.{ ContentPart, Message, ToolMessage }
 import org.llm4s.types.{ ArtifactKey, ContentSize, Result }
 import org.llm4s.util.{ BoundedJson, CodePointBoundary }
 import org.slf4j.LoggerFactory
-import ujson._
+import upickle.core.BufferedValue
+
+import scala.collection.mutable
+import scala.util.Try
 
 /**
  * Handles intelligent compression and externalization of tool outputs.
@@ -20,7 +23,7 @@ import ujson._
  *
  * The compressor automatically detects content types:
  *
- *  - '''JSON/YAML''': Removes null values, empty strings, truncates large arrays
+ *  - '''JSON/YAML''': Removes null values, empty strings, truncates large arrays; numbers keep every digit
  *  - '''Logs''': Keeps head/tail, collapses repeated lines
  *  - '''Errors''': Preserves error message and top stack frames
  *  - '''Binary''': a `data:` URI, a run of base64, or text that is mostly control characters; externalized
@@ -249,49 +252,56 @@ object ToolOutputCompressor {
   private def compressStructuredData(content: String): Result[String] =
     parseJsonSafely(content) match {
       case Right(json) =>
-        val compressed = compressJsonRecursively(json)
-        Right(ujson.write(compressed, indent = -1))
+        Right(BufferedValue.transform(compressJsonRecursively(json), ujson.StringRenderer()).toString)
       case Left(_) =>
         logger.debug("Content is not valid JSON, applying generic text compression")
         compressGenericText(content)
     }
 
-  // A tool result is untrusted: one nested more than 512 levels deep is refused before it is parsed,
-  // as `compressJsonRecursively` and `ujson.write` recurse once per level (#1562), and is then
-  // compressed as text like any other content that is not JSON
-  private def parseJsonSafely(content: String): Result[Value] =
-    BoundedJson
-      .read(content)
-      .left
+  // A tool result is untrusted: one nested more than 512 levels deep is refused before it is parsed, as
+  // `compressJsonRecursively` and the renderer recurse once per level (#1562), and is then compressed as text like
+  // any other content that is not JSON. It is parsed into a `BufferedValue`, which holds each number as it was
+  // written: a `ujson.Value` holds a `Double`, and an id over 2^53 read into one comes back as another id.
+  private def parseJsonSafely(content: String): Result[BufferedValue] =
+    (if (BoundedJson.exceedsDepth(content)) Left(BoundedJson.tooDeep())
+     else Try(ujson.transform(content, BufferedValue.Builder)).toEither).left
       .map(_ => ContextError.schemaCompressionFailed("ToolOutputCompressor", "Failed to parse JSON content"))
 
-  private def compressJsonRecursively(value: Value): Value = value match {
-    case obj: Obj =>
-      val filtered = obj.value.filter {
-        case (_, Null)                    => false // Drop null values
-        case (_, Str(""))                 => false // Drop empty strings
-        case (_, Arr(arr)) if arr.isEmpty => false // Drop empty arrays
-        case _                            => true
+  /** Drops empty fields and the middle of long arrays; every value kept is as it was written, and in its place. */
+  private def compressJsonRecursively(value: BufferedValue): BufferedValue = value match {
+    case BufferedValue.Obj(fields, jsonableKeys, index) =>
+      // the last occurrence of a repeated key counts, as it does for a `ujson.Value`
+      val distinct = mutable.LinkedHashMap.from(fields.map { case (key, field) => keyText(key) -> (key, field) })
+      val kept = distinct.values.collect {
+        case (key, field) if !isEmptyField(field) => key -> compressJsonRecursively(field)
       }
+      BufferedValue.Obj(kept.to(mutable.ArrayBuffer), jsonableKeys, index)
 
-      Obj.from(filtered.view.mapValues(compressJsonRecursively).toMap)
-
-    case arr: Arr if arr.value.length > 20 =>
+    case BufferedValue.Arr(items, index) if items.length > 20 =>
       // Cap large arrays: head 10 + tail 10 + count marker
-      val head    = arr.value.take(10).map(compressJsonRecursively)
-      val tail    = arr.value.takeRight(10).map(compressJsonRecursively)
-      val skipped = arr.value.length - 20
+      val head    = items.take(10).map(compressJsonRecursively)
+      val tail    = items.takeRight(10).map(compressJsonRecursively)
+      val skipped = items.length - 20
 
-      val marker = Str(s"...[+$skipped items]...")
-      Arr.from(head ++ Seq(marker) ++ tail)
+      val marker = BufferedValue.Str(s"...[+$skipped items]...", index)
+      BufferedValue.Arr((head :+ marker) ++ tail, index)
 
-    case arr: Arr =>
-      Arr.from(arr.value.map(compressJsonRecursively))
-
-    case Num(n) if n.isWhole && n > 1000 =>
-      Num(math.round(n.toDouble).toDouble) // Round large numbers
+    case BufferedValue.Arr(items, index) => BufferedValue.Arr(items.map(compressJsonRecursively), index)
 
     case other => other
+  }
+
+  /** Null, an empty string or an empty array. */
+  private def isEmptyField(value: BufferedValue): Boolean = value match {
+    case BufferedValue.Null(_)       => true
+    case BufferedValue.Str(text, _)  => text.length == 0
+    case BufferedValue.Arr(items, _) => items.isEmpty
+    case _                           => false
+  }
+
+  private def keyText(key: BufferedValue): String = key match {
+    case BufferedValue.Str(text, _) => text.toString
+    case other                      => other.toString
   }
 
   private def compressLogContent(content: String): Result[String] = {
@@ -406,10 +416,10 @@ object ToolOutputCompressor {
     }
   }
 
-  private def countJsonFields(value: Value): Int = value match {
-    case obj: Obj => obj.value.size
-    case arr: Arr => arr.value.length
-    case _        => 1
+  private def countJsonFields(value: BufferedValue): Int = value match {
+    case BufferedValue.Obj(fields, _, _) => fields.map((key, _) => keyText(key)).distinct.size
+    case BufferedValue.Arr(items, _)     => items.length
+    case _                               => 1
   }
 
   private def createContentPointer(externalized: ExternalizedContent): String =
