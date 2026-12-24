@@ -3,8 +3,8 @@
 Issue #3458. Follows from the AG-UI design (`2026-12-01-agui-protocol-design.md`, settled point 1) and RFC 0012
 (`docs/rfcs/0012-agui-protocol.md`), which settled in-process runs only; the maintainer asked on #3449 for "a
 cross-instance relay of live events" to be its own issue. This document settles the issue's open points (ordering, the
-cost of a notify per delta, encryption on the wire) and slices the work. Slice R1 is built, and "As built (slice R1)"
-below says where it departs from this; R2 to R4 are not built yet.
+cost of a notify per delta, encryption on the wire) and slices the work. Slices R1 and R2 are built, and "As built"
+below says where they depart from this; R3 and R4 are not built yet.
 
 ## Open questions for the maintainer
 
@@ -432,7 +432,8 @@ Where the code departs from the above or RFC 0015, or settles what they left ope
 - **Events there was no room for are told of at the end of their run.** A frame dropped as `inbox_full` may be the
   run's last, with none after it whose gap would count it. So the receiver notes how far the events of such a frame
   went, if it is one it could have shown (its thread, tenant, age, claim and events), and a `LiveGap` for what no
-  later frame told of comes before the run's terminal event.
+  later frame told of comes before the run's terminal event. That event does not wait for a last frame that was dropped
+  so.
 - **What a subscription remembers is bounded.** The claims whose terminal event it delivered are kept for twice
   `maxAge`, and let go only as a later run ends, whose claim then refuses their frames as `superseded`. Of claims' frame
   counts it keeps at most 64, the highest tokens let go first, as only a forged frame has a claim far above the thread's.
@@ -461,6 +462,29 @@ Where the code departs from the above or RFC 0015, or settles what they left ope
   together.
 - **`InMemoryLiveRelay`** delivers on one virtual thread that lives only while frames wait, so an unclosed relay holds
   no thread.
+
+## As built (slice R2)
+
+- **The place is `relay`**, in the scope of the thread: `PayloadCipher.ofThread` puts the thread id under the tag and in
+  the subkey already, so the place does not name it again. Nothing the store seals has that place, so neither a stored
+  value nor a frame passes for the other.
+- **`EncryptingLiveRelay` counts what it refuses**, as `seal`, and drops it before the runtime sees it. The runtime's own
+  `seal` count is then of frames that opened and still could not be read.
+- **A frame that cannot be sealed is dropped as `seal_failed`**, a reason of its own: `keys` has no key for the tenant,
+  or threw. It is never sent in plain. Its events are counted before the frame's own are sealed, so the count is exact,
+  and a subscriber is told of them as a `LiveGap` by the next frame that is sent.
+- **A frame that cannot be sealed, and one that cannot be opened, are logged as warnings**, each kind once an hour at
+  most and otherwise at DEBUG: a key missing everywhere would otherwise show only in the metrics, which are off by
+  default, while anyone who can write to the channel could fill the log, or use up a warning given only once.
+- **Any key the source can read with opens a frame**, a retired or another tenant's too, as for the store:
+  `EncryptionKeySource.key` does not say whose a key is. So "a forged frame is refused" holds against whoever has none of
+  them. The guide says what to do once a key has leaked.
+- **The inner relay counts a sealed frame it drops as one event**, as it cannot see how many it holds. The subscriber's
+  `LiveGap` is exact, once a later frame of the run arrives.
+- **The depth of a frame is checked before it is opened too**, so that with plaintext reads on a frame nested without end
+  is refused as `seal`, as R1 refuses it, and never overflows the relay's thread.
+- **`EncryptionSettings.plaintextReads` takes frames in plain too**, for a deployment that switches sealing on one
+  instance at a time. Off by default. While it is on, whoever can write to the channel can forge a frame.
 
 ## Prior art
 

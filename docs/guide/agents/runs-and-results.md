@@ -190,7 +190,8 @@ the decoded answer.
 **Reading an answer yourself.** Code that judges an answer before the agent accepts it, a `wrapModelCall`
 middleware say, should find its JSON exactly as the agent will. `JsonReply` (`llm4s-core`) is the routine the agent,
 `completeStructured` and `decodeOutput` use: it strips a code fence, skips prose, and takes the first balanced block
-that parses.
+that parses. One difference: an agent built with `withOutput` always answers with an object, so it also passes over an
+array in the prose before it, such as the citation `[1]`, which `JsonReply` returns.
 
 ```scala
 import org.llm4s.llmconnect.JsonReply

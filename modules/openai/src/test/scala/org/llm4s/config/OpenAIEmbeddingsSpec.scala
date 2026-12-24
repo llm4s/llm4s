@@ -6,8 +6,11 @@ import org.llm4s.types.ProviderModelTypes.{ BaseUrl, ModelName, ProviderId }
 import org.llm4s.security.Secret
 import com.typesafe.config.{ ConfigFactory, ConfigResolveOptions }
 // scalafix:on DisableSyntax.NoConfigFactory
-import org.llm4s.llmconnect.EmbeddingClient
-import org.llm4s.llmconnect.config.{ EmbeddingProviderConfig, ModelDimensionRegistry }
+import org.llm4s.error.ConfigurationError
+import org.llm4s.http.{ HttpResponse, MockHttpClient }
+import org.llm4s.llmconnect.{ EmbeddingClient, EmbeddingClientOptions }
+import org.llm4s.llmconnect.config.{ EmbeddingModelConfig, EmbeddingProviderConfig, ModelDimensionRegistry }
+import org.llm4s.llmconnect.model.EmbeddingRequest
 import org.llm4s.llmconnect.provider.OpenAIEmbeddingProvider
 import org.llm4s.llmconnect.spi.ProviderRegistry
 import org.llm4s.model.ModelRegistryService
@@ -199,6 +202,45 @@ class OpenAIEmbeddingsSpec extends AnyWordSpec with Matchers with EitherValues {
         "llm4s.embeddings.openai in application.conf"
       // Not the removed legacy chat path.
       (error should not).include("llm4s.openai.apiKey")
+    }
+  }
+
+  "llm4s.embeddings.openai.path" should {
+
+    def section(path: String) =
+      s"""llm4s.embeddings {
+         |  model = "openai/text-embedding-3-small"
+         |  openai { apiKey = "sk-test", baseUrl = "https://gateway.example/serving", $path }
+         |}""".stripMargin
+
+    "be the path a client posts to" in {
+      val http = new MockHttpClient(HttpResponse(200, """{"data":[{"embedding":[1.0]}]}"""))
+      val sent = for {
+        config <- load(section("path = \"/embeddings\""))
+        client <- EmbeddingClient.from(config, EmbeddingClientOptions.default.withHttpClient(http))
+        _      <- client.embed(EmbeddingRequest(Seq("a"), EmbeddingModelConfig(config.model, 1)))
+      } yield http.lastUrl
+
+      sent.value shouldBe Some("https://gateway.example/serving/embeddings")
+    }
+
+    "be refused when it is a full URL or not valid in one, naming the key and not the value" in {
+      Seq("https://user:pw@other.example/embeddings", "/my embeddings", "/models/{model}/embed").foreach { path =>
+        withClue(s"$path: ") {
+          val error = load(section(s"path = \"$path\"")).left.value
+          error shouldBe a[ConfigurationError]
+          error.message should include("llm4s.embeddings.openai.path")
+          (error.message should not).include(path)
+        }
+      }
+    }
+
+    "come from OPENAI_EMBEDDING_PATH" in {
+      val merged = ConfigFactory
+        .parseString("OPENAI_EMBEDDING_PATH = \"/embeddings\"")
+        .withFallback(ConfigFactory.parseResourcesAnySyntax("reference"))
+        .resolve()
+      merged.getString("llm4s.embeddings.openai.path") shouldBe "/embeddings"
     }
   }
 

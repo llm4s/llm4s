@@ -20,7 +20,7 @@ dependencies are scanned for known vulnerabilities.
   It is a separate job, so a failure there turns the run red without touching Maven Central, the Release, the docs
   deploy or the container image. Attaching it re-uploads over an existing file, so re-running the job is safe.
 - **Not on Maven Central.** Up to 0.6.0 each module also published a `-cyclonedx.json` beside its jar. From the
-  next release it does not: Sonatype limits the organisation to 1,100 uploaded files a month, and the Release
+  next release it does not: a release may upload at most 1,500 files to Maven Central, and the Release
   copies are the pruned, checked ones (see [What is published](../contribute/release#what-is-published-to-maven-central)).
 - **On every pull request.** CI builds and validates the same files and uploads them as the `sbom` workflow artifact
   for 14 days, so a change that breaks their generation is found before a release.
@@ -30,7 +30,7 @@ dependencies are scanned for known vulnerabilities.
 Each BOM lists the **runtime dependency tree** of one module as resolved by the build: group, name, version, hashes
 and a `pkg:maven` package URL for every library, plus the dependency graph between them. They describe the module's
 compile and runtime classpath, so test frameworks such as ScalaTest are not listed (the exceptions are
-`llm4s-provider-testkit`, `llm4s-agent-testkit`, `llm4s-rag-testkit` and `llm4s-memory-testkit`, whose published APIs are built on ScalaTest, so
+`llm4s-provider-testkit`, `llm4s-agent-testkit`, `llm4s-rag-testkit`, `llm4s-rag-loader-testkit` and `llm4s-memory-testkit`, whose published APIs are built on ScalaTest, so
 ScalaTest is a real dependency of them).
 
 A project that a module depends on only for its tests (`dependsOn(other % Test)`, for example the provider test kit)

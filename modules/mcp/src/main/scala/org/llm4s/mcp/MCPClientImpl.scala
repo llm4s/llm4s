@@ -209,8 +209,17 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
     withSessionLock[Unit] {
       if (initialized) Right(())
       else if (closesDone < closesSeen || closesBegun.get != closesSeen) Left(wasClosed)
-      else connect(closesSeen).flatMap { case (transportImpl, response) => completeHandshake(transportImpl, response) }
+      else
+        connect(closesSeen)
+          .flatMap { case (transportImpl, response) => completeHandshake(transportImpl, response) }
+          .map(_ => recovered(Right(())))
     }
+  }
+
+  /** Notes a handshake's outcome for the requests that found the session before it lost. Holding `sessionLock`. */
+  private def recovered(outcome: Result[Unit]): Unit = {
+    lastRecovery = outcome
+    sessionEpoch += 1
   }
 
   private def initialized: Boolean = transport.exists(t => ready.exists(_ eq t))
@@ -286,7 +295,7 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
   ): Result[JsonRpcResponse] =
     // Taken under the lock, so a request made while a recovery runs waits for it (#4093)
     // The epoch is read before the request is built, not taken from the session id the request carried.
-    // If another call recovers to a new session and that one expires too before this request is sent,
+    // If another call recovers, or initialize() runs, and the new session expires too before this request is sent,
     // recover() skips the handshake and this request's one retry fails. That needs two expiries within one
     // request's window, and MCPSessionLost means the server did not run the request, so nothing runs twice.
     withSessionLock[Long](Right(sessionEpoch)).flatMap { epoch =>
@@ -298,16 +307,19 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
     }
 
   /**
-   * Runs the handshake again, unless another request has made an attempt since `seenEpoch`: then that attempt's
-   * outcome, a failure too, is shared, so one loss of the session costs one handshake however many calls saw it.
+   * Runs the handshake again, unless another request has made an attempt since `seenEpoch`, or `initialize()` has
+   * succeeded: then that outcome, a failure too, is shared, so one loss of the session costs one handshake however many
+   * calls saw it.
    *
    * It runs on `transportImpl`, the transport the session was lost on, or not at all: once the client has been closed
-   * that is no longer its transport, and one opened here for a call that is about to fail would never be closed.
+   * that is no longer its transport, and one opened here for a call that is about to fail would never be closed. Nor is
+   * a success on another transport shared then, but a failure is: one over the protocol version closes the transport.
    */
   private def recover(transportImpl: MCPTransportImpl, seenEpoch: Long, lost: MCPSessionLost): Result[Unit] =
     withSessionLock[Unit] {
-      if (sessionEpoch != seenEpoch) lastRecovery
-      else if (!transport.exists(_ eq transportImpl))
+      val current = transport.exists(_ eq transportImpl)
+      if (sessionEpoch != seenEpoch && (current || lastRecovery.isLeft)) lastRecovery
+      else if (!current)
         Left(SimpleError(s"MCP client for ${config.name} was closed during the call"))
       else {
         logger.warn(s"MCP server ${config.name}: ${lost.message}; running the handshake again and retrying once")
@@ -317,8 +329,7 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
           // this caller's own interrupt, not the server's answer: the next call makes its own attempt
           case Left(_: CancelledError) => outcome
           case _ =>
-            lastRecovery = outcome
-            sessionEpoch += 1
+            recovered(outcome)
             outcome
         }
       }

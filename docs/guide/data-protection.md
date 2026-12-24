@@ -137,8 +137,8 @@ the strongest defence is to give an agent only the tools and permissions its tas
 ## Data at rest and data retention
 
 - **Encrypt what an agent stores.** `EncryptingCheckpointer`, `EncryptingRunQueue` and `EncryptingLongTermStore`
-  (`org.llm4s.agent.encryption`, experimental) wrap any store with per-tenant keys. See
-  [encrypting what the store holds](agents/checkpoint-encryption).
+  (`org.llm4s.agent.encryption`, experimental) wrap any store with per-tenant keys, and `EncryptingLiveRelay` the
+  live events sent between processes. See [encrypting what the store holds](agents/checkpoint-encryption).
 - **Delete on request.** `Agent.forget(threadId)` removes a thread; memories and vector stores delete by id or
   metadata filter. `RetentionPolicy` prunes old history. See
   [deleting a user's data](#deleting-a-users-data).

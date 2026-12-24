@@ -1,5 +1,13 @@
 package org.llm4s.agent.graph
 
+import org.llm4s.agent.encryption.{
+  EncryptingLiveRelay,
+  EncryptionError,
+  EncryptionKey,
+  EncryptionKeySource,
+  KeyId,
+  StaticKeySource
+}
 import org.llm4s.agent.graph.GraphTestSupport.*
 import org.llm4s.agent.metrics.{ AgentMetrics, RecordingMetrics }
 import org.llm4s.config.RuntimeConfigLoader
@@ -75,15 +83,29 @@ class LiveRelaySpec extends AnyFlatSpec with TestTimeLimit with Matchers with Ei
     def bodies: Vector[RelayBody] = published.asScala.toVector
     def sentEvents: Int           = bodies.map(_.events.size).sum
 
+    /** This relay for a runtime with `limits` of its own: what it cannot take, the relay still delivers. */
+    def limitedTo(limits: RelaySettings): LiveRelay = new LiveRelay:
+      def settings: RelaySettings          = limits
+      override def metrics                 = Gated.this.metrics
+      def publish(frame: RelayFrame): Unit = Gated.this.publish(frame)
+      def subscribe(id: ThreadId)(onFrame: RelayFrame => Unit): Result[RelaySubscription] =
+        Gated.this.subscribe(id)(onFrame)
+      def close(): Unit = Gated.this.close()
+
   private val watch = WatchPolicy(pollInterval = 20.millis)
 
   /**
    * Two runtimes over `store` and `relay`. With a `Gated` relay, a commit that ends a run waits until every frame closed
    * before it has been sent and reached its subscribers, as over any network that is not slower than the store: the RFC
    * drops a run's last frame for a subscriber that had none of the run's before its terminal event, so which comes first
-   * must not be left to the machine's load.
+   * must not be left to the machine's load. The second runtime uses `second`, when given.
    */
-  private def runtimes(relay: LiveRelay, store: Checkpointer = InMemoryCheckpointer(), gated: Option[Gated] = None) =
+  private def runtimes(
+    relay: LiveRelay,
+    store: Checkpointer = InMemoryCheckpointer(),
+    gated: Option[Gated] = None,
+    second: Option[LiveRelay] = None
+  ) =
     val built = new java.util.concurrent.atomic.AtomicReference[Vector[GraphRuntime]](Vector.empty)
     val settled = gated
       .orElse(relay match
@@ -93,7 +115,7 @@ class LiveRelaySpec extends AnyFlatSpec with TestTimeLimit with Matchers with Ei
       .fold(store)(g => SettledStore(store, g, () => built.get.forall(_.relayIdle)))
     val pair = (
       GraphRuntime(settled, Clock.systemUTC(), ClaimPolicy.default, watch, relay),
-      GraphRuntime(settled, Clock.systemUTC(), ClaimPolicy.default, watch, relay)
+      GraphRuntime(settled, Clock.systemUTC(), ClaimPolicy.default, watch, second.getOrElse(relay))
     )
     built.set(Vector(pair._1, pair._2))
     pair
@@ -471,6 +493,47 @@ class LiveRelaySpec extends AnyFlatSpec with TestTimeLimit with Matchers with Ei
     sub.cancel()
   }
 
+  // Gated sees each frame as the runtime sent it, and the relay under it only what is sealed (slice R2)
+  "A relay that encrypts" should "bring a run's live events to another runtime, and show its channel none of them" in {
+    val channel = new InMemoryLiveRelay(fast)
+    val relay   = Gated(EncryptingLiveRelay(channel, StaticKeySource(EncryptionKey.generate(KeyId("k")))))
+    val (a, b)  = runtimes(relay)
+    val thread  = newThread()
+    val seen    = Seen()
+    val wire    = new CopyOnWriteArrayList[RelayFrame]()
+    val tap     = channel.subscribe(thread)(wire.add(_): Unit).value
+    val sub     = following(b, thread)(seen)
+    run(a, thread, chain(steps = 2, live = 2))
+    eventually(seen.ended shouldBe true)
+    seen.texts shouldBe Vector("0.1", "0.2", "1.1", "1.2")
+    wire.asScala should not be empty
+    wire.asScala.foreach(f => f.envelope.obj.keySet shouldBe Set("llm4s:enc"))
+    sub.cancel()
+    tap.cancel()
+  }
+
+  it should "tell a subscriber of the events of frames it had no key for" in {
+    val only  = EncryptionKey.generate(KeyId("k"))
+    val asked = new AtomicInteger()
+    // the second and third frames find none: a step's one event is a frame of its own
+    val keys = new EncryptionKeySource:
+      def current(tenantId: Option[TenantId]): Result[EncryptionKey] =
+        if Set(2, 3)(asked.incrementAndGet()) then Left(EncryptionError.NoCurrentKey(tenantId)) else Right(only)
+      def key(keyId: KeyId): Result[EncryptionKey] = Right(only)
+    val (a, b) = runtimes(EncryptingLiveRelay(new InMemoryLiveRelay(fast.withHoldFor(60.seconds)), keys))
+    val thread = newThread()
+    val seen   = Seen()
+    val first  = new CountDownLatch(1)
+    val sub = following(b, thread) { event =>
+      seen(event); if seen.texts.contains("0.1") then first.countDown()
+    }
+    // the run goes on once its first event has come: from then on its end waits for its last frame
+    run(a, thread, chain(steps = 4, live = 1, gate = Some((1, first))))
+    eventually(seen.ended shouldBe true)
+    seen.texts shouldBe Vector("0.1", "gap 2", "3.1")
+    sub.cancel()
+  }
+
   "A relay that is full or slow" should "cost live events, counted, and never the run" in {
     val metrics = new RecordingMetrics
     val inner   = new InMemoryLiveRelay(fast.withOutboundFrames(1), metrics)
@@ -556,8 +619,11 @@ class LiveRelaySpec extends AnyFlatSpec with TestTimeLimit with Matchers with Ei
   }
 
   it should "tell a slow listener how many events it had no room for, before the end of their run" in {
-    val relay  = Gated(new InMemoryLiveRelay(fast.withOutboundFrames(4)))
-    val (a, b) = runtimes(relay)
+    val relay = Gated(new InMemoryLiveRelay(fast))
+    // The subscriber's own limit: a relay limited so would lose frames itself when it falls behind the run. And were the
+    // end to wait for the last frame, which is dropped, it would not come within this test.
+    val limits = fast.withOutboundFrames(4).withHoldFor(60.seconds)
+    val (a, b) = runtimes(relay, second = Some(relay.limitedTo(limits)))
     val thread = newThread()
     val seen   = Seen()
     val over   = new CountDownLatch(1)

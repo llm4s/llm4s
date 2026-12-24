@@ -1005,13 +1005,13 @@ jobs:
           verbose: true
 
       # Leg `rag`
-      - name: Upload rag coverage to Codecov
-        if: contains(matrix.reports, 'rag')
+      - name: Upload rag-core coverage to Codecov
+        if: contains(matrix.reports, 'ragCore')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: target/out/jvm/scala-3.7.1/llm4s-rag/scoverage-report/scoverage.xml
-          flags: rag
+          files: target/out/jvm/scala-3.7.1/llm4s-rag-core/scoverage-report/scoverage.xml
+          flags: rag-core
           slug: llm4s/llm4s
           fail_ci_if_error: false
           verbose: true
@@ -1023,6 +1023,50 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-eval/scoverage-report/scoverage.xml
           flags: eval
+          slug: llm4s/llm4s
+          fail_ci_if_error: false
+          verbose: true
+
+      - name: Upload rag-loader-api coverage to Codecov
+        if: contains(matrix.reports, 'ragLoaderApi')
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: target/out/jvm/scala-3.7.1/llm4s-rag-loader-api/scoverage-report/scoverage.xml
+          flags: rag-loader-api
+          slug: llm4s/llm4s
+          fail_ci_if_error: false
+          verbose: true
+
+      - name: Upload rag-loader-testkit coverage to Codecov
+        if: contains(matrix.reports, 'ragLoaderTestkit')
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: target/out/jvm/scala-3.7.1/llm4s-rag-loader-testkit/scoverage-report/scoverage.xml
+          flags: rag-loader-testkit
+          slug: llm4s/llm4s
+          fail_ci_if_error: false
+          verbose: true
+
+      - name: Upload rag-documents coverage to Codecov
+        if: contains(matrix.reports, 'ragDocuments')
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: target/out/jvm/scala-3.7.1/llm4s-rag-documents/scoverage-report/scoverage.xml
+          flags: rag-documents
+          slug: llm4s/llm4s
+          fail_ci_if_error: false
+          verbose: true
+
+      - name: Upload rag-s3 coverage to Codecov
+        if: contains(matrix.reports, 'ragS3')
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: target/out/jvm/scala-3.7.1/llm4s-rag-s3/scoverage-report/scoverage.xml
+          flags: rag-s3
           slug: llm4s/llm4s
           fail_ci_if_error: false
           verbose: true
@@ -2026,7 +2070,7 @@ jobs:
 
       - name: Run containerised integration tests
         env:
-          COVERAGE_MODULES: rag vectorstoreElasticsearch vectorstoreRedis memoryPostgres knowledgegraphNeo4j knowledgegraphPostgres agentCheckpointPostgres secretsVault secretsAws
+          COVERAGE_MODULES: ragCore vectorstoreElasticsearch vectorstoreRedis memoryPostgres knowledgegraphNeo4j knowledgegraphPostgres agentCheckpointPostgres secretsVault secretsAws
           LLM4S_IT_STRICT: "true"
           PGVECTOR_TEST_URL: jdbc:postgresql://localhost:5432/postgres
           PGVECTOR_USER: postgres
@@ -2077,12 +2121,12 @@ jobs:
           sbt "$set_all" testIntegration "${reports[@]}"
 
       # One upload per module in COVERAGE_MODULES, under the same flag as that module's coverage-leg upload.
-      - name: Upload rag integration coverage to Codecov
+      - name: Upload rag-core integration coverage to Codecov
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: target/out/jvm/scala-3.7.1/llm4s-rag/scoverage-report/scoverage.xml
-          flags: rag
+          files: target/out/jvm/scala-3.7.1/llm4s-rag-core/scoverage-report/scoverage.xml
+          flags: rag-core
           slug: llm4s/llm4s
           fail_ci_if_error: false
           verbose: true
@@ -2234,7 +2278,8 @@ jobs:
       # The Maven Central bundle `sbt ci-release` uploads, built as the release builds it but signed with a throwaway key
       # and never uploaded: `publishSigned` at a release version writes the local staging directory, and `sonaBundle`
       # (project/CentralBundle.scala) zips it, failing on a checksum of a signature, a CycloneDX SBOM, a file without its
-      # .asc, .md5 and .sha1, more than 16 files for one artifact, or more than Sonatype's 1,100 files a month in all.
+      # .asc, .md5 and .sha1, more than 16 files for one artifact, or more than 1,500 files in
+      # all (half of Sonatype's 3,000 a month).
       # The classes are already compiled by the step above.
       - name: Dry-run the Maven Central bundle
         if: ${{ !cancelled() && steps.publish.outcome == 'success' }}

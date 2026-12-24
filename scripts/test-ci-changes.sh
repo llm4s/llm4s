@@ -374,8 +374,8 @@ real 'this repo: a media change runs all four legs in full' \
   'legs.map { |r| r.reject { |k, _| k == "reports" } } == full && legs.all? { |r| r["reports"] == r["modules"] } && kv["full"] == "false"' \
   "touchp modules/media/src/main/scala/org/llm4s/media/X.scala"
 real 'this repo: a rag-only change runs one or two legs, no core' \
-  'legs.size <= 2 && !sel.include?("core") && sel.include?("rag") && legs.sum { |r| r["modules"].size } <= 10' \
-  "touchp modules/rag/src/main/scala/org/llm4s/rag/RAG.scala"
+  'legs.size <= 2 && !sel.include?("core") && sel.include?("ragCore") && legs.sum { |r| r["modules"].size } <= 10' \
+  "touchp modules/rag-core/src/main/scala/org/llm4s/rag/RAG.scala"
 real 'this repo: an agent-tools change runs only its leg' 'legs.map { |r| r["leg"] } == ["core"] && legs[0]["modules"].include?("agentTools")' \
   "touchp modules/agent-tools/src/main/scala/org/llm4s/toolapi/builtin/X.scala"
 real 'this repo: an openai change reaches the providers leg and the agent, not core' \
@@ -409,12 +409,12 @@ owncase() {
     ' "$WORK/own.out" "$2"; then ok "$1"; else bad "$1" "$(grep -vE '^(modules|legs)=' "$WORK/own.out" | tr '\n' ' ')"; fi
 }
 owncase 'this repo: a rag change runs rag on Windows, not the workspace, speech, image or it' \
-  'kv["windows"] == "true" && w.include?("rag") && (w & %w[workspaceShared workspaceRunner workspaceClient speech image it]).empty?' \
-  "touchp modules/rag/src/main/scala/org/llm4s/rag/X.scala"
+  'kv["windows"] == "true" && w.include?("ragCore") && (w & %w[workspaceShared workspaceRunner workspaceClient speech image it]).empty?' \
+  "touchp modules/rag-core/src/main/scala/org/llm4s/rag/X.scala"
 owncase 'this repo: an image change runs image, and it'"'"'s vision-client suites (WINDOWS_VIA)' \
   '(w & %w[image it]).size == 2' "touchp modules/image/src/main/scala/org/llm4s/imageprocessing/X.scala"
 owncase 'this repo: a listed core source runs core'"'"'s suites, and it'"'"'s because it reaches image' \
-  '(w & %w[core image it rag]).size == 4' "touchp modules/core/src/main/scala/org/llm4s/util/PrivateSqliteFile.scala"
+  '(w & %w[core image it ragCore]).size == 4' "touchp modules/core/src/main/scala/org/llm4s/util/PrivateSqliteFile.scala"
 owncase 'this repo: a listed it suite runs it on Windows (its own file, despite WINDOWS_VIA)' \
   'kv["windows"] == "true" && w == %w[it]' \
   "touchp modules/it/src/test/scala/org/llm4s/imageprocessing/provider/OpenAIVisionClientTest.scala"
@@ -449,8 +449,8 @@ owncase 'this repo: a floor bump (memory fp.test) selects memory and its Windows
   'm = kv["modules"].split; m.include?("memory") && !m.include?("core") && w == %w[memory] && kv["full"] == "false" && kv["legs"].scan(/"reports":\[([^\]]*)\]/).flatten == [%q("memory")]' \
   "echo '// x' >> build.sbt; fp 'g[\"projects\"][\"memory\"][\"fp\"][\"test\"] = \"0\"'"
 owncase 'this repo: a library bump in rag (fp.compile) selects rag and its dependents' \
-  'm = kv["modules"].split; m.include?("rag") && m.include?("javaRag") && !m.include?("core") && kv["consumers"] == "true"' \
-  "echo '// x' >> build.sbt; fp 'g[\"projects\"][\"rag\"][\"fp\"][\"compile\"] = \"0\"'"
+  'm = kv["modules"].split; m.include?("ragCore") && m.include?("javaRag") && !m.include?("core") && kv["consumers"] == "true"' \
+  "echo '// x' >> build.sbt; fp 'g[\"projects\"][\"ragCore\"][\"fp\"][\"compile\"] = \"0\"'"
 owncase 'this repo: a new test dependency of voyage selects voyage only' \
   'kv["modules"].split == %w[voyage] && kv["windows"] == "false"' \
   "echo '// x' >> build.sbt; fp 'g[\"projects\"][\"voyage\"][\"deps\"] << [\"testkit\", \"test\"]'"
@@ -488,7 +488,7 @@ owncase 'this repo: the agent checkpointer runs Integration Tests without the se
 owncase 'this repo: the Elasticsearch store runs the search group' "$SEARCH_ON" \
   "touchp modules/vectorstore-elasticsearch/src/main/scala/X.scala"
 owncase 'this repo: rag runs the search group (the stores build on it)' "$SEARCH_ON" \
-  "touchp modules/rag/src/main/scala/X.scala"
+  "touchp modules/rag-core/src/main/scala/X.scala"
 owncase 'this repo: rag-testkit runs the search group (its contracts)' "$SEARCH_ON" \
   "touchp modules/rag-testkit/src/main/scala/X.scala"
 owncase 'this repo: an OpenSearch suite runs the search group' "$SEARCH_ON" \

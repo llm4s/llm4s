@@ -152,6 +152,14 @@ class AgentOutputSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     result.decodeOutput[Invoice] shouldBe Right(Invoice("Acme", 12.5))
   }
 
+  it should "be found after a source the model cites, without asking the model again" in {
+    val client = answers(s"According to source [1], the invoice is: $valid")
+    val result = built(withFormat(client)).run("bill Acme").value
+
+    result.decodeOutput[Invoice] shouldBe Right(Invoice("Acme", 12.5))
+    client.calls should have size 1
+  }
+
   it should "be stored as its JSON alone, without the fence or prose the model put round it" in {
     val result = built(withFormat(answers(s"Here it is:\n```json\n$valid\n```"))).run("bill Acme").value
 
