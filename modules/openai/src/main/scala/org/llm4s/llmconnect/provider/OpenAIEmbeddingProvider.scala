@@ -102,12 +102,16 @@ object OpenAIEmbeddingProvider extends EmbeddingProviderDescriptor {
     section: EmbeddingProviderSection,
     context: EmbeddingConfigContext
   ): Result[EmbeddingProviderConfig] =
-    if (section.extra(PathKey).forall(path => Try(new URI(path)).toOption.exists(!_.isAbsolute)))
+    if (
+      section
+        .extra(PathKey)
+        .forall(path => Try(new URI(path)).toOption.exists(uri => !uri.isAbsolute && uri.getRawFragment == null))
+    )
       super.buildConfig(section, context)
     else
       Left(
         ConfigurationError(
-          s"${EmbeddingConfigSpec.fieldPath(id, PathKey)} must be a valid path under baseUrl, e.g. /embeddings, not a full URL"
+          s"${EmbeddingConfigSpec.fieldPath(id, PathKey)} must be a valid path under baseUrl, e.g. /embeddings, not a full URL and without a #fragment"
         )
       )
 
