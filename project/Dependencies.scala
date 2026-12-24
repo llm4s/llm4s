@@ -214,19 +214,19 @@ object Deps {
   val hikariCP   = "com.zaxxer"             % "HikariCP"        % Versions.hikariCP
   val pureConfig = "com.github.pureconfig" %% "pureconfig-core" % Versions.pureconfig
 
-  val openaiJava        = "com.openai"         % "openai-java"              % Versions.openaiJava
-  val azureIdentity     = "com.azure"          % "azure-identity"           % Versions.azureIdentity
-  val spiffeCore        = "io.spiffe"          % "java-spiffe-core"         % Versions.javaSpiffe
-  val grpcApi           = "io.grpc"            % "grpc-api"                 % Versions.grpc
-  val grpcStub          = "io.grpc"            % "grpc-stub"                % Versions.grpc
-  val grpcProtobuf      = "io.grpc"            % "grpc-protobuf"            % Versions.grpc
-  val spiffeNettyLinux  = "io.spiffe"          % "grpc-netty-linux"         % Versions.javaSpiffe
-  val anthropic         = "com.anthropic"      % "anthropic-java"           % Versions.anthropic
-  val jtokkit           = "com.knuddels"       % "jtokkit"                  % Versions.jtokkit
-  val websocket         = "org.java-websocket" % "Java-WebSocket"           % Versions.websocket
-  val ujson             = "com.lihaoyi"       %% "ujson"                    % Versions.ujson
-  val pdfbox            = "org.apache.pdfbox"  % "pdfbox"                   % Versions.pdfbox
-  val tika              = "org.apache.tika"    % "tika-core"                % Versions.tika
+  val openaiJava       = "com.openai"         % "openai-java"      % Versions.openaiJava
+  val azureIdentity    = "com.azure"          % "azure-identity"   % Versions.azureIdentity
+  val spiffeCore       = "io.spiffe"          % "java-spiffe-core" % Versions.javaSpiffe
+  val grpcApi          = "io.grpc"            % "grpc-api"         % Versions.grpc
+  val grpcStub         = "io.grpc"            % "grpc-stub"        % Versions.grpc
+  val grpcProtobuf     = "io.grpc"            % "grpc-protobuf"    % Versions.grpc
+  val spiffeNettyLinux = "io.spiffe"          % "grpc-netty-linux" % Versions.javaSpiffe
+  val anthropic        = "com.anthropic"      % "anthropic-java"   % Versions.anthropic
+  val jtokkit          = "com.knuddels"       % "jtokkit"          % Versions.jtokkit
+  val websocket        = "org.java-websocket" % "Java-WebSocket"   % Versions.websocket
+  val ujson            = "com.lihaoyi"       %% "ujson"            % Versions.ujson
+  val pdfbox           = "org.apache.pdfbox"  % "pdfbox"           % Versions.pdfbox
+  val tika             = "org.apache.tika"    % "tika-core"        % Versions.tika
   // Test-only (llm4s-rag): one small Tika parser module (OpenDocument, EPUB), to prove a parser module an application
   // adds is picked up from the classpath; llm4s-rag itself ships tika-core alone (#3013)
   val tikaMiscOfficeTest = "org.apache.tika"  % "tika-parser-miscoffice-module" % Versions.tika % Test

@@ -2089,11 +2089,11 @@ lazy val spiffe = (project in file("modules/spiffe"))
     Compile / discoveredMainClasses := Seq.empty,
     libraryDependencies ++= Seq(
       Deps.spiffeCore,
-      Deps.spiffeNettyLinux  % Runtime,
-      Deps.grpcApi           % Test,
-      Deps.grpcStub          % Test,
-      Deps.grpcProtobuf      % Test,
-      Deps.scalatest         % Test
+      Deps.spiffeNettyLinux % Runtime,
+      Deps.grpcApi          % Test,
+      Deps.grpcStub         % Test,
+      Deps.grpcProtobuf     % Test,
+      Deps.scalatest        % Test
     )
   )
 
