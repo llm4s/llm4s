@@ -588,17 +588,29 @@ final class QdrantVectorStore private (
       case MetadataFilter.Contains(key, _) => Seq(key)
       case MetadataFilter.HasKey(key)      => Seq(key)
       case MetadataFilter.In(key, _)       => Seq(key)
+      case MetadataFilter.Gt(key, _)       => Seq(key)
+      case MetadataFilter.Gte(key, _)      => Seq(key)
+      case MetadataFilter.Lt(key, _)       => Seq(key)
+      case MetadataFilter.Lte(key, _)      => Seq(key)
       case MetadataFilter.And(left, right) => keys(left) ++ keys(right)
       case MetadataFilter.Or(left, right)  => keys(left) ++ keys(right)
       case MetadataFilter.Not(inner)       => keys(inner)
     }
-    filter.toSeq.flatMap(keys).find(k => k.contains('"') || k.contains('\\')) match {
-      case Some(key) =>
-        Left(
-          ValidationError("filter", s"Qdrant cannot filter on the metadata key '$key': it holds a quote or a backslash")
-        )
-      case None => Right(())
-    }
+    if (filter.exists(MetadataFilter.usesRange))
+      Left(
+        ValidationError("filter", "Qdrant does not compare numbers in a filter yet: Gt, Gte, Lt and Lte are refused")
+      )
+    else
+      filter.toSeq.flatMap(keys).find(k => k.contains('"') || k.contains('\\')) match {
+        case Some(key) =>
+          Left(
+            ValidationError(
+              "filter",
+              s"Qdrant cannot filter on the metadata key '$key': it holds a quote or a backslash"
+            )
+          )
+        case None => Right(())
+      }
   }
 
   private def filterToQdrant(filter: MetadataFilter): ujson.Obj = filter match {
@@ -639,6 +651,11 @@ final class QdrantVectorStore private (
           )
         )
       )
+
+    // `checkFilter` has refused a range filter, so these are not reached; if one were, match nothing, never everything:
+    // the same condition `Not(All)` becomes
+    case _: MetadataFilter.Gt | _: MetadataFilter.Gte | _: MetadataFilter.Lt | _: MetadataFilter.Lte =>
+      ujson.Obj("must_not" -> ujson.Arr(ujson.Obj()))
 
     case MetadataFilter.And(left, right) =>
       ujson.Obj(

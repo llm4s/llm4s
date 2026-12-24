@@ -367,24 +367,78 @@ class VertexAIAuthProviderSpec extends AnyFlatSpec with Matchers with MockFactor
     results.forEach(_.isRight shouldBe true)
   }
 
-  "CachedToken" should "not be expired when expiresAtMillis is in the future" in {
-    val future = System.currentTimeMillis() + 60000
-    val token  = CachedToken("tok", future)
+  // ---- the token's life is measured on the monotonic clock ----
 
-    token.isExpired shouldBe false
+  /** A provider on the metadata server whose clock is `now`, and the number of token requests it has made. */
+  private def timed(now: java.util.concurrent.atomic.AtomicLong, expiresIn: Int = 3600) = {
+    val fetches  = new java.util.concurrent.atomic.AtomicInteger(0)
+    val mockHttp = stub[StubbedHttpCalls]
+    (mockHttp.onGet _).when(*, *, *, *).onCall { (_, _, _, _) =>
+      fetches.incrementAndGet()
+      Right(HttpResponse(200, s"""{"access_token":"ya29.t","expires_in":$expiresIn}""", Map.empty))
+    }
+    val provider = new VertexAIAuthProvider(credentialFilePath = None, httpClient = mockHttp, envReader = _ => None)
+    provider.nanoTime = () => now.get()
+    (provider, fetches)
   }
 
-  it should "be expired when expiresAtMillis is in the past" in {
-    val past  = System.currentTimeMillis() - 1
-    val token = CachedToken("tok", past)
+  "A cached token" should "be reused until a minute before its expiry, then fetched again" in {
+    val now                 = new java.util.concurrent.atomic.AtomicLong(1000L)
+    val (provider, fetches) = timed(now)
 
-    token.isExpired shouldBe true
+    provider.getAccessToken().isRight shouldBe true
+    now.addAndGet(3539.seconds.toNanos)
+    provider.getAccessToken().isRight shouldBe true
+    fetches.get() shouldBe 1
+
+    now.addAndGet(1.second.toNanos) // 3540 s: expires_in 3600 less the 60 s margin
+    provider.getAccessToken().isRight shouldBe true
+    fetches.get() shouldBe 2
   }
 
-  it should "never expire when expiresAtMillis is Long.MaxValue" in {
-    val token = CachedToken("tok", Long.MaxValue)
+  it should "expire correctly when the monotonic clock wraps around Long.MaxValue" in {
+    val now                 = new java.util.concurrent.atomic.AtomicLong(Long.MaxValue - 1.second.toNanos)
+    val (provider, fetches) = timed(now)
 
-    token.isExpired shouldBe false
+    provider.getAccessToken().isRight shouldBe true
+    now.addAndGet(10.seconds.toNanos) // the reading is now negative
+    provider.getAccessToken().isRight shouldBe true
+    fetches.get() shouldBe 1
+
+    now.addAndGet(3540.seconds.toNanos)
+    provider.getAccessToken().isRight shouldBe true
+    fetches.get() shouldBe 2
+  }
+
+  it should "be fetched again at once when the service gives it less than a minute of life" in {
+    val now                 = new java.util.concurrent.atomic.AtomicLong(0L)
+    val (provider, fetches) = timed(now, expiresIn = 30)
+
+    provider.getAccessToken().isRight shouldBe true
+    provider.getAccessToken().isRight shouldBe true
+    fetches.get() shouldBe 2
+  }
+
+  "A GOOGLE_ACCESS_TOKEN" should "be read again after EnvTokenLife, and not before" in {
+    val now   = new java.util.concurrent.atomic.AtomicLong(0L)
+    val reads = new java.util.concurrent.atomic.AtomicInteger(0)
+    val client = new VertexAIAuthProvider(
+      credentialFilePath = None,
+      httpClient = stub[StubbedHttpCalls],
+      envReader = { _ =>
+        reads.incrementAndGet(); Some("env-token")
+      }
+    )
+    client.nanoTime = () => now.get()
+
+    client.getAccessToken() shouldBe Right("env-token")
+    now.addAndGet(EnvTokenLife.toNanos - 1)
+    client.getAccessToken() shouldBe Right("env-token")
+    reads.get() shouldBe 1
+
+    now.addAndGet(1)
+    client.getAccessToken() shouldBe Right("env-token")
+    reads.get() shouldBe 2
   }
 
   // ---- #3126 ----
