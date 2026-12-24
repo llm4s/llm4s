@@ -286,6 +286,50 @@ class RegressionSpec extends AnyFlatSpec with Matchers with EitherValues {
     v.failures.map(_.threshold) should contain(Some(Threshold.MaxDrop("judge", 0.1)))
   }
 
+  it should "not let a case the baseline has no score for hide a drop" in {
+    // b and c both fell by 0.1; a has a score only now
+    val baseline =
+      record(Seq(ok("a", "judge" -> E("x")), ok("b", "judge" -> G(0.9)), ok("c", "judge" -> G(0.9))), judgeOnly)
+    val current =
+      record(Seq(ok("a", "judge" -> G(1.0)), ok("b", "judge" -> G(0.8)), ok("c", "judge" -> G(0.8))), judgeOnly)
+    val t = Threshold.MaxDrop("judge", 0.05)
+    val v = Regression.check(current, baseline, Seq(t))
+    v.failures.map(_.threshold) shouldBe Vector(Some(t))
+    v.failures.head.reason should include("from 0.9000 to 0.8000")
+  }
+
+  it should "not fail over a low score of a case the baseline has no score for" in {
+    val baseline = record(Seq(ok("a", "judge" -> E("x")), ok("b", "judge" -> G(0.9))), judgeOnly)
+    val current  = record(Seq(ok("a", "judge" -> G(0.2)), ok("b", "judge" -> G(0.9))), judgeOnly)
+    Regression.check(current, baseline, Seq(Threshold.MaxDrop("judge", 0.05))).passed shouldBe true
+  }
+
+  it should "not let a case that errs now hide a drop, when MaxErrors allows the error" in {
+    // b and c both fell by 0.15; a, the worst answer of the baseline, has no score now
+    val baseline =
+      record(Seq(ok("a", "judge" -> G(0.2)), ok("b", "judge" -> G(0.9)), ok("c", "judge" -> G(0.9))), judgeOnly)
+    val current =
+      record(Seq(ok("a", "judge" -> E("x")), ok("b", "judge" -> G(0.75)), ok("c", "judge" -> G(0.75))), judgeOnly)
+    val t = Threshold.MaxDrop("judge", 0.1)
+    val v = Regression.check(current, baseline, Seq(t, Threshold.MaxErrors("judge", 1)))
+    v.failures.map(_.threshold) shouldBe Vector(Some(t))
+  }
+
+  it should "leave a case with an erring repeat out of both means" in {
+    def repeats(id: String, scores: Either[String, Double]*): CaseResult =
+      ok(id)
+        .withOutputs(Vector.fill(scores.size)(ujson.Str("o")))
+        .withCached(Vector.fill(scores.size)(false))
+        .withScores(Map("judge" -> scores.toVector.map(_.flatMap(v => Score.of(v).left.map(_.message)))))
+    val baseline =
+      record(Seq(repeats("a", Right(0.2), Right(0.2)), repeats("b", Right(1.0), Right(1.0))), judgeOnly)
+    val current =
+      record(Seq(repeats("a", Right(0.2), Left("x")), repeats("b", Right(0.8), Right(0.8))), judgeOnly)
+    val t = Threshold.MaxDrop("judge", 0.05)
+    val v = Regression.check(current, baseline, Seq(t, Threshold.MaxErrors("judge", 1)))
+    v.failures.map(_.threshold) shouldBe Vector(Some(t))
+  }
+
   // ---- MinMean and MinPassRate ----
 
   "Threshold.MinMean" should "pass a mean equal to the minimum and fail one below" in {
