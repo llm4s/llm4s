@@ -29,6 +29,9 @@ final private[postgres] class FakePostgres:
   /** Holds each `NOTIFY` until it is released. */
   @volatile var hold: Option[CountDownLatch] = None
 
+  /** Whether asking for the queue's usage fails. */
+  @volatile var usageFails: Boolean = false
+
   /** Whether a `NOTIFY` fails, as when the server is shutting down. */
   @volatile var refusing: Boolean = false
 
@@ -82,6 +85,7 @@ final private[postgres] class FakePostgres:
         case "executeQuery" if args(0) == RelaySender.UsageSql =>
           checkOpen()
           usageReads.incrementAndGet()
+          if usageFails then throw new SQLException("terminating connection due to administrator command")
           val rows = new AtomicInteger()
           FakePostgres.proxy[ResultSet](classOf[ResultSet]) { (_, call, _) =>
             call.getName match

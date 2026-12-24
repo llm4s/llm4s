@@ -95,6 +95,19 @@ class RelayPartSpec extends AnyFlatSpec with Matchers with EitherValues with Opt
     f.join(RelayPart.of(frame("y" * 20000))) shouldBe Seq(frame("y" * 20000).envelope)
   }
 
+  it should "be kept only up to that bound when each is tiny too" in {
+    val settings = RelaySettings.default
+    val f        = new Fixture(settings)
+    val most     = RelayParts.longest(settings) * 8 / RelayParts.PartOverhead
+    (1 to 100000).foreach(n => f.parts.add(RelayPart(route, f"$n%016x", 1, 2, "x")) shouldBe None)
+    f.parts.incomplete.toLong should be <= most
+    f.parts.incomplete should be > 0
+    // what is let go is let go whole
+    f.now = settings.holdFor.toNanos + 1
+    f.join(RelayPart.of(frame("on time"))) should have size 1
+    (f.parts.incomplete, f.parts.held) shouldBe (0, 0L)
+  }
+
   it should "be refused when they claim more than any frame takes" in {
     val f    = new Fixture
     val part = RelayPart.of(frame("x" * 20000)).head

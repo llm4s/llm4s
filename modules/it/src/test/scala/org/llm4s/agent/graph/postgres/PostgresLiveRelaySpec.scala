@@ -129,7 +129,7 @@ class PostgresLiveRelaySpec extends AnyFlatSpec with Matchers with EitherValues 
   }
 
   /** Two runtimes, each with a store and a relay of its own over one schema, as two machines have them. */
-  private def twoMachines(postgres: PostgresRelaySettings)(
+  private def twoMachines(postgres: PostgresRelaySettings, drops: RelayDrops = new RelayDrops)(
     body: (GraphRuntime, GraphRuntime, String) => Unit
   ): Unit = {
     PgCheckpointerDb.require()
@@ -145,7 +145,8 @@ class PostgresLiveRelaySpec extends AnyFlatSpec with Matchers with EitherValues 
           Secret(PgCheckpointerDb.password),
           RelayProtection.Sealed(keys),
           config,
-          postgres = postgres
+          postgres = postgres,
+          metrics = drops
         )
         .value
     )
@@ -218,8 +219,11 @@ class PostgresLiveRelaySpec extends AnyFlatSpec with Matchers with EitherValues 
         "SELECT count(pg_notify('held', i || repeat('x', 7000))) FROM generate_series(1, 2000) i"
       )
       PgCheckpointerDb.scalar(RelaySender.UsageSql)(_.getDouble(1)) should be > 0.0
-      twoMachines(PostgresRelaySettings(queueGuard = Double.MinPositiveValue)) { (a, b, _) =>
+      val drops = new RelayDrops
+      twoMachines(PostgresRelaySettings(queueGuard = Double.MinPositiveValue), drops) { (a, b, _) =>
         texts(seenAt(at = b, on = a)) shouldBe Vector.empty
+        // by the guard, and not by a relay that never sent
+        drops.take() should startWith("queue_guard=")
       }
     }
   }

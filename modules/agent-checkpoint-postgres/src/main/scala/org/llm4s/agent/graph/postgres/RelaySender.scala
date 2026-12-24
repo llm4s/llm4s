@@ -20,12 +20,13 @@ import scala.util.{ Failure, Success, Try, Using }
  *
  * What waits is sent together, in one statement and so one transaction, of at most `MaxParts` notifications. Every
  * transaction that notifies takes one lock of the whole server to commit, and a checkpoint's holds it while it is
- * flushed to disk. The relay's own writes nothing, so it has no flush to wait for and holds the lock for an instant, but
+ * flushed to disk. The relay's own does not wait for a flush and holds the lock for an instant, but
  * it waits its turn behind them: with a transaction for each frame, a slow disk would let through only as many frames as
  * the store commits. A connection that fails is discarded, and another tried after a backoff from 100 ms up to
  * `callTimeout`.
  *
- * @param sending told before each frame is sent
+ * @param sending told before each transaction
+ * @param notSent told when the transaction that `sending` was told of failed
  */
 final private[postgres] class RelaySender(
   channel: String,
@@ -35,6 +36,7 @@ final private[postgres] class RelaySender(
   queueGuard: Double,
   counts: RelayMetrics,
   sending: () => Unit,
+  notSent: () => Unit,
   nanoTime: () => Long
 ):
   import RelaySender.*
@@ -66,7 +68,7 @@ final private[postgres] class RelaySender(
     }
     if !taken then counts.dropped("outbound_full", RelayFrame.events(frame))
 
-  /** Sends no more, and closes the connection; what waits is dropped. */
+  /** Sends no more, and closes the connection; what waits is dropped, and not counted. */
   def close(): Unit =
     closed = true
     withLock(lock) {
@@ -127,17 +129,22 @@ final private[postgres] class RelaySender(
     connected() match
       case None => Some("send_failed")
       case Some(to) =>
+        var announced = false
         Try {
           if isCrowded(to) then Some("queue_guard")
           else
+            announced = true
             sending()
             notify(to, parts)
+            // only now: a server that takes connections and no NOTIFY, a standby say, is not asked again and again
+            backoff = ChannelListener.InitialBackoff
             None
         } match
           case Success(outcome) => outcome
           case Failure(e) =>
             current = None
             ChannelListener.abort(to.connection)
+            if announced then notSent()
             failed(e)
             Some("send_failed")
 
@@ -153,7 +160,6 @@ final private[postgres] class RelaySender(
       } match
         case Failure(e) => failed(e)
         case Success(opened) =>
-          backoff = ChannelListener.InitialBackoff
           usageAt = None
           current = Some(opened)
           // one that `close` could not see yet

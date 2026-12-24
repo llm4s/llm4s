@@ -2,14 +2,12 @@ package org.llm4s.agent.graph.postgres
 
 import org.llm4s.agent.encryption.{ EncryptionKey, KeyId, StaticKeySource }
 import org.llm4s.agent.graph.*
-import org.llm4s.agent.metrics.AgentMetrics
-import org.llm4s.metrics.{ Metric, MetricsCollector, Outcome }
 import org.llm4s.security.Secret
 import org.llm4s.types.Result
 
 import java.time.Instant
 import java.util.concurrent.atomic.{ AtomicBoolean, AtomicLong }
-import java.util.concurrent.{ ConcurrentHashMap, ConcurrentLinkedQueue, CountDownLatch }
+import java.util.concurrent.{ ConcurrentLinkedQueue, CountDownLatch }
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 import scala.util.Using
@@ -29,21 +27,6 @@ private[postgres] object PostgresLiveRelayBaseline:
 
   private def releasing[A](release: => Unit)(body: => A): A =
     Using.resource(new AutoCloseable { def close(): Unit = release })(_ => body)
-
-  /** Why the relay dropped what it dropped. */
-  final private class Drops extends MetricsCollector:
-    private val counts = new ConcurrentHashMap[String, Double]()
-    override def observeRequest(p: String, m: String, o: Outcome, d: FiniteDuration): Unit = ()
-    override def addTokens(p: String, m: String, i: Long, o: Long): Unit                   = ()
-    override def recordCost(p: String, m: String, c: Double): Unit                         = ()
-    override def increment(metric: Metric.Counter, labels: Seq[String], amount: Double): Unit =
-      if metric.name == AgentMetrics.RelayDropped.name then counts.merge(labels.mkString, amount, (a, b) => a + b): Unit
-
-    /** Since the last call, by reason. */
-    def take(): String =
-      val seen = counts.asScala.toVector.sorted.map((reason, n) => s"$reason=${n.toLong}")
-      counts.clear()
-      if seen.isEmpty then "none" else seen.mkString(",")
 
   /** Calls `body` `perSecond` times a second for `time`, at even distances; a late call is made at once. */
   private def paced(perSecond: Double, time: FiniteDuration)(body: Long => Unit): Unit =
@@ -135,7 +118,7 @@ private[postgres] object PostgresLiveRelayBaseline:
     val schema                  = PgCheckpointerDb.freshSchema()
     val config                  = PostgresCheckpointerConfig(schema = schema)
     val keys                    = StaticKeySource(EncryptionKey.generate(KeyId("bench")))
-    val drops                   = new Drops
+    val drops                   = new RelayDrops
     def relay(): LiveRelay = checked(
       PostgresLiveRelay.open(
         PgCheckpointerDb.jdbcUrl,

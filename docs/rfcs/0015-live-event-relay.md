@@ -399,8 +399,8 @@ What the PostgreSQL documentation says, and what the relay does about it (checke
   it until the commit is complete
   ([pgsql-hackers](https://www.postgresql.org/message-id/54e97953-34e2-4400-8ae1-8128671df3a0%40app.fastmail.com)), so
   such commits run one at a time, and every checkpoint commit takes the same lock for its hint. A checkpoint holds it
-  across its WAL flush. The relay's transactions do not: one that only notifies writes no WAL record of its own, and
-  `RecordTransactionCommit` flushes only `if ((wrote_xlog && markXidCommitted && ...` (`xact.c`, read in the 16, 17 and
+  across its WAL flush. The relay's transactions do not: one that only notifies has written no WAL when it commits, and
+  `RecordTransactionCommit` waits for a flush only `if ((wrote_xlog && markXidCommitted && ...` (`xact.c`, read in the 16, 17 and
   18 stable branches on 2026-12-24; this RFC first said that each part holds the lock for a flush). So the relay hardly
   delays the store, but the store delays the relay, whose every transaction waits behind the commits before it. With a
   transaction for each part, a server that takes long to flush lets through little more than a part for each commit,

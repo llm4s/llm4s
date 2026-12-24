@@ -17,7 +17,7 @@ latency, the frames published and received, and why any were dropped.
 ## Why the lock matters
 
 A transaction that notifies takes one lock of the whole server as it commits. A checkpoint's commit notifies too, and holds
-the lock while its WAL is flushed. The relay's transactions write nothing and have no flush to wait for, but wait their turn
+the lock while its WAL is flushed. The relay's transactions do not wait for a flush, but wait their turn
 behind the commits. So the time a flush takes decides how often the relay gets a turn.
 
 A disk that other work shares made every number noise, so the server's data was on a RAM disk, and `commit_delay` (with

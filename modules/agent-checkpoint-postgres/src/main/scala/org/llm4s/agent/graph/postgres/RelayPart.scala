@@ -52,7 +52,8 @@ private[postgres] object RelayPart:
  * Puts the parts of frames together as they come. The listener's thread is the only one to use it.
  *
  * Anyone who can write to the channel can send parts, so what is kept is bounded: a group longer than any frame a run
- * sends is refused, one not complete within `holdFor` is let go, and past [[RelayParts.kept]] characters the oldest are.
+ * sends is refused, one not complete within `holdFor` is let go when the next part comes, and past a bound the oldest are.
+ * Each part counts for more than its text, or parts of one character would take many times what the bound says.
  * A frame lost so is counted by the next frame of its run, as every lost one is.
  *
  * @param holdFor how long the first part of a frame waits for the rest
@@ -67,8 +68,11 @@ final private[postgres] class RelayParts(holdFor: FiniteDuration, longest: Long,
   private val maxCount = (longest + RelayPart.MaxText - 1) / RelayPart.MaxText
   private val maxKept  = longest * MaxLongestKept
 
-  /** How many characters of incomplete frames are held. */
+  /** What the incomplete frames held count for: their characters, and [[RelayParts.PartOverhead]] for each part. */
   def held: Long = kept
+
+  /** How many frames are incomplete. */
+  def incomplete: Int = groups.size
 
   /** The text of the frame that `part` completes, if it does. */
   def add(part: RelayPart): Option[String] =
@@ -81,7 +85,7 @@ final private[postgres] class RelayParts(holdFor: FiniteDuration, longest: Long,
       // one that does not fit its group was not sent with it; one that came already changes nothing
       if group.route == part.route && group.count == part.count && !group.texts.contains(part.index) then
         group.texts(part.index) = part.text
-        kept += part.text.length
+        kept += part.text.length + PartOverhead
       if group.texts.size == group.count then
         val text = (1 to group.count).iterator.map(group.texts).mkString
         drop(part.group)
@@ -91,9 +95,12 @@ final private[postgres] class RelayParts(holdFor: FiniteDuration, longest: Long,
         None
 
   private def drop(id: String): Unit =
-    groups.remove(id).foreach(group => kept -= group.texts.valuesIterator.map(_.length.toLong).sum)
+    groups.remove(id).foreach(group => kept -= group.texts.valuesIterator.map(_.length.toLong + PartOverhead).sum)
 
 private[postgres] object RelayParts:
+
+  /** What a part takes beside its text, in characters, roughly: its group, its id and its place in two maps. */
+  val PartOverhead: Int = 512
 
   /** How many frames of the longest kind are kept incomplete, at most. */
   private val MaxLongestKept = 8

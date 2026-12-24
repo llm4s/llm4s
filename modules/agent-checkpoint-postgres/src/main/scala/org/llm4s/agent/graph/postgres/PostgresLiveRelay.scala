@@ -8,7 +8,7 @@ import org.llm4s.error.ValidationError
 import org.llm4s.metrics.MetricsCollector
 import org.llm4s.security.Secret
 import org.llm4s.types.Result
-import org.postgresql.PGNotification
+import org.postgresql.{ Driver, PGNotification }
 import org.slf4j.LoggerFactory
 
 import java.sql.{ Connection, DriverManager }
@@ -39,11 +39,12 @@ import scala.util.Try
  *
  * '''What it loses''': a frame that finds no room, no connection or a crowded queue, one with a part missing, and all
  * that is sent while a listening connection is down. Each is live detail only: a subscriber is told how many events it
- * missed, and gets the durable ones from the store.
+ * missed, and gets the durable ones from the store. What still waits when the relay is closed is dropped too, and not
+ * counted. With a `RelaySettings.holdFor` of 0, a frame of more than one part can be lost while its parts arrive.
  */
 @Experimental
 final class PostgresLiveRelay private[postgres] (
-  val channel: String,
+  private[postgres] val channel: String,
   connect: String => Connection,
   callTimeout: FiniteDuration,
   val settings: RelaySettings,
@@ -69,6 +70,7 @@ final class PostgresLiveRelay private[postgres] (
     postgres.queueGuard,
     counts,
     () => sending(),
+    () => notSent(),
     nanoTime
   )
 
@@ -115,9 +117,19 @@ final class PostgresLiveRelay private[postgres] (
     subscriptions.close()
 
   /** On the sending thread, before a frame is sent. */
-  private def sending(): Unit = if listener.listening then
+  private def sending(): Unit =
+    startedClock = false
+    if listener.listening then clocked()
+
+  /** On the sending thread, when what [[sending]] announced failed: nothing was sent that could come back. */
+  private def notSent(): Unit = if startedClock then unheard.set(None)
+
+  /** Whether the send under way started the clock of `unheard`. Only the sending thread uses it. */
+  private var startedClock = false
+
+  private def clocked(): Unit =
     val now = nanoTime()
-    unheard.compareAndSet(None, Some(now)): Unit
+    startedClock = unheard.compareAndSet(None, Some(now))
     if unheard.get.exists(since => now - since >= postgres.silenceWarn.toNanos) then
       val last = warned.get
       if last.forall(at => now - at >= ChannelListener.WarnEvery.toNanos) && warned.compareAndSet(last, Some(now)) then
@@ -170,8 +182,11 @@ object PostgresLiveRelay:
     postgres: PostgresRelaySettings = PostgresRelaySettings.default,
     metrics: MetricsCollector = MetricsCollector.noop
   ): Result[LiveRelay] =
-    // the URL is not repeated: it can hold a password
+    // the URL is not repeated, as it can hold a password. The driver repeats one it cannot read, in the error of each
+    // attempt to connect, which is logged: so such a URL is refused here
     if !jdbcUrl.startsWith("jdbc:postgresql:") then Left(ValidationError("jdbcUrl", "must start with jdbc:postgresql:"))
+    else if Driver.parseURL(jdbcUrl, new Properties()) == null then
+      Left(ValidationError("jdbcUrl", "is not a URL the PostgreSQL driver can read"))
     else
       val relay = new PostgresLiveRelay(
         channelFor(config.schema),

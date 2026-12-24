@@ -214,6 +214,43 @@ class PostgresLiveRelaySpec extends AnyFlatSpec with Matchers with EitherValues 
     eventually(heard() shouldBe Vector(2))
   }
 
+  "A relay whose server takes connections and no NOTIFY" should "wait longer before each next one" in over { f =>
+    val relay = f.relay()
+    f.heardBy(relay)
+    val before   = f.server.attempts.get
+    def attempts = f.server.attempts.get - before
+    var sent     = 0
+    def send(): Unit = {
+      sent += 1
+      relay.publish(frame(sent))
+      eventually(f.metrics.dropped("send_failed") shouldBe sent.toDouble)
+    }
+    f.server.refusing = true
+    send()
+    attempts shouldBe 1
+    f.pass(100.millis)
+    send()
+    attempts shouldBe 2
+    // 200 ms this time
+    f.pass(100.millis)
+    send()
+    attempts shouldBe 2
+    f.pass(100.millis)
+    send()
+    attempts shouldBe 3
+    // and once one has gone out, 100 ms again
+    f.server.refusing = false
+    f.pass(400.millis)
+    relay.publish(frame(sent + 1))
+    eventually(f.server.payloads.size shouldBe 1)
+    attempts shouldBe 4
+    f.server.refusing = true
+    send()
+    f.pass(100.millis)
+    send()
+    attempts shouldBe 5
+  }
+
   "A relay whose sending connection is lost" should "lose the frame it was sending and go on over another" in over {
     f =>
       val relay = f.relay()
@@ -308,7 +345,36 @@ class PostgresLiveRelaySpec extends AnyFlatSpec with Matchers with EitherValues 
     f.metrics.of(AgentMetrics.RelaySilent) shouldBe 0.0
   }
 
-  it should "also be told apart from one that hears only others" in over { f =>
+  it should "not be called silent for what it could not send" in over { f =>
+    val relay = f.relay()
+    val heard = f.heardBy(relay)
+    f.server.refusing = true
+    relay.publish(frame(1))
+    eventually(f.metrics.dropped("send_failed") shouldBe 1.0)
+    f.server.refusing = false
+    f.pass(10.minutes)
+    relay.publish(frame(2))
+    eventually(heard() shouldBe Vector(2))
+    f.metrics.of(AgentMetrics.RelaySilent) shouldBe 0.0
+  }
+
+  "A relay that hears nothing" should "not start counting again when it fails before it sends" in over { f =>
+    f.server.pooled = true
+    val relay = f.relay()
+    f.heardBy(relay)
+    relay.publish(frame(1))
+    eventually(f.server.payloads.size shouldBe 1)
+    f.pass(30.seconds)
+    f.server.usageFails = true
+    relay.publish(frame(2))
+    eventually(f.metrics.dropped("send_failed") shouldBe 1.0)
+    f.server.usageFails = false
+    f.pass(30.seconds)
+    relay.publish(frame(3))
+    eventually(f.metrics.of(AgentMetrics.RelaySilent) shouldBe 1.0)
+  }
+
+  "A relay that hears its own frames" should "also be told apart from one that hears only others" in over { f =>
     val relay = f.relay()
     f.heardBy(relay)
     f.server.pooled = true
@@ -355,6 +421,13 @@ class PostgresLiveRelaySpec extends AnyFlatSpec with Matchers with EitherValues 
       PostgresLiveRelay.open("jdbc:mysql://h/db?password=hunter2", "u", Secret("p"), RelayProtection.Plaintext)
     refused.left.value shouldBe a[ValidationError]
     (refused.left.value.message should not).include("hunter2")
+  }
+
+  it should "refuse one the driver cannot read, which it would repeat with its password in every error" in {
+    val url     = "jdbc:postgresql://host:notaport/db?password=hunter2"
+    val refused = PostgresLiveRelay.open(url, "u", Secret("p"), RelayProtection.Plaintext).left.value
+    refused shouldBe a[ValidationError]
+    (refused.message should not).include("hunter2")
   }
 
   it should "seal the frames unless it was told they may be read" in {
