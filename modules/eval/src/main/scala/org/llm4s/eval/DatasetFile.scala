@@ -1,7 +1,8 @@
 package org.llm4s.eval
 
+import cats.syntax.all.*
 import org.llm4s.annotation.Experimental
-import org.llm4s.error.{ ProcessingError, ValidationError }
+import org.llm4s.error.{ LLMError, ProcessingError, ValidationError }
 import org.llm4s.eval.dataset.{ Dataset, DatasetId, Example, ExampleId }
 import org.llm4s.types.Result
 import upickle.default.{ Reader, Writer }
@@ -64,7 +65,8 @@ object DatasetFile {
   /**
    * Writes `dataset`'s examples to `path`, replacing it: one line per example in the dataset's order, each in the
    * canonical form [[DatasetVersion]] hashes and ending in `\n` on every platform. A dataset with a repeated id is
-   * refused before anything is written, since `readJsonl` would refuse the file.
+   * refused before anything is written, since `readJsonl` would refuse the file; so is one with an example whose
+   * `Writer` throws, and the error names the example.
    *
    * The text goes to a new file beside the target first, is forced to disk, and is then moved onto the target
    * (atomically where the file system can), so a write that fails leaves an existing golden file as it was. If `path`
@@ -75,12 +77,20 @@ object DatasetFile {
     val repeated = dataset.examples.groupBy(_.id.value).collect { case (id, es) if es.size > 1 => id }.toSeq.sorted
     if (repeated.nonEmpty)
       Left(ValidationError("dataset", s"ids must be unique; repeated: ${repeated.mkString(", ")}"))
-    else {
-      val text = dataset.examples.map(e => DatasetVersion.canonicalLine(e) + "\n").mkString
-      replaceAtomically(path, text.getBytes(StandardCharsets.UTF_8)).left
-        .map(e => ProcessingError("eval-dataset-write", s"cannot write $path: ${e.getMessage}", Some(e)))
-    }
+    else
+      for {
+        lines <- dataset.examples.traverse(encodeLine(path, _))
+        _ <- replaceAtomically(path, lines.mkString.getBytes(StandardCharsets.UTF_8)).left
+          .map(e => ProcessingError("eval-dataset-write", s"cannot write $path: ${e.getMessage}", Some(e)))
+      } yield ()
   }
+
+  /** `example`'s line, with its `\n`. A `Writer` is the caller's code, so one that throws is a `Left` too. */
+  private def encodeLine[I: Writer, R: Writer](path: Path, example: Example[I, R]): Result[String] =
+    Try(DatasetVersion.canonicalLine(example) + "\n").toEither.left.map { e =>
+      val why = s"example '${example.id.value}' does not encode: ${LLMError.describeCause(e)}"
+      ProcessingError("eval-dataset-write", s"cannot write $path: $why", Some(e))
+    }
 
   /**
    * Writes `bytes` to a new file beside the file `path` names, forces them to disk, then moves the new file onto it;
