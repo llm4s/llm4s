@@ -133,7 +133,7 @@ class LangfuseTracing(
    * The event's data - which an agent's events keep free of message content - is its metadata.
    */
   private def placedCall(e: TraceEvent.CustomEvent, span: TraceSpan): Observation = {
-    val payload                   = e.data.objOpt.flatMap(_.get("payload")).flatMap(_.objOpt)
+    val payload                   = LangfuseTracing.payload(e)
     def text(key: String): String = payload.flatMap(_.get(key)).flatMap(_.strOpt).getOrElse("")
     val base = LangfuseTracing
       .placed(span, e.timestamp, "", ObservationType.Span)
@@ -154,8 +154,10 @@ class LangfuseTracing(
         usage = usage
       )
     } else {
-      val errored = payload.flatMap(_.get("outcome")).exists(_.toString.contains("Errored"))
-      base.copy(name = s"execute_tool ${text("tool")}", level = Option.when(errored)("ERROR"))
+      base.copy(
+        name = s"execute_tool ${text("tool")}",
+        level = LangfuseTracing.erroredTool(e).map(_ => "ERROR")
+      )
     }
   }
 
@@ -460,6 +462,16 @@ object LangfuseTracing {
 
   /** The agent events a placed one of becomes an observation with a duration, rather than a point event. */
   private[trace] val spanEvents: Set[String] = Set(ModelCallCompleted, ToolExecuted)
+
+  /** An agent event's payload: the `payload` object of its custom event's data. */
+  private[trace] def payload(e: TraceEvent.CustomEvent): Option[collection.Map[String, ujson.Value]] =
+    e.data.objOpt.flatMap(_.get("payload")).flatMap(_.objOpt)
+
+  /** The tool's name, if `e` is an agent's tool call that errored. A denied call is an outcome, not an error. */
+  private[trace] def erroredTool(e: TraceEvent.CustomEvent): Option[String] =
+    payload(e)
+      .filter(p => e.name == ToolExecuted && p.get("outcome").exists(_.toString.contains("Errored")))
+      .map(_.get("tool").flatMap(_.strOpt).getOrElse(""))
 
   /**
    * An observation placed where `span` says (design 4.58): its ids are the span's, its parent the span's parent, and
