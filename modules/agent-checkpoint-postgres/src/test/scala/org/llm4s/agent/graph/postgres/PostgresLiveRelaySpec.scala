@@ -374,6 +374,22 @@ class PostgresLiveRelaySpec extends AnyFlatSpec with Matchers with EitherValues 
     eventually(f.metrics.of(AgentMetrics.RelaySilent) shouldBe 1.0)
   }
 
+  it should "not start counting again for a later frame that could not be sent" in over { f =>
+    f.server.pooled = true
+    val relay = f.relay()
+    f.heardBy(relay)
+    relay.publish(frame(1))
+    eventually(f.server.payloads.size shouldBe 1)
+    f.pass(30.seconds)
+    f.server.refusing = true
+    relay.publish(frame(2))
+    eventually(f.metrics.dropped("send_failed") shouldBe 1.0)
+    f.server.refusing = false
+    f.pass(30.seconds)
+    relay.publish(frame(3))
+    eventually(f.metrics.of(AgentMetrics.RelaySilent) shouldBe 1.0)
+  }
+
   "A relay that hears its own frames" should "also be told apart from one that hears only others" in over { f =>
     val relay = f.relay()
     f.heardBy(relay)
@@ -428,6 +444,29 @@ class PostgresLiveRelaySpec extends AnyFlatSpec with Matchers with EitherValues 
     val refused = PostgresLiveRelay.open(url, "u", Secret("p"), RelayProtection.Plaintext).left.value
     refused shouldBe a[ValidationError]
     (refused.message should not).include("hunter2")
+  }
+
+  it should "refuse a login before the host without showing it to the driver, which logs it" in {
+    val logged = new CopyOnWriteArrayList[String]()
+    val driver = java.util.logging.Logger.getLogger("org.postgresql")
+    val handler = new java.util.logging.Handler {
+      def publish(record: java.util.logging.LogRecord): Unit =
+        logged.add(new java.util.logging.SimpleFormatter().formatMessage(record)): Unit
+      def flush(): Unit = ()
+      def close(): Unit = ()
+    }
+    driver.addHandler(handler)
+    Using.resource(new AutoCloseable { def close(): Unit = driver.removeHandler(handler) }) { _ =>
+      Seq("jdbc:postgresql://u:hunter2@localhost/db", "jdbc:postgresql://u:hunter2@localhost?ssl=true").foreach { url =>
+        val refused = PostgresLiveRelay.open(url, "u", Secret("p"), RelayProtection.Plaintext).left.value
+        refused shouldBe a[ValidationError]
+        (refused.message should not).include("hunter2")
+      }
+      logged.asScala.filter(_.contains("hunter2")) shouldBe empty
+    }
+    // an @ elsewhere is no login
+    val open = PostgresLiveRelay.open("jdbc:postgresql://localhost:1/a@b", "u", Secret("p"), RelayProtection.Plaintext)
+    open.value.close()
   }
 
   it should "seal the frames unless it was told they may be read" in {

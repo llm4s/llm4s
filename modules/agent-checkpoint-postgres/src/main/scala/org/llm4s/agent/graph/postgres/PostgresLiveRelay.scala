@@ -121,7 +121,7 @@ final class PostgresLiveRelay private[postgres] (
     startedClock = false
     if listener.listening then clocked()
 
-  /** On the sending thread, when what [[sending]] announced failed: nothing was sent that could come back. */
+  /** On the sending thread, when what [[sending]] announced failed: it is not to be expected back. */
   private def notSent(): Unit = if startedClock then unheard.set(None)
 
   /** Whether the send under way started the clock of `unheard`. Only the sending thread uses it. */
@@ -185,6 +185,9 @@ object PostgresLiveRelay:
     // the URL is not repeated, as it can hold a password. The driver repeats one it cannot read, in the error of each
     // attempt to connect, which is logged: so such a URL is refused here
     if !jdbcUrl.startsWith("jdbc:postgresql:") then Left(ValidationError("jdbcUrl", "must start with jdbc:postgresql:"))
+    // one with a login before the host, which PostgreSQL's own tools take, the driver logs as it reads it
+    else if jdbcUrl.stripPrefix("jdbc:postgresql:").stripPrefix("//").takeWhile(c => c != '/' && c != '?').contains('@')
+    then Left(ValidationError("jdbcUrl", "must not hold a login before the host: pass the user and password apart"))
     else if Driver.parseURL(jdbcUrl, new Properties()) == null then
       Left(ValidationError("jdbcUrl", "is not a URL the PostgreSQL driver can read"))
     else
