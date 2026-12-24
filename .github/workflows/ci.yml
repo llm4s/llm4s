@@ -1831,14 +1831,14 @@ jobs:
   # and the coverage run leave them out: algorithmic growth is the same on every platform, so running them on
   # Windows and under coverage instrumentation only multiplied their cost (they were most of each test job's
   # time, #1932). Here they run once, uninstrumented, on Linux, in parallel with the other test jobs: on a pull request
-  # that changes core, agent, rag, what they build on or a build file, and in the nightly run (which replaced performance-nightly.yml). Gating, through `All Tests Pass`: it is the only check of linear-time growth;
-  # `sbt test` keeps only megabyte hang guards. `sbt testPerformance` compiles and runs only core, agent and rag, the modules
+  # that changes core, agent, rag-core, what they build on or a build file, and in the nightly run (which replaced performance-nightly.yml). Gating, through `All Tests Pass`: it is the only check of linear-time growth;
+  # `sbt test` keeps only megabyte hang guards. `sbt testPerformance` compiles and runs only core, agent and rag-core, the modules
   # with tagged tests (`performanceTestProjects` in build.sbt, checked by Quick Checks), not every module's tests.
   performance-tests:
     name: Performance tests
     needs: [changes]
     # Not on a draft, not on a push to main (the nightly run runs it there), and on a pull request only when the change
-    # reaches core's, agent's or rag's tests, the only modules with tagged tests (`performance`), and then only the ones it
+    # reaches core's, agent's or rag-core's tests, the only modules with tagged tests (`performance`), and then only the ones it
     # reaches (`performance_modules`, #3187; empty runs all).
     if: >-
       ${{ !cancelled() && needs.changes.outputs.draft != 'true' &&

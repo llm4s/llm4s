@@ -227,9 +227,9 @@ it should "read values in time linear in the input" taggedAs PerformanceTest in 
 `sbt test` and the coverage run exclude the tag: an algorithm's growth is the same on every
 platform, so running these tests on Windows and under coverage instrumentation multiplied their
 cost - most of each CI test job's time - without adding a signal. `sbt testPerformance` runs only
-the tagged tests, in the modules that have them (`performanceTestProjects` in `build.sbt`: core, agent and rag;
+the tagged tests, in the modules that have them (`performanceTestProjects` in `build.sbt`: core, agent and rag-core;
 `scripts/check-performance-tests.sh` fails Quick Checks when a test elsewhere uses the tag); CI runs it in the ubuntu-only `Performance tests` job, in parallel with
-the other test jobs, on a pull request whose change reaches core's, agent's or rag's tests, or that changes the build
+the other test jobs, on a pull request whose change reaches core's, agent's or rag-core's tests, or that changes the build
 (`scripts/ci-changes.sh`), and in CI's nightly run on main. `sbt "testPerformanceOnly agent"` runs only the named
 projects' tagged tests, as that job does for the ones a pull request reaches.
 `sbt "core/testOnly *RedactionShapesSpec"` runs a whole suite, tagged tests included: the
@@ -409,7 +409,7 @@ request the `Changes` job (`scripts/ci-changes.sh`, which lists the paths behind
 cannot affect: the coverage legs and `Test (other modules)` need a change to code (anything but docs/, the top-level
 markdown, other workflows and scripts/), `Test (Windows)` a change to what `PlatformTests` runs, `Integration Tests`
 a change to modules/it or a module its `@Docker` suites reach, the consumer and Spring jobs a change to the Java,
-Kotlin, Spring or Quarkus modules or what they build on, and `Performance tests` a change to core, agent, rag or what they build on.
+Kotlin, Spring or Quarkus modules or what they build on, and `Performance tests` a change to core, agent, rag-core or what they build on.
 Each coverage leg then tests only the modules the change reaches over the project graph (`.github/ci-graph.json`,
 `sbt generateCiGraph`): a module whose main code changed and everything that depends on it, a module whose tests
 changed and those whose tests depend on its tests (`test->test`), and a leg with none is left out; the `Changes` log

@@ -115,10 +115,10 @@ addCommandAlias(
 // the modules that have them: a `testOnly` across the whole build compiled every module's tests to run tests in two.
 // scripts/check-performance-tests.sh (Quick Checks) fails when a test elsewhere uses the tag, so a module whose tests
 // start using it is added here. CI runs it in the ubuntu-only `Performance tests` job (pull requests whose change
-// reaches core's, agent's or rag's tests, and nightly). `sbt "testPerformanceOnly agent"` runs only the named projects
-// of this list, as CI does for the ones a pull request reaches (#3187); a name not listed fails.
+// reaches core's, agent's or rag-core's tests, and nightly). `sbt "testPerformanceOnly agent"` runs only the named
+// projects of this list, as CI does for the ones a pull request reaches (#3187); a name not listed fails.
 lazy val PerformanceTestTag      = "org.llm4s.tags.PerformanceTest"
-lazy val performanceTestProjects = Seq("core", "agent", "rag")
+lazy val performanceTestProjects = Seq("core", "agent", "ragCore")
 addCommandAlias(
   "testPerformance",
   performanceTestProjects.map(p => s"$p/testOnly -- -n $PerformanceTestTag").mkString(";", ";", "")
