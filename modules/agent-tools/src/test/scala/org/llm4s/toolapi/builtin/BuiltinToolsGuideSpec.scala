@@ -176,7 +176,7 @@ class BuiltinToolsGuideSpec extends AnyFlatSpec with Matchers with EitherValues 
     val dir = tempDir()
     Files.write(dir.resolve("a.txt"), "one\ntwo".getBytes("UTF-8"))
     val file  = dir.resolve("a.txt").toString
-    val files = FileConfig(allowedPaths = Some(Seq(dir.toString)))
+    val files = FileConfig(allowedPaths = Some(Seq(dir.toString)), blockedPaths = Seq.empty)
     val tools = BuiltinTools
       .customSafe(fileConfig = Some(files), writeConfig = Some(WriteConfig(Seq(dir.toString))))
       .value
