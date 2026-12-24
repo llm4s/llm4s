@@ -104,19 +104,34 @@ class ChunkOffsetsAndOverlapSpec extends AnyFlatSpec with Matchers {
     chunks.map(span(text, _)) shouldBe chunks.map(_.content)
   }
 
-  "SemanticChunker" should "set the span each chunk holds" in {
+  /** Splits between some sentences and not others. */
+  private def semanticChunker: SemanticChunker = {
     val client = EmbeddingClient(new EmbeddingProvider {
       override def embed(request: EmbeddingRequest): Result[EmbeddingResponse] =
         Right(EmbeddingResponse(embeddings = request.input.map(t => Seq(1.0, (t.hashCode % 3).toDouble))))
     })
-    val chunker = SemanticChunker(client, EmbeddingModelConfig(ModelName("mock-model"), 2))
+    SemanticChunker(client, EmbeddingModelConfig(ModelName("mock-model"), 2))
+  }
+
+  "SemanticChunker" should "set the span each chunk holds" in {
     configs.foreach { config =>
-      val chunks = chunker.chunk(prose, config)
+      val chunks = semanticChunker.chunk(prose, config)
       checkSpans(prose, chunks)
+      // the same words as its span: whitespace inside a force-split sentence is made one space
       chunks.foreach(c => words(span(prose, c)) shouldBe words(c.content))
+      if (config.maxSize >= 120)
+        chunks.foreach(c => span(prose, c) shouldBe c.content)
     }
-    val one = chunker.chunk("  One sentence only.  ", ChunkingConfig.default)
+    val one = semanticChunker.chunk("  One sentence only.  ", ChunkingConfig.default)
     one.map(span("  One sentence only.  ", _)) shouldBe Seq("One sentence only.")
+  }
+
+  it should "keep the whitespace between sentences as written" in {
+    val config = ChunkingConfig(targetSize = 200, maxSize = 400, overlap = 0, minChunkSize = 200)
+    Seq(
+      "First paragraph. Still the first.\n\nSecond paragraph.\n\n- An item.\n- Another item.",
+      "\u4eca\u65e5\u306f\u6674\u308c\u3067\u3059\u3002\u660e\u65e5\u306f\u96e8\u3067\u3059\u3002\u5098\u304c\u5fc5\u8981\u3067\u3059\u3002"
+    ).foreach(text => semanticChunker.chunk(text, config).map(_.content) shouldBe Seq(text))
   }
 
   "MarkdownChunker" should "set the span each chunk was cut from" in {
