@@ -133,6 +133,7 @@ map_file_to_project() {
     modules/trace-opentelemetry/*)        echo "traceOpentelemetry" ;;
     modules/openai-compatible/*)          echo "openaiCompatible" ;;
     modules/providers/azure-identity/*)   echo "azureIdentity" ;;
+    modules/spiffe/*)                     echo "spiffe" ;;
     modules/provider-testkit/*)           echo "providerTestkit" ;;
     modules/schema-derivation/*)          echo "schemaDerivation" ;;
     modules/schema-iron/*)                echo "schemaIron" ;;
@@ -346,6 +347,7 @@ propagate_downstream() {
       set_add DOWNSTREAM_COMPILE cohere
       set_add DOWNSTREAM_COMPILE openai
       set_add DOWNSTREAM_COMPILE azureIdentity
+      set_add DOWNSTREAM_COMPILE spiffe
       set_add DOWNSTREAM_COMPILE secretsVault
       set_add DOWNSTREAM_COMPILE secretsAws
       set_add DOWNSTREAM_COMPILE workspaceClient
@@ -532,6 +534,7 @@ propagate_downstream() {
       set_add DOWNSTREAM_COMPILE javaRag
       ;;
     openaiCompatible)
+      set_add DOWNSTREAM_COMPILE spiffe
       set_add DOWNSTREAM_COMPILE ragCore
       set_add DOWNSTREAM_COMPILE ragDocuments
       set_add DOWNSTREAM_COMPILE ragS3
@@ -582,6 +585,12 @@ propagate_downstream() {
       ;;
     jina)
       set_add DOWNSTREAM_COMPILE samples
+      set_add DOWNSTREAM_COMPILE workspaceSamples
+      set_add DOWNSTREAM_COMPILE it
+      ;;
+    spiffe)
+      set_add DOWNSTREAM_COMPILE samples
+      set_add DOWNSTREAM_COMPILE configPolicy
       set_add DOWNSTREAM_COMPILE workspaceSamples
       set_add DOWNSTREAM_COMPILE it
       ;;
@@ -736,6 +745,7 @@ propagate_downstream() {
       set_add DOWNSTREAM_COMPILE openaiCompatible
       set_add DOWNSTREAM_COMPILE openai
       set_add DOWNSTREAM_COMPILE azureIdentity
+      set_add DOWNSTREAM_COMPILE spiffe
       set_add DOWNSTREAM_COMPILE voyage
       set_add DOWNSTREAM_COMPILE bedrock
       set_add DOWNSTREAM_COMPILE watsonx

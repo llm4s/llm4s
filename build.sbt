@@ -2079,7 +2079,7 @@ lazy val azureIdentity = (project in file("modules/providers/azure-identity"))
 
 // JWT-SVIDs from the SPIFFE Workload API (#4294). java-spiffe brings gRPC, so it is a module of its own.
 lazy val spiffe = (project in file("modules/spiffe"))
-  .dependsOn(core % "compile->compile;test->test")
+  .dependsOn(core % "compile->compile;test->test", providerTestkit % Test, openaiCompatible % Test)
   .settings(
     name := "llm4s-spiffe",
     commonSettings,
@@ -2090,8 +2090,6 @@ lazy val spiffe = (project in file("modules/spiffe"))
     libraryDependencies ++= Seq(
       Deps.spiffeCore,
       Deps.spiffeNettyLinux  % Runtime,
-      Deps.spiffeNettyMac    % Runtime,
-      Deps.spiffeNettyMacArm % Runtime,
       Deps.grpcApi           % Test,
       Deps.grpcStub          % Test,
       Deps.grpcProtobuf      % Test,

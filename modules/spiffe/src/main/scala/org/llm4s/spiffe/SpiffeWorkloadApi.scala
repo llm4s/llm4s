@@ -3,7 +3,7 @@ package org.llm4s.spiffe
 import io.spiffe.spiffeid.SpiffeId
 import io.spiffe.workloadapi.{ DefaultWorkloadApiClient, WorkloadApiClient }
 import org.llm4s.annotation.Experimental
-import org.llm4s.error.{ AuthenticationError, ConfigurationError }
+import org.llm4s.error.{ AuthenticationError, CancelledError, ConfigurationError }
 import org.llm4s.security.Secret
 import org.llm4s.types.ProviderModelTypes.ProviderId
 import org.llm4s.types.Result
@@ -11,11 +11,13 @@ import org.llm4s.types.Result
 import java.util.concurrent.{ ExecutionException, FutureTask, TimeUnit, TimeoutException }
 import scala.annotation.tailrec
 import scala.concurrent.duration.*
-import scala.util.{ Try, Using }
+import scala.util.{ Failure, Success, Try, Using }
 
 /** JWT-SVIDs from the SPIFFE Workload API. A bad setting is a `ConfigurationError`, a failed fetch an `AuthenticationError`. */
 @Experimental
 object SpiffeWorkloadApi:
+
+  private val Operation = "SPIFFE JWT-SVID fetch"
 
   /** The deadline of one call to the agent. */
   val DefaultTimeout: FiniteDuration = 10.seconds
@@ -24,7 +26,8 @@ object SpiffeWorkloadApi:
 
   /**
    * An optional startup check: waits up to `limit` for the agent to issue a SVID for `audience`. A failed fetch, as
-   * from a socket that is not mounted yet, is tried again; a configuration error is returned at once.
+   * from a socket that is not mounted yet, is tried again; a configuration error is returned at once. An interrupt
+   * ends the wait with a `CancelledError` and leaves the thread's interrupt flag set.
    */
   def await(
     socket: Option[String],
@@ -41,10 +44,12 @@ object SpiffeWorkloadApi:
       fetch(socket, audience, spiffeId, timeout) match
         case Right(_)                                       => Right(())
         case Left(error: ConfigurationError)                => Left(error)
+        case Left(error: CancelledError)                    => Left(error)
         case Left(error) if deadline.timeLeft <= retryDelay => Left(error)
         case Left(_) =>
-          Thread.sleep(retryDelay.toMillis)
-          attempt()
+          CancelledError.attempt(Operation)(Right(Thread.sleep(retryDelay.toMillis))) match
+            case Left(error) => Left(error)
+            case Right(_)    => attempt()
 
     attempt()
 
@@ -87,13 +92,14 @@ object SpiffeWorkloadApi:
     val worker = new Thread(task, "llm4s-spiffe-fetch")
     worker.setDaemon(true)
     worker.start()
-    try Right(Secret.unregistered(task.get(timeout.toMillis, TimeUnit.MILLISECONDS)))
-    catch
-      case _: TimeoutException =>
+    CancelledError.catchInterrupt(Try(task.get(timeout.toMillis, TimeUnit.MILLISECONDS))) match
+      case Right(Success(token)) => Right(Secret.unregistered(token))
+      case Right(Failure(_: TimeoutException)) =>
         val _ = task.cancel(true)
         failure(s"no answer within $timeout")
-      case e: ExecutionException => failure(e.getCause.getClass.getSimpleName)
-      case _: InterruptedException =>
+      case Right(Failure(e: ExecutionException)) => failure(e.getCause.getClass.getSimpleName)
+      case Right(Failure(e))                     => failure(e.getClass.getSimpleName)
+      case Left(e) =>
         val _ = task.cancel(true)
         Thread.currentThread().interrupt()
-        failure("interrupted")
+        Left(CancelledError(Operation, Some(e)))

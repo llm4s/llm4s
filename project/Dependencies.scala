@@ -221,8 +221,6 @@ object Deps {
   val grpcStub          = "io.grpc"            % "grpc-stub"                % Versions.grpc
   val grpcProtobuf      = "io.grpc"            % "grpc-protobuf"            % Versions.grpc
   val spiffeNettyLinux  = "io.spiffe"          % "grpc-netty-linux"         % Versions.javaSpiffe
-  val spiffeNettyMac    = "io.spiffe"          % "grpc-netty-macos"         % Versions.javaSpiffe
-  val spiffeNettyMacArm = "io.spiffe"          % "grpc-netty-macos-aarch64" % Versions.javaSpiffe
   val anthropic         = "com.anthropic"      % "anthropic-java"           % Versions.anthropic
   val jtokkit           = "com.knuddels"       % "jtokkit"                  % Versions.jtokkit
   val websocket         = "org.java-websocket" % "Java-WebSocket"           % Versions.websocket

@@ -1,9 +1,18 @@
 package org.llm4s.spiffe
 
-import io.grpc.{ Server, ServerBuilder, Status }
+import io.grpc.{
+  Metadata,
+  Server,
+  ServerBuilder,
+  ServerCall,
+  ServerCallHandler,
+  ServerInterceptor,
+  ServerInterceptors,
+  Status
+}
 import io.grpc.stub.StreamObserver
 import io.spiffe.workloadapi.grpc.{ SpiffeWorkloadAPIGrpc, Workload }
-import org.llm4s.error.{ AuthenticationError, ConfigurationError }
+import org.llm4s.error.{ AuthenticationError, CancelledError, ConfigurationError }
 import org.llm4s.llmconnect.auth.{ IdentitySource, IdentityTokenProvider, SpiffeSocket }
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -31,6 +40,20 @@ class SpiffeIdentityReaderSpec extends AnyFlatSpec with Matchers:
     case Answer, Silent
     case FailFirst(times: Int)
 
+  /** A real agent refuses a call without this header, so the fake does too. */
+  private val requireHeader = new ServerInterceptor:
+    private val key = Metadata.Key.of("workload.spiffe.io", Metadata.ASCII_STRING_MARSHALLER)
+
+    override def interceptCall[Req, Resp](
+      call: ServerCall[Req, Resp],
+      headers: Metadata,
+      next: ServerCallHandler[Req, Resp]
+    ): ServerCall.Listener[Req] =
+      if headers.get(key) == "true" then next.startCall(call, headers)
+      else
+        call.close(Status.INVALID_ARGUMENT, new Metadata)
+        new ServerCall.Listener[Req] {}
+
   /** A Workload API agent on a loopback TCP port, so the tests also run where Unix sockets do not. */
   private def withAgent[A](behaviour: Behaviour)(test: String => A): A =
     val calls = new AtomicInteger
@@ -49,7 +72,8 @@ class SpiffeIdentityReaderSpec extends AnyFlatSpec with Matchers:
             val svid = Workload.JWTSVID.newBuilder().setSpiffeId(id).setSvid(jwt(id, call))
             observer.onNext(Workload.JWTSVIDResponse.newBuilder().addSvids(svid).build())
             observer.onCompleted()
-    val server: Server = ServerBuilder.forPort(0).addService(service).build().start()
+    val server: Server =
+      ServerBuilder.forPort(0).addService(ServerInterceptors.intercept(service, requireHeader)).build().start()
     given Releasable[Server] = running =>
       val _ = running.shutdownNow()
     Using.resource(server)(running => test(s"tcp://127.0.0.1:${running.getPort}"))
@@ -92,4 +116,12 @@ class SpiffeIdentityReaderSpec extends AnyFlatSpec with Matchers:
   it should "fail at once on a configuration error" in {
     val result = SpiffeWorkloadApi.await(Some("http://127.0.0.1:1"), "databricks", 30.seconds)
     result.left.toOption.exists(_.isInstanceOf[ConfigurationError]) shouldBe true
+  }
+
+  it should "end the wait with a CancelledError when interrupted" in withAgent(Behaviour.Silent) { socket =>
+    Thread.currentThread().interrupt()
+    val result  = SpiffeWorkloadApi.await(Some(socket), "databricks", 30.seconds)
+    val flagSet = Thread.interrupted()
+    result.left.toOption.exists(_.isInstanceOf[CancelledError]) shouldBe true
+    flagSet shouldBe true
   }

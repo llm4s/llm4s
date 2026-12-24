@@ -215,8 +215,8 @@ areas:
         purpose: "SPIFFE Workload API identity tokens for llm4s workload identity."
         depends_on: ["llm4s-core"]
         optional: []
-        since: "0.6.0"
-        released: true
+        since: "1.2.0"
+        released: false
         guide: "/guide/providers"
       - artifact: "llm4s-sttp"
         maven: "llm4s-sttp_3"

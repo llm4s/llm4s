@@ -325,6 +325,10 @@ readable only by the workload where the platform allows it. A section sets `apiK
 an `Authorization` header either: the exchanged token is the request's bearer. With `auth`, the
 shared `llm4s.credentials.<id>.apiKey` is not used.
 
+**Reading from the socket on macOS.** `llm4s-spiffe` brings the Unix socket transport for Linux only. On macOS, add
+`io.spiffe:grpc-netty-macos-aarch64:0.10.1` (Apple silicon) or `io.spiffe:grpc-netty-macos:0.10.1` (Intel) as a
+runtime dependency of your application.
+
 **Databricks model serving** (the generic `openai-compatible` provider; the SVID is exchanged at
 the workspace's RFC 8693 endpoint, the token cached until shortly before it expires, and refreshed
 once if a request is rejected with 401):
