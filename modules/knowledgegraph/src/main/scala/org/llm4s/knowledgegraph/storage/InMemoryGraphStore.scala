@@ -124,6 +124,10 @@ class InMemoryGraphStore(initialGraph: Graph = Graph.empty) extends GraphStore {
       )
     }
 
+  /** One pass over the nodes of one snapshot (#2985). */
+  override def findByName(lookup: NameLookup): Result[Seq[Seq[Node]]] =
+    NameSearch.start(lookup).map(_.in(stateRef.get().nodes.valuesIterator).result)
+
   override def traverse(startId: String, config: TraversalConfig = TraversalConfig()): Result[Seq[Node]] = {
     val state = stateRef.get()
     GraphTraversal.bfs(startId, config)(

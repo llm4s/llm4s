@@ -125,6 +125,13 @@ class JsonGraphStore(path: Path) extends GraphStore {
       graph <- ensureLoaded()
     } yield GraphTraversal.filtered(graph, filter)
 
+  /** One pass over the nodes the store holds in memory (#2985). */
+  override def findByName(lookup: NameLookup): Result[Seq[Seq[Node]]] =
+    for {
+      search <- NameSearch.start(lookup)
+      graph  <- ensureLoaded()
+    } yield search.in(graph.nodes.valuesIterator).result
+
   override def traverse(startId: String, config: TraversalConfig = TraversalConfig()): Result[Seq[Node]] =
     for {
       graph <- ensureLoaded()
