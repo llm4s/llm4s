@@ -163,12 +163,27 @@ private[imageprocessing] object VisionSupport {
   private val ObjectKeywords: List[String] =
     List("person", "car", "dog", "cat", "building", "tree", "table", "chair")
 
+  /** The plurals of the keywords that do not just add an "s". */
+  private val Plurals: Map[String, String] = Map(
+    "man"        -> "men",
+    "woman"      -> "women",
+    "child"      -> "children",
+    "baby"       -> "babies",
+    "city"       -> "cities",
+    "sky"        -> "skies",
+    "beach"      -> "beaches",
+    "technology" -> "technologies"
+  )
+
   /** A whole-word, case-insensitive match of `keyword` or its plural; the words of a phrase may be split by any space. */
-  private def wordPattern(keyword: String): Pattern =
+  private def wordPattern(keyword: String): Pattern = {
+    def words(phrase: String) = phrase.split(' ').map(Pattern.quote).mkString("\\s+")
+    val plural                = Plurals.getOrElse(keyword, keyword + "s")
     Pattern.compile(
-      keyword.split(' ').map(Pattern.quote).mkString("\\b", "\\s+", "(?:s|es)?\\b"),
+      s"\\b(?:${words(keyword)}|${words(plural)})\\b",
       Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
     )
+  }
 
   private val TagPatterns: List[(String, Pattern)]    = TagKeywords.map(k => k -> wordPattern(k))
   private val ObjectPatterns: List[(String, Pattern)] = ObjectKeywords.map(k => k -> wordPattern(k))
