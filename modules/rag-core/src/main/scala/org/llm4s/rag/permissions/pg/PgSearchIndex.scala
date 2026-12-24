@@ -7,7 +7,6 @@ import org.llm4s.types.Result
 import org.llm4s.util.{ SqlIdentifier, Redaction }
 import org.llm4s.vectorstore.{
   HikariDefaults,
-  KeywordMatch,
   KeywordSearchResult,
   MetadataFilter,
   PgDataSources,
@@ -63,9 +62,9 @@ final class PgSearchIndex private (
   private val keywordSearch: PgKeywordSearchOptions
 ) extends SearchIndex {
 
-  private val logger            = LoggerFactory.getLogger(getClass)
-  private val rateLimitedLogger = RateLimitedLogger(logger, throttle = 60.seconds, throttleCount = 100)
-  private val statisticsWarning = new PgKeywordRanking.StatisticsWarning(logger)
+  private val logger                           = LoggerFactory.getLogger(getClass)
+  private val rateLimitedLogger                = RateLimitedLogger(logger, throttle = 60.seconds, throttleCount = 100)
+  private val keywordBackend: PgKeywordBackend = new FullTextBackend(keywordSearch, logger)
 
   /** Expose PostgreSQL configuration for automatic RAG integration */
   override def pgConfig: Option[SearchIndex.PgConfig] = _pgConfig
@@ -237,58 +236,9 @@ final class PgSearchIndex private (
   ): Result[Seq[KeywordSearchResult]] = Try {
     withConnection { conn =>
       val (whereClause, bind) = permissionFilter(auth, collectionIds, additionalFilter)
-      val ranked =
-        if (keywordSearch.matching == KeywordMatch.AllTerms) None
-        else {
-          val condition = PgKeywordRanking.Condition(whereClause, bind)
-          PgKeywordRanking.search(
-            conn,
-            PgSearchIndex.target(vectorTableName),
-            queryText,
-            topK,
-            keywordSearch,
-            condition,
-            statisticsWarning
-          )
-        }
-      ranked.getOrElse(websearch(conn, queryText, topK, whereClause, bind))
+      keywordBackend.search(conn, vectorTableName, whereClause, bind, queryText, topK)
     }
   }.toEither.left.map(e => ProcessingError("pg-search-index-keyword-query", Redaction.scrubKnown(e.getMessage)))
-
-  /** Every term required, ranked with `ts_rank_cd`; and a query with no term to rank by, such as `-word`. */
-  private def websearch(
-    conn: Connection,
-    queryText: String,
-    topK: Int,
-    whereClause: String,
-    bind: (Connection, PreparedStatement, Int) => Int
-  ): Seq[KeywordSearchResult] = {
-    val sql = s"""
-        SELECT id, content, metadata, ts_rank_cd(${PgSearchIndex.ContentTsVector}, tsq) AS score
-        FROM $vectorTableName, websearch_to_tsquery('${PgSearchIndex.TextSearchConfig}', ?) AS tsq
-        WHERE ${PgSearchIndex.ContentTsVector} @@ tsq AND $whereClause
-        ORDER BY score DESC, id
-        LIMIT ?
-      """
-
-    Using.resource(conn.prepareStatement(sql)) { stmt =>
-      stmt.setString(1, queryText)
-      val next = bind(conn, stmt, 2)
-      stmt.setInt(next, topK)
-
-      Using.resource(stmt.executeQuery()) { rs =>
-        val buffer = ArrayBuffer[KeywordSearchResult]()
-        while (rs.next())
-          buffer += KeywordSearchResult(
-            id = rs.getString("id"),
-            content = Option(rs.getString("content")).getOrElse(""),
-            score = rs.getDouble("score"),
-            metadata = PgMetadataJson.read(rs.getString("metadata"))
-          )
-        buffer.toSeq
-      }
-    }
-  }
 
   /**
    * Replaces the document's chunks in `collectionPath` in one transaction: the chunks it had there before are deleted,
@@ -542,6 +492,7 @@ final class PgSearchIndex private (
         for {
           _ <- PgSchemaManager.initializeSchema(conn)
           _ <- PgSchemaManager.extendVectorsTable(conn, vectorTableName)
+          _ <- keywordBackend.initialize(conn, vectorTableName)
         } yield ()
       }
     }.toEither.left
