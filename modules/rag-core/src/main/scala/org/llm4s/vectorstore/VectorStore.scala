@@ -286,6 +286,40 @@ object MetadataFilter {
   final case class Not(filter: MetadataFilter) extends MetadataFilter
 
   /**
+   * Match records where the metadata value of `key`, read as a number, is greater than `value`.
+   *
+   * A value is a number when it is an optional minus sign and digits with at most one decimal point, in at most 300
+   * characters (`10`, `-2.5`, `.5`); there is no `+`, exponent, space or thousands separator. A record whose value is not a number, or that has
+   * no such key, does not match, so `Not(Gt(...))` keeps it, as `Not(Equals(...))` keeps a record without the key.
+   * Numbers are compared as doubles. A `value` that is NaN or infinite matches nothing.
+   */
+  final case class Gt(key: String, value: Double) extends MetadataFilter
+
+  /** Like [[Gt]], for a metadata value greater than or equal to `value`. */
+  final case class Gte(key: String, value: Double) extends MetadataFilter
+
+  /** Like [[Gt]], for a metadata value less than `value`. */
+  final case class Lt(key: String, value: Double) extends MetadataFilter
+
+  /** Like [[Gt]], for a metadata value less than or equal to `value`. */
+  final case class Lte(key: String, value: Double) extends MetadataFilter
+
+  /** Match records whose metadata value of `key`, read as a number, is from `from` to `to`, both included. */
+  def between(key: String, from: Double, to: Double): MetadataFilter = And(Gte(key, from), Lte(key, to))
+
+  /**
+   * Whether `filter` holds a [[Gt]], [[Gte]], [[Lt]] or [[Lte]]: a store that cannot compare numbers refuses such a
+   * filter with a [[org.llm4s.error.ValidationError]], and never runs it without the condition.
+   */
+  private[llm4s] def usesRange(filter: MetadataFilter): Boolean = filter match {
+    case _: Gt | _: Gte | _: Lt | _: Lte => true
+    case And(left, right)                => usesRange(left) || usesRange(right)
+    case Or(left, right)                 => usesRange(left) || usesRange(right)
+    case Not(inner)                      => usesRange(inner)
+    case _                               => false
+  }
+
+  /**
    * DSL for building filters.
    */
   implicit class FilterOps(val filter: MetadataFilter) extends AnyVal {

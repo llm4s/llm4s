@@ -29,6 +29,7 @@ On [Upgrading from 1.1 to 1.2](https://llm4s.org/migrations/1-1-to-1-2).
 - <a id="toolquestion-gains-an-answer-schema-3456"></a>[`ToolQuestion` and `ToolQuestionRequest` gain an answer schema](https://llm4s.org/migrations/1-1-to-1-2#toolquestion-gains-an-answer-schema-3456) ([#3456](https://github.com/llm4s/llm4s/issues/3456))
 - <a id="suspension-gains-clientcalls-3457"></a>[`Suspension` gains `clientCalls`](https://llm4s.org/migrations/1-1-to-1-2#suspension-gains-clientcalls-3457) ([#3457](https://github.com/llm4s/llm4s/issues/3457))
 - <a id="agui-types-gain-client-tools-3457"></a>[`AguiInput`, `AguiOptions` and `AguiOutcome` gain client tools](https://llm4s.org/migrations/1-1-to-1-2#agui-types-gain-client-tools-3457) ([#3457](https://github.com/llm4s/llm4s/issues/3457))
+- <a id="metadatafilter-gains-range-filters-4284"></a>[`MetadataFilter` gains range filters](https://llm4s.org/migrations/1-1-to-1-2#metadatafilter-gains-range-filters-4284) ([#4284](https://github.com/llm4s/llm4s/issues/4284))
 - <a id="rag-is-split-into-modules-4300"></a>[RAG is split into modules](https://llm4s.org/migrations/1-1-to-1-2#rag-is-split-into-modules-4300) ([#4300](https://github.com/llm4s/llm4s/issues/4300))
 
 ## From 1.0.0 to 1.1 {#from-100-to-11}

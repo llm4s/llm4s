@@ -255,9 +255,16 @@ final private[vectorstore] class SearchIndexStore(
       }
     }
 
-  /** Before a filtered read: refuses a pre-#3167 index, whose metadata fields no filter can match. */
+  /**
+   * Before a filtered read: refuses a filter that compares numbers, which this store cannot do yet, and a pre-#3167
+   * index, whose metadata fields no filter can match.
+   */
   private def checkLayout(filter: Option[MetadataFilter]): Result[Unit] =
-    if (filter.isEmpty || layoutChecked) Right(())
+    if (filter.exists(MetadataFilter.usesRange))
+      Left(
+        ValidationError("filter", s"$product does not compare numbers in a filter yet: Gt, Gte, Lt and Lte are refused")
+      )
+    else if (filter.isEmpty || layoutChecked) Right(())
     else indexExists().map(_ => ())
 
   private def ensureIndex(dimension: Int): Result[Unit] =

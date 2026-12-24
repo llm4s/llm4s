@@ -44,8 +44,35 @@ class PgMetadataFilterSqlSpec extends AnyWordSpec with Matchers {
         ("((TRUE AND jsonb_exists(metadata, ?)) OR COALESCE(metadata->>? = ?, FALSE))", Seq("a", "b", "c"))
     }
 
+    "cast a value to a number only where it is one, so text that is not a number never fails the query" in {
+      val (sql, params) = PgMetadataFilterSql(Gte("rank", 9))
+      sql shouldBe
+        "COALESCE(CASE WHEN length(metadata->>?) <= 300 AND metadata->>? ~ '^-{0,1}([0-9]+[.]{0,1}[0-9]*|[.][0-9]+)$' " +
+        "THEN CAST(metadata->>? AS double precision) >= CAST(? AS double precision) END, FALSE)"
+      params shouldBe Seq("rank", "rank", "rank", "9.0")
+      sql.count(_ == '?') shouldBe params.size
+    }
+
+    "use the operator of each range filter, and keep Not two-valued" in {
+      Seq[(MetadataFilter, String)](Gt("n", 1) -> ">", Gte("n", 1) -> ">=", Lt("n", 1) -> "<", Lte("n", 1) -> "<=")
+        .foreach { case (filter, op) =>
+          PgMetadataFilterSql(filter)._1 should include(s"AS double precision) $op CAST(")
+        }
+      PgMetadataFilterSql(Not(Gt("n", 1)))._1 should startWith("NOT (COALESCE(CASE WHEN")
+    }
+
+    "match nothing for a range bound that is NaN or infinite" in {
+      Seq(Double.NaN, Double.PositiveInfinity, Double.NegativeInfinity).foreach { bound =>
+        PgMetadataFilterSql(Lt("n", bound)) shouldBe ("FALSE", Seq.empty)
+      }
+    }
+
     "bind exactly as many parameters as the SQL has placeholders" in {
-      val filter        = And(Not(In("x", Set("1", "2", "3"))), Or(Contains("y", "?"), Not(HasKey("z"))))
+      val filter =
+        And(
+          Not(In("x", Set("1", "2", "3"))),
+          Or(Contains("y", "?"), Or(Not(HasKey("z")), MetadataFilter.between("w", 1, 2)))
+        )
       val (sql, params) = PgMetadataFilterSql(filter)
       sql.count(_ == '?') shouldBe params.size
     }

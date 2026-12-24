@@ -362,6 +362,10 @@ final class SQLiteKeywordIndex private (
     case MetadataFilter.In(_, values) if values.isEmpty => ("1=0", Seq.empty)
     case MetadataFilter.In(key, values) =>
       (metadataEntry(s"value IN (${Seq.fill(values.size)("?").mkString(",")})"), Seq(key) ++ values.toSeq)
+    case MetadataFilter.Gt(key, bound)  => range(key, ">", bound)
+    case MetadataFilter.Gte(key, bound) => range(key, ">=", bound)
+    case MetadataFilter.Lt(key, bound)  => range(key, "<", bound)
+    case MetadataFilter.Lte(key, bound) => range(key, "<=", bound)
     case MetadataFilter.And(left, right) =>
       val (l, lp) = filterToSql(left)
       val (r, rp) = filterToSql(right)
@@ -374,6 +378,12 @@ final class SQLiteKeywordIndex private (
       val (i, ip) = filterToSql(inner)
       (s"NOT ($i)", ip)
   }
+
+  /** A range filter: the entry's text is a number (`NumericMetadata`) that compares as asked. An unusable bound selects nothing. */
+  private def range(key: String, op: String, bound: Double): (String, Seq[String]) =
+    if (NumericMetadata.usable(bound))
+      (metadataEntry(NumericMetadata.sqlite(op)), Seq(key, NumericMetadata.text(bound)))
+    else ("1=0", Seq.empty)
 
   private def serializeMetadata(metadata: Map[String, String]): String =
     if (metadata.isEmpty) "{}"

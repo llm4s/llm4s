@@ -36,6 +36,12 @@ trait KeywordIndexContract extends StoreContractCases[KeywordIndex] {
 
   protected def contractName: String = "KeywordIndexContract"
 
+  /**
+   * Whether the index compares numbers in `Gt`, `Gte`, `Lt` and `Lte`. When `false`, the contract checks that it
+   * refuses such a filter with a [[org.llm4s.error.ValidationError]]. It is `false` unless an index says otherwise.
+   */
+  protected def supportsRanges: Boolean = false
+
   private def doc(id: String, content: String, meta: (String, String)*): KeywordDocument =
     KeywordDocument(id, content, meta.toMap)
 
@@ -238,6 +244,25 @@ trait KeywordIndexContract extends StoreContractCases[KeywordIndex] {
     ok(index.indexBatch(matrixDocs))
     MetadataFilterMatrix.cases.foreach { c =>
       withClue(c.filter)(ids(ok(index.searchWithHighlights("common", 10, filter = Some(c.filter)))) shouldBe c.expected)
+    }
+  }
+
+  contractCase("the range filters select by number, or are refused when the index cannot compare numbers") { index =>
+    ok(index.indexBatch(matrixDocs))
+    if (supportsRanges) {
+      MetadataFilterMatrix.rangeCases.foreach { c =>
+        withClue(c.filter) {
+          ids(ok(index.search("common", 10, Some(c.filter)))) shouldBe c.expected
+          ids(ok(index.searchWithHighlights("common", 10, filter = Some(c.filter)))) shouldBe c.expected
+        }
+      }
+    } else {
+      def refused[A](result: org.llm4s.types.Result[A]): Unit = result match {
+        case Left(_: org.llm4s.error.ValidationError) => ()
+        case other                                    => fail(s"expected a ValidationError, got $other")
+      }
+      refused(index.search("common", 10, Some(Gt("rank", 9))))
+      refused(index.searchWithHighlights("common", 10, filter = Some(Not(Gt("rank", 9)))))
     }
   }
 

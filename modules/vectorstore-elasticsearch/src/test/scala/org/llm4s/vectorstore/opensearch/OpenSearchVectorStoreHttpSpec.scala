@@ -58,6 +58,16 @@ class OpenSearchVectorStoreHttpSpec extends AnyFlatSpec with Matchers with Eithe
   private def searchResponse(hits: ujson.Value*): ujson.Obj =
     ujson.Obj("hits" -> ujson.Obj("total" -> ujson.Obj("value" -> hits.size), "hits" -> ujson.Arr.from(hits)))
 
+  "OpenSearchVectorStore" should "refuse a range filter, without a request, rather than run it without the condition" in {
+    val (os, fake) = store(PartialFunction.empty)
+    val filter     = MetadataFilter.Lt("rank", 9)
+
+    os.count(Some(filter)).left.value shouldBe a[org.llm4s.error.ValidationError]
+    os.search(Array(0.5f, 0.25f), 5, Some(filter)).isLeft shouldBe true
+    os.deleteByFilter(MetadataFilter.Not(filter)).isLeft shouldBe true
+    fake.requests shouldBe empty
+  }
+
   private def searchStore(cfg: OpenSearchConfig, hits: ujson.Value*): (OpenSearchVectorStore, FakeElasticsearch) =
     store({ case ("POST", u) if u == s"$IndexUrl/_search" => ok(searchResponse(hits*)) }, cfg)
 
