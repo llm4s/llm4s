@@ -375,8 +375,8 @@ collections.updateVisibility(CollectionPath.unsafe("hr"), Visibility.Nobody)
 searchIndex.ingest(CollectionPath.unsafe("hr"), "draft", Seq.empty, Map.empty, Visibility.Nobody)
 ```
 
-`rag.ingestWithPermissions` and `rag.moveWithPermissions` take a `Visibility` too, with the metadata given
-explicitly. `Nobody` is stored as the reserved principal id 0, which no principal has (`PrincipalId(0)` throws), so it needs no
+`rag.ingestWithPermissions`, `rag.moveWithPermissions` and `rag.moveChunksWithPermissions` take a `Visibility` too,
+with the metadata given explicitly. `Nobody` is stored as the reserved principal id 0, which no principal has (`PrincipalId(0)` throws), so it needs no
 schema change and a search admits no one to it. `Collection.visibility` reads a collection's.
 
 An admin console reads the list, has someone edit it, and saves it later. Pass the `queryableBy` it read as `expected`,
@@ -546,6 +546,9 @@ val indexed: Result[Seq[IndexedChunk]] = rag.ingestChunksWithPermissions(
 )
 // later: ChunkMetadata.fromRecordMetadata(searchResult.metadata)
 ```
+
+`moveChunksWithPermissions` takes the same arguments and also deletes the document from every other collection, as
+`moveWithPermissions` does.
 
 `ingestBytesWithPermissions(collectionPath, bytes, filename, documentId, metadata, readableBy)` extracts a PDF, DOCX
 or other file first, as `ingestBytes` does.
@@ -1032,6 +1035,14 @@ class RAG {
   ): Result[Int]
 
   def ingestChunksWithPermissions(
+    collectionPath: CollectionPath,
+    documentId: String,
+    chunks: Seq[DocumentChunk],
+    metadata: Map[String, String] = Map.empty,
+    readableBy: Set[PrincipalId] = Set.empty
+  ): Result[Seq[IndexedChunk]]
+
+  def moveChunksWithPermissions(
     collectionPath: CollectionPath,
     documentId: String,
     chunks: Seq[DocumentChunk],

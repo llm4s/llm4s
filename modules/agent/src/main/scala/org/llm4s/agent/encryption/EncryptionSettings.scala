@@ -3,8 +3,8 @@ package org.llm4s.agent.encryption
 import org.llm4s.annotation.Experimental
 
 /**
- * How [[EncryptingCheckpointer]], [[EncryptingRunQueue]] and [[EncryptingLongTermStore]] behave beyond their keys
- * (#2449).
+ * How [[EncryptingCheckpointer]], [[EncryptingRunQueue]], [[EncryptingLongTermStore]] and [[EncryptingLiveRelay]] behave
+ * beyond their keys (#2449).
  *
  * @param plaintextReads whether a payload stored in plain is read as it is. Off by default: an unencrypted payload
  *   fails the read ([[EncryptionError.NotEncrypted]]), so nobody with write access to the database can swap a
@@ -14,7 +14,9 @@ import org.llm4s.annotation.Experimental
  *   switch keeps plaintext rows until they are re-sealed: run [[EncryptingCheckpointer.rewrap]] with this on, and turn
  *   it off once [[EncryptingCheckpointer.scanKeys]] counts no plaintext - and every long-term item has been written
  *   again.
- *   Writes are always encrypted, whatever this is.
+ *   Writes are always encrypted, whatever this is. For an [[EncryptingLiveRelay]] it is whether a frame in plain is
+ *   taken, for the time in which processes are switched on one by one: whoever can write to its channel can then forge
+ *   one. It keeps nothing, so there is nothing to scan or re-seal first: turn it off when the last process is on.
  */
 @Experimental
 final case class EncryptionSettings private (plaintextReads: Boolean):

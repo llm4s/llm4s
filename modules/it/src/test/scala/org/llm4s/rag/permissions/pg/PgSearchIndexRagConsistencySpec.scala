@@ -326,4 +326,24 @@ class PgSearchIndexRagConsistencySpec extends AnyFlatSpec with Matchers with Bef
       }
     } finally pipeline.close()
   }
+
+  "moveChunksWithPermissions on a PgSearchIndex" should "leave the document only in the new collection" in {
+    val url        = requirePg()
+    val (index, _) = newIndex(url, "movechunks")
+    val from       = collection(index, "movechunks-from")
+    val to         = collection(index, "movechunks-to")
+    val pipeline   = rag(index)
+    try {
+      val old = DocumentChunk.fromTexts(Seq("Widgets, first version.", "More widgets."))
+      pipeline.ingestChunksWithPermissions(from, "doc-1", old).map(_.size) shouldBe Right(2)
+      val moved = pipeline
+        .moveChunksWithPermissions(to, "doc-1", DocumentChunk.fromTexts(Seq("Widgets, second version.")))
+        .fold(e => fail(e.formatted), identity)
+
+      def ids(pattern: CollectionPattern) =
+        pipeline.queryWithPermissions(UserAuthorization.Admin, pattern, "widgets").map(_.map(_.id))
+      ids(CollectionPattern.Exact(from)) shouldBe Right(Seq.empty)
+      ids(CollectionPattern.All) shouldBe Right(moved.map(_.id))
+    } finally pipeline.close()
+  }
 }

@@ -168,7 +168,7 @@ private[schema] object StructuredOutput {
     }
 
   private def parsed(content: String): Result[(String, ujson.Value)] = {
-    val json = JsonReply.extract(content)
+    val json = JsonReply.extractObject(content)
     for {
       parsed <- BoundedJson
         .read(json)
