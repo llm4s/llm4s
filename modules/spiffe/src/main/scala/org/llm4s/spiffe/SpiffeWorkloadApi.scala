@@ -62,10 +62,12 @@ object SpiffeWorkloadApi:
     val where = socket.getOrElse("SPIFFE_ENDPOINT_SOCKET")
     for
       id <- spiffeId.fold[Result[Option[SpiffeId]]](Right(None))(parse)
-      client <- Try(open(socket)).toEither.left.map(e =>
-        ConfigurationError(s"SPIFFE Workload API socket $where is not usable: ${e.getClass.getSimpleName}")
-      )
-      token <- bounded(where, audience, timeout)(read(client, audience, id))
+      // Opened on the worker, so a call cancelled before the worker starts leaves no open client.
+      token <- bounded(where, audience, timeout) {
+        Try(open(socket)).toEither.left
+          .map(e => ConfigurationError(s"SPIFFE Workload API socket $where is not usable: ${e.getClass.getSimpleName}"))
+          .map(read(_, audience, id))
+      }
     yield token
 
   private def parse(value: String): Result[Option[SpiffeId]] =
@@ -84,16 +86,18 @@ object SpiffeWorkloadApi:
     }
 
   /** Runs `fetch` on its own thread, so an agent that never answers cannot hang the caller. */
-  private def bounded(where: String, audience: String, timeout: FiniteDuration)(fetch: => String): Result[Secret] =
+  private def bounded(where: String, audience: String, timeout: FiniteDuration)(
+    fetch: => Result[String]
+  ): Result[Secret] =
     def failure(reason: String) =
       Left(AuthenticationError(Provider, s"cannot fetch a JWT-SVID for audience $audience from $where: $reason"))
 
-    val task   = new FutureTask[String](() => fetch)
+    val task   = new FutureTask[Result[String]](() => fetch)
     val worker = new Thread(task, "llm4s-spiffe-fetch")
     worker.setDaemon(true)
     worker.start()
     CancelledError.catchInterrupt(Try(task.get(timeout.toMillis, TimeUnit.MILLISECONDS))) match
-      case Right(Success(token)) => Right(Secret.unregistered(token))
+      case Right(Success(result)) => result.map(Secret.unregistered)
       case Right(Failure(_: TimeoutException)) =>
         val _ = task.cancel(true)
         failure(s"no answer within $timeout")
