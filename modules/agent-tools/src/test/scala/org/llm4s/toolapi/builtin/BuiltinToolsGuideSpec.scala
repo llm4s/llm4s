@@ -47,6 +47,9 @@ class BuiltinToolsGuideSpec extends AnyFlatSpec with Matchers with EitherValues 
   private def parameterNames(tool: ToolFunction[_]): Set[String] =
     tool.toolDefinition(strict = false)("function")("parameters")("properties").obj.keys.toSet
 
+  private def declaredRequired(tool: ToolFunction[_]): Set[String] =
+    tool.toolDefinition(strict = false)("function")("parameters")("required").arr.map(_.str).toSet
+
   private def tempDir(): Path = Files.createTempDirectory("builtin-tools-guide")
 
   private def coreNames: Set[String] = Set("get_current_datetime", "calculator", "generate_uuid", "json_tool")
@@ -153,6 +156,10 @@ class BuiltinToolsGuideSpec extends AnyFlatSpec with Matchers with EitherValues 
     val tools = BuiltinTools.developmentSafe().value ++ searchTools
     required.map(_._1).toSet shouldBe tools.map(_.name).toSet
 
+    // the schema tells the model the same
+    tools.map(t => t.name -> declaredRequired(t)).toMap shouldBe
+      required.map { case (tool, params) => tool -> params.map(_._1).toSet }.toMap
+
     for {
       (tool, params) <- required
       i              <- params.indices
@@ -162,6 +169,37 @@ class BuiltinToolsGuideSpec extends AnyFlatSpec with Matchers with EitherValues 
       withClue(s"$tool without ${params(i)._1}: ") {
         failed.left.value.message should include(s"required parameter '${params(i)._1}'")
       }
+    }
+  }
+
+  it should "let a strict schema leave out every other parameter with null, and the tools read null as the default" in {
+    val dir = tempDir()
+    Files.write(dir.resolve("a.txt"), "one\ntwo".getBytes("UTF-8"))
+    val file  = dir.resolve("a.txt").toString
+    val files = FileConfig(allowedPaths = Some(Seq(dir.toString)), blockedPaths = Seq.empty)
+    val tools = BuiltinTools
+      .customSafe(fileConfig = Some(files), writeConfig = Some(WriteConfig(Seq(dir.toString))))
+      .value
+    val supplied = Map(
+      "get_current_datetime" -> ujson.Obj(),
+      "calculator"           -> ujson.Obj("operation" -> "sqrt", "a" -> 9),
+      "generate_uuid"        -> ujson.Obj(),
+      "json_tool"            -> ujson.Obj("operation" -> "parse", "json" -> "{}"),
+      "read_file"            -> ujson.Obj("path" -> file),
+      "list_directory"       -> ujson.Obj("path" -> dir.toString),
+      "file_info"            -> ujson.Obj("path" -> file),
+      "write_file"           -> ujson.Obj("path" -> dir.resolve("b.txt").toString, "content" -> "x")
+    )
+    supplied.keySet shouldBe tools.map(_.name).toSet
+
+    tools.foreach { tool =>
+      val properties = tool.toolDefinition(strict = true)("function")("parameters")("properties").obj
+      val arguments  = ujson.Obj.from(supplied(tool.name).value)
+      (parameterNames(tool) -- declaredRequired(tool)).foreach { name =>
+        withClue(s"$name of ${tool.name}: ")(properties(name)("type").arr should contain(ujson.Str("null")))
+        arguments(name) = ujson.Null
+      }
+      withClue(s"${tool.name} with $arguments: ")(call(tools, tool.name, arguments).isRight shouldBe true)
     }
   }
 
