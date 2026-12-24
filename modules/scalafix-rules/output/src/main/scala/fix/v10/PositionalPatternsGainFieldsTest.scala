@@ -212,9 +212,9 @@ object PositionalPatternsGainFieldsTest {
     case org.llm4s.mcp.MCPServerConfig(first, _, _, _, _, _) => first
   }
 
-  // MCPServerOptions gained `allowedHosts`, `allowedOrigins`, `sessionIdleTimeout` and `maxSessions`
+  // MCPServerOptions gained `allowedHosts`, `allowedOrigins`, `sessionIdleTimeout`, `maxSessions` and `instructions` (#4353)
   def gained20(value: org.llm4s.mcp.MCPServerOptions): Any = value match {
-    case org.llm4s.mcp.MCPServerOptions(first, _, _, _, _, _, _, _, _, _) => first
+    case org.llm4s.mcp.MCPServerOptions(first, _, _, _, _, _, _, _, _, _, _) => first
   }
 
   // StdioTransport gained `env`, `workingDirectory` and `inheritEnvironment`
