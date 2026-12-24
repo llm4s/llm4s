@@ -24,7 +24,7 @@ class JsonGraphStoreContractSpec extends GraphStoreContract {
 
 /**
  * [[GraphStoreContract]] against a store that keeps every default of [[GraphStore]] (`upsertAll`, `queryPage`,
- * `loadPage`, `schema`), so the defaults pass the contract a store author inherits (#2976).
+ * `loadPage`, `findByName`, `schema`), so the defaults pass the contract a store author inherits (#2976).
  */
 class DefaultMethodsGraphStoreContractSpec extends GraphStoreContract {
   override protected def storeName: String = "GraphStore defaults"
@@ -34,7 +34,7 @@ class DefaultMethodsGraphStoreContractSpec extends GraphStoreContract {
 }
 
 /** Implements only `GraphStore`'s abstract methods, by delegation, so every default method is the trait's. */
-final class OnlyAbstractMethods(underlying: GraphStore) extends GraphStore {
+class OnlyAbstractMethods(underlying: GraphStore) extends GraphStore {
   import org.llm4s.knowledgegraph.{ Edge, Graph, Node }
   import org.llm4s.types.Result
   override def upsertNode(node: Node): Result[Unit]      = underlying.upsertNode(node)

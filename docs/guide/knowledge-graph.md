@@ -141,6 +141,26 @@ To record two facts of one kind between the same nodes, such as two employment p
 
 `loadAll` and `query` read their whole result into memory. To read a large store in parts, call `store.loadPage(limit, after)` or `store.queryPage(filter, limit, after)`. Each page holds at most `limit` nodes in ID order, with their outgoing edges. Pass the page's `next` cursor to the following call until it is `None`. An edge's target may be on another page, so merge the pages with `Graph.merge` to rebuild the result. Use `stats()` and `schema(maxEntries)` to describe a store without loading it. Graph QA uses them, pages through the nodes to match the question's entities, and reads only the neighbourhood a path query can use.
 
+### Find entities by name
+
+`store.findByName(lookup)` returns the nodes whose name has all the words you ask for, in any case and any order. Ask for several names in one lookup: the result has one list of nodes per name, in the same order.
+
+```scala
+import org.llm4s.knowledgegraph.Node
+import org.llm4s.knowledgegraph.storage.{GraphStore, NameLookup}
+import org.llm4s.types.Result
+
+def findPeople(store: GraphStore): Result[Seq[Seq[Node]]] =
+  store.findByName(NameLookup(Seq("alice", "corp acme"), limit = 5))
+```
+
+- Letters, marks and digits make a word, and everything else separates words. So "corp acme" finds "Acme Corp" and "node" finds "Node.js", but "nod" does not. Only the first 200 characters of a word count.
+- The `name` and `title` properties are searched together. A node with no word in either is found by its ID.
+- Accents count, so "Cafe" does not find "Café".
+- Each list has at most `limit` nodes (10 by default). Names with fewer words come first, then by ID.
+
+Every store finds the same nodes. The in-memory and JSON stores go through the nodes they hold in memory. The Neo4j and PostgreSQL stores use the trait's default for now, which reads the graph in pages, once per lookup, so its time grows with the graph.
+
 ## Extract a graph from text
 
 The extraction and question-answering examples take a configured `LLMClient`. Follow the [provider guide](providers) to create one.

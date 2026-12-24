@@ -143,6 +143,7 @@ object GraphSchema {
  *   a `Left` from [[upsertEdge]]; deleting a missing node or edge is `Right(())`.
  * - [[upsertAll]] writes a whole graph, combining repeated edges first; [[queryPage]] and [[loadPage]] page a read
  *   by node id, and their pages together equal the unpaged read (#2976).
+ * - [[findByName]] finds the same nodes, in the same order, in every store (#2985).
  * - A node's or edge's [[org.llm4s.knowledgegraph.DocumentProvenance.SourcesKey]] property reads back as written, and
  *   [[removeDocument]] removes a document by it: an element whose last source goes is deleted (#2979).
  * - Implementations are thread-safe or document that they are not.
@@ -268,6 +269,43 @@ trait GraphStore {
    * @param after The cursor from the previous page, or `None` for the first
    */
   def loadPage(limit: Int, after: Option[String] = None): Result[GraphPage] = queryPage(GraphFilter(), limit, after)
+
+  /**
+   * Finds nodes by name (#2985). A node matches a name when its own name has all the words of it, in any case and any
+   * order: "corp acme" finds "Acme Corp".
+   *
+   * - A word is a run of letters, marks and digits, and everything else separates words, so "node" finds "Node.js".
+   *   Only the first 200 characters of a word count.
+   * - A node's name is its `name` and `title` properties together, when they are strings, with the keys in any case. A
+   *   node with no word in either is found by its id.
+   * - Accents count: "Cafe" does not find "Café". The composed and the decomposed form of "é" are the same.
+   * - The nodes with the fewest different words in their name come first, then by id.
+   * - A name without words, such as "???", finds nothing.
+   *
+   * This default reads the whole graph with [[loadPage]], once for all the names, and keeps the best `limit` nodes of
+   * each, so ask for several names in one lookup. Its time grows with the graph. On a store that keeps the default
+   * [[queryPage]] too, every page runs the full [[query]], which costs the number of pages times the size of the graph:
+   * such a store should override this method.
+   *
+   * @param lookup The names, and the most nodes to return for each
+   * @return Right(one list of nodes per name, in the order of the names) on success, Left(error) when the limit is
+   *         below 1 or the store fails
+   */
+  def findByName(lookup: NameLookup): Result[Seq[Seq[Node]]] = {
+    // A loop, not recursion through flatMap: a graph may have any number of pages
+    @scala.annotation.tailrec
+    def scan(after: Option[String], search: NameSearch.Search): Result[Seq[Seq[Node]]] =
+      loadPage(NameSearch.ScanPageSize, after) match {
+        case Left(e) => Left(e)
+        case Right(page) =>
+          val next = search.in(page.graph.nodes.valuesIterator)
+          page.next match {
+            case None    => Right(next.result)
+            case Some(c) => scan(Some(c), next)
+          }
+      }
+    NameSearch.start(lookup).flatMap(s => if (s.matchesNothing) Right(s.result) else scan(None, s))
+  }
 
   /**
    * Traverses the graph starting from a node using BFS.
