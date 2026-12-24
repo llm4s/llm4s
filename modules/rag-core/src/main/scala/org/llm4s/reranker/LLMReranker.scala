@@ -100,8 +100,9 @@ Do not include any explanation or text outside the JSON array."""
   /**
    * Scores the documents in batches: each document's score, or `None` when the model gave it none, and how many
    * batches failed. A batch the model fails on leaves its documents unscored, logged at WARN, so one bad answer does
-   * not lose the ranking - but every batch failing, or an authentication failure, is the call's `Left` (#3008), not a
-   * ranking in the original order, and a cancellation ends the call at once (design section 4.4).
+   * not lose the ranking - but every batch failing, an authentication error, or no document receiving a usable score
+   * across all batches (#3008, #4246) is the call's `Left`, not a ranking in the original order, and a cancellation
+   * ends the call at once (design section 4.4).
    */
   private def scoreAll(request: RerankRequest): Result[(Vector[(Int, Option[Double])], Int)] = {
     val batches = request.documents.grouped(batchSize).zipWithIndex.toVector
@@ -123,6 +124,16 @@ Do not include any explanation or text outside the JSON array."""
       }
       .flatMap { case (scores, failures) =>
         if (failures.nonEmpty && failures.size == batches.size) Left(failures.head)
+        else if (!scores.exists(_._2.isDefined))
+          Left(
+            failures.headOption.getOrElse(
+              RerankError(
+                code = Some("NO_SCORES"),
+                message = "LLM response contained no usable relevance scores",
+                provider = "llm"
+              )
+            )
+          )
         else Right((scores, failures.size))
       }
   }

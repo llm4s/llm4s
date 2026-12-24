@@ -49,6 +49,18 @@ class EventTypeSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
     ping.unapply(live("test.ping", 1, ujson.Str("nope"))) shouldBe None
   }
 
+  it should "return None for a payload that is null, but not for a type that has a value for it" in {
+    ping.unapply(live("test.ping", 1, ujson.Null)) shouldBe None
+    ping.unapply(durable("test.ping", 1, ujson.Null)) shouldBe None
+    ping.decode(ujson.Null) shouldBe None
+
+    val json = EventType[ujson.Value]("test.json", 1)
+    json.decode(json.encode(ujson.Null)) shouldBe Some(ujson.Null)
+    val maybe = EventType[Option[Int]]("test.maybe", 1)
+    maybe.decode(maybe.encode(None)) shouldBe Some(None)
+    EventType[Unit]("test.unit", 1).decode(ujson.Null) shouldBe Some(())
+  }
+
   it should "not match kernel events or markers" in {
     ping.unapply(StreamEvent.LiveGap(2)) shouldBe None
     ping.unapply(

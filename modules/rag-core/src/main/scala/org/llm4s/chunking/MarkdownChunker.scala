@@ -36,6 +36,16 @@ class MarkdownChunker extends DocumentChunker {
   // "```npm install``` then run it." is a paragraph with inline code, not a fence (#3947).
   private val codeBlockStart: Regex = """^ {0,3}(?:(`{3,})([^`]*)|(~{3,})(.*))$""".r
 
+  // the list markers a line opens with when a fence comes right after them (#4276): `- `, `1. `, or both as `- 1. `.
+  // The `++` never gives a marker back: with `+`, a long line of `- - - ` overflowed the stack.
+  private val markersBeforeFence: Regex = """^ {0,3}(?:(?:[-*+]|\d{1,9}[.)]) {1,4})++(?=`{3}|~{3})""".r
+
+  /** The columns of white space `line` starts with; a tab goes to the next multiple of four (CommonMark 2.2). */
+  private def indentOf(line: String): Int =
+    line.iterator
+      .takeWhile(c => c == ' ' || c == '\t')
+      .foldLeft(0)((column, c) => if (c == '\t') column + 4 - column % 4 else column + 1)
+
   override def chunk(text: String, config: ChunkingConfig): Seq[DocumentChunk] = {
     if (text.isEmpty) {
       return Seq.empty
@@ -87,6 +97,7 @@ class MarkdownChunker extends DocumentChunker {
     var codeBlockContent                  = new StringBuilder()
     var codeStart                         = 0
     var codeContentStart                  = 0
+    var codeIndent                        = 0 // of the content of the list item the block is in, 0 outside a list
     var lineStart                         = 0
 
     // the prose so far as a section, trimmed, with the span of `text` it holds; the builder is always a slice of
@@ -106,47 +117,62 @@ class MarkdownChunker extends DocumentChunker {
       currentContent.append(line)
     }
 
+    // the code block so far as a section: its span runs from the opening fence to `end`
+    def endCodeBlock(end: Int): Unit = {
+      sections += MarkdownSection(
+        content = codeBlockContent.toString,
+        headings = currentHeadings,
+        isCodeBlock = true,
+        language = codeBlockLanguage,
+        start = codeStart,
+        end = end,
+        contentStart = if (codeBlockContent.isEmpty) lineStart else codeContentStart,
+        info = codeBlockInfo
+      )
+      codeBlockContent = new StringBuilder()
+      inCodeBlock = false
+      codeBlockLanguage = None
+      codeBlockInfo = None
+    }
+    // a block with no closing fence; one that holds nothing is dropped
+    def endUnclosedCodeBlock(): Unit =
+      if (codeBlockContent.toString.trim.nonEmpty) endCodeBlock(codeContentStart + codeBlockContent.length)
+      else {
+        codeBlockContent = new StringBuilder()
+        inCodeBlock = false
+      }
+
     for (line <- lines) {
+      // a line to the left of the list item's content ends the item, and the block in it with it (CommonMark 4.5)
+      if (inCodeBlock && line.trim.nonEmpty && indentOf(line) < codeIndent) endUnclosedCodeBlock()
       if (inCodeBlock) {
         // Check for code block end: the opening fence's character, at least as many, nothing after but spaces
         val trimmed = line.dropWhile(_ == ' ')
         val closes =
-          line.length - trimmed.length <= 3 && trimmed.trim.nonEmpty && trimmed.trim.forall(_ == fence.head) &&
-            trimmed.trim.length >= fence.length
-        if (closes) {
-          // End code block: its span runs from the opening fence to the closing one
-          sections += MarkdownSection(
-            content = codeBlockContent.toString,
-            headings = currentHeadings,
-            isCodeBlock = true,
-            language = codeBlockLanguage,
-            start = codeStart,
-            end = lineStart + line.length,
-            contentStart = if (codeBlockContent.isEmpty) lineStart else codeContentStart,
-            info = codeBlockInfo
-          )
-          codeBlockContent = new StringBuilder()
-          inCodeBlock = false
-          codeBlockLanguage = None
-          codeBlockInfo = None
-        } else {
+          line.length - trimmed.length - codeIndent <= 3 && trimmed.trim.nonEmpty &&
+            trimmed.trim.forall(_ == fence.head) && trimmed.trim.length >= fence.length
+        if (closes) endCodeBlock(lineStart + line.length)
+        else {
           if (codeBlockContent.nonEmpty) codeBlockContent.append("\n")
           else codeContentStart = lineStart
           codeBlockContent.append(line)
         }
       } else {
-        // Check for code block start
-        codeBlockStart.findFirstMatchIn(line) match {
+        // Check for code block start, at the start of the line or after its list markers
+        val markers = markersBeforeFence.findPrefixOf(line).getOrElse("")
+        codeBlockStart.findFirstMatchIn(line.substring(markers.length)) match {
           case Some(m) =>
-            // Save any accumulated content before code block
+            // Save any accumulated content before code block, the list markers included
+            if (markers.nonEmpty) appendProse(markers)
             flushProse()
             inCodeBlock = true
+            codeIndent = markers.length
             fence = Option(m.group(1)).getOrElse(m.group(3))
             // the whole info string is kept, to fence the block again with it; the language is its first word
             val info = Option(m.group(2)).getOrElse(m.group(4)).trim
             codeBlockInfo = Option.when(info.nonEmpty)(info)
             codeBlockLanguage = info.split("\\s+").headOption.filter(w => w.nonEmpty && !w.contains('`'))
-            codeStart = lineStart
+            codeStart = lineStart + markers.length
 
           case None =>
             // Check for heading
@@ -171,19 +197,8 @@ class MarkdownChunker extends DocumentChunker {
     }
 
     // Handle any remaining content
-    if (inCodeBlock && codeBlockContent.toString.trim.nonEmpty) {
-      // Unclosed code block
-      sections += MarkdownSection(
-        content = codeBlockContent.toString,
-        headings = currentHeadings,
-        isCodeBlock = true,
-        language = codeBlockLanguage,
-        start = codeStart,
-        end = codeContentStart + codeBlockContent.length,
-        contentStart = codeContentStart,
-        info = codeBlockInfo
-      )
-    } else flushProse()
+    if (inCodeBlock) endUnclosedCodeBlock()
+    else flushProse()
 
     sections.toSeq
   }

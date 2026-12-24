@@ -224,8 +224,8 @@ final private[graph] class RelayReceiver(
     if nested then
       SubagentEvents.TaskStarted
         .unapply(StreamEvent.Live(event))
-        // decoded from what another runtime sent: a JSON null is read as a null
-        .flatMap(started => Option(started).flatMap(s => Option(s.child)))
+        // decoded from what another runtime sent: a JSON null in it is read as a null
+        .flatMap(started => Option(started.child))
         .map(child => StreamEvent.Nested(child, StreamEvent.LiveGap(0)))
     else None
 
