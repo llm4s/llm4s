@@ -32,6 +32,7 @@ On [Upgrading from 1.1 to 1.2](https://llm4s.org/migrations/1-1-to-1-2).
 - <a id="postgres-keyword-search-options-4291"></a>[`PgKeywordIndex.Config` and `SearchIndex.PgConfig` gain keyword search options](https://llm4s.org/migrations/1-1-to-1-2#postgres-keyword-search-options-4291) ([#4291](https://github.com/llm4s/llm4s/issues/4291))
 - <a id="metadatafilter-gains-range-filters-4284"></a>[`MetadataFilter` gains range filters](https://llm4s.org/migrations/1-1-to-1-2#metadatafilter-gains-range-filters-4284) ([#4284](https://github.com/llm4s/llm4s/issues/4284))
 - <a id="rag-is-split-into-modules-4300"></a>[RAG is split into modules](https://llm4s.org/migrations/1-1-to-1-2#rag-is-split-into-modules-4300) ([#4300](https://github.com/llm4s/llm4s/issues/4300))
+- <a id="postgresgraphstore-upgrades-its-schema-2985"></a>[`PostgresGraphStore` upgrades its schema](https://llm4s.org/migrations/1-1-to-1-2#postgresgraphstore-upgrades-its-schema-2985) ([#2985](https://github.com/llm4s/llm4s/issues/2985))
 
 ## From 1.0.0 to 1.1 {#from-100-to-11}
 
