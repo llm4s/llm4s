@@ -353,9 +353,18 @@ A relay needs the store watch, which brings the other runtimes' durable events: 
 `WatchPolicy` that is not enabled throws `IllegalArgumentException`, and `RuntimeConfigLoader.runtime(checkpointer, relay)`
 returns a `ConfigurationError` naming `llm4s.agent.runtime.watch.enabled`. Between processes the relay is a transport:
 `PostgresLiveRelay` is the next slice ([#3458](https://github.com/llm4s/llm4s/issues/3458)), and any other is a
-`LiveRelay` of your own, checked with `LiveRelayContract` from `llm4s-agent-testkit`. If you write one, know that a
-frame's envelope is plain JSON until sealing is built (slice R2): it carries the message content and the thread and
-tenant ids, so anyone who can read the channel can read them.
+`LiveRelay` of your own, checked with `LiveRelayContract` from `llm4s-agent-testkit`.
+
+A frame's envelope is plain JSON with the message content and the thread and tenant ids in it, so anyone who can read
+the channel can read them, and anyone who can write to it can send your users text. Wrap a relay whose channel you do not
+trust in `EncryptingLiveRelay`, with the keys of the store's `EncryptingCheckpointer`
+([live events on the wire](checkpoint-encryption#live-events-on-the-wire)):
+
+```scala
+import org.llm4s.agent.encryption.*
+
+val relay = EncryptingLiveRelay(yourTransport, keys)
+```
 
 What a subscription gets:
 

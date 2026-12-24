@@ -36,6 +36,58 @@ class A2aJsonRpcSpec extends AnyFlatSpec with Matchers:
     client.sent shouldBe empty
   }
 
+  "A request of another protocol version" should "be answered VersionNotSupported, under its id, and run nothing" in {
+    val client = ScriptedLLMClient.of(CompletionFixture.simple("never"))
+    val s      = server(AgentFixture.plain(client))
+    def call(version: Option[String], method: String = "SendMessage") =
+      single(
+        s.handle(rpc(method, sendParams(userMessage(Seq(text("hi")))), ujson.Str("r1")), A2aScope.Unscoped, version)
+      )
+
+    // a missing or empty version is 0.3 (A2A 1.0, 3.6.2)
+    Seq(
+      None,
+      Some(""),
+      Some(" "),
+      Some("0.3"),
+      Some("1.1"),
+      Some("11.0"),
+      Some("2.0"),
+      Some("1"),
+      Some("1.0-rc"),
+      Some("1x0")
+    )
+      .foreach { version =>
+        withClue(version) {
+          val refused = call(version)
+          errorCode(refused) shouldBe -32009
+          refused("id").str shouldBe "r1"
+          refused("error")("message").str should include("speaks A2A 1.0")
+        }
+      }
+    // a 0.3 client's method name does not exist in 1.0: the version is the useful answer
+    val old = call(None, "message/send")
+    errorCode(old) shouldBe -32009
+    old("error")("message").str should include("0.3")
+    // a stream is refused as one JSON response
+    errorCode(call(Some("0.3"), "SendStreamingMessage")) shouldBe -32009
+    client.sent shouldBe empty
+  }
+
+  it should "still be told what is wrong with a malformed body, and not be answered when it is a notification" in {
+    errorCode(single(fresh.handle("{not json", A2aScope.Unscoped, None))) shouldBe -32700
+    fresh.handle("""{"jsonrpc":"2.0","method":"GetTask"}""", A2aScope.Unscoped, Some("0.3")) shouldBe A2aReply.NoReply
+  }
+
+  "A request of version 1.0" should "be handled, whatever its patch number" in {
+    Seq("1.0", " 1.0 ", "1.0.0", "1.0.12").foreach { version =>
+      withClue(version) {
+        val body = rpc("SendMessage", sendParams(userMessage(Seq(text("hi")))))
+        state(task(single(fresh.handle(body, A2aScope.Unscoped, Some(version))))) shouldBe "TASK_STATE_COMPLETED"
+      }
+    }
+  }
+
   "A request nested too deep" should "be refused unparsed, where its JSON would overflow the stack" in {
     def nested(depth: Int) = "[" * depth + "]" * depth
     def body(data: String) =

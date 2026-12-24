@@ -229,7 +229,7 @@ class ScriptedLLMClientSpec extends AnyFlatSpec with Matchers with EitherValues 
   }
 
   it should "never cut a surrogate pair across two chunks (#4068)" in {
-    val cake   = "🎂" // one code point, two chars: the default cut at 16 falls between them below
+    val cake   = "\uD83C\uDF82" // a cake emoji: one code point, two chars; the default cut at 16 falls between them
     val text   = s"Here's a cake: $cake, enjoy."
     val client = ScriptedLLMClient.sequence(Reply.text(text))
     val chunks = ArrayBuffer.empty[StreamedChunk]
@@ -240,7 +240,7 @@ class ScriptedLLMClientSpec extends AnyFlatSpec with Matchers with EitherValues 
   }
 
   it should "stream an emoji whole, as one chunk of two chars, when chunkSize is 1 (#4068)" in {
-    val cake   = "🎂"
+    val cake   = "\uD83C\uDF82" // the same emoji, written as its two chars
     val client = ScriptedLLMClient.sequence(Reply.text(s"a${cake}b")).withChunkSize(1)
     val chunks = ArrayBuffer.empty[StreamedChunk]
     client.streamComplete(conversation("q"), options)(chunks += _).value

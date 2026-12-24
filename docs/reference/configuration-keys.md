@@ -15,14 +15,14 @@ source modules/agent-tools/src/main/resources/reference.conf 9cbae52a8d04b142a1e
 source modules/agent/src/main/resources/reference.conf 24864c40cf8a5372ba0cd985cb87ea66d1fe81a01344cc7876ee042a6e543d40
 source modules/anthropic/src/main/resources/reference.conf e686e73eab8f79586048b9c5c9c5ab26d8bcec3f3a47844f96b720f0980e2925
 source modules/core/src/main/resources/reference.conf 378b2a490ff4ef3567a07601b1f194875ff6047bf90e1e7336fa465c38353bf6
-source modules/deploy-service/src/main/resources/reference.conf 977c6f368b94508f19530cea6401e21ebd4e945105f7d778bd6f225444559ef0
+source modules/deploy-service/src/main/resources/reference.conf 4171c50029f2d7ad9df289a68a04fd838a8a16872cd143ca38c4a87d60ccff26
 source modules/gemini/src/main/resources/reference.conf 04f3d28ff8020605023b89659ce533936b0656bb1c29061f3acf55ab19d4dc6e
 source modules/mcp/src/main/resources/reference.conf d623b675417e02db0662b3f63e34f6ba481c971e136cb9ff74c1f5a5ffa23b3b
 source modules/observability-prometheus/src/main/resources/reference.conf ff1830a0a2624c84a35bc69f3c1e8951ef20169b1c9a5d39be4b26cc7c8bc815
 source modules/observability/src/main/resources/reference.conf d08a57e39eb1f2d46a77cf644e178f67d46a82d13e354917101108bae15c7686
 source modules/ollama/src/main/resources/reference.conf dcee125f6b6ba9f163c85bfc6a57a21b6a1d7fdaed87a201bb56ed561a8c41c1
 source modules/openai-compatible/src/main/resources/reference.conf deb6fcd604d35138d16c4485264cd5fc1333a22e295bfa1b6c4bce6d2761d7c6
-source modules/openai/src/main/resources/reference.conf fac0cf46399b9b8d1d5b5019f120eb232978cb2886f8518994ff549c1753a72c
+source modules/openai/src/main/resources/reference.conf 96ca0342de55de317755870d01ad334d4e5f35ce1d0071fe873b68996033a4ac
 source modules/providers/bedrock/src/main/resources/reference.conf 6ac10619771864e3d576fe9859f01729e18b2945afcd69566f6bbbf73ebfa7f2
 source modules/providers/cohere/src/main/resources/reference.conf 8fbf2fd8280f583cc5f75245224d931a2ec887fafe55c4f84e64a796620595d6
 source modules/providers/jev/src/main/resources/reference.conf 3b0d79f8bcc57f2ef014a9769b46bbd13cde53015bd200324502f01552647378
@@ -31,13 +31,13 @@ source modules/providers/jlama/src/main/resources/reference.conf bbb06424a73786a
 source modules/providers/perplexity/src/main/resources/reference.conf e7476fe0a677f5cefb6d4d028eeebaadfb91f133f44849c5f28a22843d0d7fff
 source modules/providers/voyage/src/main/resources/reference.conf 036951214a8c21280055dac64a9d2b6efa6d4a6b5f2824c3cbf35a0984c586bd
 source modules/providers/watsonx/src/main/resources/reference.conf 250cf5a1457b761f7d59fa54bc0dc71291da259f40ac1e7f22d43c64a4a05268
-source modules/rag/src/main/resources/reference.conf c48c9dd50f4cd97086dfe34095840bc055e41c733654c5b44787d530654ffb82
+source modules/rag-core/src/main/resources/reference.conf c48c9dd50f4cd97086dfe34095840bc055e41c733654c5b44787d530654ffb82
 source modules/speech/src/main/resources/reference.conf 86b9f8758de8752e1ffb60efe9b3c5afbf137fd035a6bc8d1f2eca829130314b
 source modules/trace-opentelemetry/src/main/resources/reference.conf 0caaaaf2b78e8d1e1cde0d415cb1758f36f673bdb928ebc5c2a075325e8bb7e4
 source modules/vectorstore-elasticsearch/src/main/resources/reference.conf a87eff0908a8fa705b01109e104768dd4da0f0f95eb8d91d779aa0bb11ad6469
 source modules/vectorstore-redis/src/main/resources/reference.conf e33a52da149c04730d536a2176975e9d775a9eb9509d2e48f2d45908759aa322
 source modules/workspace/workspaceClient/src/main/resources/reference.conf dbbe5a3723d9727c0b187ebecd876977952c1f7c2177fa6924232d8c8942680e
-page f8cd8c9dd8c75e9d69d8bfee80817e07cf9f8fa48df72792fb0537f0ce48460b
+page 1d4d75611e5cc29656157b0d96fadbb6e18ff766f5ac4a07bec64bb05d6bd35f
 -->
 
 # Configuration Keys
@@ -59,7 +59,7 @@ sections under `llm4s.providers`, which the application declares. Their keys are
 [configuration guide](../getting-started/configuration), and the same guide lists
 [every environment variable llm4s reads](../getting-started/configuration#environment-variables-llm4s-reads).
 
-211 keys from 28 `reference.conf` files.
+213 keys from 28 `reference.conf` files.
 
 1. TOC
 {:toc}
@@ -73,7 +73,7 @@ Each vendor's shared API key, keyed by provider id. A chat section, embeddings b
 | `llm4s.credentials.anthropic.apiKey` | - | - | `ANTHROPIC_API_KEY` | `llm4s-anthropic` | Anthropic's shared API key. |
 | `llm4s.credentials.azure-speech.apiKey` | - | - | `AZURE_SPEECH_KEY` | `llm4s-speech` | An Azure Speech resource's key, which is not Azure OpenAI's. |
 | `llm4s.credentials.azure.apiKey` | - | - | `AZURE_OPENAI_API_KEY` | `llm4s-openai` | Azure OpenAI's shared API key, bound to the variable the openai SDK's AzureOpenAI client reads. |
-| `llm4s.credentials.cohere.apiKey` | - | - | `COHERE_API_KEY` | `llm4s-openai-compatible`, `llm4s-cohere`, `llm4s-rag` | Cohere's shared API key. |
+| `llm4s.credentials.cohere.apiKey` | - | - | `COHERE_API_KEY` | `llm4s-openai-compatible`, `llm4s-cohere`, `llm4s-rag-core` | Cohere's shared API key. |
 | `llm4s.credentials.deepseek.apiKey` | - | - | `DEEPSEEK_API_KEY` | `llm4s-openai-compatible` | DeepSeek's shared API key. |
 | `llm4s.credentials.elevenlabs.apiKey` | - | - | `ELEVENLABS_API_KEY` | `llm4s-speech` | ElevenLabs' shared API key. |
 | `llm4s.credentials.gemini.apiKey` | - | - | `GEMINI_API_KEY`, `GOOGLE_API_KEY` | `llm4s-gemini` | The Gemini API's shared key. |
@@ -161,6 +161,7 @@ The embedding model and each embedding provider's block, keyed by provider id.
 | `llm4s.embeddings.model` | - | - | `EMBEDDING_MODEL` | `llm4s-core` | The embedding model, as provider/model, such as "openai/text-embedding-3-small". |
 | `llm4s.embeddings.ollama.baseUrl` | - | - | `OLLAMA_EMBEDDING_BASE_URL` | `llm4s-ollama` | The Ollama embeddings API's base URL; default http://localhost:11434. |
 | `llm4s.embeddings.openai.baseUrl` | - | - | `OPENAI_EMBEDDING_BASE_URL` | `llm4s-openai` | The OpenAI embeddings API's base URL; default https://api.openai.com/v1. |
+| `llm4s.embeddings.openai.path` | - | - | `OPENAI_EMBEDDING_PATH` | `llm4s-openai` | The path under baseUrl that embedding requests go to, for a gateway that serves them elsewhere; default /embeddings when baseUrl ends in /v1, else /v1/embeddings. |
 | `llm4s.embeddings.voyage.baseUrl` | - | - | `VOYAGE_EMBEDDING_BASE_URL` | `llm4s-voyage` | The Voyage AI embeddings API's base URL; default https://api.voyageai.com/v1. |
 
 ## Reranker
@@ -169,9 +170,9 @@ The Cohere reranker that `llm4s-rag` builds.
 
 | Key | Type | Default | Environment variable | Artifact | Meaning |
 |---|---|---|---|---|---|
-| `llm4s.rerank.cohere.baseUrl` | - | - | `COHERE_RERANK_BASE_URL` | `llm4s-rag` | The Cohere rerank API's base URL; default https://api.cohere.com. |
-| `llm4s.rerank.cohere.model` | - | - | `COHERE_RERANK_MODEL` | `llm4s-rag` | The Cohere rerank model; default rerank-english-v3.0. |
-| `llm4s.rerank.provider` | - | - | `RERANK_PROVIDER` | `llm4s-rag` | The reranker: cohere or none. |
+| `llm4s.rerank.cohere.baseUrl` | - | - | `COHERE_RERANK_BASE_URL` | `llm4s-rag-core` | The Cohere rerank API's base URL; default https://api.cohere.com. |
+| `llm4s.rerank.cohere.model` | - | - | `COHERE_RERANK_MODEL` | `llm4s-rag-core` | The Cohere rerank model; default rerank-english-v3.0. |
+| `llm4s.rerank.provider` | - | - | `RERANK_PROVIDER` | `llm4s-rag-core` | The reranker: cohere or none. |
 
 ## RAG
 
@@ -179,14 +180,14 @@ Retrieval-augmented generation settings read by `llm4s-rag`.
 
 | Key | Type | Default | Environment variable | Artifact | Meaning |
 |---|---|---|---|---|---|
-| `llm4s.rag.permissions.pg.database` | string | `"postgres"` | `PGVECTOR_DATABASE` | `llm4s-rag` | The database holding the tables. |
-| `llm4s.rag.permissions.pg.host` | string | `"localhost"` | `PGVECTOR_HOST` | `llm4s-rag` | The PostgreSQL host. |
-| `llm4s.rag.permissions.pg.keywordTableName` | string | `"documents"` | `PGVECTOR_KEYWORD_TABLE` | `llm4s-rag` | The base name of the keyword index's table: it creates &lt;name&gt;_keyword. |
-| `llm4s.rag.permissions.pg.maxPoolSize` | int | `10` | `PGVECTOR_MAX_POOL_SIZE` | `llm4s-rag` | The most connections the index's pool opens. |
-| `llm4s.rag.permissions.pg.password` | string | - | `PGVECTOR_PASSWORD` | `llm4s-rag` | That role's password. |
-| `llm4s.rag.permissions.pg.port` | int | `5432` | `PGVECTOR_PORT` | `llm4s-rag` | The PostgreSQL port. |
-| `llm4s.rag.permissions.pg.user` | string | `"postgres"` | `PGVECTOR_USER` | `llm4s-rag` | The role the index connects as. |
-| `llm4s.rag.permissions.pg.vectorTableName` | string | `"vectors"` | `PGVECTOR_TABLE` | `llm4s-rag` | The table the vectors are stored in. |
+| `llm4s.rag.permissions.pg.database` | string | `"postgres"` | `PGVECTOR_DATABASE` | `llm4s-rag-core` | The database holding the tables. |
+| `llm4s.rag.permissions.pg.host` | string | `"localhost"` | `PGVECTOR_HOST` | `llm4s-rag-core` | The PostgreSQL host. |
+| `llm4s.rag.permissions.pg.keywordTableName` | string | `"documents"` | `PGVECTOR_KEYWORD_TABLE` | `llm4s-rag-core` | The base name of the keyword index's table: it creates &lt;name&gt;_keyword. |
+| `llm4s.rag.permissions.pg.maxPoolSize` | int | `10` | `PGVECTOR_MAX_POOL_SIZE` | `llm4s-rag-core` | The most connections the index's pool opens. |
+| `llm4s.rag.permissions.pg.password` | string | - | `PGVECTOR_PASSWORD` | `llm4s-rag-core` | That role's password. |
+| `llm4s.rag.permissions.pg.port` | int | `5432` | `PGVECTOR_PORT` | `llm4s-rag-core` | The PostgreSQL port. |
+| `llm4s.rag.permissions.pg.user` | string | `"postgres"` | `PGVECTOR_USER` | `llm4s-rag-core` | The role the index connects as. |
+| `llm4s.rag.permissions.pg.vectorTableName` | string | `"vectors"` | `PGVECTOR_TABLE` | `llm4s-rag-core` | The table the vectors are stored in. |
 
 ## Vector stores
 
@@ -394,15 +395,16 @@ The example agent service in `modules/deploy-service` (not published).
 
 | Key | Type | Default | Environment variable | Artifact | Meaning |
 |---|---|---|---|---|---|
+| `llm4s.deploy-service.a2a.url` | string | `"http://localhost:8080/a2a"` | `PORT`, `LLM4S_SERVICE_A2A_URL` | `modules/deploy-service` (unpublished) | The URL of POST /a2a as A2A clients reach it, which the agent card names: set it when the service is not on localhost. |
 | `llm4s.deploy-service.agent.approval` | boolean | `false` | `LLM4S_SERVICE_APPROVAL` | `modules/deploy-service` (unpublished) | Whether each tool call waits for a person's approval: the run suspends, and an answer resumes it (`"answers"` in POST /threads/{threadId}/runs, or an AG-UI `resume`). |
 | `llm4s.deploy-service.agent.id` | string | `"assistant"` | - | `modules/deploy-service` (unpublished) | The id queue entries name. |
 | `llm4s.deploy-service.agent.model` | string | `"demo"` | `LLM4S_SERVICE_MODEL` | `modules/deploy-service` (unpublished) | The model the agent calls: demo or provider. |
 | `llm4s.deploy-service.agent.toolDelay` | duration | `2 seconds` | `LLM4S_SERVICE_TOOL_DELAY` | `modules/deploy-service` (unpublished) | How long the demo model's tool call takes: long enough to cancel, interrupt or kill a run part-way. |
-| `llm4s.deploy-service.agui.keepAlive` | duration | `15 seconds` | - | `modules/deploy-service` (unpublished) | How often a response sends a keep-alive comment; a write that fails ends the request, so a client that left is found while a tool call runs, and its in-process run is cancelled. |
+| `llm4s.deploy-service.agui.keepAlive` | duration | `15 seconds` | - | `modules/deploy-service` (unpublished) | How often a response, or a streamed one of POST /a2a, sends a keep-alive comment; a write that fails ends the request, so a client that left is found while a tool call runs, and its in-process run is cancelled. |
 | `llm4s.deploy-service.events.pageSize` | int | `100` | - | `modules/deploy-service` (unpublished) | The most events one read returns. |
 | `llm4s.deploy-service.events.wait` | duration | `15 seconds` | - | `modules/deploy-service` (unpublished) | How long one read of the store waits for a commit before the stream sends a keep-alive comment. |
 | `llm4s.deploy-service.host` | string | `"0.0.0.0"` | - | `modules/deploy-service` (unpublished) | The address the HTTP server binds. |
-| `llm4s.deploy-service.maxBodyBytes` | size | `10 MiB` | `LLM4S_SERVICE_MAX_BODY_BYTES` | `modules/deploy-service` (unpublished) | The longest request body POST /threads/{threadId}/runs and POST /agui/threads/{threadId} read. |
+| `llm4s.deploy-service.maxBodyBytes` | size | `10 MiB` | `LLM4S_SERVICE_MAX_BODY_BYTES` | `modules/deploy-service` (unpublished) | The longest request body POST /threads/{threadId}/runs, POST /agui/threads/{threadId} and POST /a2a read. |
 | `llm4s.deploy-service.metrics.enabled` | boolean | `true` | `LLM4S_SERVICE_METRICS` | `modules/deploy-service` (unpublished) | Whether GET /metrics is served. |
 | `llm4s.deploy-service.port` | int | `8080` | `PORT` | `modules/deploy-service` (unpublished) | The port the HTTP server listens on. |
 | `llm4s.deploy-service.schedule.cron` | - | - | `LLM4S_SERVICE_SCHEDULE_CRON` | `modules/deploy-service` (unpublished) | When it fires: a five-field cron expression, such as "0 9 * * MON-FRI". |

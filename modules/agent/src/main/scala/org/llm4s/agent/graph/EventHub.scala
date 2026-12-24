@@ -1330,8 +1330,8 @@ final private[graph] class EventHub(
 
     /**
      * How long the event at the head of the queue, one that ends a run on another runtime, still waits for the live
-     * events of that run, in nanoseconds: nothing once its last frame was delivered, or `holdFor` has passed since it
-     * came to the head. Holding `lock`, on the dispatcher thread.
+     * events of that run, in nanoseconds: nothing once its last frame was delivered, or dropped for lack of room, or
+     * `holdFor` has passed since it came to the head. Holding `lock`, on the dispatcher thread.
      */
     private def heldFor: Option[Long] =
       for

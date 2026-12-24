@@ -157,7 +157,8 @@ def azureClient(using ModelRegistryService) =
 
 Embeddings take the same tokens: `OpenAIEmbeddingProvider.fromConfig(config, tokens)`, with the
 resource's v1 API as the base URL (`https://my-resource.openai.azure.com/openai/v1`) and the
-embedding deployment's name as the model. From Java, `Llm4s.azureOpenAi().entraId()` (or
+embedding deployment's name as the model. When the service rejects a token with a 401, the
+embedding request is sent once more with a new one. From Java, `Llm4s.azureOpenAi().entraId()` (or
 `.entraId(clientId)`, or `.tokenProvider(tokens)`) replaces `.apiKey(...)`. With the Spring Boot
 starter, the properties are the section's keys: `llm4s.providers.azure-prod.authentication=entra-id`
 and `llm4s.providers.azure-prod.client-id=...`.

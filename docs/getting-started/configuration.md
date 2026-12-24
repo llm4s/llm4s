@@ -838,6 +838,17 @@ COHERE_EMBEDDING_BASE_URL=https://custom.cohere.com      # llm4s-cohere
 OLLAMA_EMBEDDING_BASE_URL=http://embeddings-host:11434   # llm4s-ollama
 ```
 
+The `openai` provider posts to `<baseUrl>/embeddings`, or `<baseUrl>/v1/embeddings` when the base URL does not end
+in `/v1`. For a gateway with another path, set `path`. It is added to the base URL as it is, so this one posts to
+`https://gateway.example.com/serving/embeddings`:
+
+```hocon
+llm4s.embeddings.openai {
+  baseUrl = "https://gateway.example.com/serving"
+  path    = "/embeddings"                           # or OPENAI_EMBEDDING_PATH
+}
+```
+
 ### Available Models
 
 **OpenAI:**
@@ -1273,7 +1284,7 @@ generated from the `reference.conf` files, so it is never out of date.
 | `OPENAI_API_KEY`, `OPENAI_SPEECH_BASE_URL`; `ELEVENLABS_API_KEY`, `ELEVENLABS_BASE_URL`, `ELEVENLABS_MODEL_ID`; `AZURE_SPEECH_KEY`, `AZURE_SPEECH_REGION`, `AZURE_SPEECH_TTS_BASE_URL`, `AZURE_SPEECH_STT_BASE_URL` | the keys to `llm4s.credentials.openai.apiKey`, `.elevenlabs.apiKey` and `.azure-speech.apiKey`; the rest to `llm4s.speech.openai.*`, `llm4s.speech.elevenlabs.*`, `llm4s.speech.azure.*` | `llm4s-speech` |
 | `TYPESAFE_API_KEY` | `llm4s.credentials.typesafe.apiKey` (the Jev decision client) | `llm4s-jev` |
 | `TYPESAFE_BASE_URL`, `TYPESAFE_DEFAULT_MODEL` | `llm4s.jev.baseUrl`, `llm4s.jev.model` | `llm4s-jev` |
-| `OPENAI_EMBEDDING_BASE_URL` | `llm4s.embeddings.openai.baseUrl` | `llm4s-openai` |
+| `OPENAI_EMBEDDING_BASE_URL`, `OPENAI_EMBEDDING_PATH` | `llm4s.embeddings.openai.baseUrl`, `.path` | `llm4s-openai` |
 | `VOYAGE_EMBEDDING_BASE_URL` | `llm4s.embeddings.voyage.baseUrl` | `llm4s-voyage` |
 | `JINA_EMBEDDING_BASE_URL` | `llm4s.embeddings.jina.baseUrl` | `llm4s-jina` |
 | `COHERE_EMBEDDING_BASE_URL` | `llm4s.embeddings.cohere.baseUrl` | `llm4s-cohere` |

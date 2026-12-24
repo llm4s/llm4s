@@ -5,7 +5,7 @@ import org.llm4s.types.ProviderModelTypes.{ BaseUrl, ModelName, ProviderId, Prov
 import org.llm4s.security.{ KnownSecrets, Secret }
 import com.sun.net.httpserver.HttpExchange
 import org.llm4s.config.Llm4sConfig
-import org.llm4s.error.{ AuthenticationError, ConfigurationError }
+import org.llm4s.error.{ AuthenticationError, ConfigurationError, EmbeddingError }
 import org.llm4s.llmconnect.auth.AccessTokenProvider
 import org.llm4s.llmconnect.config.{
   AzureConfig,
@@ -25,7 +25,7 @@ import org.scalatest.matchers.should.Matchers
 import pureconfig.ConfigSource
 
 import java.util.concurrent.ConcurrentLinkedQueue
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.{ AtomicInteger, AtomicReference }
 import scala.jdk.CollectionConverters.*
 
 /**
@@ -61,6 +61,8 @@ class AzureEntraIdSpec extends AnyFlatSpec with Matchers with EitherValues {
     Llm4sConfig.provider(ConfigSource.string(hocon), ProviderName("azure-prod"))
 
   private val missingModule = "org.llm4s::llm4s-azure-identity"
+
+  private val embeddingReply = """{"data":[{"embedding":[0.1,0.2]}],"usage":{"prompt_tokens":1,"total_tokens":1}}"""
 
   "An Azure section with authentication = entra-id" should "need no apiKey, and take no shared key" in {
     // Validation passes - no key is asked for - and building the config reaches Entra ID, which needs
@@ -241,30 +243,107 @@ class AzureEntraIdSpec extends AnyFlatSpec with Matchers with EitherValues {
     entra.withTokenProvider(None).apiKeyProvider shouldBe None
   }
 
-  "OpenAIEmbeddingProvider with a token provider" should "send each token as the bearer and drop a rejected one" in {
+  /** Embeds once against a service that answers each `Authorization` header with `reply`; also gives the headers sent. */
+  private def embedOnce(
+    provider: EmbeddingProviderConfig => EmbeddingProvider
+  )(reply: String => (Int, String)): (Result[Seq[Seq[Double]]], List[String]) = {
     val authorizations = new ConcurrentLinkedQueue[String]()
-    val reply          = """{"data":[{"embedding":[0.1,0.2]}],"usage":{"prompt_tokens":1,"total_tokens":1}}"""
+    val result         = new AtomicReference[Result[Seq[Seq[Double]]]]()
     LocalProviderTestServer.withServer("/openai/v1/embeddings") { (exchange: HttpExchange) =>
       exchange.getRequestBody.readAllBytes()
       val authorization = exchange.getRequestHeaders.getFirst("Authorization")
       authorizations.add(authorization)
-      if (authorization == "Bearer token-1") LocalProviderTestServer.sendJsonResponse(exchange, 401, "{}")
-      else LocalProviderTestServer.sendJsonResponse(exchange, 200, reply)
+      val (status, body) = reply(authorization)
+      LocalProviderTestServer.sendJsonResponse(exchange, status, body)
     } { baseUrl =>
-      val tokens = new CountingTokens
-      val config = EmbeddingProviderConfig(
-        ProviderId("openai"),
-        BaseUrl(s"$baseUrl/openai/v1"),
-        ModelName("my-embedding-deployment"),
-        None
-      )
-      val provider = OpenAIEmbeddingProvider.fromConfig(config, tokens)
-      val request  = EmbeddingRequest(Seq("a"), EmbeddingModelConfig(ModelName("my-embedding-deployment"), 2))
-      provider.embed(request).isLeft shouldBe true
-      provider.embed(request).map(_.embeddings) shouldBe Right(Seq(Vector(0.1, 0.2)))
-      tokens.invalidated.asScala.toList shouldBe List("token-1")
-      authorizations.asScala.toList shouldBe List("Bearer token-1", "Bearer token-2")
+      val model = ModelName("my-embedding-deployment")
+      val config =
+        EmbeddingProviderConfig(ProviderId("openai"), BaseUrl(s"$baseUrl/openai/v1"), model, Some(Secret("sk-static")))
+      val request = EmbeddingRequest(Seq("a"), EmbeddingModelConfig(model, 2))
+      result.set(provider(config).embed(request).map(_.embeddings))
     }
+    (result.get(), authorizations.asScala.toList)
+  }
+
+  private def withTokens(tokens: AccessTokenProvider): EmbeddingProviderConfig => EmbeddingProvider =
+    OpenAIEmbeddingProvider.fromConfig(_, tokens)
+
+  "OpenAIEmbeddingProvider with a token provider" should "send a request once more with a new token after a 401" in {
+    val tokens = new CountingTokens
+    val (result, sent) = embedOnce(withTokens(tokens)) {
+      case "Bearer token-1" => (401, "{}")
+      case _                => (200, embeddingReply)
+    }
+    result shouldBe Right(Seq(Vector(0.1, 0.2)))
+    sent shouldBe List("Bearer token-1", "Bearer token-2")
+    tokens.invalidated.asScala.toList shouldBe List("token-1")
+  }
+
+  it should "return a second 401, having reported both tokens and sent nothing more" in {
+    val tokens         = new CountingTokens
+    val (result, sent) = embedOnce(withTokens(tokens))(_ => (401, """{"error":"expired"}"""))
+    result.left.value shouldBe a[EmbeddingError]
+    result.left.value.code shouldBe Some("401")
+    sent shouldBe List("Bearer token-1", "Bearer token-2")
+    tokens.invalidated.asScala.toList shouldBe List("token-1", "token-2")
+  }
+
+  it should "not repeat a request that failed with another status" in {
+    Seq(400, 403, 429, 500).foreach { status =>
+      withClue(s"HTTP $status: ") {
+        val tokens         = new CountingTokens
+        val (result, sent) = embedOnce(withTokens(tokens))(_ => (status, "{}"))
+        result.isLeft shouldBe true
+        sent shouldBe List("Bearer token-1")
+        tokens.invalidated.asScala.toList shouldBe empty
+      }
+    }
+  }
+
+  /** Gives `token-1` once; every later request for a token ends in `refresh`. */
+  final private class OneToken(refresh: => Result[Secret]) extends AccessTokenProvider {
+    private val asked = new AtomicInteger()
+    def current(): Result[Secret] =
+      if (asked.incrementAndGet() == 1) Right(Secret.unregistered("token-1")) else refresh
+  }
+
+  it should "return the failure to get a new token, thrown or not, without a second request" in {
+    val outage         = AuthenticationError(ProviderId("sts"), "token endpoint is down")
+    val (result, sent) = embedOnce(withTokens(new OneToken(Left(outage))))(_ => (401, "{}"))
+    result shouldBe Left(outage)
+    sent shouldBe List("Bearer token-1")
+
+    val (thrown, sentBefore) =
+      embedOnce(withTokens(new OneToken(throw new IllegalStateException("no token file"))))(_ => (401, "{}"))
+    thrown.left.value shouldBe a[AuthenticationError]
+    thrown.left.value.message should include("IllegalStateException")
+    sentBefore shouldBe List("Bearer token-1")
+  }
+
+  it should "send the request once more when the provider's invalidate throws" in {
+    val tokens = new AccessTokenProvider {
+      private val asked                               = new AtomicInteger()
+      def current(): Result[Secret]                   = Right(Secret.unregistered(s"token-${asked.incrementAndGet()}"))
+      override def invalidate(rejected: Secret): Unit = throw new IllegalStateException("not supported")
+    }
+    val (result, _) = embedOnce(withTokens(tokens)) {
+      case "Bearer token-1" => (401, "{}")
+      case _                => (200, embeddingReply)
+    }
+    result shouldBe Right(Seq(Vector(0.1, 0.2)))
+  }
+
+  it should "mask both tokens in the error of the second 401" in KnownSecrets.isolated {
+    val issued = new AtomicInteger()
+    val tokens = new AccessTokenProvider {
+      def current(): Result[Secret] = Right(Secret.unregistered(s"opaqueEntraRetry0000${issued.incrementAndGet()}"))
+    }
+    val (result, _) = embedOnce(withTokens(tokens)) { _ =>
+      (401, """{"error":{"message":"opaqueEntraRetry00001 and opaqueEntraRetry00002 are refused"}}""")
+    }
+    val message = result.left.value.message
+    message should include("are refused")
+    (message should not).include("opaqueEntraRetry")
   }
 
   it should "mask a token the service's error echoes bare (#1932)" in KnownSecrets.isolated {
@@ -296,5 +375,11 @@ class AzureEntraIdSpec extends AnyFlatSpec with Matchers with EitherValues {
       message should include("denied")
       (message should not).include(token)
     }
+  }
+
+  "OpenAIEmbeddingProvider with an API key" should "not repeat a request refused with a 401" in {
+    val (result, sent) = embedOnce(OpenAIEmbeddingProvider.fromConfig)(_ => (401, "{}"))
+    result.left.value.code shouldBe Some("401")
+    sent shouldBe List("Bearer sk-static")
   }
 }
