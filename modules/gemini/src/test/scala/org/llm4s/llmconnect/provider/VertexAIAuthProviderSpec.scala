@@ -401,6 +401,9 @@ class VertexAIAuthProviderSpec extends AnyFlatSpec with Matchers with MockFactor
     val (provider, fetches) = timed(now)
 
     provider.getAccessToken().isRight shouldBe true
+    // the expiry has already wrapped to a negative number: an unsafe `now >= expiresAt` would refetch here
+    provider.getAccessToken().isRight shouldBe true
+    fetches.get() shouldBe 1
     now.addAndGet(10.seconds.toNanos) // the reading is now negative
     provider.getAccessToken().isRight shouldBe true
     fetches.get() shouldBe 1
