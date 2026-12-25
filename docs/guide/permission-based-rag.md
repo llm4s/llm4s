@@ -706,6 +706,8 @@ and needs:
 - pg_textsearch 1.6.1 or later, installed on the server and listed in `shared_preload_libraries`.
 
 ```scala
+
+import org.llm4s.rag.permissions.pg.{PgSearchIndex, PgKeywordEngine}
 val bm25 = for {
   base  <- PgSearchIndex.fromJdbcUrl(url, user, password)
   index <- base.withKeywordEngine(PgKeywordEngine.Bm25())
@@ -716,7 +718,7 @@ val bm25 = for {
 `initializeSchema()` creates the extension and builds the index over the chunks already stored, so nothing is embedded
 again. It fails with a message if the extension is missing or too old; the index never falls back to another ranking.
 
-A query means what it means in [any-word mode](hybrid-search.md#which-chunks-a-postgresql-keyword-query-finds): quoted
+A query means what it means in [any-word mode](hybrid-search#which-chunks-a-postgresql-keyword-query-finds): quoted
 phrases and `-` exclusions work, and permissions and metadata filters apply inside the query. Scores are higher for
 better matches and work with both fusion strategies.
 
