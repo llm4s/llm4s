@@ -63,10 +63,10 @@ final class PgSearchIndex private (
   private val keywordEngine: PgKeywordEngine = PgKeywordEngine.FullText
 ) extends SearchIndex {
 
-  private val logger                           = LoggerFactory.getLogger(getClass)
-  private val rateLimitedLogger                = RateLimitedLogger(logger, throttle = 60.seconds, throttleCount = 100)
+  private val logger            = LoggerFactory.getLogger(getClass)
+  private val rateLimitedLogger = RateLimitedLogger(logger, throttle = 60.seconds, throttleCount = 100)
   private val keywordBackend: PgKeywordBackend = keywordEngine match {
-    case PgKeywordEngine.FullText => new FullTextBackend(keywordSearch, logger)
+    case PgKeywordEngine.FullText    => new FullTextBackend(keywordSearch, logger)
     case PgKeywordEngine.Bm25(k1, b) =>
       // a query with nothing to rank by, such as only `-word`, is answered as the full-text backend answers it
       new Bm25Backend(k1, b, new FullTextBackend(PgKeywordSearchOptions.default, logger))

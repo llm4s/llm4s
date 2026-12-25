@@ -9,7 +9,7 @@ import org.postgresql.PGStatement
 import java.sql.{ Connection, PreparedStatement }
 import java.util.Locale
 import scala.collection.mutable.ArrayBuffer
-import scala.util.{ Try, Using }
+import scala.util.{ Failure, Try, Using }
 
 /**
  * BM25 through pg_textsearch.
@@ -25,20 +25,24 @@ final private[pg] class Bm25Backend(k1: Double, b: Double, fallback: PgKeywordBa
     PgIdentifiers.index(tableName, "_content_bm25").toLowerCase(Locale.ROOT)
 
   override def initialize(conn: Connection, tableName: String): Result[Unit] =
-    Try {
-      val autoCommit = conn.getAutoCommit
-      conn.setAutoCommit(false)
-      try {
-        build(conn, indexName(tableName), tableName)
-        conn.commit()
-      } catch {
-        case e: Throwable =>
-          conn.rollback()
-          throw e
-      } finally conn.setAutoCommit(autoCommit)
-    }.toEither.left.map { e =>
-      ProcessingError(Operation, s"BM25 keyword search is not available: ${Redaction.scrubKnown(e.getMessage)}")
-    }
+    Try(conn.getAutoCommit)
+      .flatMap { autoCommit =>
+        val built = Try {
+          conn.setAutoCommit(false)
+          build(conn, indexName(tableName), tableName)
+          conn.commit()
+        }.recoverWith { case e =>
+          Try(conn.rollback())
+          Failure(e)
+        }
+        val restored = Try(conn.setAutoCommit(autoCommit))
+        built.flatMap(_ => restored)
+      }
+      .toEither
+      .left
+      .map { e =>
+        ProcessingError(Operation, s"BM25 keyword search is not available: ${Redaction.scrubKnown(e.getMessage)}")
+      }
 
   private def build(conn: Connection, index: String, tableName: String): Unit = {
     Using.resource(conn.createStatement()) { stmt =>
