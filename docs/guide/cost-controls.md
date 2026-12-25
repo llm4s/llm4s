@@ -176,6 +176,13 @@ val fast = CompletionOptions().withServiceTier(ServiceTier.Priority)
 | Bedrock | not needed | `serviceTier.type: default` | `flex` | `priority` |
 | Others | dropped | dropped | dropped | dropped |
 
+For higher output tokens per second on a supported Claude model, explicitly set
+`CompletionOptions().withServiceTier(ServiceTier.Fast)`. This sends `speed: "fast"` at Anthropic's premium
+Fast mode rate. Claude Opus 5 additionally gets the Fast mode preview header. LLM4S sends no speed or tier
+for unavailable models or other providers and records `Dropped`. Anthropic's `Completion.servedTier`
+still reports capacity, as named by `usage.service_tier`.
+See [Anthropic Fast mode availability](https://platform.claude.com/docs/en/build-with-claude/fast-mode#availability).
+
 What each tier costs, and which models and accounts may use it, is the provider's. A provider may serve a request at
 another tier than the one asked for (Gemini and Vertex AI serve Priority over its limit at standard), and a Flex
 request may be shed under load: expect, and retry, 429 and 503 replies. `CachingLLMClient` ignores `serviceTier` when

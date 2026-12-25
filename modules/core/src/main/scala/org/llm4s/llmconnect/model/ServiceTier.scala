@@ -14,7 +14,8 @@ import upickle.default.ReadWriter
  *    `priority`; `Flex` is reported `Dropped` there.
  *  - '''Anthropic''': `service_tier` `auto` (Priority Tier when the organization has a commitment, else standard) or
  *    `standard_only` (`Default`). `Priority` is sent as `auto`, reported `Adjusted`; `Flex` has no counterpart and is
- *    reported `Dropped`.
+ *    reported `Dropped`. `Fast` requests `speed: fast` on supported Claude models, with the preview header where
+ *    needed. Other models and providers report `Fast` as `Dropped`.
  *  - '''Gemini''': `serviceTier` `standard`, `flex` or `priority`. '''Vertex AI''': the
  *    `X-Vertex-AI-LLM-Shared-Request-Type` header, `flex` or `priority` (Provisioned Throughput first, then that
  *    tier). '''Bedrock''': Converse's `serviceTier.type`, `default`, `flex` or `priority`. Where a provider names no
@@ -48,4 +49,7 @@ enum ServiceTier derives ReadWriter {
    * Bedrock); one that has no tier to choose reports it `Dropped`, as it does any other.
    */
   case Other(raw: String)
+
+  /** Opt in to faster output-token generation at premium pricing on a provider and model that support it. */
+  case Fast
 }

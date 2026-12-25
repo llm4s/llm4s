@@ -76,6 +76,15 @@ final class OpenAIServiceTierSpec extends AnyFlatSpec with Matchers with EitherV
     )
   }
 
+  it should "report Fast dropped on OpenAI and Azure without requesting a different tier" in {
+    Seq((openAI, "openai"), (azure, "azure")).foreach { (config, provider) =>
+      val (body, completion) = send(config, provider, ServiceTier.Fast)
+      body.obj.keySet should not contain "service_tier"
+      completion.adjustments.map(_.option) shouldBe List(RequestOption.ServiceTier)
+      completion.adjustments.head shouldBe a[RequestAdjustment.Dropped]
+    }
+  }
+
   it should "send no tier to Requesty, and report it dropped" in {
     val (body, completion) = send(openAI, "requesty", ServiceTier.Flex)
     body.obj.contains("service_tier") shouldBe false

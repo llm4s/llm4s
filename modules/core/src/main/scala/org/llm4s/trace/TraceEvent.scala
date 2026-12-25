@@ -871,6 +871,7 @@ object TraceEvent {
     case ServiceTier.Default    => "default"
     case ServiceTier.Flex       => "flex"
     case ServiceTier.Priority   => "priority"
+    case ServiceTier.Fast       => "fast"
     case ServiceTier.Other(raw) => raw
   }
 

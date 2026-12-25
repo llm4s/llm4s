@@ -124,6 +124,10 @@ private[llm4s] object UnmappedOptions {
       )
     )
 
+  /** Report that a provider offers no counterpart to per-request fast inference. */
+  def fastTier(provider: String): List[RequestAdjustment] =
+    List(RequestAdjustment.Dropped(RequestOption.ServiceTier, s"$provider has no Fast tier"))
+
   /**
    * `options` without the sampling parameters `capabilities` rules out (`supports_sampling_params: false`, or
    * `disallowed_params`), and a `Dropped` for each the caller had set: what the [[RequestTransformer]] does, for a

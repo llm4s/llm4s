@@ -16,7 +16,14 @@ class ServiceTierSpec extends AnyFlatSpec with Matchers {
   }
 
   "ServiceTier" should "round-trip through JSON, as RequestOption.ServiceTier does" in {
-    List(ServiceTier.Auto, ServiceTier.Default, ServiceTier.Flex, ServiceTier.Priority, ServiceTier.Other("scale"))
+    List(
+      ServiceTier.Auto,
+      ServiceTier.Default,
+      ServiceTier.Flex,
+      ServiceTier.Priority,
+      ServiceTier.Fast,
+      ServiceTier.Other("scale")
+    )
       .foreach(tier => read[ServiceTier](write(tier)) shouldBe tier)
     read[RequestOption](write(RequestOption.ServiceTier)) shouldBe RequestOption.ServiceTier
   }

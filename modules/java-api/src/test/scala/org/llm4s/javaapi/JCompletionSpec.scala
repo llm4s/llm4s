@@ -254,7 +254,7 @@ class JCompletionSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     served(ServiceTier.Flex) shouldBe "flex"
     served(ServiceTier.Priority) shouldBe "priority"
     served(ServiceTier.Other("scale")) shouldBe "scale"
-    JServiceTier.values.map(_.name.toLowerCase).toSet shouldBe Set("auto", "default", "flex", "priority")
+    JServiceTier.values.map(_.name.toLowerCase).toSet shouldBe Set("auto", "default", "flex", "priority", "fast")
     Llm4s.wrapClient(replying(bare)).completion("q").get().servedTier.isPresent shouldBe false
   }
 

@@ -217,6 +217,7 @@ object JCompletionOptions {
     case JServiceTier.DEFAULT  => ServiceTier.Default
     case JServiceTier.FLEX     => ServiceTier.Flex
     case JServiceTier.PRIORITY => ServiceTier.Priority
+    case JServiceTier.FAST     => ServiceTier.Fast
   }
 
   /** Every tier but `ServiceTier.Other`, which the builder cannot set. */
@@ -225,6 +226,7 @@ object JCompletionOptions {
     case ServiceTier.Default  => JServiceTier.DEFAULT
     case ServiceTier.Flex     => JServiceTier.FLEX
     case ServiceTier.Priority => JServiceTier.PRIORITY
+    case ServiceTier.Fast     => JServiceTier.FAST
   }
 
   private def toJava(thinking: Thinking): JThinking = thinking match {

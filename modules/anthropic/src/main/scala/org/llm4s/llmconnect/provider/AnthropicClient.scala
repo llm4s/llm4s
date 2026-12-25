@@ -282,8 +282,8 @@ final class AnthropicClient private[provider] (
         val formatPlan              = AnthropicStructuredOutput.plan(config.model.asString, transformed.options)
         applyThinking(paramsBuilder, thinkingPlan, formatPlan)
         val samplingAdjustments = applySamplingParameters(paramsBuilder, transformed.options, thinkingPlan.thinks)
-        val (serviceTier, tierAdjustments) = AnthropicServiceTier.plan(transformed.options)
-        serviceTier.foreach(paramsBuilder.serviceTier)
+        val tierAdjustments =
+          AnthropicServiceTier.applyTo(paramsBuilder, config.model, transformed.options, capabilities)
         val adjustments =
           transformed.adjustments ++ samplingAdjustments ++ thinkingPlan.adjustments ++ formatPlan.adjustments ++
             AnthropicPromptCache.requested(transformed.options) ++ tierAdjustments ++
@@ -397,8 +397,8 @@ curl https://api.anthropic.com/v1/messages \
         val formatPlan              = AnthropicStructuredOutput.plan(config.model.asString, transformed.options)
         applyThinking(paramsBuilder, thinkingPlan, formatPlan)
         val samplingAdjustments = applySamplingParameters(paramsBuilder, transformed.options, thinkingPlan.thinks)
-        val (serviceTier, tierAdjustments) = AnthropicServiceTier.plan(transformed.options)
-        serviceTier.foreach(paramsBuilder.serviceTier)
+        val tierAdjustments =
+          AnthropicServiceTier.applyTo(paramsBuilder, config.model, transformed.options, capabilities)
         val adjustments =
           transformed.adjustments ++ samplingAdjustments ++ thinkingPlan.adjustments ++ formatPlan.adjustments ++
             AnthropicPromptCache.requested(transformed.options) ++ tierAdjustments ++
