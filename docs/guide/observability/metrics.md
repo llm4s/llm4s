@@ -240,6 +240,7 @@ val metered = MeteredCheckpointer(store.checkpointer, metrics) // every GraphRun
 | `llm4s_relay_dropped_total` | counter | `reason` | `LiveRelay` |
 | `llm4s_relay_rejected_total` | counter | `reason` | `LiveRelay` |
 | `llm4s_relay_outbound_frames` | gauge | none | `LiveRelay` |
+| `llm4s_relay_silent_total` | counter | none | `PostgresLiveRelay` |
 | `llm4s_agent_schedule_firings_total` | counter | `agent`, `outcome` (`submitted`, `skipped_busy`, `skipped_missed`, `abandoned`, `refused`) | scheduler |
 | `llm4s_agent_schedule_missed_total`, `..._redrives_total` | counter | `agent` | scheduler |
 | `llm4s_agent_schedule_lateness_seconds` | histogram | `agent` | scheduler |

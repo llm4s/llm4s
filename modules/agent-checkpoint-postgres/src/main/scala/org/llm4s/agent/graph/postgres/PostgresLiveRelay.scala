@@ -159,11 +159,23 @@ object PostgresLiveRelay:
   /** What `pg_stat_activity` shows its connections as, with `-listener` or `-sender` after it. */
   private[postgres] val ApplicationName: String = "llm4s-agent-live-relay"
 
+  /**
+   * The URLs that are shown to the driver, which logs one it cannot read, or repeats it in the error of each attempt to
+   * connect, whatever password a mistake in it has put where: hosts with ports, one database, and parameters.
+   */
+  private val Readable =
+    val host = """(?:[A-Za-z0-9._-]*|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?"""
+    raw"""jdbc:postgresql:(?://$host(?:,$host)*/[^/?]*|[^/?]*)(?:\?[^?]*)?""".r
+
+  /** A user or a password among a URL's parameters, well formed or not. `sslpassword`, a key file's, is another matter. */
+  private val Login = """(?i)[?&]user=|(?<!ssl)password""".r
+
   /** The channel of the relays over `schema`. */
   private[postgres] def channelFor(schema: String): String = ChannelListener.channelFor("llm4s_live", schema)
 
   /**
    * A relay over the database at `jdbcUrl` (`jdbc:postgresql://host:port/database`), which the store's processes share.
+   * A URL that holds the user or the password too is refused, as the driver would log some of those.
    * It connects when it is first used, so a database that cannot be reached is not an error here: frames are dropped, and
    * a warning logged, until it can be.
    *
@@ -182,14 +194,12 @@ object PostgresLiveRelay:
     postgres: PostgresRelaySettings = PostgresRelaySettings.default,
     metrics: MetricsCollector = MetricsCollector.noop
   ): Result[LiveRelay] =
-    // the URL is not repeated, as it can hold a password. The driver repeats one it cannot read, in the error of each
-    // attempt to connect, which is logged: so such a URL is refused here
+    // no error repeats the URL, as it may hold a password after all
     if !jdbcUrl.startsWith("jdbc:postgresql:") then Left(ValidationError("jdbcUrl", "must start with jdbc:postgresql:"))
-    // one with a login before the host, which PostgreSQL's own tools take, the driver logs as it reads it
-    else if jdbcUrl.stripPrefix("jdbc:postgresql:").stripPrefix("//").takeWhile(c => c != '/' && c != '?').contains('@')
-    then Left(ValidationError("jdbcUrl", "must not hold a login before the host: pass the user and password apart"))
-    else if Driver.parseURL(jdbcUrl, new Properties()) == null then
-      Left(ValidationError("jdbcUrl", "is not a URL the PostgreSQL driver can read"))
+    else if Login.findFirstIn(jdbcUrl).isDefined then
+      Left(ValidationError("jdbcUrl", "must not hold a user or a password: they are parameters of their own"))
+    else if !Readable.matches(jdbcUrl) || Driver.parseURL(jdbcUrl, new Properties()) == null then
+      Left(ValidationError("jdbcUrl", "is not of the form jdbc:postgresql://host:port/database?name=value&name=value"))
     else
       val relay = new PostgresLiveRelay(
         channelFor(config.schema),

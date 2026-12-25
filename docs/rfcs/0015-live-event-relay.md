@@ -11,7 +11,7 @@ module: llm4s-agent
 
 # RFC 0015: A relay for live events across instances
 
-- **Status:** Accepted (2026-12-22), with the two amendments under [Decisions](#decisions); slices R1 and R2
+- **Status:** Accepted (2026-12-22), with the two amendments under [Decisions](#decisions); slices R1 to R3
   implemented for 1.2.0
 - **Author(s):** @Somay-kousis
 - **Tracking issue:** [#3458](https://github.com/llm4s/llm4s/issues/3458)
@@ -372,8 +372,8 @@ final case class PostgresRelaySettings private (
 ```
 
 `RelayProtection` has no default: a deployment names `Plaintext` to send content in the clear, as an AG-UI server names
-`AguiScope.Unscoped`. One channel per schema, `llm4s_live_<schema>` (hashed past 63 bytes, as `channelFor` does,
-`ChangeNotifier.scala:215-221`), on two dedicated connections outside the store's pool: one listens, one sends in
+`AguiScope.Unscoped`. One channel per schema, `llm4s_live_<schema>` (hashed past 63 bytes, by
+`ChannelListener.channelFor`, as the store's is), on two dedicated connections outside the store's pool: one listens, one sends in
 autocommit.
 
 What the PostgreSQL documentation says, and what the relay does about it (checked 2026-12-15 against the
@@ -472,7 +472,7 @@ None: everything is opt-in. R1 adds a `changelog.d/agent-runtime/3458.md` fragme
 sections; R3 adds the PostgreSQL module's line. A deployment turns the relay on per runtime:
 
 ```scala
-val relay   = PostgresLiveRelay.open(config, RelayProtection.Sealed(keys, EncryptionSettings.default))
+val relay   = PostgresLiveRelay.open(jdbcUrl, user, password, RelayProtection.Sealed(keys))
 val runtime = relay.map(r => new GraphRuntime(store, relay = r))
 ```
 

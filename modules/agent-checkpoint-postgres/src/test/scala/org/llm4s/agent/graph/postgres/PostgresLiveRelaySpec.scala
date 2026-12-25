@@ -439,14 +439,7 @@ class PostgresLiveRelaySpec extends AnyFlatSpec with Matchers with EitherValues 
     (refused.left.value.message should not).include("hunter2")
   }
 
-  it should "refuse one the driver cannot read, which it would repeat with its password in every error" in {
-    val url     = "jdbc:postgresql://host:notaport/db?password=hunter2"
-    val refused = PostgresLiveRelay.open(url, "u", Secret("p"), RelayProtection.Plaintext).left.value
-    refused shouldBe a[ValidationError]
-    (refused.message should not).include("hunter2")
-  }
-
-  it should "refuse a login before the host without showing it to the driver, which logs it" in {
+  it should "refuse a URL that holds a login, or that the driver cannot read, without a word of it in a log" in {
     val logged = new CopyOnWriteArrayList[String]()
     val driver = java.util.logging.Logger.getLogger("org.postgresql")
     val handler = new java.util.logging.Handler {
@@ -457,17 +450,44 @@ class PostgresLiveRelaySpec extends AnyFlatSpec with Matchers with EitherValues 
     }
     driver.addHandler(handler)
     Using.resource(new AutoCloseable { def close(): Unit = driver.removeHandler(handler) }) { _ =>
-      Seq("jdbc:postgresql://u:hunter2@localhost/db", "jdbc:postgresql://u:hunter2@localhost?ssl=true").foreach { url =>
-        val refused = PostgresLiveRelay.open(url, "u", Secret("p"), RelayProtection.Plaintext).left.value
-        refused shouldBe a[ValidationError]
-        (refused.message should not).include("hunter2")
+      Seq(
+        "//localhost/db?password=hunter2",
+        "//localhost/db?user=u&Password=hunter2",
+        "//localhost/db?user=u:hunter2",
+        "//localhost?user=u&password=hunter2",
+        "//localhost/db?sslmode=require?password=hunter2",
+        "//host:notaport/db?password=hunter2",
+        "//u:hunter2@localhost/db",
+        "//u:hunter2@localhost?ssl=true",
+        "//u:hunter/2@localhost/db",
+        "//u:1/hunter2@localhost/db",
+        "//u:hunter?2@localhost/db",
+        "//u:hunter2%40localhost/db"
+      ).foreach { url =>
+        val opened = PostgresLiveRelay.open(s"jdbc:postgresql:$url", "u", Secret("p"), RelayProtection.Plaintext)
+        withClue(url) {
+          opened.left.value shouldBe a[ValidationError]
+          (opened.left.value.message should not).include("hunter")
+        }
       }
-      logged.asScala.filter(_.contains("hunter2")) shouldBe empty
+      logged.asScala.filter(_.contains("hunter")) shouldBe empty
     }
-    // an @ elsewhere is no login
-    val open = PostgresLiveRelay.open("jdbc:postgresql://localhost:1/a@b", "u", Secret("p"), RelayProtection.Plaintext)
-    open.value.close()
   }
+
+  it should "take the URLs the driver does" in
+    Seq(
+      "//localhost:1/db",
+      "//localhost:1/",
+      "//docs_db:1,h2.example.com:1/db?targetServerType=primary",
+      "//[::1]:1/db",
+      "db",
+      "//localhost:1/a@b",
+      "//localhost:1/db?sslmode=verify-full&sslrootcert=/etc/ca.pem&sslkey=/k&sslpassword=k"
+    ).foreach { url =>
+      val opened = PostgresLiveRelay.open(s"jdbc:postgresql:$url", "u", Secret("p"), RelayProtection.Plaintext)
+      withClue(s"$url: ")(opened.isRight shouldBe true)
+      opened.foreach(_.close())
+    }
 
   it should "seal the frames unless it was told they may be read" in {
     val keys = StaticKeySource(EncryptionKey.generate(KeyId("default")))

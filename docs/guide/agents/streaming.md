@@ -415,9 +415,9 @@ val runtime = for {
 - **The store comes first.** PostgreSQL has one notification queue for the whole server, and a commit of the store fails
   if it is full. Above `PostgresRelaySettings.queueGuard` (a quarter full) the relay drops its frames (`queue_guard`)
   until the queue has emptied. A session that listens and stays in a transaction is what fills it.
-- **What it was measured with.** With 200 runs streaming at once beside 60 commits a second, every frame arrived and the
-  commits took no longer than without the relay, on a server whose commits took 9 and 15 ms to flush
-  (`modules/it/POSTGRES-RELAY-BASELINE.md`). Beyond what your server takes, frames are dropped and counted
+- **What it was measured with.** At the frame rate of 200 runs streaming at once, beside 60 commits a second, every frame
+  arrived, and the median commit stayed within the range measured without the relay. That was on one machine, with PostgreSQL 17 and
+  commits made to take 9 and 15 ms to flush (`modules/it/POSTGRES-RELAY-BASELINE.md`). Beyond what your server takes, frames are dropped and counted
   (`outbound_full`), and subscribers get a `LiveGap`; commits go on.
 - **Give each process one relay, and close it** with the store. The runtime does not close it.
 
