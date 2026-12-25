@@ -439,6 +439,11 @@ final class SQLiteVectorStore private (
     case MetadataFilter.In(key, values) =>
       (metadataEntry(s"value IN (${Seq.fill(values.size)("?").mkString(",")})"), Seq(key) ++ values.toSeq)
 
+    case MetadataFilter.Gt(key, bound)  => range(key, ">", bound)
+    case MetadataFilter.Gte(key, bound) => range(key, ">=", bound)
+    case MetadataFilter.Lt(key, bound)  => range(key, "<", bound)
+    case MetadataFilter.Lte(key, bound) => range(key, "<=", bound)
+
     case MetadataFilter.And(left, right) =>
       val (leftSql, leftParams)   = filterToSql(left)
       val (rightSql, rightParams) = filterToSql(right)
@@ -453,6 +458,12 @@ final class SQLiteVectorStore private (
       val (innerSql, innerParams) = filterToSql(inner)
       (s"NOT ($innerSql)", innerParams)
   }
+
+  /** A range filter: the entry's text is a number (`NumericMetadata`) that compares as asked. An unusable bound selects nothing. */
+  private def range(key: String, op: String, bound: Double): (String, Seq[Any]) =
+    if (NumericMetadata.usable(bound))
+      (metadataEntry(NumericMetadata.sqlite(op)), Seq(key, NumericMetadata.text(bound)))
+    else ("1=0", Seq.empty)
 
   private def setParameter(stmt: PreparedStatement, index: Int, value: Any): Unit = value match {
     case s: String  => stmt.setString(index, s)

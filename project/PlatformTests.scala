@@ -66,6 +66,8 @@ object PlatformTests {
       "org.llm4s.config.SharedApiKeyFileSpec",
       "org.llm4s.model.ModelRegistryServiceSpec",
       "org.llm4s.http.Llm4sHttpClientSpec",
+      // a connection a full queue has no room for: Windows refuses it, Linux drops it (#4319)
+      "org.llm4s.http.HttpTimeoutSemanticsSpec",
       "org.llm4s.util.PrivateSqliteFileSpec"
     ),
     "agent" -> Seq(

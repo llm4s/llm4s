@@ -423,10 +423,11 @@ owncase 'this repo: another it suite does not start Windows' 'kv["windows"] == "
 owncase 'this repo: an agent-tools change runs agentTools on Windows, and no consumer, Spring or performance job' \
   'w.include?("agentTools") && kv["consumers"] == "false" && kv["spring"] == "false" && kv["performance"] == "false"' \
   "touchp modules/agent-tools/src/main/scala/org/llm4s/toolapi/builtin/X.scala"
-owncase 'this repo: a core change that is not platform-sensitive: no Windows; consumers, Spring, both performance projects' \
-  'kv["windows"] == "false" && kv["consumers"] == "true" && kv["spring"] == "true" && kv["performance_modules"] == "core agent"' \
+owncase 'this repo: a core change that is not platform-sensitive: no Windows; consumers, Spring, every performance project' \
+  'kv["windows"] == "false" && kv["consumers"] == "true" && kv["spring"] == "true" && kv["performance_modules"] == "core agent ragCore"' \
   "touchp modules/core/src/main/scala/org/llm4s/util/X.scala"
-owncase 'this repo: an agent change runs only agent'"'"'s performance tests' 'kv["performance_modules"] == "agent"' \
+owncase 'this repo: an agent change runs agent'"'"'s and rag-core'"'"'s performance tests (rag-core reaches it through llm4sEval), not core'"'"'s' \
+  'kv["performance_modules"] == "agent ragCore"' \
   "touchp modules/agent/src/main/scala/org/llm4s/agent/X.scala"
 owncase 'this repo: a java-api change runs the consumers and Spring jobs' 'kv["consumers"] == "true" && kv["spring"] == "true"' \
   "touchp modules/java-api/src/main/scala/org/llm4s/javaapi/X.scala"

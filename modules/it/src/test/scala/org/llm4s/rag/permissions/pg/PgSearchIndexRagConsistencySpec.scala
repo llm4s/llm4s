@@ -1,5 +1,8 @@
 package org.llm4s.rag.permissions.pg
 
+import ch.qos.logback.classic.{ Level, Logger => LogbackLogger }
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.read.ListAppender
 import org.llm4s.chunking.{ ChunkMetadata, DocumentChunk }
 import org.llm4s.error.ConfigurationError
 import org.llm4s.it.Tier
@@ -12,13 +15,15 @@ import org.llm4s.rag.{ RAG, RAGConfig }
 import org.llm4s.rag.permissions._
 import org.llm4s.security.Secret
 import org.llm4s.types.Result
-import org.llm4s.vectorstore.{ PgVectorStore, VectorRecord }
+import org.llm4s.vectorstore.{ KeywordMatch, PgKeywordRanking, PgKeywordSearchOptions, PgVectorStore, VectorRecord }
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
+import org.slf4j.LoggerFactory
 
 import java.sql.{ Connection, DriverManager }
 import scala.collection.mutable
+import scala.jdk.CollectionConverters._
 import scala.util.{ Try, Using }
 
 /**
@@ -186,6 +191,110 @@ class PgSearchIndexRagConsistencySpec extends AnyFlatSpec with Matchers with Bef
       ids(UserAuthorization.Admin, "monday").toSet shouldBe Set("open", "secret")
       ids(UserAuthorization.Admin, "   ") shouldBe empty
     } finally pipeline.close()
+  }
+
+  it should "answer a question whose rare word only a collection the caller cannot read holds (#4291)" in {
+    val url        = requirePg()
+    val (index, _) = newIndex(url, "rare")
+    def reopen(options: PgKeywordSearchOptions): PgSearchIndex = {
+      val opened =
+        PgSearchIndex(index.pgConfig.get.copy(keywordSearch = options)).fold(e => fail(e.formatted), identity)
+      openIndexes += opened
+      opened
+    }
+    val anyTerm    = PgKeywordSearchOptions().withMatching(KeywordMatch.AnyTerm)
+    val open       = collection(index, "rare-open")
+    val restricted = collection(index, "rare-restricted", Set(user1))
+    val pipeline   = rag(index)
+    try {
+      (1 to 3).foreach { i =>
+        pipeline.ingestWithPermissions(open, s"open$i", "Invoice refund, refund of an invoice.").isRight shouldBe true
+      }
+      pipeline.ingestWithPermissions(restricted, "secret", "Zephyr is a courier.").isRight shouldBe true
+
+      val question = "How do I get a refund when my invoice was charged twice by Zephyr?"
+      def ids(index: PgSearchIndex, auth: UserAuthorization): Seq[String] =
+        index
+          .keywordQuery(auth, CollectionPattern.All, question, 3, None)
+          .fold(e => fail(e.formatted), _.flatMap(_.metadata.get("docId")))
+
+      ids(index, UserAuthorization.Admin) shouldBe empty // by default a chunk must hold every word
+      // with one candidate the rare word alone chooses the documents, until too few of them may be read
+      Seq(reopen(anyTerm), reopen(anyTerm.withMaxCandidates(1))).foreach { searched =>
+        ids(searched, outsiderAuth).toSet shouldBe Set("open1", "open2", "open3")
+        ids(searched, user1Auth).head shouldBe "secret"
+        ids(searched, UserAuthorization.Admin).head shouldBe "secret"
+      }
+    } finally pipeline.close()
+  }
+
+  it should "learn which words are rare from the statistics of its full-text index (#4291)" in {
+    val url              = requirePg()
+    val (index, vectors) = newIndex(url, "stats")
+    val open             = collection(index, "stats-open")
+    val chunks           = (0 until 1200).map(i => ChunkWithEmbedding(s"common number$i", Array(0.1f, 0.2f, 0.3f), i))
+    index.ingest(open, "doc", chunks, Map.empty, Set.empty).isRight shouldBe true
+    Using.resource(connect(url)) { conn =>
+      Using.resource(conn.createStatement())(_.execute(s"ANALYZE $vectors"))
+      val terms = PgKeywordRanking.Terms(Seq("common"), Seq.empty)
+      // the sample read without statistics is 1,000 rows
+      PgKeywordRanking.weigh(conn, PgSearchIndex.target(vectors), terms)._1.map(_.documents) shouldBe Seq(1200.0)
+    }
+  }
+
+  /** The warnings a `PgSearchIndex` logs while `body` runs. */
+  private def warnings(body: => Unit): Seq[String] = {
+    val logger   = LoggerFactory.getLogger(classOf[PgSearchIndex]).asInstanceOf[LogbackLogger]
+    val appender = new ListAppender[ILoggingEvent]()
+    appender.start()
+    logger.addAppender(appender)
+    try body
+    finally {
+      logger.detachAppender(appender)
+      appender.stop()
+    }
+    appender.list.asScala.toSeq.filter(_.getLevel == Level.WARN).map(_.getFormattedMessage)
+  }
+
+  it should "warn, once, a role that may not read the statistics of the table it searches (#4291)" in {
+    val url              = requirePg()
+    val (index, vectors) = newIndex(url, "hidden")
+    val open             = collection(index, "hidden-open")
+    val chunks           = (0 until 20).map(i => ChunkWithEmbedding(s"common number$i", Array(0.1f, 0.2f, 0.3f), i))
+    index.ingest(open, "doc", chunks, Map.empty, Set.empty).isRight shouldBe true
+
+    val role = s"rag_reader_$suffix"
+    def execute(sql: String): Unit =
+      Using.resource(connect(url))(c => Using.resource(c.createStatement())(_.execute(sql)))
+    def openAs(user: String, password: Secret): PgSearchIndex = {
+      val anyTerm = PgKeywordSearchOptions().withMatching(KeywordMatch.AnyTerm)
+      val config  = index.pgConfig.get.copy(user = user, password = password, keywordSearch = anyTerm)
+      val opened  = PgSearchIndex(config).fold(e => fail(e.formatted), identity)
+      openIndexes += opened
+      opened
+    }
+    def search(searched: PgSearchIndex): Unit =
+      searched
+        .keywordQuery(outsiderAuth, CollectionPattern.Exact(open), "common number7", 3, None)
+        .fold(e => fail(e.formatted), _.head.content shouldBe "common number7")
+
+    execute(s"CREATE ROLE $role LOGIN PASSWORD 'reader'")
+    try {
+      execute(s"GRANT SELECT, INSERT, UPDATE, DELETE ON $vectors, llm4s_collections, llm4s_principals TO $role")
+      val reader = openAs(role, Secret("reader"))
+      val owner  = openAs(pgUser, pgPassword)
+      withClue("not analysed yet, which ANALYZE does help: ")(warnings { search(reader); search(owner) } shouldBe empty)
+
+      execute(s"ANALYZE $vectors")
+      warnings(search(owner)) shouldBe empty
+      val warned = warnings { search(reader); search(reader) }
+      warned should have size 1
+      warned.head should (include(vectors).and(include("role that owns the table")))
+    } finally {
+      openIndexes.filter(_.pgConfig.exists(_.user == role)).foreach(_.close())
+      execute(s"DROP OWNED BY $role")
+      execute(s"DROP ROLE $role")
+    }
   }
 
   it should "be served by the full-text index initializeSchema creates" in {

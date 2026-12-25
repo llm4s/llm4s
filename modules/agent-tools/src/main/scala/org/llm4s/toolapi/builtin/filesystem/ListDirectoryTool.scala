@@ -81,13 +81,15 @@ object ListDirectoryTool {
     .withProperty(
       Schema.property(
         "max_entries",
-        Schema.integer(s"Maximum number of entries to return, 1 to $MaxEntries (default: $MaxEntries)")
+        Schema.integer(s"Maximum number of entries to return, 1 to $MaxEntries (default: $MaxEntries)"),
+        required = false
       )
     )
     .withProperty(
       Schema.property(
         "include_hidden",
-        Schema.boolean("Include hidden files (starting with .) (default: false)")
+        Schema.boolean("Include hidden files (starting with .) (default: false)"),
+        required = false
       )
     )
 

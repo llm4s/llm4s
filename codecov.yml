@@ -148,6 +148,10 @@ flags:
     paths:
       - modules/providers/bedrock/src/main/scala
     carryforward: true
+  spiffe:
+    paths:
+      - modules/spiffe/src/main/scala
+    carryforward: true
   azure-identity:
     paths:
       - modules/providers/azure-identity/src/main/scala

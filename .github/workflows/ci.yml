@@ -1270,6 +1270,17 @@ jobs:
           fail_ci_if_error: false
           verbose: true
 
+      - name: Upload spiffe coverage to Codecov
+        if: contains(matrix.reports, 'spiffe')
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: target/out/jvm/scala-3.7.1/llm4s-spiffe/scoverage-report/scoverage.xml
+          flags: spiffe
+          slug: llm4s/llm4s
+          fail_ci_if_error: false
+          verbose: true
+
       - name: Upload azure-identity coverage to Codecov
         if: contains(matrix.reports, 'azureIdentity')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
@@ -1831,15 +1842,15 @@ jobs:
   # and the coverage run leave them out: algorithmic growth is the same on every platform, so running them on
   # Windows and under coverage instrumentation only multiplied their cost (they were most of each test job's
   # time, #1932). Here they run once, uninstrumented, on Linux, in parallel with the other test jobs: on a pull request
-  # that changes core, agent or a build file, and in the nightly run (which replaced performance-nightly.yml). Gating, through `All Tests Pass`: it is the only check of linear-time growth;
-  # `sbt test` keeps only megabyte hang guards. `sbt testPerformance` compiles and runs only core and agent, the modules
+  # that changes core, agent, rag-core, what they build on or a build file, and in the nightly run (which replaced performance-nightly.yml). Gating, through `All Tests Pass`: it is the only check of linear-time growth;
+  # `sbt test` keeps only megabyte hang guards. `sbt testPerformance` compiles and runs only core, agent and rag-core, the modules
   # with tagged tests (`performanceTestProjects` in build.sbt, checked by Quick Checks), not every module's tests.
   performance-tests:
     name: Performance tests
     needs: [changes]
     # Not on a draft, not on a push to main (the nightly run runs it there), and on a pull request only when the change
-    # reaches core's or agent's tests, the only modules with tagged tests (`performance`), and then only the ones it
-    # reaches (`performance_modules`, #3187; empty runs both).
+    # reaches core's, agent's or rag-core's tests, the only modules with tagged tests (`performance`), and then only the ones it
+    # reaches (`performance_modules`, #3187; empty runs all).
     if: >-
       ${{ !cancelled() && needs.changes.outputs.draft != 'true' &&
       !(github.event_name == 'push' && github.ref == 'refs/heads/main') &&
@@ -2298,7 +2309,7 @@ jobs:
         continue-on-error: true
         uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
-          gradle-version: '8.11.1'
+          gradle-version: '9.9.4'
           # Licence: v6's default 'enhanced' cache provider (gradle-actions-caching) is
           # proprietary, under the Gradle Terms of Use. 'basic' is MIT-licensed, keeping
           # llm4s CI fully open source.
@@ -2308,7 +2319,7 @@ jobs:
         if: ${{ !cancelled() && steps.gradle.outcome == 'failure' }}
         uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
-          gradle-version: '8.11.1'
+          gradle-version: '9.9.4'
           cache-provider: basic
 
       # Gradle and Maven resolve the consumers' dependencies themselves, outside sbt's retried step. Both already retry a

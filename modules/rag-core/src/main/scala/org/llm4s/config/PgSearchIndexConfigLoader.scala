@@ -33,7 +33,7 @@ object PgSearchIndexConfigLoader {
       "vectorTableName",
       "keywordTableName",
       "maxPoolSize"
-    )(SearchIndex.PgConfig.apply)
+    )(SearchIndex.PgConfig.apply(_, _, _, _, _, _, _, _))
 
   /**
    * Loads PostgreSQL search index configuration from `source`.

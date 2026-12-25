@@ -454,7 +454,11 @@ object CompressionRule {
   private def reduceRepetition(content: String): String = {
     val sentences = sentencesOf(content)
     if (sentences.length <= 1 || holdsCodeOrJson(content)) content
-    else deduplicateWithCounts(sentences).map { case (sentence, end) => sentence + end }.mkString.stripTrailing
+    else {
+      val kept = deduplicateWithCounts(sentences)
+      if (kept.length == sentences.length) content
+      else kept.map { case (sentence, end) => sentence + end }.mkString.stripTrailing
+    }
   }
 
   private def holdsCodeOrJson(content: String): Boolean =
@@ -463,16 +467,21 @@ object CompressionRule {
       case _                                             => false
     }
 
-  private val SentenceEnd = "\\.\\s+".r
+  // The full stop after the number of a list item ("2. Check the disk") ends no sentence.
+  private val SentenceEnd = "(?m)(?<!^[ \\t]{0,16}\\d{1,9})\\.\\s+".r
 
-  /** The sentences of `content`, each with its end as written: the full stop and the white space after it. */
+  /**
+   * The sentences of `content`, each with its end as written: the full stop, if there is one, and the white space
+   * after it.
+   */
   private def sentencesOf(content: String): Vector[(String, String)] = {
     val ends = SentenceEnd.findAllMatchIn(content).toVector
     val from = ends.lastOption.fold(0)(_.end)
     val ended = (0 +: ends.map(_.end)).zip(ends).map { case (start, end) =>
       (content.substring(start, end.start), end.matched)
     }
-    (ended :+ (content.substring(from).stripSuffix(".") -> ".")).filter(_._1.trim.nonEmpty)
+    val last = content.substring(from)
+    (ended :+ (last.stripSuffix(".") -> (if (last.endsWith(".")) "." else ""))).filter(_._1.trim.nonEmpty)
   }
 
   /**

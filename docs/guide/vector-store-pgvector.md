@@ -54,6 +54,20 @@ builds a partial index on `(embedding::vector(n))` for each dimension `n`, and a
 over the rows of its query's dimension only. A rebuild builds the new index before dropping the old one. A search
 sets `hnsw.ef_search` to at least `topK` (pgvector's default, 40, would cap an indexed search at 40 rows).
 
+A metadata filter is applied to the rows the HNSW index returns, nearest first, so how many of them pass depends on the
+pgvector version (`SELECT extversion FROM pg_extension WHERE extname = 'vector'`):
+
+- **0.8 or later:** each search turns on `hnsw.iterative_scan = relaxed_order`, and the scan goes on until `topK` rows
+  pass the filter. It gives up after about `hnsw.max_scan_tuples` rows (20,000 by default) or
+  `work_mem * hnsw.scan_mem_multiplier` of memory. So on a large table a search can still return fewer than `topK`
+  records, or none, when very few records match, or when many match but too many others are nearer to the query. The
+  result does not say that records are missing. Raising the limits finds more and takes longer:
+  `ALTER DATABASE mydb SET hnsw.max_scan_tuples = 100000` applies to new connections.
+- **Before 0.8:** the scan stops after `hnsw.ef_search` rows. A selective filter can return fewer than `topK` records, or
+  none, even when enough records match.
+
+PostgreSQL may also answer a search without the HNSW index. That search is exact, and neither limit applies.
+
 Every store scores a search hit `(1 + cos) / 2`: identical vectors 1, orthogonal 0.5, opposite 0. A zero vector has
 no direction and scores 0. On Elasticsearch's default quantised index an opposite vector scores 0.5 (see
 [Elasticsearch](vector-store-elasticsearch)).

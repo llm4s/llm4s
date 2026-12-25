@@ -13,10 +13,8 @@ class TypedCalculatorExampleSpec extends AnyFlatSpec with Matchers {
   private val tupled    = TypedCalculator.namedTupleTool.fold(e => sys.error(e.formatted), identity)
   private val scoped    = TypedCalculator.scopedTool.fold(e => sys.error(e.formatted), identity)
 
-  "The typed calculator" should "send the built-in schema, with the optional operand allowed to be null" in {
-    val expected = handBuilt.toolDefinition(strict = true)
-    expected("function")("parameters")("properties")("b")("type") = ujson.Arr("number", "null")
-    typed.toolDefinition(strict = true) shouldBe expected
+  "The typed calculator" should "send the built-in schema" in {
+    typed.toolDefinition(strict = true) shouldBe handBuilt.toolDefinition(strict = true)
     typed.name shouldBe handBuilt.name
     typed.description shouldBe handBuilt.description
   }

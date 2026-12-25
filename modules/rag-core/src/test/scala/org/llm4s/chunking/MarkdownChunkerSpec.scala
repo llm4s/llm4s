@@ -1,5 +1,6 @@
 package org.llm4s.chunking
 
+import org.llm4s.testutil.{ LinearTime, PerformanceTest }
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -198,6 +199,20 @@ class MarkdownChunkerSpec extends AnyFlatSpec with Matchers {
   it should "read a heading line with no text but a closing sequence as text, as it does ## alone (#4257)" in {
     Seq("##", "## ##", "##   ").foreach { line =>
       withClue(s"'$line': ")(headingPaths(s"# Guide\n\n$line\n\nBody.") shouldBe Seq(Seq("Guide")))
+    }
+  }
+
+  // a bare carriage return, which `.` does not match, stops this line being a heading
+  private def spacedHeadingLine(spaces: Int): String = "# " + " " * spaces + "a\rb"
+
+  it should "read a heading line in time linear in its spaces (#4275)" taggedAs PerformanceTest in {
+    LinearTime.assertLinear("spaces after a #", spacedHeadingLine(2500), spacedHeadingLine(10000))(chunker.chunk(_))
+  }
+
+  // 100 KB, not the usual 1 MB: that takes hours, not minutes, if the time is quadratic again
+  it should "read a heading line with 100,000 spaces without hanging (#4275)" in {
+    LinearTime.timed("100,000 spaces after a #") {
+      chunker.chunk(spacedHeadingLine(100000)).flatMap(_.metadata.headings) shouldBe empty
     }
   }
 

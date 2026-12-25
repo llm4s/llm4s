@@ -43,6 +43,7 @@ private[mcp] object MCPOutputSchema {
     "prefixItems",
     "uniqueItems",
     "pattern",
+    "format",
     "multipleOf",
     "minProperties",
     "maxProperties"
