@@ -708,6 +708,11 @@ and needs:
 ```scala
 
 import org.llm4s.rag.permissions.pg.{PgSearchIndex, PgKeywordEngine}
+import org.llm4s.security.Secret
+
+val url = "jdbc:postgresql://localhost:5432/postgres"
+val user = "postgres"
+val password = Secret("example-password")
 val bm25 = for {
   base  <- PgSearchIndex.fromJdbcUrl(url, user, password)
   index <- base.withKeywordEngine(PgKeywordEngine.Bm25())
