@@ -157,7 +157,7 @@ class OpenTelemetryTracing private[trace] (
 
         val span = ids.startingAs(event.span.map(_.context))(spanBuilder.startSpan())
 
-        try annotate(span, spanName, event)
+        try annotate(span, event)
         finally if (event.span.isDefined || duration.isDefined) span.end(event.timestamp) else span.end()
         Right(())
 
@@ -191,23 +191,24 @@ class OpenTelemetryTracing private[trace] (
   }
 
   /**
-   * Records an error event's exception on its span, and an `ERROR` status for what [[failed]] names. A failed model
-   * call's status carries its error message, with registered credentials scrubbed.
+   * Records an error event's exception on its span, and an `ERROR` status for an error and for what [[failed]] names.
+   * The status of an error and of a failed image call carries its message, with registered credentials scrubbed.
    */
-  private def annotate(span: Span, spanName: String, event: TraceEvent): Unit = {
-    event match {
-      case e: TraceEvent.ErrorOccurred if e.operation.isDefined =>
-        span.setStatus(StatusCode.ERROR, e.message): Unit
+  private def annotate(span: Span, event: TraceEvent): Unit = event match {
+    case e: TraceEvent.ErrorOccurred =>
       // an LLMError is no exception: only an error that has one records it
-      case e: TraceEvent.ErrorOccurred if spanName == "Error" => e.cause.foreach(span.recordException)
-      case _                                                  =>
-    }
-    if (failed(event)) span.setStatus(StatusCode.ERROR): Unit
+      if (e.operation.isEmpty) e.cause.foreach(span.recordException)
+      span.setStatus(StatusCode.ERROR, e.message): Unit
+    case e: TraceEvent.ImageGenerationCompleted if !e.success =>
+      span.setStatus(StatusCode.ERROR, e.errorMessage.getOrElse("")): Unit
+    case e if failed(e) => span.setStatus(StatusCode.ERROR): Unit
+    case _              =>
   }
 
-  /** A run that did not end well, and a tool call that errored: their spans' status is `ERROR`. */
+  /** A run that did not end well, and a tool call that failed: their spans' status is `ERROR`. */
   private def failed(event: TraceEvent): Boolean = event match {
     case e: TraceEvent.AgentRunEnded => e.status.isError
+    case e: TraceEvent.ToolExecuted  => !e.success
     case e: TraceEvent.CustomEvent if e.name == TraceAttributes.AgentToolExecuted =>
       TraceAttributes.payload(e).flatMap(_.get("outcome")).exists(_.toString.contains("Errored"))
     case _ => false

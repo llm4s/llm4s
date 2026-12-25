@@ -201,8 +201,59 @@ class STTProviderFeatureWiringSpec extends AnyFlatSpec with Matchers {
 
     val parsed = WhisperSpeechToText.parseOutput(json, STTOptions(enableTimestamps = true))
 
-    parsed.text shouldBe "segment"
+    parsed.text shouldBe "segment only"
     parsed.confidence shouldBe Some(0.73)
+  }
+
+  /** openai-whisper's JSON: each word with the space before it, and its probability. */
+  private def whisperJson(text: String, words: (String, Double)*): String = {
+    val items = words.zipWithIndex.map { case ((word, probability), i) =>
+      ujson.Obj("word" -> word, "start" -> i.toDouble, "end" -> (i + 1).toDouble, "probability" -> probability)
+    }
+    ujson.write(ujson.Obj("text" -> text, "segments" -> ujson.Arr(ujson.Obj("words" -> ujson.Arr.from(items)))))
+  }
+
+  it should "keep the program's own transcript when no word is filtered out" in {
+    val english = whisperJson(" A well-known fact.", " A" -> 0.9, " well" -> 0.9, "-known" -> 0.9, " fact." -> 0.9)
+    val chinese = whisperJson(
+      "\u4eca\u5929\u5929\u6c14\u3002",
+      "\u4eca"       -> 0.9,
+      "\u5929"       -> 0.9,
+      "\u5929"       -> 0.9,
+      "\u6c14\u3002" -> 0.9
+    )
+
+    Seq(STTOptions(enableTimestamps = true), STTOptions(confidenceThreshold = 0.5)).foreach { options =>
+      WhisperSpeechToText.parseOutput(english, options).text shouldBe "A well-known fact."
+      WhisperSpeechToText.parseOutput(chinese, options).text shouldBe "\u4eca\u5929\u5929\u6c14\u3002"
+    }
+    WhisperSpeechToText.parseOutput(english, STTOptions(enableTimestamps = true)).timestamps.map(_.word) shouldBe
+      List("A", "well", "-known", "fact.")
+  }
+
+  it should "space the words a threshold keeps as the transcript does" in {
+    val options = STTOptions(confidenceThreshold = 0.5)
+    val english =
+      whisperJson(
+        " Um, a well-known fact.",
+        " Um,"   -> 0.1,
+        " a"     -> 0.9,
+        " well"  -> 0.9,
+        "-known" -> 0.9,
+        " fact." -> 0.9
+      )
+    val chinese = whisperJson(
+      "\u4eca\u5929\u5929\u6c14\u3002",
+      "\u4eca"       -> 0.9,
+      "\u5929"       -> 0.1,
+      "\u5929"       -> 0.9,
+      "\u6c14\u3002" -> 0.9
+    )
+    val bare = whisperJson("keep drop this", "keep" -> 0.9, "drop" -> 0.1, "this" -> 0.9)
+
+    WhisperSpeechToText.parseOutput(english, options).text shouldBe "a well-known fact."
+    WhisperSpeechToText.parseOutput(chinese, options).text shouldBe "\u4eca\u5929\u6c14\u3002"
+    WhisperSpeechToText.parseOutput(bare, options).text shouldBe "keep this"
   }
 
   it should "force JSON output when timestamps are requested" in {

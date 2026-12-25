@@ -1,5 +1,6 @@
 package org.llm4s.chunking
 
+import org.llm4s.error.ProcessingError
 import org.llm4s.types.ProviderModelTypes.ModelName
 import org.llm4s.llmconnect.EmbeddingClient
 import org.llm4s.llmconnect.config.EmbeddingModelConfig
@@ -199,6 +200,20 @@ class SemanticChunkerSpec extends AnyFlatSpec with Matchers {
 
     chunks should have size 1
     chunks.head.content shouldBe text
+  }
+
+  it should "cut to targetSize, as SentenceChunker does, when the embedding call fails" in {
+    val client = EmbeddingClient(new EmbeddingProvider {
+      override def embed(request: EmbeddingRequest): Result[EmbeddingResponse] =
+        Left(ProcessingError("embed", "the provider is down"))
+    })
+    val text   = (1 to 40).map(i => s"Sentence number $i has some words.").mkString("\n\n")
+    val config = ChunkingConfig(targetSize = 200, maxSize = 800, overlap = 50, minChunkSize = 50)
+    val chunks = SemanticChunker(client, modelConfig).chunk(text, config)
+
+    chunks shouldBe SentenceChunker().chunk(text, config.copy(overlap = 0))
+    chunks.size should be > 1
+    chunks.foreach(_.content.length should be <= config.targetSize)
   }
 
   "ChunkerFactory" should "create semantic chunker" in {

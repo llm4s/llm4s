@@ -10,6 +10,9 @@ import org.llm4s.vectorstore.{
   KeywordSearchResult,
   MetadataFilter,
   PgDataSources,
+  PgIdentifiers,
+  PgKeywordRanking,
+  PgKeywordSearchOptions,
   ScoredRecord,
   VectorRecord
 }
@@ -49,16 +52,19 @@ import scala.util.{ Try, Using }
  * @param vectorTableName Name of the vectors table
  * @param _pgConfig the configuration the index's pool was built from, if it built one
  * @param ownsDataSource whether [[close]] closes `dataSource`
+ * @param keywordSearch how [[keywordQuery]] matches and ranks
  */
 final class PgSearchIndex private (
   private val dataSource: DataSource,
   private val vectorTableName: String,
   private val _pgConfig: Option[SearchIndex.PgConfig],
-  private val ownsDataSource: Boolean
+  private val ownsDataSource: Boolean,
+  private val keywordSearch: PgKeywordSearchOptions
 ) extends SearchIndex {
 
-  private val logger            = LoggerFactory.getLogger(getClass)
-  private val rateLimitedLogger = RateLimitedLogger(logger, throttle = 60.seconds, throttleCount = 100)
+  private val logger                           = LoggerFactory.getLogger(getClass)
+  private val rateLimitedLogger                = RateLimitedLogger(logger, throttle = 60.seconds, throttleCount = 100)
+  private val keywordBackend: PgKeywordBackend = new FullTextBackend(keywordSearch, logger)
 
   /** Expose PostgreSQL configuration for automatic RAG integration */
   override def pgConfig: Option[SearchIndex.PgConfig] = _pgConfig
@@ -200,9 +206,11 @@ final class PgSearchIndex private (
   /**
    * Full-text search over the vectors table's `content`, with the permission filter of [[query]].
    *
-   * The query is parsed with `websearch_to_tsquery` (quoted phrases, `-` to exclude, `or`) and ranked with
-   * `ts_rank_cd`, under the `english` text search configuration - as `PgKeywordIndex` does by default.
-   * `initializeSchema` creates the GIN index this search uses.
+   * It matches and ranks as `PgKeywordIndex` does, under the `english` text search configuration: a chunk must hold
+   * every word, `"..."` is a phrase, `-` excludes, and the index's `PgKeywordSearchOptions` can ask for any or some of
+   * the words instead (#4291). `initializeSchema` creates the GIN index this search uses, and `ANALYZE` (autovacuum
+   * runs it) the statistics on it that say which words are rare. PostgreSQL shows those to the owner of the table only:
+   * for any other role, each search counts words in the first rows instead.
    */
   override def keywordQuery(
     auth: UserAuthorization,
@@ -228,32 +236,7 @@ final class PgSearchIndex private (
   ): Result[Seq[KeywordSearchResult]] = Try {
     withConnection { conn =>
       val (whereClause, bind) = permissionFilter(auth, collectionIds, additionalFilter)
-
-      val sql = s"""
-        SELECT id, content, metadata, ts_rank_cd(${PgSearchIndex.ContentTsVector}, tsq) AS score
-        FROM $vectorTableName, websearch_to_tsquery('${PgSearchIndex.TextSearchConfig}', ?) AS tsq
-        WHERE ${PgSearchIndex.ContentTsVector} @@ tsq AND $whereClause
-        ORDER BY score DESC, id
-        LIMIT ?
-      """
-
-      Using.resource(conn.prepareStatement(sql)) { stmt =>
-        stmt.setString(1, queryText)
-        val next = bind(conn, stmt, 2)
-        stmt.setInt(next, topK)
-
-        Using.resource(stmt.executeQuery()) { rs =>
-          val buffer = ArrayBuffer[KeywordSearchResult]()
-          while (rs.next())
-            buffer += KeywordSearchResult(
-              id = rs.getString("id"),
-              content = Option(rs.getString("content")).getOrElse(""),
-              score = rs.getDouble("score"),
-              metadata = PgMetadataJson.read(rs.getString("metadata"))
-            )
-          buffer.toSeq
-        }
-      }
+      keywordBackend.search(conn, vectorTableName, whereClause, bind, queryText, topK)
     }
   }.toEither.left.map(e => ProcessingError("pg-search-index-keyword-query", Redaction.scrubKnown(e.getMessage)))
 
@@ -509,6 +492,7 @@ final class PgSearchIndex private (
         for {
           _ <- PgSchemaManager.initializeSchema(conn)
           _ <- PgSchemaManager.extendVectorsTable(conn, vectorTableName)
+          _ <- keywordBackend.initialize(conn, vectorTableName)
         } yield ()
       }
     }.toEither.left
@@ -591,6 +575,15 @@ object PgSearchIndex {
    */
   private[pg] val ContentTsVector = s"to_tsvector('$TextSearchConfig', coalesce(content, ''))"
 
+  /** What [[PgSearchIndex.keywordQuery]] searches; the statistics are those of the index on [[ContentTsVector]]. */
+  private[pg] def target(vectorTableName: String): PgKeywordRanking.Target =
+    PgKeywordRanking.Target(
+      vectorTableName,
+      ContentTsVector,
+      (PgIdentifiers.index(vectorTableName, "_content_fts"), None),
+      TextSearchConfig
+    )
+
   /**
    * The id a chunk is stored under. It includes the collection id, so the same document id ingested into two
    * collections does not overwrite the other's chunks.
@@ -605,8 +598,10 @@ object PgSearchIndex {
    * @return The search index, or error
    */
   def apply(config: SearchIndex.PgConfig): Result[PgSearchIndex] =
-    SqlIdentifier.validate(config.vectorTableName, "pg-search-index-create").flatMap { _ =>
-      Try {
+    for {
+      _             <- SqlIdentifier.validate(config.vectorTableName, "pg-search-index-create")
+      keywordSearch <- config.keywordSearch.validated("pg-search-index-create")
+      index <- Try {
         val hikariConfig = new HikariConfig()
         hikariConfig.setJdbcUrl(config.jdbcUrl)
         hikariConfig.setUsername(config.user)
@@ -618,9 +613,9 @@ object PgSearchIndex {
         hikariConfig.setMaxLifetime(HikariDefaults.MaxLifetime.toMillis)
 
         val dataSource = new HikariDataSource(hikariConfig)
-        new PgSearchIndex(dataSource, config.vectorTableName, Some(config), ownsDataSource = true)
+        new PgSearchIndex(dataSource, config.vectorTableName, Some(config), ownsDataSource = true, keywordSearch)
       }.toEither.left.map(e => ProcessingError("pg-search-index-create", Redaction.scrubKnown(e.getMessage)))
-    }
+    } yield index
 
   /**
    * A search index over `dataSource`, a pool the caller already has - a doobie `HikariTransactor`'s `kernel`, a Play
@@ -633,14 +628,20 @@ object PgSearchIndex {
    *
    * @param dataSource a `javax.sql.DataSource` the caller owns and closes
    * @param vectorTableName Name of the vectors table
+   * @param keywordSearch How `keywordQuery` matches and ranks
    * @return The search index, or error
    */
-  def fromDataSource(dataSource: DataSource, vectorTableName: String = "vectors"): Result[PgSearchIndex] =
+  def fromDataSource(
+    dataSource: DataSource,
+    vectorTableName: String = "vectors",
+    keywordSearch: PgKeywordSearchOptions = PgKeywordSearchOptions.default
+  ): Result[PgSearchIndex] =
     if (dataSource == null) Left(ProcessingError("pg-search-index-create", "dataSource must not be null"))
     else
-      SqlIdentifier
-        .validate(vectorTableName, "pg-search-index-create")
-        .map(_ => new PgSearchIndex(dataSource, vectorTableName, None, ownsDataSource = false))
+      for {
+        _       <- SqlIdentifier.validate(vectorTableName, "pg-search-index-create")
+        options <- keywordSearch.validated("pg-search-index-create")
+      } yield new PgSearchIndex(dataSource, vectorTableName, None, ownsDataSource = false, options)
 
   /**
    * Create a PgSearchIndex from a JDBC URL.

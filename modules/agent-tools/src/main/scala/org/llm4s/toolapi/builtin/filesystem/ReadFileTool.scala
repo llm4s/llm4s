@@ -66,7 +66,8 @@ object ReadFileTool {
         "max_lines",
         Schema.integer(
           "Maximum number of lines to read, at least 1 (optional, reads to the end of the file if not specified)"
-        )
+        ),
+        required = false
       )
     )
     .withProperty(
@@ -75,7 +76,8 @@ object ReadFileTool {
         Schema.integer(
           "The 1-based line to start reading at (optional, default 1). With start_line or max_lines a page of a " +
             "file larger than the size limit can be read"
-        )
+        ),
+        required = false
       )
     )
     .withProperty(
@@ -84,14 +86,16 @@ object ReadFileTool {
         Schema.integer(
           "Character offset into the text to start from (optional, default 0): a result longer than the tool's " +
             "limit is cut, and its nextOffset is the offset of the next page"
-        )
+        ),
+        required = false
       )
     )
     .withProperty(
       Schema.property(
         "encoding",
         Schema
-          .string("Character encoding, any Java charset name such as UTF-8, ISO-8859-1 or UTF-16 (default: UTF-8)")
+          .string("Character encoding, any Java charset name such as UTF-8, ISO-8859-1 or UTF-16 (default: UTF-8)"),
+        required = false
       )
     )
 

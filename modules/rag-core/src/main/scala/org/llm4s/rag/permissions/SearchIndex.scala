@@ -2,7 +2,7 @@ package org.llm4s.rag.permissions
 
 import org.llm4s.error.ConfigurationError
 import org.llm4s.types.Result
-import org.llm4s.vectorstore.{ KeywordSearchResult, MetadataFilter, ScoredRecord }
+import org.llm4s.vectorstore.{ KeywordSearchResult, MetadataFilter, PgKeywordSearchOptions, ScoredRecord }
 import org.llm4s.security.Secret
 
 /**
@@ -266,6 +266,7 @@ object SearchIndex {
    * @param vectorTableName Name of the vectors table
    * @param keywordTableName Name of the keyword index table
    * @param maxPoolSize Maximum connection pool size
+   * @param keywordSearch How `PgSearchIndex.keywordQuery` matches and ranks
    */
   final case class PgConfig(
     host: String = "localhost",
@@ -275,7 +276,8 @@ object SearchIndex {
     password: Secret = Secret(""),
     vectorTableName: String = "vectors",
     keywordTableName: String = "documents",
-    maxPoolSize: Int = 10
+    maxPoolSize: Int = 10,
+    keywordSearch: PgKeywordSearchOptions = PgKeywordSearchOptions.default
   ) {
     def jdbcUrl: String = s"jdbc:postgresql://$host:$port/$database"
   }

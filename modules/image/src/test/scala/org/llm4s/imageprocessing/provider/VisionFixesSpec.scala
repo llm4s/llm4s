@@ -64,6 +64,14 @@ class VisionFixesSpec extends AnyFlatSpec with Matchers {
     VisionSupport.objects("a dog").foreach(o => (o.confidence, o.boundingBox) shouldBe ((None, None)))
   }
 
+  it should "match the plurals that do not just add an s, and no word that only looks like one (#3148)" in {
+    VisionSupport.tags("Two men, three women, children and babies") shouldBe List("man", "woman", "child", "baby")
+    VisionSupport.tags("Clear skies over cities, beaches and new technologies") shouldBe
+      List("city", "sky", "beach", "technology")
+    VisionSupport.tags("The lion's manes, and nobody cares") shouldBe Nil
+    VisionSupport.objects("nobody cares").map(_.label) shouldBe Nil
+  }
+
   "LocalImageProcessor" should "keep transparency through a resize, crop, rotate, blur, brightness and grayscale" in
     withFile(encoded(halves(BufferedImage.TYPE_INT_ARGB, alpha = 128), "png"), ".png") { path =>
       val operations = List(

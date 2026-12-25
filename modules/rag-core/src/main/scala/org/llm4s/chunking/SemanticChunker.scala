@@ -75,18 +75,16 @@ class SemanticChunker(
     }
 
     // Get embeddings for all sentences. When the embedding call fails there is no similarity to split on: the
-    // failure is logged and the chunks are cut by size alone, as SentenceChunker cuts them, rather than silently
-    // (#3010)
-    val chunks = getEmbeddings(sentences.map(_.text)) match {
+    // failure is logged and SentenceChunker cuts the text to targetSize, without the overlap this chunker never adds,
+    // rather than silently (#3010)
+    getEmbeddings(sentences.map(_.text)) match {
       case Left(error) =>
         logger.warn(s"SemanticChunker: embedding the sentences failed, chunking by size alone: ${error.message}")
-        groupSentencesIntoChunks(sentences, Set.empty, config)
+        SentenceChunker().chunk(text, config.copy(overlap = 0))
       case Right(embeddings) =>
-        groupSentencesIntoChunks(sentences, findSplitPoints(embeddings, config), config)
+        groupSentencesIntoChunks(sentences, findSplitPoints(embeddings, config), config).zipWithIndex
+          .map { case (part, idx) => chunkOf(part, idx) }
     }
-
-    // Assign indices
-    chunks.zipWithIndex.map { case (part, idx) => chunkOf(part, idx) }
   }
 
   /** A chunk of `part`, with the span of the input it was cut from (#3010). */
@@ -141,7 +139,8 @@ class SemanticChunker(
   }
 
   /**
-   * Group sentences into chunks based on split points.
+   * Group sentences into chunks based on split points. Sentences in a chunk keep the whitespace that separated them
+   * in the input: a paragraph break, or nothing between two Chinese or Japanese sentences.
    */
   private def groupSentencesIntoChunks(
     sentences: Seq[SentenceChunker.Sentence],
@@ -158,8 +157,6 @@ class SemanticChunker(
     }
 
     for ((sentence, idx) <- sentences.zipWithIndex) {
-      val separator = if (currentChunk.isEmpty) "" else " "
-
       // Check if this is a split point
       if (splitPoints.contains(idx) && currentChunk.nonEmpty) {
         // Check if current chunk meets minimum size
@@ -167,7 +164,10 @@ class SemanticChunker(
       }
 
       // Check if adding this sentence would exceed max size
-      if (currentChunk.length + separator.length + sentence.text.length > config.maxSize && currentChunk.nonEmpty) {
+      if (
+        currentChunk.nonEmpty &&
+        currentChunk.length + sentence.separator.length + sentence.text.length > config.maxSize
+      ) {
         emit()
       }
 
@@ -180,7 +180,7 @@ class SemanticChunker(
         end = parts.last.end
       } else {
         // Add sentence to current chunk
-        if (currentChunk.nonEmpty) currentChunk.append(" ")
+        if (currentChunk.nonEmpty) currentChunk.append(sentence.separator)
         else start = sentence.start
         currentChunk.append(sentence.text)
         end = sentence.end
