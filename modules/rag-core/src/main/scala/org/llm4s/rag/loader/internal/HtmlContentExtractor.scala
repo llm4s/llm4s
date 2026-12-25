@@ -93,8 +93,12 @@ object HtmlContentExtractor {
       removeUnless(doc, selector)(e => holdsMainContent(e) || (selector == ".header" && insideContent(e)))
     }
     removeUnless(doc, "aside")(isCallout)
-    // An accordion's heading is a button: <h3><button>How do I get a refund?</button></h3> is the section's title.
-    removeUnless(doc, "button")(_.closest("h1, h2, h3, h4, h5, h6, summary") != null)
+    // An accordion's heading is a button: <h3><button>How do I get a refund?</button></h3> is the section's title. A
+    // button beside a heading's text is a control (<h2>Install <button>Copy link</button></h2>): one is kept only when
+    // it holds the whole heading.
+    removeUnless(doc, "button")(b =>
+      Option(b.closest("h1, h2, h3, h4, h5, h6, summary")).exists(_.text().trim == b.text().trim)
+    )
 
     // Extract clean text content
     val content = extractContent(doc)
@@ -110,8 +114,9 @@ object HtmlContentExtractor {
   private def removeUnless(doc: JsoupDocument, selector: String)(keep: Element => Boolean): Unit =
     doc.select(selector).asScala.filterNot(keep).foreach(_.remove())
 
+  /** Inside an `<article>` or the main content, marked as `<main>` or `role="main"` as [[holdsMainContent]] reads it. */
   private def insideContent(element: Element): Boolean =
-    element.parents().asScala.exists(p => p.tagName == "article" || p.tagName == "main")
+    element.parents().asScala.exists(p => p.tagName == "article" || p.tagName == "main" || p.attr("role") == "main")
 
   /** The page itself, or a wrapper around its main content: `<body class="menu">` is not a menu. */
   private def holdsMainContent(element: Element): Boolean =

@@ -113,6 +113,26 @@ class HtmlContentExtractorSpec extends AnyFlatSpec with Matchers {
       "FAQ\n\nHow do I get a refund?\n\nWrite to us within 30 days."
   }
 
+  it should "remove a control beside a heading's text, keeping the heading" in {
+    val pages = Seq(
+      "<main><h2>Install <button>Copy link</button></h2><p>Run it.</p></main>" -> "Install\n\nRun it.",
+      """<main><h3><a href="#x">Title</a><button>Edit</button><button>Share</button></h3><p>Run it.</p></main>""" ->
+        "Title\n\nRun it.",
+      "<main><details><summary>Q1 <button>Expand</button></summary><p>Run it.</p></details></main>" -> "Q1\n\nRun it."
+    )
+    pages.foreach { case (html, expected) =>
+      withClue(html)(HtmlContentExtractor.extract(html, "http://example.com").content shouldBe expected)
+    }
+  }
+
+  it should "read role=main as the content, as it reads <main>" in {
+    val html =
+      """<body><div role="main"><div class="header"><h1>Release 2.0</h1></div><p>Body.</p>
+        |<aside><p>This deletes every backup.</p></aside></div></body>""".stripMargin
+    HtmlContentExtractor.extract(html, "http://example.com").content shouldBe
+      "Release 2.0\n\nBody.\n\nThis deletes every backup."
+  }
+
   it should "remove a button that is not a heading" in {
     val html = "<main><p>Run ls.</p><button>Copy</button></main>"
     HtmlContentExtractor.extract(html, "http://example.com").content shouldBe "Run ls."
