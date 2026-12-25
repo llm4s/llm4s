@@ -6,7 +6,6 @@ search_title: "Stream agent events in Scala: tokens and tool calls"
 nav_order: 4
 parent: Agents
 grand_parent: User Guide
-cites_open_issues: [3458]
 type: guide
 module: llm4s-agent
 ---
