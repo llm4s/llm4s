@@ -152,4 +152,37 @@ class GeminiSchemaSpec extends AnyWordSpec with Matchers {
       Api.values.foreach(api => GeminiSchema.responseSchema(bounded, api) shouldBe ("responseJsonSchema" -> bounded))
     }
   }
+
+  "a schema written in Google's own form" should {
+    "stay in responseSchema on Vertex AI when it uses ref and defs, whose entries are checked too" in {
+      val schema = ujson.read(
+        """{"type":"OBJECT","properties":{"pet":{"ref":"#/defs/Pet"}},
+          |"defs":{"Pet":{"type":"OBJECT","properties":{"name":{"type":["STRING","null"]}}}}}""".stripMargin
+      )
+      val (field, sent) = GeminiSchema.responseSchema(schema, Api.Vertex)
+      field shouldBe "responseSchema"
+      sent("defs")("Pet")("properties")("name") shouldBe ujson.Obj("type" -> "STRING", "nullable" -> true)
+      sent("properties")("pet") shouldBe ujson.Obj("ref" -> "#/defs/Pet")
+
+      val unheldDef = ujson.read("""{"type":"OBJECT","defs":{"Pet":{"type":"OBJECT","const":"a"}}}""")
+      GeminiSchema.responseSchema(unheldDef, Api.Vertex)._1 shouldBe "responseJsonSchema"
+      // the Gemini API's Schema has no ref or defs
+      GeminiSchema.responseSchema(schema, Api.Gemini)._1 shouldBe "responseJsonSchema"
+    }
+
+    "stay in responseSchema when its fields are spelled as the proto names them" in
+      Api.values.foreach { api =>
+        val schema = ujson.read(
+          """{"type":"object","properties":{"a":{"type":"array","items":{"type":"string"},"min_items":1}},
+            |"property_ordering":["a"],"any_of":[{"type":"object","max_properties":2}]}""".stripMargin
+        )
+        withClue(api.toString)(GeminiSchema.responseSchema(schema, api)._1 shouldBe "responseSchema")
+      }
+
+    "be sent as it was, not thrown on, when it is malformed" in
+      Api.values.foreach { api =>
+        val schema = ujson.read("""{"type":"object","properties":[],"anyOf":{}}""")
+        withClue(api.toString)(GeminiSchema.responseSchema(schema, api) shouldBe ("responseJsonSchema" -> schema))
+      }
+  }
 }

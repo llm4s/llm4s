@@ -164,14 +164,15 @@ private[provider] object GeminiReply {
         if (obj.value.get("additionalProperties").exists(drop)) obj.value.remove("additionalProperties")
 
         // Recurse into nested objects
-        obj.value.get("properties").foreach(props => props.obj.values.foreach(stripAdditionalProperties(_, drop)))
+        // objOpt and arrOpt: a malformed schema (`"properties": []`) is sent as it was, never thrown on
+        obj.value.get("properties").flatMap(_.objOpt).foreach(_.values.foreach(stripAdditionalProperties(_, drop)))
 
         // Handle items in arrays
         obj.value.get("items").foreach(stripAdditionalProperties(_, drop))
 
         // Handle anyOf, oneOf, allOf
         Seq("anyOf", "oneOf", "allOf").foreach { key =>
-          obj.value.get(key).foreach(arr => arr.arr.foreach(stripAdditionalProperties(_, drop)))
+          obj.value.get(key).flatMap(_.arrOpt).foreach(_.foreach(stripAdditionalProperties(_, drop)))
         }
       case _ => // Not an object, nothing to do
     }

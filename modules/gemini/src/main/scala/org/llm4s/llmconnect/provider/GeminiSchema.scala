@@ -24,8 +24,11 @@ private[provider] object GeminiSchema {
     /** `google.ai.generativelanguage.v1beta.Schema`. */
     case Gemini extends Api(CommonTypes + "null", CommonFields)
 
-    /** `google.cloud.aiplatform.v1.Schema`, which has `additionalProperties` and no null type. */
-    case Vertex extends Api(CommonTypes, CommonFields + "additionalProperties")
+    /**
+     * `google.cloud.aiplatform.v1.Schema`, which has `additionalProperties`, a reference (`ref`, to an entry of `defs`)
+     * and no null type.
+     */
+    case Vertex extends Api(CommonTypes, CommonFields ++ Set("additionalProperties", "ref", "defs"))
   }
 
   private def CommonTypes: Set[String] = Set("string", "number", "integer", "boolean", "array", "object")
@@ -55,16 +58,30 @@ private[provider] object GeminiSchema {
     "anyOf"
   )
 
-  /** Whether `api`'s `Schema` message can hold `schema`, at every level. */
+  /**
+   * Whether `api`'s `Schema` message can hold `schema`, at every level. A field may be written as the proto names it
+   * (`property_ordering`, `any_of`), as protobuf's JSON format accepts.
+   */
   def fits(schema: ujson.Value, api: Api): Boolean =
-    schema.objOpt.exists(_.forall {
-      case ("type", value)       => value.strOpt.exists(t => api.types.contains(t.toLowerCase(Locale.ROOT)))
-      case ("enum", value)       => value.arrOpt.exists(_.forall(_.strOpt.isDefined))
-      case ("items", value)      => fits(value, api)
-      case ("properties", value) => value.objOpt.exists(_.values.forall(fits(_, api)))
-      case ("anyOf", value)      => value.arrOpt.exists(_.forall(fits(_, api)))
-      case (keyword, _)          => api.fields.contains(keyword)
+    schema.objOpt.exists(_.forall { case (written, value) =>
+      camelCase(written) match {
+        case "type"       => value.strOpt.exists(t => api.types.contains(t.toLowerCase(Locale.ROOT)))
+        case "enum"       => value.arrOpt.exists(_.forall(_.strOpt.isDefined))
+        case "items"      => fits(value, api)
+        case "properties" => value.objOpt.exists(_.values.forall(fits(_, api)))
+        case "anyOf"      => value.arrOpt.exists(_.forall(fits(_, api)))
+        case "defs"       => api.fields.contains("defs") && value.objOpt.exists(_.values.forall(fits(_, api)))
+        case keyword      => api.fields.contains(keyword)
+      }
     })
+
+  /** `any_of` as `anyOf`; a name with no underscore is left as it is. */
+  private def camelCase(name: String): String =
+    if (!name.contains('_')) name
+    else {
+      val parts = name.split('_')
+      parts.head + parts.tail.map(_.capitalize).mkString
+    }
 
   /**
    * `tool` as a function declaration. In `parameters`, `strict` and `additionalProperties` are left out;
@@ -111,5 +128,6 @@ private[provider] object GeminiSchema {
       schema.get("items").foreach(markNullable)
       schema.get("properties").flatMap(_.objOpt).foreach(_.values.foreach(markNullable))
       schema.get("anyOf").flatMap(_.arrOpt).foreach(_.foreach(markNullable))
+      schema.get("defs").flatMap(_.objOpt).foreach(_.values.foreach(markNullable))
     }
 }
