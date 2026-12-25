@@ -644,6 +644,32 @@ class ToolOutputCompressorSpec extends AnyFlatSpec with Matchers {
     }
   }
 
+  // Objects nested to the limit, in a result over 2 KB so it is compressed inline: the renderer and the recursion
+  // use more stack per level than the depth check, so the limit is what keeps them on a 1 MB stack (#3065)
+  it should "compress objects nested to its depth limit as JSON on a small stack, and deeper ones as text" in {
+    def nested(depth: Int): String = {
+      val inner = "{\"k\":" * (depth - 2) + "{\"e\":null,\"v\":1}" + "}" * (depth - 2)
+      s"""{"p":"${"x" * 3000}","e":null,"a":$inner}"""
+    }
+    val limit = ToolOutputCompressor.MaxJsonDepth
+    org.llm4s.util.BoundedJson.exceedsDepth(nested(limit), limit) shouldBe false
+    org.llm4s.util.BoundedJson.exceedsDepth(nested(limit + 1), limit) shouldBe true
+
+    def compressed(content: String): String =
+      SmallStack.run(
+        ToolOutputCompressor
+          .compressToolOutputs(Seq(ToolMessage(content, ToolCallId("call_1"))), ArtifactStore.inMemory())
+      ) match {
+        case Right(Right(Seq(message))) => message.content
+        case other                      => fail(s"expected one message, got ${other.toString.take(200)}")
+      }
+
+    val atLimit = compressed(nested(limit))
+    atLimit should include("\"v\":1")
+    (atLimit should not).include("\"e\":null") // compressed as JSON: the empty fields are dropped
+    compressed(nested(limit + 1)) should not be empty
+  }
+
   it should "bring many short text parts under the inline bound with one artifact, written once" in {
     val writes = new java.util.concurrent.atomic.AtomicInteger()
     val inner  = ArtifactStore.inMemory()

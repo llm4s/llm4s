@@ -258,24 +258,31 @@ object ToolOutputCompressor {
         compressGenericText(content)
     }
 
-  // A tool result is untrusted: one nested more than 512 levels deep is refused before it is parsed, as
+  // A tool result is untrusted: one nested more than `MaxJsonDepth` levels deep is refused before it is parsed, as
   // `compressJsonRecursively` and the renderer recurse once per level (#1562), and is then compressed as text like
-  // any other content that is not JSON. It is parsed into a `BufferedValue`, which holds each number as it was
+  // any other content that is not JSON. The limit is half `BoundedJson.MaxDepth`: the renderer of a `BufferedValue`
+  // alone overflows a 1 MB stack near 480 levels before the JIT has compiled it. It is parsed into a `BufferedValue`, which holds each number as it was
   // written: a `ujson.Value` holds a `Double`, and an id over 2^53 read into one comes back as another id.
+  /** The deepest nesting compressed as JSON; anything deeper is compressed as text. */
+  private[context] val MaxJsonDepth: Int = 256
+
   private def parseJsonSafely(content: String): Result[BufferedValue] =
-    (if (BoundedJson.exceedsDepth(content)) Left(BoundedJson.tooDeep())
+    (if (BoundedJson.exceedsDepth(content, MaxJsonDepth)) Left(BoundedJson.tooDeep(MaxJsonDepth))
      else Try(ujson.transform(content, BufferedValue.Builder)).toEither).left
       .map(_ => ContextError.schemaCompressionFailed("ToolOutputCompressor", "Failed to parse JSON content"))
 
   /** Drops empty fields and the middle of long arrays; every value kept is as it was written, and in its place. */
   private def compressJsonRecursively(value: BufferedValue): BufferedValue = value match {
     case BufferedValue.Obj(fields, jsonableKeys, index) =>
-      // the last occurrence of a repeated key counts, as it does for a `ujson.Value`
-      val distinct = mutable.LinkedHashMap.from(fields.map { case (key, field) => keyText(key) -> (key, field) })
-      val kept = distinct.values.collect {
-        case (key, field) if !isEmptyField(field) => key -> compressJsonRecursively(field)
+      // the last occurrence of a repeated key counts, as it does for a `ujson.Value`. A java.util.LinkedHashMap, as
+      // ujson uses: its buckets turn into trees, so keys of one hash code (the output is untrusted) stay cheap
+      val distinct = new java.util.LinkedHashMap[String, (BufferedValue, BufferedValue)]()
+      fields.foreach { case (key, field) => distinct.put(keyText(key), (key, field)) }
+      val kept = mutable.ArrayBuffer.empty[(BufferedValue, BufferedValue)]
+      distinct.values.forEach { case (key, field) =>
+        if (!isEmptyField(field)) kept += key -> compressJsonRecursively(field)
       }
-      BufferedValue.Obj(kept.to(mutable.ArrayBuffer), jsonableKeys, index)
+      BufferedValue.Obj(kept, jsonableKeys, index)
 
     case BufferedValue.Arr(items, index) if items.length > 20 =>
       // Cap large arrays: head 10 + tail 10 + count marker
@@ -417,9 +424,12 @@ object ToolOutputCompressor {
   }
 
   private def countJsonFields(value: BufferedValue): Int = value match {
-    case BufferedValue.Obj(fields, _, _) => fields.map((key, _) => keyText(key)).distinct.size
-    case BufferedValue.Arr(items, _)     => items.length
-    case _                               => 1
+    case BufferedValue.Obj(fields, _, _) =>
+      val keys = new java.util.HashSet[String]()
+      fields.foreach((key, _) => keys.add(keyText(key)))
+      keys.size
+    case BufferedValue.Arr(items, _) => items.length
+    case _                           => 1
   }
 
   private def createContentPointer(externalized: ExternalizedContent): String =
