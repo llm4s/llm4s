@@ -59,12 +59,35 @@ final class PgSearchIndex private (
   private val vectorTableName: String,
   private val _pgConfig: Option[SearchIndex.PgConfig],
   private val ownsDataSource: Boolean,
-  private val keywordSearch: PgKeywordSearchOptions
+  private val keywordSearch: PgKeywordSearchOptions,
+  private val keywordEngine: PgKeywordEngine = PgKeywordEngine.FullText
 ) extends SearchIndex {
 
   private val logger                           = LoggerFactory.getLogger(getClass)
   private val rateLimitedLogger                = RateLimitedLogger(logger, throttle = 60.seconds, throttleCount = 100)
-  private val keywordBackend: PgKeywordBackend = new FullTextBackend(keywordSearch, logger)
+  private val keywordBackend: PgKeywordBackend = keywordEngine match {
+    case PgKeywordEngine.FullText => new FullTextBackend(keywordSearch, logger)
+    case PgKeywordEngine.Bm25(k1, b) =>
+      // a query with nothing to rank by, such as only `-word`, is answered as the full-text backend answers it
+      new Bm25Backend(k1, b, new FullTextBackend(PgKeywordSearchOptions.default, logger))
+  }
+
+  /**
+   * This index with `engine` answering its keyword queries. The new index shares this one's connections, so use it in
+   * place of this one and close only one of them. Call `initializeSchema()` on it: that creates what the engine
+   * needs, and fails if the database cannot provide it. No other engine is used in its place.
+   *
+   * @return an error when `k1` or `b` is out of range
+   */
+  def withKeywordEngine(engine: PgKeywordEngine): Result[PgSearchIndex] = {
+    val valid = engine match {
+      case PgKeywordEngine.Bm25(k1, b) => k1 >= 0.1 && k1 <= 10 && b >= 0 && b <= 1
+      case PgKeywordEngine.FullText    => true
+    }
+    if (valid)
+      Right(new PgSearchIndex(dataSource, vectorTableName, _pgConfig, ownsDataSource, keywordSearch, engine))
+    else Left(ProcessingError("pg-search-index-bm25", s"k1 must be 0.1 to 10 and b 0 to 1, got $engine"))
+  }
 
   /** Expose PostgreSQL configuration for automatic RAG integration */
   override def pgConfig: Option[SearchIndex.PgConfig] = _pgConfig

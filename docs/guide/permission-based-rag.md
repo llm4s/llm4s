@@ -697,6 +697,34 @@ rag.queryWithPermissions(
 
 ---
 
+## BM25 keyword search
+
+`keywordQuery` can rank with BM25 through [pg_textsearch](https://github.com/timescale/pg_textsearch). It is optional
+and needs:
+
+- PostgreSQL 17 or later. Many managed PostgreSQL services do not offer this extension.
+- pg_textsearch 1.6.1 or later, installed on the server and listed in `shared_preload_libraries`.
+
+```scala
+val bm25 = for {
+  base  <- PgSearchIndex.fromJdbcUrl(url, user, password)
+  index <- base.withKeywordEngine(PgKeywordEngine.Bm25())
+  _     <- index.initializeSchema()
+} yield index
+```
+
+`initializeSchema()` creates the extension and builds the index over the chunks already stored, so nothing is embedded
+again. It fails with a message if the extension is missing or too old; the index never falls back to another ranking.
+
+A query means what it means in [any-word mode](hybrid-search.md#which-chunks-a-postgresql-keyword-query-finds): quoted
+phrases and `-` exclusions work, and permissions and metadata filters apply inside the query. Scores are higher for
+better matches and work with both fusion strategies.
+
+**What scores reveal.** A word's rarity is counted over all chunks in the table, including those the caller may not
+read. A score can therefore hint at how common a word is in documents the caller cannot see.
+
+---
+
 ## Principal Management
 
 ### Creating and Looking Up Principals
