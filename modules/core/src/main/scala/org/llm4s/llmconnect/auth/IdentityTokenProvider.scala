@@ -1,7 +1,7 @@
 package org.llm4s.llmconnect.auth
 
 import org.llm4s.annotation.{ Experimental, Stable }
-import org.llm4s.error.AuthenticationError
+import org.llm4s.error.{ AuthenticationError, ConfigurationError }
 import org.llm4s.security.Secret
 import org.llm4s.types.ProviderModelTypes.ProviderId
 import org.llm4s.types.Result
@@ -9,6 +9,8 @@ import org.llm4s.types.Result
 import java.nio.charset.StandardCharsets
 import java.nio.file.{ Files, Path }
 import java.nio.file.attribute.BasicFileAttributes
+import java.util.ServiceLoader
+import scala.jdk.CollectionConverters.*
 import scala.util.{ Try, Using }
 
 /**
@@ -25,9 +27,30 @@ enum IdentitySource:
   /** A fixed token: for tests, or a token injected some other way. A `Secret`, so it stays out of logs. */
   case Literal(token: Secret)
 
+  /** A JWT-SVID fetched from the SPIFFE Workload API on every fetch. Needs `llm4s-spiffe` on the classpath. */
+  case Socket(settings: SpiffeSocket)
+
   override def toString: String = this match
     case File(path) => s"File($path)"
     case Literal(_) => "Literal(***)"
+    case Socket(settings) =>
+      val id = settings.spiffeId.fold("")(value => s", spiffeId=$value")
+      s"Socket(${settings.socket.getOrElse("SPIFFE_ENDPOINT_SOCKET")}, audience=${settings.audience}$id)"
+
+/**
+ * What a SPIFFE socket source asks for: a SVID for `audience` from the agent at `socket` (e.g.
+ * `unix:///run/spire/agent.sock`; `None` uses `SPIFFE_ENDPOINT_SOCKET`). `spiffeId` picks one when the workload has
+ * several.
+ */
+@Stable
+final case class SpiffeSocket private (audience: String, socket: Option[String], spiffeId: Option[String]):
+  def withAudience(audience: String): SpiffeSocket         = copy(audience = audience)
+  def withSocket(socket: Option[String]): SpiffeSocket     = copy(socket = socket)
+  def withSpiffeId(spiffeId: Option[String]): SpiffeSocket = copy(spiffeId = spiffeId)
+
+object SpiffeSocket:
+  def apply(audience: String, socket: Option[String] = None, spiffeId: Option[String] = None): SpiffeSocket =
+    new SpiffeSocket(audience, socket, spiffeId)
 
 /**
  * Supplies the subject token a token exchange presents: the workload's identity, read afresh for each exchange.
@@ -91,6 +114,17 @@ object IdentityTokenProvider:
   def from(source: IdentitySource): IdentityTokenProvider = source match
     case IdentitySource.File(path)     => file(path)
     case IdentitySource.Literal(token) => static(token)
+    case IdentitySource.Socket(settings) =>
+      val readers = ServiceLoader.load(classOf[SocketIdentityReader], classOf[SocketIdentityReader].getClassLoader)
+      readers.iterator.asScala.nextOption() match
+        case Some(reader) => reader.provider(settings.socket, settings.audience, settings.spiffeId)
+        case None =>
+          () =>
+            Left(
+              ConfigurationError(
+                "reading the identity token from a SPIFFE socket needs the llm4s-spiffe module on the classpath"
+              )
+            )
 
   private def nonBlank(raw: String, whenBlank: String): Result[String] =
     val token = raw.trim

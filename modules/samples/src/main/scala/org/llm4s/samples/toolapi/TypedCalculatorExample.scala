@@ -21,7 +21,7 @@ import upickle.default.ReadWriter
  * val schema = Schema.`object`[Map[String, Any]]("Calculator parameters")
  *   .withProperty(Schema.property("operation", Schema.string("Mathematical operation to perform").withEnum(...)))
  *   .withProperty(Schema.property("a", Schema.number("First operand (required for all operations)")))
- *   .withProperty(Schema.property("b", Schema.number("Second operand ...")))
+ *   .withProperty(Schema.property("b", Schema.number("Second operand ..."), required = false))
  *
  * ToolBuilder[CalculatorResult]("calculator", description, schema)
  *   .withHandler { extractor =>
@@ -36,7 +36,7 @@ import upickle.default.ReadWriter
  * }}}
  *
  * The typed way writes them once, in [[TypedCalculator.CalculatorArgs]], and the function receives them decoded.
- * The two send the same schema, except that the typed one says what the handler always did: `b` may be left out.
+ * The two send the same strict schema: `b` may be `null` in both, from `required = false` and from its `Option`.
  *
  * A third version, [[TypedCalculator.namedTupleTool]], takes its arguments as a named tuple,
  * `(operation: Operation, a: Double, b: Option[Double])`, with no case class to declare: the same schema, except that

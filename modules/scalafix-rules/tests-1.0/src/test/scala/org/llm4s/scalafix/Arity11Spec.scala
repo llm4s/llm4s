@@ -15,6 +15,7 @@ class Arity11Spec extends AnyFlatSpec with Matchers {
     gained(maps, "org/llm4s/agent/Suspension", 5) shouldBe Some(2)
     gained(maps, "org/llm4s/agent/Suspension", 6) shouldBe Some(1)
     gained(maps, "org/llm4s/agent/Suspension", 7) shouldBe None
+    gained(maps, "org/llm4s/vectorstore/PgKeywordIndex.Config", 9) shouldBe Some(1)
   }
 
   it should "widen a pattern of a type 1.1.0 was the first to have" in {

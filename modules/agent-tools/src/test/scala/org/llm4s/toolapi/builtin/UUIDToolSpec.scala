@@ -113,6 +113,10 @@ class UUIDToolSpec extends AnyFlatSpec with Matchers {
     (1 to 10).foreach(n => withClue(s"count = $n: ")(generate(ujson.Obj("count" -> n)) should have size n.toLong))
   }
 
+  it should "read a null count as absent, which is how a strict schema leaves it out" in {
+    generate(ujson.Obj("count" -> ujson.Null)) should have size 1
+  }
+
   it should "raise a count of zero or less to one UUID" in {
     generate(ujson.Obj("count" -> 0)) should have size 1
     generate(ujson.Obj("count" -> -3)) should have size 1
@@ -130,7 +134,7 @@ class UUIDToolSpec extends AnyFlatSpec with Matchers {
   }
 
   it should "refuse a count that is not a whole number in the Int range, instead of generating one UUID (#1514)" in {
-    Seq[ujson.Value](3.5, "5", ujson.Null, 2147483648.0, true, ujson.Arr(2)).foreach { count =>
+    Seq[ujson.Value](3.5, "5", 2147483648.0, true, ujson.Arr(2)).foreach { count =>
       withClue(s"count = $count: ") {
         val error =
           tool.execute(ujson.Obj("count" -> count)).fold(identity, json => fail(s"Expected an error, got $json"))

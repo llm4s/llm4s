@@ -36,9 +36,25 @@ flags:
     paths:
       - modules/core/src/main/scala
     carryforward: true
-  rag:
+  rag-core:
     paths:
-      - modules/rag/src/main/scala
+      - modules/rag-core/src/main/scala
+    carryforward: true
+  rag-loader-api:
+    paths:
+      - modules/rag-loader-api/src/main/scala
+    carryforward: true
+  rag-loader-testkit:
+    paths:
+      - modules/rag-loader-testkit/src/main/scala
+    carryforward: true
+  rag-documents:
+    paths:
+      - modules/rag-documents/src/main/scala
+    carryforward: true
+  rag-s3:
+    paths:
+      - modules/rag-s3/src/main/scala
     carryforward: true
   rag-testkit:
     paths:
@@ -131,6 +147,10 @@ flags:
   bedrock:
     paths:
       - modules/providers/bedrock/src/main/scala
+    carryforward: true
+  spiffe:
+    paths:
+      - modules/spiffe/src/main/scala
     carryforward: true
   azure-identity:
     paths:

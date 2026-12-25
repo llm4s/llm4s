@@ -23,6 +23,12 @@ class PostgresGraphSqlSpec extends AnyFunSuite with Matchers {
     (ddl should not).include("CREATE EXTENSION")
   }
 
+  test("version 2 adds the words of a node's name, which a build that does not know them cannot leave out") {
+    sql.addNameWords.head should include("ADD COLUMN name_words text[] COLLATE \"C\" NOT NULL")
+    sql.addNameWords.last should endWith("ALTER COLUMN name_words DROP DEFAULT")
+    sql.indexNameWords should endWith("ON \"kg_test\".kg_nodes USING gin (name_words)")
+  }
+
   test("labels, relationship types, property keys and values are parameters, never SQL text") {
     val hostile                       = "x') OR true; DROP TABLE kg_nodes; --"
     val filter                        = GraphFilter(Some(hostile), Some(hostile), Some(hostile), Some(hostile))

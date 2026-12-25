@@ -325,6 +325,10 @@ readable only by the workload where the platform allows it. A section sets `apiK
 an `Authorization` header either: the exchanged token is the request's bearer. With `auth`, the
 shared `llm4s.credentials.<id>.apiKey` is not used.
 
+**Reading from the socket on macOS.** `llm4s-spiffe` brings the Unix socket transport for Linux only. On macOS, add
+`io.spiffe:grpc-netty-macos-aarch64:0.10.1` (Apple silicon) or `io.spiffe:grpc-netty-macos:0.10.1` (Intel) as a
+runtime dependency of your application.
+
 **Databricks model serving** (the generic `openai-compatible` provider; the SVID is exchanged at
 the workspace's RFC 8693 endpoint, the token cached until shortly before it expires, and refreshed
 once if a request is rejected with 401):
@@ -531,6 +535,26 @@ reports each one's error separately, as a `Left` under the section's name. (Up t
 validated on every load.)
 
 ---
+
+### Identity token from the SPIFFE Workload API
+
+When a pod has only the SPIRE agent's socket (for example from the `csi.spiffe.io` driver), add the `llm4s-spiffe`
+module and name the socket instead of a token file:
+
+```hocon
+auth {
+  identityTokenSocket   = "unix:///run/spire/agent.sock"  # optional: defaults to SPIFFE_ENDPOINT_SOCKET
+  identityTokenAudience = "databricks"                    # audience of the SVID
+  identityTokenSpiffeId = "spiffe://example.org/my-app"   # optional: when the workload has several
+  tokenUrl = "https://<workspace>/oidc/v1/token"
+  clientId = "<service principal>"
+  scope    = "all-apis"
+}
+```
+
+Each call to the agent has a 10 second deadline. To wait for the agent at startup, call
+`SpiffeWorkloadApi.await(socket, audience, limit)`. Unix sockets work on Linux and macOS. The Anthropic provider does
+not support the socket, because its SDK reads the token from a file.
 
 ## Corporate networks: a proxy and a custom CA
 
@@ -836,6 +860,17 @@ VOYAGE_EMBEDDING_BASE_URL=https://custom.voyage.ai/v1    # llm4s-voyage
 JINA_EMBEDDING_BASE_URL=https://custom.jina.ai/v1        # llm4s-jina
 COHERE_EMBEDDING_BASE_URL=https://custom.cohere.com      # llm4s-cohere
 OLLAMA_EMBEDDING_BASE_URL=http://embeddings-host:11434   # llm4s-ollama
+```
+
+The `openai` provider posts to `<baseUrl>/embeddings`, or `<baseUrl>/v1/embeddings` when the base URL does not end
+in `/v1`. For a gateway with another path, set `path`. It is added to the base URL as it is, so this one posts to
+`https://gateway.example.com/serving/embeddings`:
+
+```hocon
+llm4s.embeddings.openai {
+  baseUrl = "https://gateway.example.com/serving"
+  path    = "/embeddings"                           # or OPENAI_EMBEDDING_PATH
+}
 ```
 
 ### Available Models
@@ -1273,7 +1308,7 @@ generated from the `reference.conf` files, so it is never out of date.
 | `OPENAI_API_KEY`, `OPENAI_SPEECH_BASE_URL`; `ELEVENLABS_API_KEY`, `ELEVENLABS_BASE_URL`, `ELEVENLABS_MODEL_ID`; `AZURE_SPEECH_KEY`, `AZURE_SPEECH_REGION`, `AZURE_SPEECH_TTS_BASE_URL`, `AZURE_SPEECH_STT_BASE_URL` | the keys to `llm4s.credentials.openai.apiKey`, `.elevenlabs.apiKey` and `.azure-speech.apiKey`; the rest to `llm4s.speech.openai.*`, `llm4s.speech.elevenlabs.*`, `llm4s.speech.azure.*` | `llm4s-speech` |
 | `TYPESAFE_API_KEY` | `llm4s.credentials.typesafe.apiKey` (the Jev decision client) | `llm4s-jev` |
 | `TYPESAFE_BASE_URL`, `TYPESAFE_DEFAULT_MODEL` | `llm4s.jev.baseUrl`, `llm4s.jev.model` | `llm4s-jev` |
-| `OPENAI_EMBEDDING_BASE_URL` | `llm4s.embeddings.openai.baseUrl` | `llm4s-openai` |
+| `OPENAI_EMBEDDING_BASE_URL`, `OPENAI_EMBEDDING_PATH` | `llm4s.embeddings.openai.baseUrl`, `.path` | `llm4s-openai` |
 | `VOYAGE_EMBEDDING_BASE_URL` | `llm4s.embeddings.voyage.baseUrl` | `llm4s-voyage` |
 | `JINA_EMBEDDING_BASE_URL` | `llm4s.embeddings.jina.baseUrl` | `llm4s-jina` |
 | `COHERE_EMBEDDING_BASE_URL` | `llm4s.embeddings.cohere.baseUrl` | `llm4s-cohere` |

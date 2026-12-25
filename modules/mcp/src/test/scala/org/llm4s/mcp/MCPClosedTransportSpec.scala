@@ -97,6 +97,9 @@ class MCPClosedTransportSpec extends AnyFlatSpec with TestTimeLimit with Matcher
   private class SessionServer {
     val sessions = ConcurrentHashMap.newKeySet[String]()
     val opened   = new AtomicInteger()
+    // the sessions it answers 404 for, as one that has restarted, and those it was asked to end
+    val lost  = ConcurrentHashMap.newKeySet[String]()
+    val ended = new java.util.concurrent.ConcurrentLinkedQueue[String]()
     // run while the client waits for the reply to `initialize`, its session already open
     @volatile var beforeReply: () => Unit = () => ()
     // what `initialize` is answered with
@@ -106,18 +109,24 @@ class MCPClosedTransportSpec extends AnyFlatSpec with TestTimeLimit with Matcher
     // run before a notification is acknowledged, and before the end of a session is, once it has ended
     @volatile var beforeAck: () => Unit = () => ()
     @volatile var beforeEnd: () => Unit = () => ()
-    // answers every request with a 500, as a server that is not up yet
+    // answers every other request with a 500, as a server that is not up yet
     @volatile var down = false
     def handle(exchange: HttpExchange): Unit = {
-      val body = new String(exchange.getRequestBody.readAllBytes(), StandardCharsets.UTF_8)
+      val body  = new String(exchange.getRequestBody.readAllBytes(), StandardCharsets.UTF_8)
+      val named = Option(exchange.getRequestHeaders.getFirst("mcp-session-id"))
       if (exchange.getRequestMethod == "DELETE") {
-        sessions.remove(exchange.getRequestHeaders.getFirst("mcp-session-id")): Unit
+        named.foreach { id =>
+          ended.add(id)
+          lost.add(id)
+          sessions.remove(id)
+        }
         beforeEnd()
         empty(exchange, 200)
       } else {
         val message = ujson.read(body)
         message.obj.get("id").map(_.str) match {
-          case Some(_) if down => empty(exchange, 500)
+          case _ if named.exists(lost.contains) => empty(exchange, 404)
+          case Some(_) if down                  => empty(exchange, 500)
           case None =>
             beforeAck()
             empty(exchange, 202)
@@ -235,12 +244,256 @@ class MCPClosedTransportSpec extends AnyFlatSpec with TestTimeLimit with Matcher
       }
     }
 
+  /**
+   * A client whose handshake for a new session was interrupted once the server had opened one: `s2` is its session then,
+   * with the handshake not over.
+   */
+  private def withUnfinishedHandshake(body: (SessionServer, MCPClientImpl, ToolFunction[?]) => Unit): Unit =
+    withSessionServer { (server, url) =>
+      withClient(MCPServerConfig.streamableHTTP("http", url, 10.seconds)) { client =>
+        val tool = echo(client)
+        server.lost.add("s1")
+        val refused = new AtomicBoolean(false)
+        val caller  = Thread.ofPlatform().unstarted(() => refused.set(tool.execute(ujson.Obj()).isLeft))
+        val once    = new AtomicBoolean(false)
+        // acknowledged only once the caller has given up
+        server.beforeAck = () => if (once.compareAndSet(false, true)) { caller.interrupt(); caller.join(5000) }
+        caller.start()
+        caller.join(8000)
+        refused.get shouldBe true
+        server.opened.get shouldBe 2
+        server.ended.asScala shouldBe empty
+        body(server, client, tool)
+      }
+    }
+
+  "A session whose handshake was interrupted" should "be ended when another replaces it" in
+    withUnfinishedHandshake { (server, client, _) =>
+      echo(client).execute(ujson.Obj()) shouldBe Right(ujson.Str("pong"))
+      server.opened.get shouldBe 3
+      eventually(server.ended.asScala.toSeq shouldBe Seq("s2"))
+    }
+
+  /** Runs `meanwhile` while a call of `tool` is being answered on the session `s2`, then has it answered. */
+  private def duringCall(server: SessionServer, tool: ToolFunction[?])(meanwhile: => Unit): Result[Boolean] = {
+    val asked  = new CountDownLatch(1)
+    val answer = new CountDownLatch(1)
+    val got    = new AtomicReference[Option[Boolean]](None)
+    server.beforeResult = () => { asked.countDown(); answer.await(8, TimeUnit.SECONDS): Unit }
+    val call = Thread.ofPlatform().start(() => got.set(Some(tool.execute(ujson.Obj()) == Right(ujson.Str("pong")))))
+    asked.await(5, TimeUnit.SECONDS) shouldBe true
+    Using.resource(new AutoCloseable { def close(): Unit = answer.countDown() })(_ => meanwhile)
+    call.join(8000)
+    got.get.toRight(SimpleError("the call is still running"))
+  }
+
+  // a server stops the calls on a session that it is asked to end
+  it should "not be ended while a call is still running on it, and be then" in
+    withUnfinishedHandshake { (server, client, tool) =>
+      duringCall(server, tool) {
+        client.initialize() shouldBe Right(())
+        server.opened.get shouldBe 3
+        server.ended.asScala shouldBe empty
+      } shouldBe Right(true)
+      eventually(server.ended.asScala.toSeq shouldBe Seq("s2"))
+    }
+
+  it should "be ended with the client, though a call is still running on it" in
+    withUnfinishedHandshake { (server, client, tool) =>
+      duringCall(server, tool) {
+        client.initialize() shouldBe Right(())
+        client.close()
+        server.ended.asScala.toSet shouldBe Set("s2", "s3")
+      }.isRight shouldBe true
+    }
+
+  // the HTTP client is the application's, which closes it once the MCP client is closed
+  it should "have been ended once the client is closed, though another thread was still fetching the key for that" in
+    withSessionServer { (server, url) =>
+      val http             = Llm4sHttpClient.create()
+      val fetching         = new CountDownLatch(1)
+      @volatile var slowly = Option.empty[Thread]
+      val keys = new ApiKeyProvider {
+        def current(): Result[ApiKey] = {
+          if (slowly.contains(Thread.currentThread()) && server.opened.get == 2) {
+            fetching.countDown(); Thread.sleep(1500)
+          }
+          Right(ApiKey("k"))
+        }
+      }
+      val options = MCPHttpOptions().withApiKey(keys).withHttpClient(http)
+      withClient(MCPServerConfig("http", StreamableHTTPTransport(url, "http", options), 10.seconds)) { client =>
+        val transport = { client.initialize() shouldBe Right(()); client.transport.getOrElse(fail("no transport")) }
+        // another handshake, whose thread is then to end the session it replaced
+        val handshake = Thread.ofPlatform().unstarted { () =>
+          transport.sendRequest(JsonRpcRequest("2.0", "again", "initialize", Some(ujson.Obj()))): Unit
+        }
+        slowly = Some(handshake)
+        handshake.start()
+        fetching.await(5, TimeUnit.SECONDS) shouldBe true
+        client.close()
+        server.ended.asScala.toSet shouldBe Set("s1", "s2")
+        http.close()
+        handshake.join(8000)
+      }
+    }
+
+  private def greet(transport: StreamableHTTPTransportImpl): Unit =
+    transport.sendRequest(JsonRpcRequest("2.0", "h", "initialize", Some(ujson.Obj()))).isRight shouldBe true
+
+  /**
+   * A transport with two sessions to end: the key could not be read when `s2` had replaced `s1`. `keys` is what its
+   * provider answers from now on.
+   */
+  private def withTwoSessions(
+    body: (SessionServer, StreamableHTTPTransportImpl, AtomicReference[() => ApiKey]) => Unit
+  ): Unit = withSessionServer { (server, url) =>
+    val keys      = new AtomicReference[() => ApiKey](() => ApiKey("k"))
+    val provider  = new ApiKeyProvider { def current(): Result[ApiKey] = Right(keys.get.apply()) }
+    val http      = MCPHttpOptions().withApiKey(provider)
+    val transport = new StreamableHTTPTransportImpl(url, "two", 10.seconds, http)
+    Using.resource(new AutoCloseable { def close(): Unit = transport.close() }) { _ =>
+      greet(transport)
+      // read once for the handshake itself, and then for the end of the session it replaced
+      val reads = new AtomicInteger()
+      keys.set(() => if (reads.incrementAndGet() == 2) throw new IllegalStateException("no key now") else ApiKey("k"))
+      greet(transport)
+      keys.set(() => ApiKey("k"))
+      server.opened.get shouldBe 2
+      server.ended.asScala shouldBe empty
+      body(server, transport, keys)
+    }
+  }
+
+  "A session whose end the key could not be read for" should "be ended after the next request" in
+    withTwoSessions { (server, transport, _) =>
+      transport.sendRequest(list).isRight shouldBe true
+      eventually(server.ended.asScala.toSeq shouldBe Seq("s1"))
+    }
+
+  "Closing a transport that has several sessions to end" should "wait for them together, a second at most" in
+    withTwoSessions { (server, transport, _) =>
+      val answer = new CountDownLatch(1)
+      server.beforeEnd = () => answer.await(8, TimeUnit.SECONDS): Unit
+      Using.resource(new AutoCloseable { def close(): Unit = answer.countDown() }) { _ =>
+        val began = System.nanoTime()
+        transport.close()
+        (System.nanoTime() - began).nanos should be < 1900.millis // one after the other they would take two seconds
+        eventually(server.ended.asScala.toSet shouldBe Set("s1", "s2"))
+      }
+    }
+
+  it should "need one interrupt to give up on their keys" in withTwoSessions { (_, transport, keys) =>
+    val fetching = new CountDownLatch(1)
+    keys.set { () =>
+      fetching.countDown()
+      Thread.sleep(60000)
+      ApiKey("k")
+    }
+    val closer = Thread.ofPlatform().daemon().start(() => transport.close())
+    fetching.await(5, TimeUnit.SECONDS) shouldBe true
+    closer.interrupt()
+    closer.join(8000)
+    closer.isAlive shouldBe false
+  }
+
+  "A server that is slow to end sessions" should "hold up no handshake and no request" in
+    withSessionServer { (server, url) =>
+      val transport = new StreamableHTTPTransportImpl(url, "slow", 10.seconds)
+      val answer    = new CountDownLatch(1)
+      server.beforeEnd = () => answer.await(20, TimeUnit.SECONDS): Unit
+      Using.resource(new AutoCloseable { def close(): Unit = { answer.countDown(); transport.close() } }) { _ =>
+        val began = System.nanoTime()
+        (1 to 7).foreach(_ => greet(transport))
+        transport.sendRequest(list).isRight shouldBe true
+        (System.nanoTime() - began).nanos should be < 4.seconds // a wait of a second for each would make it six
+        eventually(server.ended.asScala should have size 6)
+      }
+    }
+
+  // an end of a session the server no longer has would only be one more request to refuse
+  "A session the server has said it lost" should "not be ended when another replaces it" in
+    withSessionServer { (server, url) =>
+      withClient(MCPServerConfig.streamableHTTP("http", url, 10.seconds)) { client =>
+        val tool = echo(client)
+        server.lost.add("s1")
+        tool.execute(ujson.Obj()) shouldBe Right(ujson.Str("pong"))
+        server.opened.get shouldBe 2
+      }
+      eventually(server.ended.asScala.toSeq shouldBe Seq("s2"))
+    }
+
+  it should "not be ended either when it said so to a notification" in withSessionServer { (server, url) =>
+    val transport = new StreamableHTTPTransportImpl(url, "lost", 10.seconds)
+    Using.resource(new AutoCloseable { def close(): Unit = transport.close() }) { _ =>
+      greet(transport)
+      server.lost.add("s1")
+      transport.sendNotification(initialized).isLeft shouldBe true
+      greet(transport)
+    }
+    server.ended.asScala.toSeq shouldBe Seq("s2")
+  }
+
+  // the first call's recovery fails, and the second is on its way when the client is initialised again
+  "A call that lost its session before the client was initialised again" should "use the new session, not open another" in
+    withSessionServer { (server, url) =>
+      withClient(MCPServerConfig.streamableHTTP("http", url, 10.seconds)) { client =>
+        val tool  = echo(client)
+        val calls = new AtomicInteger()
+        val real  = client.transport.getOrElse(fail("no transport"))
+        client.transport = Some(new LosesSession(real, () => ()) {
+          override def sendRequest(request: JsonRpcRequest): Result[JsonRpcResponse] =
+            if (request.method != "tools/call") real.sendRequest(request)
+            else
+              calls.incrementAndGet() match {
+                case 1 =>
+                  server.down = true
+                  Left(MCPSessionLost.Expired)
+                case 2 =>
+                  server.down = false
+                  client.initialize().isRight shouldBe true
+                  Left(MCPSessionLost.Expired)
+                case _ => real.sendRequest(request)
+              }
+        })
+        tool.execute(ujson.Obj()).isLeft shouldBe true
+        tool.execute(ujson.Obj()) shouldBe Right(ujson.Str("pong"))
+        server.opened.get shouldBe 2 // the first session and the second: a third would leave that one open
+      }
+    }
+
+  // that recovery closes the transport over the version, which is no reason to tell the first call it was closed
+  "A call that lost its session while another's recovery failed over the protocol version" should "be told of the version" in
+    withSessionServer { (server, url) =>
+      withClient(MCPServerConfig.streamableHTTP("http", url, 10.seconds)) { client =>
+        val tool  = echo(client)
+        val calls = new AtomicInteger()
+        val other = new AtomicReference[Option[String]](None)
+        val real  = client.transport.getOrElse(fail("no transport"))
+        client.transport = Some(new LosesSession(real, () => ()) {
+          override def sendRequest(request: JsonRpcRequest): Result[JsonRpcResponse] =
+            if (request.method != "tools/call") real.sendRequest(request)
+            else {
+              if (calls.incrementAndGet() == 1) {
+                server.handshake = Handshake.replace("2024-11-05", "1999-01-01")
+                other.set(tool.execute(ujson.Obj()).left.toOption.map(_.toString))
+              }
+              Left(MCPSessionLost.Expired)
+            }
+        })
+        val first = tool.execute(ujson.Obj()).left.value.toString
+        other.get.getOrElse(fail("the other call succeeded")) should include("Unsupported protocol version")
+        first should include("Unsupported protocol version")
+        calls.get shouldBe 2
+      }
+    }
+
   "A call that lost its session on a client since closed and used again" should "leave the new connection alone" in
     withSessionServer { (server, url) =>
       withClient(MCPServerConfig.streamableHTTP("http", url, 10.seconds)) { client =>
         val tool = echo(client)
         client.transport = client.transport.map(new LosesSession(_, () => { client.close(); echo(client): Unit }))
-        tool.execute(ujson.Obj()).isLeft shouldBe true
+        tool.execute(ujson.Obj()).left.value.toString should include("was closed during the call")
 
         echo(client).execute(ujson.Obj()) shouldBe Right(ujson.Str("pong"))
         server.opened.get shouldBe 2 // the first connection's session and the second's: no handshake was run again
@@ -667,6 +920,123 @@ class MCPClosedTransportSpec extends AnyFlatSpec with TestTimeLimit with Matcher
   it should "keep none connected when it was checking the server's health" in {
     openAfterCloseDuring(_.healthCheck(), Right(Seq.empty)) shouldBe false
   }
+
+  "A registry closed on an interrupted thread" should "have ended its sessions when it returns, and keep the interrupt" in
+    withSessionServer { (server, url) =>
+      val http = Llm4sHttpClient.create()
+      val config =
+        MCPServerConfig("s", StreamableHTTPTransport(url, "s", MCPHttpOptions().withHttpClient(http)), 10.seconds)
+      val registry = new MCPToolRegistry(Seq(config), Seq.empty, 1.minute, false)
+      registry.refreshCache()
+      server.sessions.asScala should have size 1
+      val kept  = new AtomicBoolean(false)
+      val ended = new AtomicBoolean(false)
+      Thread
+        .ofVirtual()
+        .start { () =>
+          Thread.currentThread().interrupt()
+          registry.close()
+          kept.set(Thread.currentThread().isInterrupted)
+          ended.set(server.sessions.isEmpty)
+          http.close() // the application's own, which the end of the session is sent with
+        }
+        .join(8000)
+      kept.get shouldBe true
+      ended.get shouldBe true
+    }
+
+  /**
+   * A registry connected to `server` with an HTTP client of the application's, whose first close is held up for a while
+   * as it asks for the API key, its session not ended yet: `body` is given the registry, a latch that says so, and
+   * what closes the registry and then the HTTP client, answering whether the session had ended in between.
+   */
+  private def heldUpClose(server: SessionServer, url: String)(
+    body: (MCPToolRegistry, MCPServerConfig, CountDownLatch, () => Boolean) => Unit
+  ): Unit = {
+    val http             = Llm4sHttpClient.create()
+    val asked            = new CountDownLatch(1)
+    @volatile var ending = false
+    val keys = new ApiKeyProvider {
+      def current(): Result[ApiKey] = {
+        if (ending) { asked.countDown(); Thread.sleep(600) } // as one that fetches it: an interrupt fails it
+        Right(ApiKey("k"))
+      }
+    }
+    val options  = MCPHttpOptions().withApiKey(keys).withHttpClient(http)
+    val config   = MCPServerConfig("s", StreamableHTTPTransport(url, "s", options), 10.seconds)
+    val registry = new MCPToolRegistry(Seq(config), Seq.empty, 1.minute, false)
+    registry.refreshCache()
+    server.sessions.asScala should have size 1
+    ending = true
+    body(
+      registry,
+      config,
+      asked,
+      () => {
+        registry.close()
+        val ended = server.sessions.isEmpty
+        http.close()
+        ended
+      }
+    )
+  }
+
+  private def interruptedAtOnce(body: => Unit): Thread =
+    Thread.ofVirtual().start { () =>
+      Thread.currentThread().interrupt()
+      body
+    }
+
+  it should "wait for another thread that is closing them, which the HTTP client is needed for" in
+    withSessionServer { (server, url) =>
+      heldUpClose(server, url) { (registry, _, asked, close) =>
+        val other = Thread.ofVirtual().start(() => registry.close())
+        asked.await(5, TimeUnit.SECONDS) shouldBe true
+        val ended = new AtomicBoolean(false)
+        interruptedAtOnce(ended.set(close())).join(8000)
+        other.join(5000)
+        ended.get shouldBe true
+      }
+    }
+
+  // that thread did not wait for the server's lock, which a refresh held and has let go of since
+  "A registry closed while an interrupted thread is closing it" should "wait for that close too" in
+    withSessionServer { (server, url) =>
+      heldUpClose(server, url) { (registry, config, asked, close) =>
+        val refreshing = new CountDownLatch(1)
+        val refreshed  = new CountDownLatch(1)
+        val refresh = Thread.ofVirtual().start { () =>
+          registry.withServerLock(config) {
+            refreshing.countDown()
+            refreshed.await(5, TimeUnit.SECONDS)
+          }: Unit
+        }
+        refreshing.await(5, TimeUnit.SECONDS) shouldBe true
+        val other = interruptedAtOnce(registry.close())
+        asked.await(5, TimeUnit.SECONDS) shouldBe true
+        refreshed.countDown()
+        refresh.join(5000)
+        close() shouldBe true
+        other.join(5000)
+      }
+    }
+
+  "A registry whose close is interrupted while a client is being closed" should "still end its session" in
+    withSessionServer { (server, url) =>
+      heldUpClose(server, url) { (_, _, asked, close) =>
+        val ended = new AtomicBoolean(false)
+        val kept  = new AtomicBoolean(false)
+        val closer = Thread.ofVirtual().start { () =>
+          ended.set(close())
+          kept.set(Thread.currentThread().isInterrupted)
+        }
+        asked.await(5, TimeUnit.SECONDS) shouldBe true
+        closer.interrupt()
+        closer.join(8000)
+        ended.get shouldBe true
+        kept.get shouldBe true
+      }
+    }
 
   // ---- each transport by itself
 

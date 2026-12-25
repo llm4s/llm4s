@@ -302,6 +302,35 @@ class TraceCollectorTracingSpec extends AnyFlatSpec with Matchers with BeforeAnd
     spans.foreach(_.kind shouldBe SpanKind.AgentCall)
   }
 
+  it should "mark the span of a run that failed, was cancelled or timed out as an error, and no other" in {
+    val expected = Map[TraceEvent.RunStatus, SpanStatus](
+      TraceEvent.RunStatus.Failed    -> SpanStatus.Error("Agent run failed"),
+      TraceEvent.RunStatus.Cancelled -> SpanStatus.Error("Agent run cancelled"),
+      TraceEvent.RunStatus.TimedOut  -> SpanStatus.Error("Agent run timed_out")
+    ).withDefaultValue(SpanStatus.Ok)
+
+    TraceEvent.RunStatus.values.foreach { status =>
+      store.clear()
+      collector.traceEvent(TraceEvent.AgentRunEnded("t", "r", "a", status, Nil, UsageSummary())) shouldBe Right(())
+      withClue(status.name)(store.getSpans(collector.traceId).loneElement.status shouldBe expected(status))
+    }
+  }
+
+  it should "mark an agent's tool call that errored as an error, not one that was denied or waits" in {
+    def status(name: String, outcome: String): SpanStatus = {
+      store.clear()
+      val data = ujson.Obj("payload" -> ujson.Obj("tool" -> "lookup", "outcome" -> outcome))
+      collector.traceEvent(TraceEvent.CustomEvent(name, data)) shouldBe Right(())
+      store.getSpans(collector.traceId).loneElement.status
+    }
+    status("agent.tool_executed", "Errored") shouldBe SpanStatus.Error("Tool lookup failed")
+    Seq("Succeeded", "Denied", "Rejected", "NeedsApproval", "Asked").foreach { outcome =>
+      withClue(outcome)(status("agent.tool_executed", outcome) shouldBe SpanStatus.Ok)
+    }
+    // an application's own event may carry the same words
+    status("my-event", "Errored") shouldBe SpanStatus.Ok
+  }
+
   it should "name the agent run span after its event type and carry the run summary" in {
     val usage = UsageSummary().add(ModelName("m"), TokenUsage(10, 5, 15), None)
     val event = TraceEvent.AgentRunEnded(

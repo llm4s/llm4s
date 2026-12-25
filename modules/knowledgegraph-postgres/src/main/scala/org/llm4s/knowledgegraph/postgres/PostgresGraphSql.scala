@@ -87,11 +87,38 @@ final private[postgres] class PostgresGraphSql(schema: String) {
     s"CREATE INDEX IF NOT EXISTS kg_edge_sources_source_idx ON $edgeSources (source_id)"
   )
 
+  /**
+   * Version 2, first half: the words of each node's name, for [[findByName]]. The default is there only for the rows
+   * that exist and is dropped at once, so a build that does not know the column cannot write a node without its words.
+   */
+  val addNameWords: Seq[String] = Seq(
+    s"""ALTER TABLE $nodes ADD COLUMN name_words text[] COLLATE "C" NOT NULL DEFAULT '{}'""",
+    s"ALTER TABLE $nodes ALTER COLUMN name_words DROP DEFAULT"
+  )
+
+  /** Whether the table `?` (bind [[nodes]]) has the column of [[addNameWords]]. */
+  val nameWordsExist: String =
+    "SELECT EXISTS (SELECT 1 FROM pg_attribute " +
+      "WHERE attrelid = to_regclass(?) AND attname = 'name_words' AND NOT attisdropped)"
+
+  /**
+   * Keeps other writers of nodes out while the words are filled in; reads go on. Without it, a node deleted meanwhile
+   * waits for the fill and the index waits for that delete, which PostgreSQL ends as a deadlock.
+   */
+  val lockNodes: String = s"LOCK TABLE $nodes IN SHARE ROW EXCLUSIVE MODE"
+
+  val fillNameWords: String = s"UPDATE $nodes SET name_words = ? WHERE id = ?"
+
+  /** Version 2, second half: the index, created after the fill. */
+  val indexNameWords: String =
+    s"CREATE INDEX IF NOT EXISTS kg_nodes_name_words_idx ON $nodes USING gin (name_words)"
+
   // ---- writes ----
 
   val upsertNode: String =
-    s"INSERT INTO $nodes (id, label, properties) VALUES (?, ?, ?::jsonb) " +
-      "ON CONFLICT (id) DO UPDATE SET label = EXCLUDED.label, properties = EXCLUDED.properties"
+    s"INSERT INTO $nodes (id, label, properties, name_words) VALUES (?, ?, ?::jsonb, ?) " +
+      "ON CONFLICT (id) DO UPDATE SET label = EXCLUDED.label, properties = EXCLUDED.properties, " +
+      "name_words = EXCLUDED.name_words"
 
   val upsertEdge: String =
     s"INSERT INTO $edges (source, target, relationship, properties) VALUES (?, ?, ?, ?::jsonb) " +
@@ -110,6 +137,21 @@ final private[postgres] class PostgresGraphSql(schema: String) {
   private val edgeColumns = "e.source, e.target, e.relationship, e.properties::text"
 
   val getNode: String = s"SELECT $nodeColumns FROM $nodes n WHERE n.id = ?"
+
+  /**
+   * For each element of `?` (a `text[]`, each the words of one name with a space between them), the nodes with all of
+   * its words: the element's position from 1, the number of words the node has, and the node. At most `?` nodes for
+   * each element, those with the fewest words first, then by id. An element without words would match every node, so it
+   * must not be sent.
+   */
+  val findByName: String =
+    s"""SELECT q.ord, n.size, $nodeColumns
+       |FROM unnest(?::text[]) WITH ORDINALITY AS q (words, ord)
+       |CROSS JOIN LATERAL (
+       |  SELECT k.id, k.label, k.properties, cardinality(k.name_words) AS size
+       |  FROM $nodes k WHERE k.name_words @> string_to_array(q.words, ' ')
+       |  ORDER BY size, k.id LIMIT ?
+       |) n""".stripMargin
 
   /**
    * Each edge incident to `?` in `direction` with the node at its other end; a self-loop is one row in every

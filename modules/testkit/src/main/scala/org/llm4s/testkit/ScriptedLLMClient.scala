@@ -117,7 +117,10 @@ final class ScriptedLLMClient private (
   def withReserveCompletion(tokens: Int): ScriptedLLMClient =
     new ScriptedLLMClient(respond, script, contextWindow, tokens, chunkSize)
 
-  /** A fresh client with the same script and no recorded calls, streaming text in chunks of this size (at least 1). */
+  /**
+   * A fresh client with the same script and no recorded calls, streaming text in chunks of this size (at least 1). A
+   * chunk is one char longer when a cut would split a surrogate pair, so an emoji is never streamed in halves.
+   */
   def withChunkSize(characters: Int): ScriptedLLMClient =
     new ScriptedLLMClient(respond, script, contextWindow, reserveCompletion, math.max(1, characters))
 

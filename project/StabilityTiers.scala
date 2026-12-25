@@ -73,6 +73,9 @@ object StabilityTiers {
   private def sources(dir: File): Seq[File] =
     if (!dir.exists) Nil else (dir ** "*.scala").get().sortBy(_.getPath)
 
+  /** The path the lists' regexes are matched against: they are written with `/`, and a Windows path has backslashes. */
+  private def slashPath(file: File): String = file.getPath.replace('\\', '/')
+
   private def read(file: File): Vector[String] =
     Using.resource(Source.fromFile(file, "UTF-8"))(_.getLines().toVector)
 
@@ -300,7 +303,8 @@ object StabilityTiers {
 
   /**
    * A third-party reference that is deliberately part of the frozen API. `prefix` is a package or a fully
-   * qualified type; `paths`, when given, limits the entry to source files whose path it matches.
+   * qualified type; `paths`, when given, limits the entry to source files whose path it matches,
+   * with `/` between the names on every system.
    */
   final case class Allowed(prefix: String, reason: String, paths: Option[scala.util.matching.Regex] = None)
 
@@ -431,7 +435,7 @@ object StabilityTiers {
     val bound                               = imports(lines)
     def under(full: String, prefix: String) = full == prefix || full.startsWith(prefix + ".")
     def offending(full: String): Option[String] =
-      if (allowed.exists(a => under(full, a.prefix) && a.paths.forall(_.findFirstIn(file.getPath).nonEmpty))) None
+      if (allowed.exists(a => under(full, a.prefix) && a.paths.forall(_.findFirstIn(slashPath(file)).nonEmpty))) None
       else denied.find(d => under(full, d.pkg)).map(_.pkg)
     stableMembers(lines).flatMap { member =>
       member.visible.iterator
@@ -495,6 +499,10 @@ object StabilityTiers {
     GrowthExempt("org.llm4s.context.tokens.Token", "a single token id"),
     GrowthExempt("org.llm4s.context.tokens.TokenizerId", "a single-name identifier"),
     GrowthExempt("org.llm4s.llmconnect.ProviderExchangeLogging.Enabled", "a single-value wrapper over the sink"),
+    GrowthExempt(
+      "org.llm4s.llmconnect.auth.IdentitySource.Socket",
+      "an identity source case holding only its settings class, which may grow"
+    ),
     GrowthExempt(
       "org.llm4s.llmconnect.auth.IdentitySource.File",
       "an identity source case holding only the token file's path"
@@ -687,7 +695,7 @@ object StabilityTiers {
 
   /**
    * @param modules         the frozen modules' base directories (`modules/<name>`)
-   * @param experimentalIn  regexes over a file's path: its types must be `@Experimental`
+   * @param experimentalIn  regexes over a file's path, written with `/`: its types must be `@Experimental`
    * @param denied          packages a `@Stable` public signature must not name
    * @param allowed         third-party references that are deliberately API, checked before `denied`
    * @param growthExempt    `@Stable` case classes that may keep a public constructor; an entry that matches nothing
@@ -707,7 +715,7 @@ object StabilityTiers {
     val perModule = modules.map { module =>
       val results = sources(module / "src" / "main" / "scala").flatMap { file =>
         val lines              = read(file)
-        val mustBeExperimental = experimentalIn.exists(_.findFirstIn(file.getPath).nonEmpty)
+        val mustBeExperimental = experimentalIn.exists(_.findFirstIn(slashPath(file)).nonEmpty)
         val tiers = declarations(lines).map { case (i, _, _) =>
           val stable       = annotated(lines, i, StableAnn)
           val experimental = annotated(lines, i, ExperimentalAnn)
@@ -765,7 +773,7 @@ object StabilityTiers {
     }
     // An entry of the build's Experimental list that matches no source file is stale: the Beta part it names was
     // moved or renamed, so the list no longer says what the MiMa baseline leaves out.
-    val allSources = modules.flatMap(m => sources(m / "src" / "main" / "scala")).map(_.getPath)
+    val allSources = modules.flatMap(m => sources(m / "src" / "main" / "scala")).map(slashPath)
     val unmatched = experimentalIn.filterNot(re => allSources.exists(p => re.findFirstIn(p).nonEmpty)).map { re =>
       Violation(
         file("build.sbt"),
@@ -779,8 +787,8 @@ object StabilityTiers {
 
   /**
    * Runs the check against fixtures with known answers and returns what it got wrong: each fixture line marked
-   * `// leak`, `// third-party` or `// growth` must be reported as that, and no other line; of the growth allow-list,
-   * only the entry that matches nothing must be reported as stale. Empty when the check works.
+   * `// leak`, `// third-party`, `// growth` or `// listed` must be reported as that, and no other line;
+   * of the growth allow-list, only the entry that matches nothing must be reported as stale. Empty when the check works.
    */
   def selfTest(): Seq[String] = IO.withTemporaryDirectory { dir =>
     val module = dir / "fixture"
@@ -1078,10 +1086,27 @@ object StabilityTiers {
         |final case class Bare(a: Int) // growth
         |""".stripMargin
     )
+    IO.write(
+      pkg / "Listed.scala",
+      """package fixture
+        |
+        |import org.llm4s.annotation.{ Experimental, Stable }
+        |
+        |@Experimental
+        |object Tentative
+        |
+        |@Stable
+        |object Pinned // listed
+        |""".stripMargin
+    )
     def marked(file: String, marker: String): Set[Int] =
       read(pkg / file).zipWithIndex.collect { case (l, i) if l.contains(marker) => i + 1 }.toSet
     val fixtureAllowed = ThirdPartyAllowed ++ Seq(
-      Allowed("org.slf4j.event.Level", "fixture: an exception to the deny-list", Some("ThirdParty\\.scala$".r)),
+      Allowed(
+        "org.slf4j.event.Level",
+        "fixture: an exception to the deny-list",
+        Some("/fixture/ThirdParty\\.scala$".r)
+      ),
       Allowed("fansi.Color", "fixture: limited to another file, so it does not apply", Some("Elsewhere\\.scala$".r))
     )
     val fixtureExempt = Seq(
@@ -1094,13 +1119,16 @@ object StabilityTiers {
       GrowthExempt("fixture.Settings", "fixture: ThirdParty.scala's fixture, not under test here"),
       GrowthExempt("fixture.Gone", "fixture: matches nothing, so it is reported as stale")
     )
-    val (found, _)            = violations(Seq(module), Nil, ThirdPartyDenied, fixtureAllowed, fixtureExempt)
+    val fixtureListed         = Seq("/fixture/Listed\\.scala$".r)
+    val (found, _)            = violations(Seq(module), fixtureListed, ThirdPartyDenied, fixtureAllowed, fixtureExempt)
     def isStale(v: Violation) = v.problem.contains("GrowthExempted entry")
     def isGrowth(v: Violation) =
       (v.problem.contains("@Stable case class") || v.problem.contains("@Stable enum case")) && !isStale(v)
     def isUntiered(v: Violation) = v.file.getName == "Untiered.scala" && v.problem.contains("carries neither")
-    def isLeak(v: Violation)     = v.problem.contains("signature names")
-    def isForeign(v: Violation)  = v.problem.contains("signature exposes third-party")
+    def isListed(v: Violation) =
+      v.file.getName == "Listed.scala" && v.problem.contains("the build lists as Experimental")
+    def isLeak(v: Violation)    = v.problem.contains("signature names")
+    def isForeign(v: Violation) = v.problem.contains("signature exposes third-party")
     def compare(file: String, expected: Set[Int], reported: Set[Int]): Seq[String] =
       (expected -- reported).toSeq.sorted.map(l => s"$file:$l is a violation the check did not report") ++
         (reported -- expected).toSeq.sorted.map(l => s"$file:$l is not a violation but the check reported it")
@@ -1114,6 +1142,7 @@ object StabilityTiers {
         .filterNot(v => Set("Api.scala", "Scoped.scala")(v.file.getName))
         .map(v => s"${v.file.getName}:${v.line} unexpected leak: ${v.problem}") ++
       compare("ThirdParty.scala", marked("ThirdParty.scala", "// third-party"), foreign.map(_.line).toSet) ++
+      compare("Listed.scala", marked("Listed.scala", "// listed"), found.filter(isListed).map(_.line).toSet) ++
       unexercised.map(p => s"deny-listed $p has no fixture in ThirdParty.scala that the check reports") ++
       compare(
         "Growth.scala",
@@ -1135,7 +1164,7 @@ object StabilityTiers {
            s"stale GrowthExempt entries reported: ${found.filter(isStale).map(_.text)}, expected fixture.Gone only"
          )) ++
       found
-        .filterNot(v => isLeak(v) || isForeign(v) || isGrowth(v) || isStale(v) || isUntiered(v))
+        .filterNot(v => isLeak(v) || isForeign(v) || isGrowth(v) || isStale(v) || isUntiered(v) || isListed(v))
         .map(v => s"${v.file.getName}:${v.line} unexpected tier violation: ${v.problem}")
   }
 

@@ -119,7 +119,7 @@ val stores = for {
 } yield (vectors, graph)
 ```
 
-`PostgresGraphStore.open(jdbcUrl, user, password)` opens a pool of its own instead, closed with the store. The first open creates the schema (`llm4s` by default) and its tables in one transaction: `kg_nodes` and `kg_edges`, with properties as JSONB, and `kg_node_sources` and `kg_edge_sources` for document provenance. A user that may not create them, or a schema a newer version wrote, is a `Left` from the factory. Only that first open runs DDL: once the tables exist, a role with `USAGE` on the schema and `SELECT`, `INSERT`, `UPDATE` and `DELETE` on its tables can open the store, so the application need not run as the role that owns them. Deleting a node deletes its edges.
+`PostgresGraphStore.open(jdbcUrl, user, password)` opens a pool of its own instead, closed with the store. The first open creates the schema (`llm4s` by default) and its tables in one transaction: `kg_nodes` and `kg_edges`, with properties as JSONB, and `kg_node_sources` and `kg_edge_sources` for document provenance. A user that may not create them, or a schema a newer version wrote, is a `Left` from the factory. Only that first open runs DDL: once the tables exist, a role with `USAGE` on the schema and `SELECT`, `INSERT`, `UPDATE` and `DELETE` on its tables can open the store, so the application need not run as the role that owns them. A new release can change the tables; its first open then has to run as their owner ([from 1.1 to 1.2](../migrations/1-1-to-1-2#postgresgraphstore-upgrades-its-schema-2985)). Deleting a node deletes its edges.
 
 `getNeighbors` is one query, and `traverse` one recursive query with the depth limit and the cycle check in the database. The traversal reaches each node once and stops when a level finds no new node, so a cycle cannot make it loop. Its cost still grows with the edges it follows times the nodes it reaches, so set `maxDepth` (unlimited by default) on a large or dense graph: a traversal that covers much of one runs until the call timeout and fails. `query`, the paged reads, `stats` and `schema` read one consistent snapshot. Every call runs in one transaction, and `PostgresGraphStoreConfig.callTimeout` (30 seconds by default) bounds each statement of it and each wait for a lock: a statement that passes it fails the call without changing anything. It does not bound the call as a whole, so a large `upsertAll`, sent 1000 rows to a statement, can take longer in total. PostgreSQL cannot store the NUL character, so a node or edge whose text holds one is a `Left`. The database sorts ids by code point and Scala sorts a `String` by UTF-16 code unit; the two differ only between a character above U+FFFF (an emoji, say) and one in U+E000 to U+FFFF. `traverse` and `schema` return `String` order as every store does, but ids that mix those ranges can fall on different pages of `queryPage` than they would in another store, and `schema` can sample a different node for a label's property keys, or a different edge for a relationship type's pattern. Use Neo4j instead for deep path-finding or graph analytics.
 
@@ -140,6 +140,26 @@ To record two facts of one kind between the same nodes, such as two employment p
 `store.upsertAll(graph)` writes a whole `Graph`: its nodes, then its edges, with repeated edges combined first as `Graph.merge` combines them. An edge may end at a node of the graph or one already in the store. The in-memory, JSON, Neo4j and PostgreSQL stores write all or nothing: one atomic update, one file write, one Neo4j transaction that sends the rows in `UNWIND` batches, or one PostgreSQL transaction that sends them in JDBC batches. A store that keeps the trait's default checks every relationship type and edge end first, then writes one element at a time. `KnowledgeGraphGenerator` writes each extracted graph this way.
 
 `loadAll` and `query` read their whole result into memory. To read a large store in parts, call `store.loadPage(limit, after)` or `store.queryPage(filter, limit, after)`. Each page holds at most `limit` nodes in ID order, with their outgoing edges. Pass the page's `next` cursor to the following call until it is `None`. An edge's target may be on another page, so merge the pages with `Graph.merge` to rebuild the result. Use `stats()` and `schema(maxEntries)` to describe a store without loading it. Graph QA uses them, pages through the nodes to match the question's entities, and reads only the neighbourhood a path query can use.
+
+### Find entities by name
+
+`store.findByName(lookup)` returns the nodes whose name has all the words you ask for, in any case and any order. Ask for several names in one lookup: the result has one list of nodes per name, in the same order.
+
+```scala
+import org.llm4s.knowledgegraph.Node
+import org.llm4s.knowledgegraph.storage.{GraphStore, NameLookup}
+import org.llm4s.types.Result
+
+def findPeople(store: GraphStore): Result[Seq[Seq[Node]]] =
+  store.findByName(NameLookup(Seq("alice", "corp acme"), limit = 5))
+```
+
+- Letters, marks and digits make a word, and everything else separates words. So "corp acme" finds "Acme Corp" and "node" finds "Node.js", but "nod" does not. Only the first 200 characters of a word count.
+- The `name` and `title` properties are searched together. A node with no word in either is found by its ID.
+- Accents count, so "Cafe" does not find "Café".
+- Each list has at most `limit` nodes (10 by default). Names with fewer words come first, then by ID.
+
+Every store finds the same nodes. The PostgreSQL store answers a lookup with one query over an index. The in-memory and JSON stores go through the nodes they hold in memory. The Neo4j store uses the trait's default for now, which reads the graph in pages, once per lookup, so its time grows with the graph.
 
 ## Extract a graph from text
 

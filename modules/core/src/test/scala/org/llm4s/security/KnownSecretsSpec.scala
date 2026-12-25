@@ -1,10 +1,12 @@
 package org.llm4s.security
 
+import org.llm4s.error.CancelledError
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
-import java.util.concurrent.{ CountDownLatch, Executors, TimeUnit }
+import java.util.concurrent.{ ConcurrentLinkedQueue, CountDownLatch, Executors, TimeUnit }
+import scala.jdk.CollectionConverters.*
 
 class KnownSecretsSpec extends AnyFlatSpec with Matchers {
   private val P = "[REDACTED]"
@@ -33,6 +35,30 @@ class KnownSecretsSpec extends AnyFlatSpec with Matchers {
     KnownSecrets.size shouldBe 0
     KnownSecrets.scrub("s000001", P) shouldBe "s000001"
   }
+
+  it should "scrub on interrupted threads that all find the matcher not built yet, and keep their interrupts" in
+    KnownSecrets.isolated {
+      (0 until 2000).foreach(i => KnownSecrets.register(f"configured-$i%06d", KnownSecrets.Kind.Configured))
+      (0 until 10).foreach { round =>
+        // the registration has the matcher built again, by whichever thread scans first
+        KnownSecrets.register(s"another-secret-$round", KnownSecrets.Kind.Configured)
+        val go       = new CountDownLatch(1)
+        val outcomes = new ConcurrentLinkedQueue[(Either[Throwable, String], Boolean)]()
+        val threads = (1 to 8).map { _ =>
+          val thread = new Thread(() => {
+            go.await()
+            Thread.currentThread().interrupt()
+            val scrubbed = CancelledError.catchInterrupt(KnownSecrets.scrub(s"key=another-secret-$round", P))
+            outcomes.add(scrubbed -> Thread.currentThread().isInterrupted): Unit
+          })
+          thread.start()
+          thread
+        }
+        go.countDown()
+        threads.foreach(_.join(10000))
+        outcomes.asScala.toSeq shouldBe Seq.fill(8)(Right(s"key=$P") -> true)
+      }
+    }
 
   it should "forget a value" in KnownSecrets.isolated {
     KnownSecrets.register("token-0123456789", KnownSecrets.Kind.Token)

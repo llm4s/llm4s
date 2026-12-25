@@ -97,6 +97,8 @@ A keyword query is free text, not query syntax. On the SQLite index every word i
 hold all of them, and BM25 ranks those that hold more of them first, so a question such as "what is the capital of
 France" still finds a chunk about Paris. A balanced `"..."` is a phrase, a trailing `*` makes a word a prefix, and
 anything else (quotes left open, `NOT`, `:`, `^`, parentheses) is searched as text. A blank query finds nothing.
+PostgreSQL requires every word unless you
+[ask for any or some of them](#which-chunks-a-postgresql-keyword-query-finds), which suits questions asked in full.
 
 ### Keyword search in other languages
 
@@ -136,7 +138,7 @@ instead.
 
 Vector similarity and keyword scores live on different scales, so each channel is brought to `[0, 1]` on its own. A
 vector score is already on one scale on every store, `(1 + cos) / 2`, and is kept as it is: a weak match stays weak.
-A keyword score (BM25 on SQLite, `ts_rank` on Postgres) has no fixed scale, so it is saturated against the channel's
+A keyword score (BM25 on SQLite, `ts_rank_cd` or a BM25-like score on Postgres) has no fixed scale, so it is saturated against the channel's
 median hit, `s / (s + median)`: a hit at the median scores `0.5`, better ones approach `1.0`. A channel's only hit, or
 hits that all tie, score `0.5`, so one marginal keyword hit does not count as much as a perfect match. A chunk the
 channel did not return at all scores `0.0` for that channel, and any genuine hit scores above it. The final score is
@@ -274,7 +276,7 @@ val results = for {
 
 The `PgKeywordIndex` uses PostgreSQL native full-text search capabilities:
 - **tsvector** for tokenized document representation
-- **ts_rank_cd** for BM25-like relevance scoring
+- **ts_rank_cd** for relevance scoring, or [BM25-like ranking](#which-chunks-a-postgresql-keyword-query-finds) when a chunk need not hold every word
 - **websearch_to_tsquery** for natural search syntax (supports `"exact phrases"`, `OR`, `-exclude`)
 - **ts_headline** for highlighted snippets
 - **GIN indexes** for fast full-text and metadata queries
@@ -315,6 +317,78 @@ val filtered = for {
   _ = keywordIndex.close()
 } yield found
 ```
+
+### Which chunks a PostgreSQL keyword query finds
+
+By default a chunk must hold every word of the query. That suits a few chosen words, but a question asked in full often
+finds nothing, and hybrid search is then vector search alone. `PgKeywordSearchOptions` changes it, for `PgKeywordIndex`
+and `PgSearchIndex.keywordQuery`. The options are read by each search and stored nowhere, so changing them needs no new
+index and no indexing again.
+
+| `withMatching` | A chunk is found when it holds | Ranked by |
+|---|---|---|
+| `KeywordMatch.AllTerms` (default) | every word and `"phrase"` of the query, unless it says `or` | PostgreSQL's `ts_rank_cd` |
+| `KeywordMatch.AnyTerm` | at least one of them | the terms it holds, a rare one counting more than a common one |
+| `KeywordMatch.AtLeast(n)` | at least `n` of them, or all when the query has fewer | the same |
+
+Stop words never count, and a word or phrase after a `-` leaves out the chunks that hold it, in every mode. For the last
+two:
+
+- `withMaxCandidates` (default 2,000) is the most chunks one search ranks, so that its time does not grow with the
+  table. The query's rarest words choose them, and the common ones do only when those find fewer than `topK`. When a
+  query of common words alone matches more, the best of the first `maxCandidates` found are returned.
+- `withLengthNormalization` (default 0.75) is how much a long chunk's score is lowered, from 0 to 1.
+
+```scala
+import org.llm4s.security.Secret
+import org.llm4s.vectorstore._
+
+val options = PgKeywordSearchOptions()
+  .withMatching(KeywordMatch.AnyTerm)
+  .withMaxCandidates(10000)
+
+val anyWord = PgKeywordIndex(
+  PgKeywordIndex.Config
+    .fromJdbc("jdbc:postgresql://localhost:5432/mydb", "postgres", Secret("secret"))
+    .withSearchOptions(options)
+)
+```
+
+For `PgSearchIndex`, set `SearchIndex.PgConfig`'s `keywordSearch`, or pass it to `PgSearchIndex.fromDataSource`. For a
+RAG pipeline, pass the index to `RAGConfig.withKeywordIndex`.
+
+Which words are rare comes from the statistics `ANALYZE` collects, which autovacuum runs on its own soon after a bulk
+load. Until a table has any, each search counts the words in its first 1,000 rows instead; run `ANALYZE <table>` after
+a large first load to have the statistics at once.
+
+PostgreSQL shows those statistics only to some roles. For `PgSearchIndex`, search as the role that owns the table, or as
+a member of it: any other role never sees them, even after `ANALYZE`, and each of its searches counts the first 1,000
+rows. The same happens to a role that row-level security applies to. Under `FORCE ROW LEVEL SECURITY` that includes the
+owner for `PgKeywordIndex`, but not for `PgSearchIndex`, whose statistics belong to the index and not to the table. A
+warning is logged, once per index, when the table has been analysed but its statistics cannot be read.
+
+Measured on three public [BEIR](https://github.com/beir-cellar/beir) question sets, PostgreSQL 16, keyword search alone,
+recall@10 with the share of questions that found nothing in brackets:
+
+| Question set | `AllTerms` (default) | `AnyTerm` | SQLite |
+|---|---|---|---|
+| SciFact (5,183 documents, 300 questions) | 0.07 (91%) | 0.79 (0%) | 0.79 (0%) |
+| NFCorpus (3,633 documents, 323 questions) | 0.09 (41%) | 0.15 (5%) | 0.15 (8%) |
+| FiQA (57,638 documents, 200 of its questions) | 0.06 (66%) | 0.31 (0%) | 0.33 (0%) |
+
+`AnyTerm` costs more: with `PgKeywordIndex`, a median of 10 to 50 ms a search on these sets, against 1 to 2 ms.
+
+`PgSearchIndex` is slower, because it stores no parsed text and parses each candidate again. Median time of a search over
+the same 8,000 made-up chunks of 350 words, `topK` 10:
+
+| Query | `PgKeywordIndex`, `AnyTerm` | `PgSearchIndex`, `AllTerms` | `PgSearchIndex`, `AnyTerm` | the same, `withMaxCandidates(500)` |
+|---|---|---|---|---|
+| one rare and three common words | 9 ms | 26 ms | 60 ms | 58 ms |
+| three words, each in about 9% of the chunks | 49 ms | 26 ms | 408 ms | 185 ms |
+| three words that nearly every chunk holds | 43 ms | 2,367 ms | 1,140 ms | 322 ms |
+
+With long chunks in `PgSearchIndex`, try a `withMaxCandidates` of about 500. Fewer candidates also means that good
+chunks can be missed: of the ten results with the default 2,000, a limit of 500 kept 10, 8 and 2 for these three queries.
 
 **RAG Configuration:**
 

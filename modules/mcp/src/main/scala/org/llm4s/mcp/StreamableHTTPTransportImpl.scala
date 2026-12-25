@@ -5,7 +5,7 @@ import org.llm4s.error.{ CancelledError, LLMError, SimpleError, TimeoutError }
 import org.llm4s.types.Result
 import org.llm4s.util.{ Deadlines, Redaction }
 import scala.util.{ Failure, Success, Try }
-import java.util.concurrent.atomic.{ AtomicLong, AtomicReference }
+import java.util.concurrent.atomic.AtomicLong
 import upickle.default._
 import org.slf4j.LoggerFactory
 import org.llm4s.http.{ Llm4sHttpClient, StreamingHttpResponse }
@@ -38,7 +38,7 @@ class StreamableHTTPTransportImpl(
   private val httpClient: Llm4sHttpClient = owned.client
   private val logger                      = LoggerFactory.getLogger(getClass)
   private val requestId                   = new AtomicLong(0)
-  private val mcpSessionId                = new AtomicReference[Option[String]](None)
+  private val sessions                    = new HttpSessions(end)
   @volatile private var closed            = false
   // The version the handshake agreed (#3079), sent as MCP-Protocol-Version on every request after initialize
   @volatile private var protocolVersion: Option[String] = None
@@ -57,14 +57,20 @@ class StreamableHTTPTransportImpl(
    * first JSON-RPC response in it is returned at once, without waiting for the server to end the stream.
    */
   override def sendRequest(request: JsonRpcRequest): Result[JsonRpcResponse] =
-    if (request.method == "initialize") owned.handshake(if (closed) refused else exchange(request))
+    if (request.method == "initialize") owned.handshake {
+      val reply = if (closed) refused else exchange(request, None)
+      // now that the reply has been read: a key that has to be fetched for it would count against the request's deadline
+      sessions.endReplaced()
+      reply
+    }
     else if (closed) refused
-    else exchange(request)
+    else sessions.using(exchange(request, _))
 
   // A client that was supplied would still send it, and on `initialize` open a session nobody ends
   private def refused: Result[Nothing] = Left(SimpleError("Transport error: the transport is closed"))
 
-  private def exchange(request: JsonRpcRequest): Result[JsonRpcResponse] = {
+  /** Sends `request` on `session`, if there is one, and reads the reply. */
+  private def exchange(request: JsonRpcRequest, session: Option[HttpSessions.Session]): Result[JsonRpcResponse] = {
     logger.debug(s"StreamableHTTPTransport($name) sending request to $url: method=${request.method}, id=${request.id}")
     val deadline = Deadlines.after(timeout)
 
@@ -73,21 +79,18 @@ class StreamableHTTPTransportImpl(
       logger.debugPayload(s"StreamableHTTPTransport($name) request JSON: ", requestJson)
 
       // POST to MCP endpoint (single endpoint, no /sse suffix); the body is read below, against the deadline
-      val protocolHeaders = buildHeaders(request)
-      // Whether this request carries a session: another thread may replace the field before the reply arrives (#4093)
-      val sentSession = protocolHeaders.contains("mcp-session-id")
       http
-        .requestHeaders(protocolHeaders)
+        .requestHeaders(buildHeaders(request, session))
         .flatMap(headers => httpClient.postStream(url = url, headers = headers, body = requestJson, timeout = timeout))
         .map { response =>
           logger.debug(s"StreamableHTTPTransport($name) received HTTP response: status=${response.statusCode}")
-          response -> sentSession
+          response
         }
     }.flattened match {
       case Left(error) => Left(transportFailure(error))
-      case Right((response, sentSession)) =>
+      case Right(response) =>
         val body = new BoundedResponseBody(response.body, deadline, timeout, url, "POST", "mcp.streamable-http")
-        try handleResponse(request, response, body, sentSession)
+        try handleResponse(request, response, body, session)
         finally body.close()
     }
   }
@@ -108,7 +111,7 @@ class StreamableHTTPTransportImpl(
     request: JsonRpcRequest,
     response: StreamingHttpResponse,
     body: BoundedResponseBody,
-    sentSession: Boolean
+    sentOn: Option[HttpSessions.Session]
   ): Result[JsonRpcResponse] = {
     // Handle session management during initialization according to MCP spec : the server may or may not include a session id
     if (request.method == "initialize" && response.statusCode >= 200 && response.statusCode < 300) {
@@ -117,11 +120,11 @@ class StreamableHTTPTransportImpl(
 
       // Replaces the old session, if any: a server that issues no id now has no session
       val session = sessionIdOpt.map(_.trim).filter(_.nonEmpty)
-      mcpSessionId.set(session)
+      sessions.open(session)
       // The id is the session's credential with the server: it is never logged (#3078)
       if (session.isDefined) logger.info(s"StreamableHTTPTransport($name) established an MCP session")
       // closed while this handshake was under way, before there was a session for `close` to end
-      if (closed) endSession()
+      if (closed) endSessions()
 
       if (sessionIdOpt.isEmpty) {
         logger.debug(s"StreamableHTTPTransport($name) no session management (server chose not to use sessions)")
@@ -130,7 +133,8 @@ class StreamableHTTPTransportImpl(
 
     // Handle session expiration (404 with existing session)
     // The stale id is kept until a new handshake replaces it, so every request refused for it reports the loss (#4093)
-    if (response.statusCode == 404 && sentSession) {
+    if (response.statusCode == 404 && sentOn.isDefined) {
+      sentOn.foreach(sessions.lost)
       logger.warn(s"StreamableHTTPTransport($name) session expired (404)")
       Left(MCPSessionLost.Expired)
     } else if (response.statusCode == 405) {
@@ -195,7 +199,10 @@ class StreamableHTTPTransportImpl(
    * Build headers according to MCP 2025-06-18 specification.
    * Includes MCP-Protocol-Version header for non-initialize requests.
    */
-  private def buildHeaders(request: JsonRpcRequest): Map[String, String] = {
+  private def buildHeaders(
+    request: JsonRpcRequest,
+    session: Option[HttpSessions.Session]
+  ): Map[String, String] = {
     val baseHeaders = Map(
       "Content-Type" -> "application/json",
       "Accept"       -> "application/json, text/event-stream"
@@ -207,9 +214,7 @@ class StreamableHTTPTransportImpl(
       else protocolVersion.fold(baseHeaders)(v => baseHeaders + ("MCP-Protocol-Version" -> v))
 
     // Add session header if we have one (lowercase per spec); initialize starts a new session, so it sends none
-    mcpSessionId.get
-      .filter(_ => request.method != "initialize")
-      .fold(headersWithProtocol)(sessionId => headersWithProtocol + ("mcp-session-id" -> sessionId))
+    session.fold(headersWithProtocol)(s => headersWithProtocol + ("mcp-session-id" -> s.id))
   }
 
   /**
@@ -302,13 +307,13 @@ class StreamableHTTPTransportImpl(
     }
 
   /** POSTs a message that gets no JSON-RPC reply: a notification, or an answer to a server's request. */
-  private def postMessage(json: String, kind: String): Result[Unit] =
+  private def postMessage(json: String, kind: String): Result[Unit] = sessions.using { session =>
     Try {
       val notificationJson = json
       logger.debugPayload(s"StreamableHTTPTransport($name) $kind JSON: ", notificationJson)
 
       http
-        .requestHeaders(buildNotificationHeaders())
+        .requestHeaders(buildNotificationHeaders(session))
         .flatMap(headers => httpClient.post(url = url, headers = headers, body = notificationJson, timeout = timeout))
         .map { response =>
           logger.debug(
@@ -325,6 +330,7 @@ class StreamableHTTPTransportImpl(
       case Right(response) =>
         // Handle HTTP errors (notifications still use HTTP)
         if (response.statusCode >= 400) {
+          if (response.statusCode == 404) session.foreach(sessions.lost)
           val errorMsg =
             s"HTTP error ${response.statusCode}: ${Redaction.safeBody(response.body)}"
           logger.error(s"StreamableHTTPTransport($name) notification error for $url: $errorMsg")
@@ -336,13 +342,14 @@ class StreamableHTTPTransportImpl(
           Right(())
         }
     }
+  }
 
   /**
    * Build headers for notifications. A notification gets no JSON-RPC response, but the Streamable HTTP
    * transport requires every POST to carry an `Accept` header listing both `application/json` and
    * `text/event-stream`; servers built on the MCP SDKs reject one without it with `406 Not Acceptable`.
    */
-  private def buildNotificationHeaders(): Map[String, String] = {
+  private def buildNotificationHeaders(session: Option[HttpSessions.Session]): Map[String, String] = {
     val baseHeaders = Map(
       "Content-Type" -> "application/json",
       "Accept"       -> "application/json, text/event-stream"
@@ -352,40 +359,51 @@ class StreamableHTTPTransportImpl(
     val headersWithProtocol = protocolVersion.fold(baseHeaders)(v => baseHeaders + ("MCP-Protocol-Version" -> v))
 
     // Add session header if we have one
-    mcpSessionId.get.fold(headersWithProtocol)(sessionId => headersWithProtocol + ("mcp-session-id" -> sessionId))
+    session.fold(headersWithProtocol)(s => headersWithProtocol + ("mcp-session-id" -> s.id))
   }
 
-  /** Ends the session, if there is one. The transport stays closed: a message sent on it afterwards is refused. */
+  /** Ends every session there is. The transport stays closed: a message sent on it afterwards is refused. */
   override def close(): Unit = {
     logger.info(s"StreamableHTTPTransport($name) closing connection to $url")
     closed = true
-    endSession()
+    endSessions()
     owned.close()
     logger.debug(s"StreamableHTTPTransport($name) closed successfully")
   }
 
   /**
-   * Ends the session on the server, if there is one, with a DELETE. Each session is ended once. The DELETE is sent on a
-   * thread of its own, so it goes out on a thread that was interrupted too, and is waited for a second at most. Its
-   * headers are read on this one, as every request's are: an API key provider may depend on the thread that asks. The
-   * thread's interrupt is set aside for it, or a provider that has to fetch its key would fail; another interrupt ends
-   * that wait. All of it is a handshake, so that another close meanwhile, which finds no session, leaves the client
-   * open for the DELETE.
+   * Ends every session on the server, and waits a second at most for all the ends of sessions under way: once a close
+   * has returned, its caller may close the HTTP client it supplied. The thread's interrupt is set aside for it, or a
+   * provider that has to fetch its key would fail; another interrupt ends every such fetch, which nothing else limits. All
+   * of it is a handshake, so that another close meanwhile, which finds no session, leaves the client open for them.
    */
-  private def endSession(): Unit = owned.handshake {
-    // Send DELETE request to explicitly terminate session if we have one
-    // The headers come from the API key provider, which may throw (#4099): the DELETE is best effort, so a
-    // throw must not skip clearing the session or closing the client below
-    mcpSessionId.getAndSet(None).foreach { sessionId =>
-      Try(owned.uninterrupted(http.requestHeaders(Map("mcp-session-id" -> sessionId)))) match { // lowercase per spec
-        case Success(Right(headers)) => owned.detached(delete(headers))
-        case Success(Left(e)) =>
-          logger.debug(s"StreamableHTTPTransport($name) session not terminated: ${e.message}")
-        case Failure(t) =>
-          logger.debug(s"StreamableHTTPTransport($name) session termination threw: ${t.getMessage}")
-      }
-    }
+  private def endSessions(): Unit = owned.handshake {
+    owned.uninterrupted(Right(sessions.endAll())): Unit
+    owned.awaitDetached()
   }
+
+  /**
+   * Asks the server to end the session `sessionId`, with a DELETE sent on a thread of its own, which is not waited for.
+   * Its headers are read on this one, as every request's are: an API key provider may depend on the thread that asks. If
+   * they cannot be had, because the provider fails or the thread is interrupted, nothing is sent and this is `false`.
+   */
+  private def end(sessionId: String): Boolean =
+    // The provider may throw (#4099), which must not reach the caller: it is closing the transport, or has a reply
+    Try(
+      CancelledError.attempt("mcp.session")(
+        http.requestHeaders(Map("mcp-session-id" -> sessionId))
+      ) // lowercase per spec
+    ) match {
+      case Success(Right(headers)) =>
+        owned.detached(delete(headers))
+        true
+      case Success(Left(e)) =>
+        logger.debug(s"StreamableHTTPTransport($name) session not terminated: ${e.message}")
+        false
+      case Failure(t) =>
+        logger.debug(s"StreamableHTTPTransport($name) session termination threw: ${t.getMessage}")
+        false
+    }
 
   private def delete(headers: Map[String, String]): Unit =
     Try(httpClient.delete(url = url, headers = headers, timeout = timeout)) match {

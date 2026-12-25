@@ -287,6 +287,27 @@ case-sensitive substring test, so `%` and `_` are ordinary characters. `Not` kee
 `!Equals("draft", "true")` matches a record with no `draft` key. An empty `In` matches nothing. A key is matched as
 written, so a key holding `.`, a space, `:` or `/` names itself rather than a JSON path.
 
+### Number ranges
+
+`Gt`, `Gte`, `Lt` and `Lte` compare a metadata value as a number, since every metadata value is stored as text:
+
+```scala
+import org.llm4s.vectorstore.MetadataFilter
+import org.llm4s.vectorstore.MetadataFilter._
+
+val important = Gte("priority", 3)
+val inRange   = MetadataFilter.between("priority", 1, 5)   // both ends included
+val cheap     = Lt("price", 9.99)
+```
+
+A value is a number when it is an optional minus sign and digits with at most one decimal point, in at most 300
+characters (`10`, `-2.5`, `.5`). `+1`, `1e3`, `1,000`, a space, `abc` or a longer text are not numbers. A value that is not a number is treated like a missing key:
+no range filter selects it, and `!Gt("priority", 3)` keeps it. Numbers are compared as doubles, and a bound that is
+NaN or infinite matches nothing.
+
+The SQLite and PostgreSQL stores and keyword indexes run range filters. Qdrant, Elasticsearch, OpenSearch and Redis
+do not yet: they refuse the filter with a `ValidationError`, and never run it without the condition.
+
 ### Using Filters
 
 With `byType` and `complex` from the filters above:

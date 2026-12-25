@@ -141,6 +141,33 @@ class LocalImageProcessorTest extends AnyFlatSpec with Matchers with ScalaFuture
       }
     }
 
+  it should "keep every pixel of an image with an odd side when it rotates by a right angle" in
+    Seq((5, 4), (4, 5), (5, 5)).foreach { case (w, h) =>
+      // each pixel has a colour of its own, so one that is moved, lost or left black shows
+      val source = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB)
+      for {
+        x <- 0 until w
+        y <- 0 until h
+      } source.setRGB(x, y, new Color(40 * (x + 1), 40 * (y + 1), 255).getRGB)
+      def pixels(image: BufferedImage) =
+        Vector.tabulate(image.getHeight, image.getWidth)((y, x) => new Color(image.getRGB(x, y)))
+
+      val upright = pixels(source)
+      val clockwise = Map(
+        90.0  -> Vector.tabulate(w, h)((y, x) => upright(h - 1 - x)(y)),
+        180.0 -> upright.reverse.map(_.reverse),
+        270.0 -> Vector.tabulate(w, h)((y, x) => upright(x)(w - 1 - y))
+      )
+      withTempImage() { path =>
+        saveTestImage(source, path)
+        clockwise.foreach { case (degrees, expected) =>
+          val rotated = processor.preprocessImage(path, List(ImageOperation.Rotate(degrees)))
+          val image   = ImageIO.read(new java.io.ByteArrayInputStream(rotated.fold(e => fail(e.message), _.data)))
+          withClue(s"$w x $h by $degrees: ")(pixels(image) shouldBe expected)
+        }
+      }
+    }
+
   it should "apply blur successfully" in
     withTempImage() { path =>
       val result =

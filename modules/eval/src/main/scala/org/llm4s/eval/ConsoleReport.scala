@@ -140,18 +140,13 @@ object ConsoleReport {
 
     val baselineById = baseline.cases.map(c => c.exampleId -> c).toMap
     val incomparable = verdict.incomparable.map(_.metric).toSet
-    def caseMean(c: CaseResult, metric: String): Option[Double] = {
-      val entries = c.scores.getOrElse(metric, Vector.empty)
-      if (c.outputs.isEmpty || entries.isEmpty || entries.exists(_.isLeft)) None
-      else Some(entries.collect { case Right(s) => s.value }.sum / entries.size)
-    }
-    val metrics = current.header.scorers.map(_.name).filter(n => baseline.header.scorers.exists(_.name == n))
+    val metrics      = current.header.scorers.map(_.name).filter(n => baseline.header.scorers.exists(_.name == n))
     val moved = for {
       c      <- current.cases
       b      <- baselineById.get(c.exampleId).toVector
       metric <- metrics.filterNot(incomparable)
-      before = caseMean(b, metric)
-      after  = caseMean(c, metric)
+      before = Regression.caseMean(b, metric)
+      after  = Regression.caseMean(c, metric)
       if before != after
     } yield {
       val key = (before, after) match {

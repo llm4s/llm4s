@@ -340,7 +340,7 @@ object PositionalPatternsGainFieldsTest {
     case org.llm4s.rag.permissions.pg.MigrationStats(first, _, _, _) => first
   }
 
-  // PgKeywordIndex.Config gained `url`
+  // PgKeywordIndex.Config gained `url` and `searchOptions` (#4291)
   def gained45(value: org.llm4s.vectorstore.PgKeywordIndex.Config): Any = value match {
     case org.llm4s.vectorstore.PgKeywordIndex.Config(first, _, _, _, _, _, _, _) => first
   }
@@ -392,5 +392,10 @@ object PositionalPatternsGainFieldsTest {
 
   def questionOf(request: org.llm4s.agent.graph.toolloop.ToolQuestionRequest): ujson.Value = request match {
     case org.llm4s.agent.graph.toolloop.ToolQuestionRequest(_, _, question, _, _, _, _) => question
+  }
+
+  // SearchIndex.PgConfig gained `keywordSearch` (#4291)
+  def gained51(value: org.llm4s.rag.permissions.SearchIndex.PgConfig): Any = value match {
+    case org.llm4s.rag.permissions.SearchIndex.PgConfig(first, _, _, _, _, _, _, _) => first
   }
 }
