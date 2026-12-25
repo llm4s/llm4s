@@ -64,8 +64,12 @@ val config = RAGConfig.default
 
 A community is a connected group of nodes with more edges among them than their numbers of edges would give by chance
 (modularity), so two groups joined by one edge stay two communities. Several relationships between two nodes count as
-several edges. Each level above the first joins the communities with the most edges between them, up to
-`maxCommunityLevels` (3). Nodes in no community of `minCommunitySize` (2) are listed together at every level as
+several edges. Each round after the first joins the communities of the round before where the edges between them give
+more modularity, which weighs those edges against the communities' total numbers of edges, so the pair with the most
+edges is not always the one joined. The rounds go on until no communities join, and the levels are the last
+`maxCommunityLevels` (3) of them, the coarsest: the first rounds on a sparse graph leave communities of two or three
+nodes, too many to summarise. A group smaller than `minCommunitySize` (2) is folded into the linked community it gains
+most with; only the nodes of a connected part of the graph smaller than that are listed together at every level as
 unclustered, and the model is not asked to summarise them. The same graph always gives the same communities;
 `GraphRAG.detectCommunities` returns them without calling the model.
 
@@ -94,7 +98,9 @@ rag.summarizeGraphCommunities() // Result[GraphCommunityHierarchy]
 kept as soon as it is made, so after a failure, such as a rate limit, calling it again asks the model only for the
 rest, and a blank summary counts as made. A summary store keeps them beyond the instance, under a hash of each
 community's members, their labels and properties and the edges among them: a new `RAG` or a restarted process reuses
-every summary whose community is unchanged, and summarises only the communities whose content changed.
+every summary whose community is unchanged, and summarises only the communities whose content changed. Modularity
+depends on the whole graph, so a new node can change communities it is not in: budget for some of them to be summarised
+again after an ingest.
 `CommunitySummaryStore.inMemory()` shares summaries within a process; implement `CommunitySummaryStore` (`get` and
 `putAll`) to keep them in a database. The store is never your graph store. A query goes on without the store when the
 store fails, and logs it; `summarizeGraphCommunities` returns the store's error.

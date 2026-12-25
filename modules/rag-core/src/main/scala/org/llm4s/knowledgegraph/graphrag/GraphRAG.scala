@@ -23,8 +23,8 @@ import scala.collection.mutable
  * callers. An invalid configuration never throws: [[validate]] returns a `Left`, and so does every `GraphRAG` call
  * made with one (#2982).
  *
- * @param maxCommunityLevels The most levels of the community hierarchy; at least 1
- * @param communityIterations The most passes over the nodes that move them between communities, per level; at least 1
+ * @param maxCommunityLevels The most levels of the community hierarchy, the coarsest rounds of joining; at least 1
+ * @param communityIterations The most passes over the nodes that move them between communities, per round; at least 1
  * @param minCommunitySize The smallest community that is summarised; at least 1
  * @param globalTopCommunities How many communities a global search reads; at least 1
  * @param localTraversalDepth How far a local search walks from its seeds; at least 1
@@ -665,16 +665,22 @@ private[graphrag] object GraphRAG {
   ).split(' ').toSet
 
   /**
-   * The communities of `graph`, finest first: level 0 groups its nodes, and each level after it groups the communities
-   * of the one before by the edges between them, until none join or `maxCommunityLevels` is reached.
+   * The communities of `graph`, finest first. The first round groups its nodes, and each round after it groups the
+   * communities of the one before by the modularity the edges between them give, until no communities join; the
+   * levels are the last `maxCommunityLevels` rounds. One round on a sparse graph leaves communities of two or three
+   * nodes, too many to summarise, so the finest rounds are the ones left out.
    *
-   * The nodes in no community of `minCommunitySize` are one last entry of every level. That lump is no community, so it
-   * is listed rather than summarised by the model as if it were coherent, and no community joins it.
+   * A group of the first round with fewer than `minCommunitySize` nodes is folded into the linked group it gains most
+   * with, until it is large enough. The nodes of a connected part smaller than that are one last entry of every
+   * level. That lump is no community, so it is listed rather than summarised by the model as if it were coherent, and no
+   * community joins it.
    */
   def buildHierarchy(graph: Graph, config: GraphRAGConfig): GraphCommunityHierarchy = {
     // An edge weighs 1, so nodes related in several ways are closer. A self-loop relates no two nodes.
     val edges  = graph.edges.collect { case e if e.source != e.target => (e.source, e.target, 1L) }
-    val groups = CommunityDetection.partition(graph.nodes.keys.toVector.sorted, edges, config.communityIterations)
+    val nodes  = graph.nodes.keys.toVector.sorted
+    val finest = CommunityDetection.partition(nodes, edges, config.communityIterations)
+    val groups = CommunityDetection.foldSmall(nodes, edges, finest, config.minCommunitySize)
 
     val (large, small)   = groups.partition(_.size >= config.minCommunitySize)
     val unclustered      = small.flatten.toSet
@@ -694,27 +700,38 @@ private[graphrag] object GraphRAG {
       }
     }
 
+    // Every round, finest first, until no communities join (each round has fewer than the one before, so it ends);
+    // `ups(r)(c)` is the community of round r + 1 that holds community c of round r.
     @scala.annotation.tailrec
-    def build(below: Vector[Vector[GraphCommunity]], members: Vector[Set[String]]): Vector[Vector[GraphCommunity]] =
-      if (below.size >= config.maxCommunityLevels) below
+    def rounds(
+      all: Vector[Vector[Set[String]]],
+      ups: Vector[Vector[Int]]
+    ): (Vector[Vector[Set[String]]], Vector[Vector[Int]]) = {
+      val members = all.last
+      val links   = edgesBetween(graph, members).map { case ((i, j), count) => (i, j, count.toLong) }
+      val parents = CommunityDetection.partition(members.indices.toVector, links, config.communityIterations)
+      if (parents.size == members.size) (all, ups)
       else {
-        val links   = edgesBetween(graph, members).map { case ((i, j), count) => (i, j, count.toLong) }
-        val parents = CommunityDetection.partition(members.indices.toVector, links, config.communityIterations)
-        if (parents.size == members.size) below
-        else {
-          val joined   = parents.map(_.flatMap(members).toSet)
-          val next     = level(below.size, joined)
-          val parentOf = parents.zipWithIndex.flatMap { case (children, i) => children.map(_ -> next(i).id) }.toMap
-          // the unclustered lump, the only one not in `parents`, is the last of both levels
-          val children = below.last.zipWithIndex.map { case (c, i) =>
-            c.copy(parentCommunityId = Some(parentOf.getOrElse(i, next.last.id)))
-          }
-          build(below.init :+ children :+ next, joined)
+        val up = new Array[Int](members.size)
+        parents.zipWithIndex.foreach { case (children, i) => children.foreach(up(_) = i) }
+        rounds(all :+ parents.map(_.flatMap(members).toSet), ups :+ up.toVector)
+      }
+    }
+
+    val (all, ups) = rounds(Vector(large.map(_.toSet)), Vector.empty)
+    val dropped    = math.max(0, all.size - config.maxCommunityLevels)
+    val levels     = all.drop(dropped).zipWithIndex.map { case (members, number) => level(number, members) }
+    val upOf       = ups.drop(dropped)
+    GraphCommunityHierarchy(levels.zipWithIndex.map { case (communities, number) =>
+      if (number == levels.size - 1) communities
+      else {
+        val next = levels(number + 1)
+        // the unclustered lump, the only one not in `upOf(number)`, is the last of both levels
+        communities.zipWithIndex.map { case (c, i) =>
+          c.copy(parentCommunityId = Some(upOf(number).lift(i).fold(next.last.id)(next(_).id)))
         }
       }
-
-    val members = large.map(_.toSet)
-    GraphCommunityHierarchy(build(Vector(level(0, members)), members))
+    })
   }
 
   /**

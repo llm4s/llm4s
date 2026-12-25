@@ -138,6 +138,26 @@ class GraphRAGCommunityDetectionSpec extends AnyFunSuite with Matchers {
     graphOf(groups.flatten ++ Seq("yan", "zed"), groups.flatMap(clique) ++ within :+ ("yan" -> "zed"))
   }
 
+  test("a minCommunitySize larger than the first round's groups folds them, so no node is left unclustered") {
+    val groups = (0 until 20).map(g => (0 until 4).map(i => f"g$g%02d-$i"))
+    val ring   = groups.indices.map(g => groups(g).last -> groups((g + 1) % groups.size).head)
+    val path   = (0 until 100).map(i => f"p$i%03d")
+    val cases = Seq(
+      (graphOf(groups.flatten, groups.flatMap(clique) ++ ring), 5, groups.flatten.toSet),
+      (graphOf(path, path.zip(path.tail)), 3, path.toSet)
+    )
+    cases.foreach { case (graph, minSize, all) =>
+      val hierarchy = detect(graph, GraphRAGConfig(minCommunitySize = minSize))
+      hierarchy.levels.foreach { level =>
+        level.flatMap(_.nodeIds).toSet shouldBe all
+        level.foreach { community =>
+          community.summary shouldBe None // no unclustered lump
+          community.nodeIds.size should be >= minSize
+        }
+      }
+    }
+  }
+
   test("unclustered nodes stay listed, and are not summarised by the model, at the parent levels too") {
     val llm = new RecordingLLM
     val hierarchy = ragOver(pairedCliquesAndStragglers, GraphRAGConfig(minCommunitySize = 3), llm)

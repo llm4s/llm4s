@@ -32,6 +32,22 @@ private[graphrag] object CommunityDetection {
   }
 
   /**
+   * `groups` (a partition of `nodes`, each group connected, as [[partition]] gives them) with every group of fewer than
+   * `minSize` nodes folded into the group linked to it that gains modularity most (or loses it least), again and again
+   * until it has `minSize` nodes or no link to another group. Only a connected part of the graph smaller than
+   * `minSize` is left a small group. The result is ordered by first node, each group in the order of `nodes`.
+   */
+  def foldSmall[A](
+    nodes: Vector[A],
+    links: Iterable[(A, A, Long)],
+    groups: Vector[Vector[A]],
+    minSize: Int
+  ): Vector[Vector[A]] = {
+    val index = nodes.zipWithIndex.toMap
+    Network(nodes, links).fold(groups.map(_.map(index)), minSize).map(_.map(nodes))
+  }
+
+  /**
    * @param neighbours For each node, its neighbours other than itself with the weight between them
    * @param degree For each node, the weight of its links, the weight inside it counted twice
    */
@@ -66,6 +82,49 @@ private[graphrag] object CommunityDetection {
       // `count`, not `exists`: a pass visits every node, whether or not an earlier one moved
       Iterator.continually(degree.indices.count(visit)).take(maxPasses).find(_ == 0): Unit
       community.toVector
+    }
+
+    /** `groups` with each group smaller than `minSize` folded into a linked one, as [[foldSmall]] describes. */
+    def fold(groups: Vector[Vector[Int]], minSize: Int): Vector[Vector[Int]] = {
+      val groupOf = new Array[Int](degree.size)
+      groups.zipWithIndex.foreach { case (group, i) => group.foreach(groupOf(_) = i) }
+      val members     = groups.map(group => mutable.ArrayBuffer.from(group)).toArray
+      val groupDegree = groups.map(_.iterator.map(degree).sum).toArray
+      // the weight between each pair of groups, once in each direction
+      val between = Array.fill(groups.size)(mutable.Map.empty[Int, Long].withDefaultValue(0L))
+      for {
+        node          <- degree.indices
+        (other, link) <- neighbours(node)
+        if groupOf(node) != groupOf(other)
+      } between(groupOf(node))(groupOf(other)) += link
+
+      val folded = Array.fill(groups.size)(false)
+      val small  = mutable.Queue.from(groups.indices.filter(members(_).size < minSize))
+      while (small.nonEmpty) {
+        val group = small.dequeue()
+        if (!folded(group) && members(group).size < minSize && between(group).nonEmpty) {
+          // as in local moving: compared as whole numbers, and of equally good groups the one numbered lowest
+          val (into, _) =
+            between(group).toSeq.sortBy(_._1).foldLeft(-1 -> Long.MinValue) { case ((best, bestGain), (other, link)) =>
+              val gain = link * twiceTotal - groupDegree(group) * groupDegree(other)
+              if (gain > bestGain) other -> gain else best -> bestGain
+            }
+          members(into) ++= members(group)
+          groupDegree(into) += groupDegree(group)
+          between(group).foreach { case (other, link) =>
+            between(other).remove(group)
+            if (other != into) {
+              between(into)(other) += link
+              between(other)(into) += link
+            }
+          }
+          between(group).clear()
+          members(group).clear()
+          folded(group) = true
+          if (members(into).size < minSize) small.enqueue(into)
+        }
+      }
+      groups.indices.filterNot(folded).map(i => members(i).sorted.toVector).sortBy(_.head).toVector
     }
 
     /**
