@@ -462,7 +462,9 @@ class PostgresLiveRelaySpec extends AnyFlatSpec with Matchers with EitherValues 
         "//u:hunter/2@localhost/db",
         "//u:1/hunter2@localhost/db",
         "//u:hunter?2@localhost/db",
-        "//u:hunter2%40localhost/db"
+        "//u:hunter2%40localhost/db",
+        "u:hunter2@localhost",
+        "//localhost/db;password=hunter2"
       ).foreach { url =>
         val opened = PostgresLiveRelay.open(s"jdbc:postgresql:$url", "u", Secret("p"), RelayProtection.Plaintext)
         withClue(url) {
@@ -482,6 +484,7 @@ class PostgresLiveRelaySpec extends AnyFlatSpec with Matchers with EitherValues 
       "//[::1]:1/db",
       "db",
       "//localhost:1/a@b",
+      "//password-db.internal:1/passwords?ApplicationName=password-reset&requireAuth=password",
       "//localhost:1/db?sslmode=verify-full&sslrootcert=/etc/ca.pem&sslkey=/k&sslpassword=k"
     ).foreach { url =>
       val opened = PostgresLiveRelay.open(s"jdbc:postgresql:$url", "u", Secret("p"), RelayProtection.Plaintext)

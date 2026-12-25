@@ -165,10 +165,10 @@ object PostgresLiveRelay:
    */
   private val Readable =
     val host = """(?:[A-Za-z0-9._-]*|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?"""
-    raw"""jdbc:postgresql:(?://$host(?:,$host)*/[^/?]*|[^/?]*)(?:\?[^?]*)?""".r
+    raw"""jdbc:postgresql:(?://$host(?:,$host)*/[^/?]*|[^/?@]*)(?:\?[^?]*)?""".r
 
   /** A user or a password among a URL's parameters, well formed or not. `sslpassword`, a key file's, is another matter. */
-  private val Login = """(?i)[?&]user=|(?<!ssl)password""".r
+  private val Login = """(?i)[?&;](?:user|password)=""".r
 
   /** The channel of the relays over `schema`. */
   private[postgres] def channelFor(schema: String): String = ChannelListener.channelFor("llm4s_live", schema)
