@@ -124,6 +124,21 @@ jobs:
           working-directory: site/frozen
 
       - name: Setup Java
+        id: setup-java
+        continue-on-error: true
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+          problem-matcher: true
+
+      - name: Wait before retrying Java setup
+        if: ${{ steps.setup-java.outcome == 'failure' }}
+        shell: bash
+        run: echo "::warning title=Transient network failure::setup-java failed; retrying in 20s" && sleep 20
+
+      - name: Retry Java setup
+        if: ${{ steps.setup-java.outcome == 'failure' }}
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: 'temurin'
@@ -147,6 +162,19 @@ jobs:
             sbt-deps-v2-${{ runner.os }}-
 
       - name: Setup sbt
+        id: setup-sbt
+        continue-on-error: true
+        uses: sbt/setup-sbt@9491e4c02f17d1c7117b88ca1d882a6eb61c1895 # v1.6.1
+        with:
+          disk-cache: false  # the docs build runs on an empty disk cache: it reads Scaladoc's warnings (#3191)
+
+      - name: Wait before retrying sbt setup
+        if: ${{ steps.setup-sbt.outcome == 'failure' }}
+        shell: bash
+        run: echo "::warning title=Transient network failure::setup-sbt failed; retrying in 20s" && sleep 20
+
+      - name: Retry sbt setup
+        if: ${{ steps.setup-sbt.outcome == 'failure' }}
         uses: sbt/setup-sbt@9491e4c02f17d1c7117b88ca1d882a6eb61c1895 # v1.6.1
         with:
           disk-cache: false  # the docs build runs on an empty disk cache: it reads Scaladoc's warnings (#3191)
