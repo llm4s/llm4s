@@ -55,6 +55,12 @@ class PgHnswSearchSpec extends AnyFlatSpec with Matchers {
     assertBudgetOnly(new RecordingJdbc(throw new SQLException("version query failed")))
   }
 
+  "PgHnswIndex.build" should "refuse more than 2,000 dimensions before pgvector 0.7, which has no halfvec" in {
+    val options = PgHnswIndex.Build(m = 16, efConstruction = 64, concurrently = false)
+    val refused = PgHnswIndex.build(new RecordingJdbc(Some("0.6.2")).connection, "vectors", 3072, options, "test")
+    refused.left.map(_.message).left.getOrElse("") should include("pgvector 0.7 or later")
+  }
+
   private def assertBudgetOnly(jdbc: RecordingJdbc): Unit = {
     PgHnswSearch.prepare(jdbc.connection, 75)
     jdbc.settings.toList shouldBe List("hnsw.ef_search" -> "75")

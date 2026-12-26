@@ -162,4 +162,23 @@ class PgSearchIndexReingestSpec extends AnyFlatSpec with Matchers with BeforeAnd
     rows("kept") shouldBe 2
     search(outsider, CollectionPattern.Exact(path)).sorted shouldBe Seq("kept 0", "kept 1")
   }
+
+  "A failed ingest" should "report the server's error without the id, text or metadata of its row (#4367)" in {
+    val path = under("failed")
+    index.collections.create(CollectionConfig.publicLeaf(path)).isRight shouldBe true
+
+    def error(embedding: Array[Float] = vector, text: String = "CHUNKSECRET", owner: String = "METASECRET"): String =
+      index
+        .ingest(path, "IDSECRET", Seq(ChunkWithEmbedding(text, embedding, 0)), Map("owner" -> owner))
+        .fold(_.formatted, _ => fail("expected the ingest to fail"))
+
+    Seq(
+      "NaN not allowed in vector"           -> error(embedding = Array(0.1f, Float.NaN, 0.3f)),
+      "invalid byte sequence for encoding"  -> error(text = "CHUNKSECRET\u0000"),
+      "unsupported Unicode escape sequence" -> error(owner = "METASECRET\u0000")
+    ).foreach { case (serverError, message) =>
+      message should include(serverError)
+      Seq("IDSECRET", "CHUNKSECRET", "METASECRET").foreach(secret => (message should not).include(secret))
+    }
+  }
 }

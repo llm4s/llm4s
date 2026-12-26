@@ -240,6 +240,13 @@ object AgentMetrics:
   val RelayRejected: Metric.Counter =
     Metric.counter("llm4s.relay.rejected", "Relayed frames refused, by reason", "reason")
 
+  /**
+   * Times a relay found that it sends and gets none of its own frames back, as one that nobody hears does: the
+   * PostgreSQL relay behind a pooler that hands out a connection per transaction, say.
+   */
+  val RelaySilent: Metric.Counter =
+    Metric.counter("llm4s.relay.silent", "Times a relay heard none of the frames it sent")
+
   /** Frames waiting to be sent, as the relay's sender last saw them. */
   val RelayOutbound: Metric.Gauge =
     Metric.gauge("llm4s.relay.outbound.frames", "Frames waiting in a relay to be sent")

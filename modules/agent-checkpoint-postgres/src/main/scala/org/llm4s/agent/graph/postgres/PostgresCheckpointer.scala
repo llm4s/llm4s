@@ -8,6 +8,7 @@ import org.llm4s.error.{ CancelledError, LLMError, ProcessingError, ValidationEr
 import org.llm4s.security.Secret
 import org.llm4s.types.Result
 import org.llm4s.util.{ DurationRounding, Redaction }
+import org.llm4s.vectorstore.PgErrors
 
 import java.sql.{ Connection, DriverManager, PreparedStatement, ResultSet, SQLException }
 import java.time.{ Instant, OffsetDateTime, ZoneOffset }
@@ -1349,13 +1350,24 @@ object PostgresCheckpointer:
     properties.putAll(hikari.getDataSourceProperties)
     Option(hikari.getUsername).foreach(properties.setProperty("user", _))
     Option(hikari.getPassword).foreach(properties.setProperty("password", _))
+    dedicated(properties, config, ListenerApplicationName)
+
+  /**
+   * `properties` with what a dedicated connection, one outside a pool, needs: the store's connection and call timeouts,
+   * and the `ApplicationName` it is shown as.
+   */
+  private[postgres] def dedicated(
+    properties: java.util.Properties,
+    config: PostgresCheckpointerConfig,
+    applicationName: String
+  ): java.util.Properties =
     // whole seconds, rounded up: the driver reads 0 as no timeout
     val connectSeconds = math.max(1L, (config.connectionTimeout.toMillis + 999) / 1000)
     properties.setProperty("connectTimeout", connectSeconds.toString)
     properties.setProperty("loginTimeout", connectSeconds.toString)
     properties.setProperty("socketTimeout", socketTimeoutSeconds(config.callTimeout).toString)
     properties.setProperty("tcpKeepAlive", "true")
-    properties.setProperty("ApplicationName", ListenerApplicationName)
+    properties.setProperty("ApplicationName", applicationName)
     properties
 
   /** The database server's clock, read once a call holds its locks. */
@@ -1567,7 +1579,7 @@ object PostgresCheckpointer:
     ProcessingError(
       s"postgres-checkpointer.$operation",
       s"$message (${PostgresSchema.description(context.schema)})",
-      cause
+      cause.map(PgErrors.withoutRow)
     )
 
   private def undecodable(
@@ -1606,7 +1618,7 @@ object PostgresCheckpointer:
 
   /** What went wrong, from an exception: a timeout the server enforced is named as one. */
   private[postgres] def describe(e: Throwable): String =
-    val message = Option(Redaction.scrubKnown(e.getMessage)).getOrElse(e.getClass.getName)
+    val message = PgErrors.message(e)
     sqlState(e) match
       case Some("57014") => s"the call reached its call timeout on the server: $message"
       case Some("55P03") => s"the call waited its whole call timeout for a lock another connection holds: $message"

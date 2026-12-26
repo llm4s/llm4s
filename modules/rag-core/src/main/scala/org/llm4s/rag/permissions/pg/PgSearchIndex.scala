@@ -10,6 +10,7 @@ import org.llm4s.vectorstore.{
   KeywordSearchResult,
   MetadataFilter,
   PgDataSources,
+  PgHnswIndex,
   PgIdentifiers,
   PgKeywordRanking,
   PgKeywordSearchOptions,
@@ -19,10 +20,12 @@ import org.llm4s.vectorstore.{
 import org.llm4s.util.RateLimitedLogger
 import org.llm4s.security.Secret
 import org.llm4s.vectorstore.JdbcUrlCredentials
-import org.llm4s.vectorstore.{ PgMetadataFilterSql, PgMetadataJson }
+import org.llm4s.vectorstore.{ PgErrors, PgMetadataFilterSql, PgMetadataJson }
 
 import org.slf4j.LoggerFactory
 
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 import java.sql.{ Array => SqlArray, Connection, PreparedStatement, ResultSet }
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.sql.DataSource
@@ -189,13 +192,14 @@ final class PgSearchIndex private (
       val (whereClause, bind) = permissionFilter(auth, collectionIds, additionalFilter)
 
       // only rows of the query's dimension compare; the distance becomes (1 + cos) / 2, as in PgVectorStore (#3006)
-      val dim = queryVector.length
+      val dim     = queryVector.length
+      val ordered = PgHnswIndex.searchType(conn, vectorTableName, dim)
       val sql = s"""
         SELECT id, embedding, embedding_dim, content, metadata,
                (embedding::vector($dim)) <=> ?::vector($dim) AS distance
         FROM $vectorTableName
         WHERE embedding_dim = $dim AND ($whereClause)
-        ORDER BY (embedding::vector($dim)) <=> ?::vector($dim)
+        ORDER BY (embedding::$ordered) <=> ?::$ordered
         LIMIT ?
       """
 
@@ -391,7 +395,7 @@ final class PgSearchIndex private (
         }.get
       }
     }
-  }.toEither.left.map(e => ProcessingError("pg-search-index-insert", Redaction.scrubKnown(e.getMessage)))
+  }.toEither.left.map(e => ProcessingError("pg-search-index-insert", PgErrors.message(e)))
 
   private def lockDocument(conn: Connection, documentId: String): Unit =
     Using.resource(conn.prepareStatement("SELECT pg_advisory_xact_lock(?, hashtext(?))")) { stmt =>
@@ -482,34 +486,51 @@ final class PgSearchIndex private (
    * index on `(embedding::vector(n))` for the rows of dimension `n`, the expression [[query]] orders by. The same
    * indexes `PgVectorStore.createHnswIndex` builds on a table the two share (#3351). Call it after bulk loading; a
    * dimension added later needs another call. An index is rebuilt under a new name before the old one is dropped, so a
-   * failed build leaves the old one in place.
+   * failed build leaves the old one in place. For 2,001 to 4,000 dimensions the index is on `(embedding::halfvec(n))`,
+   * which needs pgvector 0.7 or later (#4283).
    *
    * @param m maximum connections per layer (pgvector's default 16)
    * @param efConstruction size of the candidate list while building (pgvector's default 64)
+   * @param concurrently build without blocking writes to the table (`CREATE INDEX CONCURRENTLY`): slower, and for a
+   *                     table in use
    */
-  def createHnswIndex(m: Int = 16, efConstruction: Int = 64): Result[Unit] =
-    Try(
-      withConnection(conn => org.llm4s.vectorstore.PgHnswIndex.buildAll(conn, vectorTableName, m, efConstruction))
-    ).toEither.left
-      .map(e =>
-        ProcessingError("pg-search-index", s"Failed to create HNSW index: ${Redaction.scrubKnown(e.getMessage)}")
-      )
+  def createHnswIndex(m: Int = 16, efConstruction: Int = 64, concurrently: Boolean = false): Result[Unit] =
+    hnsw("create HNSW index") { conn =>
+      val options = PgHnswIndex.Build(m, efConstruction, concurrently)
+      PgHnswIndex.buildAll(conn, vectorTableName, options, "pg-search-index")
+    }
+
+  /** The method as 1.1.0 had it, for Java callers and for code compiled against that version. */
+  def createHnswIndex(m: Int, efConstruction: Int): Result[Unit] =
+    createHnswIndex(m, efConstruction, concurrently = false)
 
   /**
    * Creates the HNSW index for the rows of dimension `dimensions` (see the other overload), whether or not the table
-   * holds any yet: 1 to 2,000 dimensions, pgvector's limit.
+   * holds any yet: 1 to 4,000 dimensions, pgvector's limit.
    */
   def createHnswIndex(dimensions: Int, m: Int, efConstruction: Int): Result[Unit] =
-    org.llm4s.vectorstore.PgHnswIndex.checkDimensions(dimensions, "pg-search-index").flatMap { _ =>
-      Try(
-        withConnection(conn =>
-          org.llm4s.vectorstore.PgHnswIndex.build(conn, vectorTableName, dimensions, m, efConstruction)
-        )
-      ).toEither.left
-        .map(e =>
-          ProcessingError("pg-search-index", s"Failed to create HNSW index: ${Redaction.scrubKnown(e.getMessage)}")
-        )
+    createHnswIndex(dimensions, m, efConstruction, concurrently = false)
+
+  /** Creates the HNSW index for the rows of dimension `dimensions`, blocking no writes if `concurrently`. */
+  def createHnswIndex(dimensions: Int, m: Int, efConstruction: Int, concurrently: Boolean): Result[Unit] =
+    PgHnswIndex.checkDimensions(dimensions, "pg-search-index").flatMap { _ =>
+      hnsw("create HNSW index") { conn =>
+        val options = PgHnswIndex.Build(m, efConstruction, concurrently)
+        PgHnswIndex.build(conn, vectorTableName, dimensions, options, "pg-search-index")
+      }
     }
+
+  /**
+   * Whether the table has an HNSW index for the rows of dimension `dimensions` that searches can use, so that an
+   * application can create it only when it is missing: `createHnswIndex` builds it again each time.
+   */
+  def hasHnswIndex(dimensions: Int): Result[Boolean] =
+    hnsw("look up HNSW index")(conn => Right(PgHnswIndex.exists(conn, vectorTableName, dimensions)))
+
+  private def hnsw[A](action: String)(f: Connection => Result[A]): Result[A] =
+    Try(withConnection(f)).toEither.left
+      .map(e => ProcessingError("pg-search-index", s"Failed to $action: ${Redaction.scrubKnown(e.getMessage)}"))
+      .flatMap(identity)
 
   override def initializeSchema(): Result[Unit] =
     Try {
@@ -556,7 +577,7 @@ final class PgSearchIndex private (
         )
 
       case None =>
-        rateLimitedLogger.warn(s"Skipping corrupt vector record: id=$id, embedding_dim=$embeddingDim")
+        rateLimitedLogger.warn(PgSearchIndex.corruptRecordWarning(id, embeddingDim))
         None
     }
   }
@@ -613,6 +634,21 @@ object PgSearchIndex {
    * The id a chunk is stored under. It includes the collection id, so the same document id ingested into two
    * collections does not overwrite the other's chunks.
    */
+  /**
+   * The warning for a row whose embedding cannot be read. A record id holds the document id, which can be a URL with
+   * a secret, so the row is named by a digest of the id. To find it:
+   * `SELECT id FROM <table> WHERE left(encode(sha256(convert_to(id, 'UTF8')), 'hex'), 12) = '<digest>'`
+   */
+  private[pg] def corruptRecordWarning(id: String, embeddingDim: Int): String = {
+    val digest = MessageDigest
+      .getInstance("SHA-256")
+      .digest(id.getBytes(StandardCharsets.UTF_8))
+      .take(6)
+      .map(b => f"${b & 0xff}%02x")
+      .mkString
+    s"Skipping corrupt vector record: id_sha256=$digest, embedding_dim=$embeddingDim"
+  }
+
   private[pg] def chunkId(collectionId: Int, documentId: String, chunkIndex: Int): String =
     s"coll-$collectionId-$documentId-chunk-$chunkIndex"
 

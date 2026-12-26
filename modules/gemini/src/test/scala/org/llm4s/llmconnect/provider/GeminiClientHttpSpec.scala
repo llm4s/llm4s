@@ -441,6 +441,37 @@ class GeminiClientHttpSpec extends AnyFlatSpec with Matchers with MockFactory {
     request("generationConfig")("responseSchema") shouldBe schema
   }
 
+  it should "send no additionalProperties in responseSchema, and a schema it cannot hold as responseJsonSchema" in {
+    var capturedBody: String = ""
+    val mockHttp             = stub[StubbedHttpCalls]
+    (mockHttp.onPost _).when(*, *, *, *).onCall {
+      (_: String, _: Map[String, String], body: String, _: scala.concurrent.duration.FiniteDuration) =>
+        Right {
+          capturedBody = body
+          httpOk(successBody)
+        }
+    }
+
+    def sent(age: org.llm4s.toolapi.IntegerSchema): ujson.Value = {
+      val schema = org.llm4s.toolapi.Schema
+        .`object`[Any]("A person")
+        .withRequiredField("age", age)
+        .toJsonSchema(strict = true)
+      val options = CompletionOptions().withResponseFormat(ResponseFormat.JsonSchema(schema))
+      mkClient(mockHttp).complete(conversation("Hi"), options).isRight shouldBe true
+      ujson.read(capturedBody)("generationConfig")
+    }
+
+    val held = sent(org.llm4s.toolapi.Schema.integer("Their age"))
+    held.obj.contains("responseJsonSchema") shouldBe false
+    held("responseSchema").obj.contains("additionalProperties") shouldBe false
+
+    val unheld = sent(org.llm4s.toolapi.Schema.integer("Their age").withExclusiveMinimum(0))
+    unheld("responseMimeType").str shouldBe "application/json"
+    unheld.obj.contains("responseSchema") shouldBe false
+    unheld("responseJsonSchema")("properties")("age")("exclusiveMinimum").num shouldBe 0
+  }
+
   it should "omit responseMimeType and responseSchema when responseFormat is not set" in {
     var capturedBody: String = ""
     val mockHttp             = stub[StubbedHttpCalls]

@@ -222,13 +222,11 @@ final class PgKeywordIndex private (
             case scala.util.Failure(e) =>
               conn.rollback()
               conn.setAutoCommit(true)
-              Left(ProcessingError("pg-keyword-index", s"Index batch failed: ${Redaction.scrubKnown(e.getMessage)}"))
+              Left(ProcessingError("pg-keyword-index", s"Index batch failed: ${PgErrors.message(e)}"))
           }
         }
       }.toEither.left
-        .map[LLMError](e =>
-          ProcessingError("pg-keyword-index", s"Index batch failed: ${Redaction.scrubKnown(e.getMessage)}")
-        )
+        .map[LLMError](e => ProcessingError("pg-keyword-index", s"Index batch failed: ${PgErrors.message(e)}"))
         .flatMap(identity)
 
   override def search(

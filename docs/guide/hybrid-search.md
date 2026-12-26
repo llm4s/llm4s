@@ -363,8 +363,9 @@ a large first load to have the statistics at once.
 
 PostgreSQL shows those statistics only to some roles. For `PgSearchIndex`, search as the role that owns the table, or as
 a member of it: any other role never sees them, even after `ANALYZE`, and each of its searches counts the first 1,000
-rows. The same happens to a role that row-level security applies to, with either index. A warning is logged, once per
-index, when the table has been analysed but its statistics cannot be read.
+rows. The same happens to a role that row-level security applies to. Under `FORCE ROW LEVEL SECURITY` that includes the
+owner for `PgKeywordIndex`, but not for `PgSearchIndex`, whose statistics belong to the index and not to the table. A
+warning is logged, once per index, when the table has been analysed but its statistics cannot be read.
 
 Measured on three public [BEIR](https://github.com/beir-cellar/beir) question sets, PostgreSQL 16, keyword search alone,
 recall@10 with the share of questions that found nothing in brackets:

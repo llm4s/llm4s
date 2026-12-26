@@ -387,6 +387,7 @@ guide/production-deployment.md | a4f1b048df | with | import org.llm4s.llmconnect
 guide/production-deployment.md | 639a49f200 | with | val completion: org.llm4s.llmconnect.model.Completion = ???; val MODEL_INPUT_PRICE_PER_1K: Double = ???; val MODEL_OUTPUT_PRICE_PER_1K: Double = ???; val logger: org.slf4j.Logger = ???
 guide/agents/a2a.md | 34b90fe275 | skip | sbt build definition, not Scala source
 guide/agents/streaming.md | 22095d13da | with | val yourTransport: org.llm4s.agent.graph.LiveRelay = ???; val keys: org.llm4s.agent.encryption.EncryptionKeySource = ???
+guide/agents/streaming.md | 424e597f77 | with | val jdbcUrl: String = ???; val user: String = ???; val password: org.llm4s.security.Secret = ???; val keys: org.llm4s.agent.encryption.EncryptionKeySource = ???
 guide/agents/checkpoint-encryption.md | 70c04d9d05 | with | val transport: org.llm4s.agent.graph.LiveRelay = ???; val keys: org.llm4s.agent.encryption.EncryptionKeySource = ???; val store: org.llm4s.agent.graph.Checkpointer = ???
 guide/writing-a-connector.md | 88fe52f3bc | skip | sbt build definition, not Scala source
 guide/writing-a-connector.md | 299f613b84 | skip | needs llm4s-rag-loader-testkit, which llm4s-samples does not depend on, and the reader's own GitFixture

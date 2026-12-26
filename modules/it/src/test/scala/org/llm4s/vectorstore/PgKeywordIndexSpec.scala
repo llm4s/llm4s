@@ -223,5 +223,19 @@ class PgKeywordIndexSpec extends AnyWordSpec with Matchers with BeforeAndAfterEa
 
       index.get("delete-me") shouldBe Right(None)
     }
+
+    "report a failed write without the id, text or metadata of its row (#4367)" in skipIfNoPg {
+      val good = KeywordDocument("IDSECRET", "CHUNKSECRET", Map("owner" -> "METASECRET"))
+      val bad = Seq(
+        "invalid byte sequence for encoding"  -> good.copy(content = "CHUNKSECRET\u0000"),
+        "unsupported Unicode escape sequence" -> good.copy(metadata = Map("owner" -> "METASECRET\u0000"))
+      )
+
+      bad.foreach { case (serverError, doc) =>
+        val error = index.indexBatch(Seq(doc)).fold(_.formatted, _ => fail("expected the write to fail"))
+        error should include(serverError)
+        Seq("IDSECRET", "CHUNKSECRET", "METASECRET").foreach(secret => (error should not).include(secret))
+      }
+    }
   }
 }

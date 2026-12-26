@@ -39,16 +39,43 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+      - name: Setup Java
+        id: setup-java
+        continue-on-error: true
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: 'temurin'
           java-version: 21
           problem-matcher: true
 
-      - uses: sbt/setup-sbt@9491e4c02f17d1c7117b88ca1d882a6eb61c1895 # v1.6.1
+      - name: Wait before retrying Java setup
+        if: steps.setup-java.outcome == 'failure'
+        run: sleep 20
+
+      - name: Retry Java setup
+        if: steps.setup-java.outcome == 'failure'
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: 'temurin'
+          java-version: 21
+          problem-matcher: true
+
+      - name: Setup sbt
+        id: setup-sbt
+        continue-on-error: true
+        uses: sbt/setup-sbt@9491e4c02f17d1c7117b88ca1d882a6eb61c1895 # v1.6.1
         with:
           disk-cache: false  # setup-sbt would save one on every run; ci.yml keeps its own per job kind (#3176, #3191)
 
+      - name: Wait before retrying sbt setup
+        if: steps.setup-sbt.outcome == 'failure'
+        run: sleep 20
+
+      - name: Retry sbt setup
+        if: steps.setup-sbt.outcome == 'failure'
+        uses: sbt/setup-sbt@9491e4c02f17d1c7117b88ca1d882a6eb61c1895 # v1.6.1
+        with:
+          disk-cache: false
       # sbt 2's launcher runs its native client, which joins separate command arguments into one command line; on
       # Linux and macOS, `--server` in the machine sbtopts runs `sbt a b c` one command after another, as sbt 1 did
       # (#3191). Not .sbtopts: the Windows launcher passes that file's lines to the JVM, and its steps pass one command.

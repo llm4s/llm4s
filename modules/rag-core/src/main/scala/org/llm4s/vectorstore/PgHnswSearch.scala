@@ -24,7 +24,7 @@ private[llm4s] object PgHnswSearch {
   /** Sets `hnsw.ef_search` for `topK`, and an iterative scan where the server's pgvector supports one. */
   def prepare(conn: Connection, topK: Int): Unit = {
     set(conn, "hnsw.ef_search", math.max(40, math.min(MaxEfSearch, topK)).toString)
-    if (supportsIterativeScan(conn)) set(conn, "hnsw.iterative_scan", "relaxed_order")
+    if (extensionAtLeast(conn, 0, 8)) set(conn, "hnsw.iterative_scan", "relaxed_order")
   }
 
   private def set(conn: Connection, name: String, value: String): Unit =
@@ -34,11 +34,11 @@ private[llm4s] object PgHnswSearch {
       Using.resource(stmt.executeQuery())(_ => ())
     }
 
-  /** Whether the installed `vector` extension is 0.8 or later, which has iterative index scans. */
-  private def supportsIterativeScan(conn: Connection): Boolean =
+  /** Whether the installed `vector` extension is `major.minor` or later: 0.8 has iterative index scans, 0.7 `halfvec`. */
+  def extensionAtLeast(conn: Connection, major: Int, minor: Int): Boolean =
     Try {
       Using.resource(conn.prepareStatement("SELECT extversion FROM pg_extension WHERE extname = 'vector'")) { stmt =>
-        Using.resource(stmt.executeQuery())(rs => rs.next() && atLeast(rs.getString(1), 0, 8))
+        Using.resource(stmt.executeQuery())(rs => rs.next() && atLeast(rs.getString(1), major, minor))
       }
     }.getOrElse(false)
 

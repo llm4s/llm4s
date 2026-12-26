@@ -7,6 +7,9 @@ class PgVectorTableSchemaSpec extends AnyFlatSpec with Matchers {
 
   private val statements = PgVectorTableSchema.statements("my_vectors")
 
+  private def created(statements: Seq[String]): Seq[String] =
+    statements.flatMap("CREATE INDEX IF NOT EXISTS (\\S+)".r.findFirstMatchIn(_).map(_.group(1)))
+
   private def indexOf(fragment: String): Int = {
     val i = statements.indexWhere(_.contains(fragment))
     withClue(s"no statement contains '$fragment': ") {
@@ -30,7 +33,7 @@ class PgVectorTableSchemaSpec extends AnyFlatSpec with Matchers {
 
   it should "add created_at to an existing table before indexing it" in {
     val add   = indexOf("ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW()")
-    val index = indexOf("idx_my_vectors_created ON my_vectors(created_at)")
+    val index = indexOf("idx_my_vectors_created ON my_vectors (created_at)")
     add should be < index
   }
 
@@ -64,7 +67,7 @@ class PgVectorTableSchemaSpec extends AnyFlatSpec with Matchers {
   }
 
   it should "name every index after the table" in {
-    statements.filter(_.startsWith("CREATE INDEX")).map(_.split(" ")(5)) shouldBe Seq(
+    created(statements) shouldBe Seq(
       "idx_my_vectors_dim",
       "idx_my_vectors_created",
       "idx_my_vectors_metadata"
@@ -73,11 +76,9 @@ class PgVectorTableSchemaSpec extends AnyFlatSpec with Matchers {
 
   // #3374: the names come from core's PgIdentifiers
   "PgVectorTableSchema.statements" should "create three distinct indexes for a 63-character table" in {
-    val created = PgVectorTableSchema
-      .statements("t" * 63)
-      .collect { case s if s.startsWith("CREATE INDEX IF NOT EXISTS ") => s.split(' ')(5) }
-    created should have size 3
-    created.distinct should have size 3
-    all(created.map(_.length)) should be <= 63
+    val names = created(PgVectorTableSchema.statements("t" * 63))
+    names should have size 3
+    names.distinct should have size 3
+    all(names.map(_.length)) should be <= 63
   }
 }

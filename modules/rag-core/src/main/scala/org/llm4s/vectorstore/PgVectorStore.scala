@@ -62,7 +62,8 @@ final class PgVectorStore private (
   /**
    * Creates an HNSW index for faster similarity search: one per embedding dimension the table holds, since pgvector
    * indexes only a column of a fixed dimension and the store's `embedding` column takes any (#3005). Each is a
-   * partial index on `(embedding::vector(n))` for the rows of dimension `n`, the expression [[search]] orders by.
+   * partial index on `(embedding::vector(n))` for the rows of dimension `n`, the expression [[search]] orders by; for
+   * 2,001 to 4,000 dimensions on `(embedding::halfvec(n))`, which needs pgvector 0.7 or later (#4283).
    * Call this after bulk loading data for best performance; a dimension added later needs another call.
    *
    * An index is built under a new name before the one it replaces is dropped, so a failed build leaves the old index
@@ -70,22 +71,45 @@ final class PgVectorStore private (
    *
    * @param m Maximum number of connections per layer (default 16)
    * @param efConstruction Size of dynamic candidate list (default 64)
+   * @param concurrently build without blocking writes to the table (`CREATE INDEX CONCURRENTLY`): slower, and for a
+   *                     table in use
    */
-  def createHnswIndex(m: Int = 16, efConstruction: Int = 64): Result[Unit] =
-    Try(withConnection(conn => PgHnswIndex.buildAll(conn, tableName, m, efConstruction))).toEither.left.map(e =>
-      ProcessingError("pgvector-store", s"Failed to create HNSW index: ${Redaction.scrubKnown(e.getMessage)}")
-    )
+  def createHnswIndex(m: Int = 16, efConstruction: Int = 64, concurrently: Boolean = false): Result[Unit] =
+    hnsw("create HNSW index") { conn =>
+      PgHnswIndex.buildAll(conn, tableName, PgHnswIndex.Build(m, efConstruction, concurrently), "pgvector-store")
+    }
+
+  /** The method as 1.1.0 had it, for Java callers and for code compiled against that version. */
+  def createHnswIndex(m: Int, efConstruction: Int): Result[Unit] =
+    createHnswIndex(m, efConstruction, concurrently = false)
 
   /**
    * Creates the HNSW index for the rows of dimension `dimensions` (see the other overload), whether or not the table
-   * holds any yet.
+   * holds any yet: 1 to 4,000 dimensions.
    */
   def createHnswIndex(dimensions: Int, m: Int, efConstruction: Int): Result[Unit] =
+    createHnswIndex(dimensions, m, efConstruction, concurrently = false)
+
+  /** Creates the HNSW index for the rows of dimension `dimensions`, blocking no writes if `concurrently`. */
+  def createHnswIndex(dimensions: Int, m: Int, efConstruction: Int, concurrently: Boolean): Result[Unit] =
     PgHnswIndex.checkDimensions(dimensions, "pgvector-store").flatMap { _ =>
-      Try(withConnection(conn => PgHnswIndex.build(conn, tableName, dimensions, m, efConstruction))).toEither.left.map(
-        e => ProcessingError("pgvector-store", s"Failed to create HNSW index: ${Redaction.scrubKnown(e.getMessage)}")
-      )
+      hnsw("create HNSW index") { conn =>
+        val options = PgHnswIndex.Build(m, efConstruction, concurrently)
+        PgHnswIndex.build(conn, tableName, dimensions, options, "pgvector-store")
+      }
     }
+
+  /**
+   * Whether the table has an HNSW index for the rows of dimension `dimensions` that searches can use, so that an
+   * application can create it only when it is missing: `createHnswIndex` builds it again each time.
+   */
+  def hasHnswIndex(dimensions: Int): Result[Boolean] =
+    hnsw("look up HNSW index")(conn => Right(PgHnswIndex.exists(conn, tableName, dimensions)))
+
+  private def hnsw[A](action: String)(f: Connection => Result[A]): Result[A] =
+    Try(withConnection(f)).toEither.left
+      .map(e => ProcessingError("pgvector-store", s"Failed to $action: ${Redaction.scrubKnown(e.getMessage)}"))
+      .flatMap(identity)
 
   override def upsert(record: VectorRecord): Result[Unit] =
     Try {
@@ -114,9 +138,7 @@ final class PgVectorStore private (
           ()
         }
       }
-    }.toEither.left.map(e =>
-      ProcessingError("pgvector-store", s"Failed to upsert: ${Redaction.scrubKnown(e.getMessage)}")
-    )
+    }.toEither.left.map(e => ProcessingError("pgvector-store", s"Failed to upsert: ${PgErrors.message(e)}"))
 
   override def upsertBatch(records: Seq[VectorRecord]): Result[Unit] =
     if (records.isEmpty) Right(())
@@ -160,13 +182,11 @@ final class PgVectorStore private (
             case scala.util.Failure(e) =>
               conn.rollback()
               conn.setAutoCommit(true)
-              Left(ProcessingError("pgvector-store", s"Failed to upsert batch: ${Redaction.scrubKnown(e.getMessage)}"))
+              Left(ProcessingError("pgvector-store", s"Failed to upsert batch: ${PgErrors.message(e)}"))
           }
         }
       }.toEither.left
-        .map[LLMError](e =>
-          ProcessingError("pgvector-store", s"Failed to upsert batch: ${Redaction.scrubKnown(e.getMessage)}")
-        )
+        .map[LLMError](e => ProcessingError("pgvector-store", s"Failed to upsert batch: ${PgErrors.message(e)}"))
         .flatMap(identity)
 
   /**
@@ -187,14 +207,16 @@ final class PgVectorStore private (
 
         // Only rows of the query's dimension can be compared, and ordering by `embedding::vector(n)` within them is
         // the expression `createHnswIndex` indexes, so an index is used when one exists (#3005). The cosine distance
-        // `<=>` in [0, 2] becomes (1 + cos) / 2, the scale every store returns (#3006).
-        val dim = queryVector.length
+        // `<=>` in [0, 2] becomes (1 + cos) / 2, the scale every store returns (#3006). It is computed from the full
+        // vectors, also when a half-precision index over 2,000 dimensions chose the rows (#4283).
+        val dim     = queryVector.length
+        val ordered = PgHnswIndex.searchType(conn, tableName, dim)
         val sql = s"""
           SELECT id, embedding, embedding_dim, content, metadata,
                  (embedding::vector($dim)) <=> ?::vector($dim) AS distance
           FROM $tableName
           WHERE embedding_dim = $dim AND ($whereClause)
-          ORDER BY (embedding::vector($dim)) <=> ?::vector($dim)
+          ORDER BY (embedding::$ordered) <=> ?::$ordered
           LIMIT ?
         """
 
