@@ -1,7 +1,7 @@
 package org.llm4s.rag.permissions.pg
 
 import com.zaxxer.hikari.{ HikariConfig, HikariDataSource }
-import org.llm4s.error.ProcessingError
+import org.llm4s.error.{ LLMError, ProcessingError }
 import org.llm4s.rag.permissions._
 import org.llm4s.types.Result
 import org.llm4s.util.{ SqlIdentifier, Redaction }
@@ -134,22 +134,30 @@ final class PgSearchIndex private (
         }
     } yield results
 
+  /** Runs `f` with [[permissionFilter]], once `filter` is known to run on this server; if it cannot, it is refused. */
+  private def withPermissionFilter[A](auth: UserAuthorization, collectionIds: Seq[Int], filter: Option[MetadataFilter])(
+    f: (Connection, String, (Connection, PreparedStatement, Int) => Int) => A
+  ): Result[A] =
+    withConnection { conn =>
+      PgMetadataFilterSql.forServer(conn, filter).map { sql =>
+        val (whereClause, bind) = permissionFilter(auth, collectionIds, filter.map(_ => sql))
+        f(conn, whereClause, bind)
+      }
+    }
+
   /**
    * The permission filter both searches share: the accessible collections, `readable_by` unless `auth` is admin, and
-   * `additionalFilter`. Returns the `WHERE` condition and a binder that sets its parameters from a given index,
-   * returning the next free one.
+   * `additionalFilter`, given as SQL and its parameters. Returns the `WHERE` condition and a binder that sets its
+   * parameters from a given index, returning the next free one.
    */
   private def permissionFilter(
     auth: UserAuthorization,
     collectionIds: Seq[Int],
-    additionalFilter: Option[MetadataFilter]
+    additionalFilter: Option[(String, Seq[String])]
   ): (String, (Connection, PreparedStatement, Int) => Int) = {
     val collectionPlaceholders = collectionIds.map(_ => "?").mkString(",")
 
-    val (additionalWhereClause, additionalParams) = additionalFilter match {
-      case Some(filter) => PgMetadataFilterSql(filter)
-      case None         => ("", Seq.empty[String])
-    }
+    val (additionalWhereClause, additionalParams) = additionalFilter.getOrElse(("", Seq.empty[String]))
 
     val whereClause = if (auth.isAdmin) {
       s"collection_id IN ($collectionPlaceholders)" +
@@ -191,9 +199,8 @@ final class PgSearchIndex private (
     topK: Int,
     additionalFilter: Option[MetadataFilter]
   ): Result[Seq[ScoredRecord]] = Try {
-    withConnection { conn =>
-      val vectorStr           = embeddingToString(queryVector)
-      val (whereClause, bind) = permissionFilter(auth, collectionIds, additionalFilter)
+    withPermissionFilter(auth, collectionIds, additionalFilter) { (conn, whereClause, bind) =>
+      val vectorStr = embeddingToString(queryVector)
 
       // only rows of the query's dimension compare; the distance becomes (1 + cos) / 2, as in PgVectorStore (#3006)
       val dim = queryVector.length
@@ -238,7 +245,9 @@ final class PgSearchIndex private (
         PgHnswSearch.exact(conn)(run(s"vector($dim)"))
       else found
     }
-  }.toEither.left.map(e => ProcessingError("pg-search-index-query", Redaction.scrubKnown(e.getMessage)))
+  }.toEither.left
+    .map[LLMError](e => ProcessingError("pg-search-index-query", Redaction.scrubKnown(e.getMessage)))
+    .flatMap(identity)
 
   /**
    * Full-text search over the vectors table's `content`, with the permission filter of [[query]].
@@ -273,11 +282,12 @@ final class PgSearchIndex private (
     topK: Int,
     additionalFilter: Option[MetadataFilter]
   ): Result[Seq[KeywordSearchResult]] = Try {
-    withConnection { conn =>
-      val (whereClause, bind) = permissionFilter(auth, collectionIds, additionalFilter)
+    withPermissionFilter(auth, collectionIds, additionalFilter) { (conn, whereClause, bind) =>
       keywordBackend.search(conn, vectorTableName, whereClause, bind, queryText, topK)
     }
-  }.toEither.left.map(e => ProcessingError("pg-search-index-keyword-query", Redaction.scrubKnown(e.getMessage)))
+  }.toEither.left
+    .map[LLMError](e => ProcessingError("pg-search-index-keyword-query", Redaction.scrubKnown(e.getMessage)))
+    .flatMap(identity)
 
   /**
    * Replaces the document's chunks in `collectionPath` in one transaction: the chunks it had there before are deleted,

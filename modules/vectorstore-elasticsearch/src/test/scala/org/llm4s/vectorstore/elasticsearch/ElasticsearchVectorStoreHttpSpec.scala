@@ -101,7 +101,7 @@ class ElasticsearchVectorStoreHttpSpec extends AnyFlatSpec with Matchers with Ei
     lines(1)("seq").num should be > 0.0
   }
 
-  it should "refuse a range filter, without a request, rather than run it without the condition" in {
+  it should "refuse a range or time filter, without a request, rather than run it without the condition" in {
     val (es, fake) = store(PartialFunction.empty)
     val filter     = MetadataFilter.Gt("rank", 9)
 
@@ -109,6 +109,12 @@ class ElasticsearchVectorStoreHttpSpec extends AnyFlatSpec with Matchers with Ei
     es.list(10, 0, Some(filter)).isLeft shouldBe true
     es.search(Array(0.5f, 0.25f), 5, Some(MetadataFilter.Not(filter))).isLeft shouldBe true
     es.deleteByFilter(MetadataFilter.between("rank", 1, 9)).isLeft shouldBe true
+
+    val time = MetadataFilter.after("at", java.time.Instant.EPOCH)
+    es.count(Some(time)).left.value shouldBe a[org.llm4s.error.ValidationError]
+    es.list(10, 0, Some(time)).isLeft shouldBe true
+    es.search(Array(0.5f, 0.25f), 5, Some(MetadataFilter.Not(time))).isLeft shouldBe true
+    es.deleteByFilter(time).isLeft shouldBe true
     fake.requests shouldBe empty
   }
 

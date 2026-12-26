@@ -1,5 +1,11 @@
 package org.llm4s.vectorstore
 
+import org.llm4s.error.ValidationError
+import org.llm4s.types.Result
+
+import java.sql.Connection
+import java.time.Instant
+
 /**
  * The SQL condition a [[MetadataFilter]] becomes over a `jsonb` `metadata` column, shared by [[PgVectorStore]],
  * [[PgKeywordIndex]] and `PgSearchIndex` (#2996).
@@ -15,6 +21,23 @@ package org.llm4s.vectorstore
  * Returns the condition and its parameters, all strings, in order.
  */
 private[llm4s] object PgMetadataFilterSql {
+
+  /**
+   * The condition for an optional filter, `TRUE` without one, on the server `conn` is connected to. A filter that
+   * server cannot run is refused before any SQL is sent: a [[MetadataFilter.CompareTime]] needs PostgreSQL 16.
+   */
+  def forServer(conn: Connection, filter: Option[MetadataFilter]): Result[(String, Seq[String])] = {
+    lazy val server = conn.getMetaData
+    if (filter.exists(MetadataFilter.usesTime) && server.getDatabaseMajorVersion < TimeMetadata.MinPostgresVersion)
+      Left(
+        ValidationError(
+          "filter",
+          s"CompareTime needs PostgreSQL ${TimeMetadata.MinPostgresVersion} or later, " +
+            s"and this server is ${server.getDatabaseProductVersion}"
+        )
+      )
+    else Right(filter.fold(("TRUE", Seq.empty[String]))(apply))
+  }
 
   def apply(filter: MetadataFilter): (String, Seq[String]) = filter match {
     case MetadataFilter.All => ("TRUE", Seq.empty)
@@ -39,6 +62,8 @@ private[llm4s] object PgMetadataFilterSql {
     case MetadataFilter.Gte(key, bound) => range(key, ">=", bound)
     case MetadataFilter.Lt(key, bound)  => range(key, "<", bound)
     case MetadataFilter.Lte(key, bound) => range(key, "<=", bound)
+
+    case MetadataFilter.CompareTime(key, op, value) => time(key, op, value)
 
     case MetadataFilter.And(left, right) =>
       val (leftSql, leftParams)   = apply(left)
@@ -70,4 +95,23 @@ private[llm4s] object PgMetadataFilterSql {
         Seq(key, key, key, NumericMetadata.text(bound))
       )
     else ("FALSE", Seq.empty)
+
+  /**
+   * A time filter: the value becomes epoch milliseconds, and each cast is reached only where the server says that it
+   * will work (`pg_input_is_valid`, PostgreSQL 16). A pattern is not enough: `2026-02-30T00:00:00Z` matches one, and
+   * its cast fails the whole query. It is still needed, because the casts also take text such as `now` or `1_000`.
+   */
+  private def time(key: String, op: MetadataFilter.Comparison, value: Instant): (String, Seq[String]) = {
+    val (operator, millis) = TimeMetadata.bound(op, value)
+    (
+      s"COALESCE(CASE WHEN metadata->>? ~ '${TimeMetadata.PostgresMillisPattern}' THEN " +
+        "CASE WHEN pg_input_is_valid(metadata->>?, 'bigint') THEN CAST(metadata->>? AS bigint) END " +
+        s"WHEN metadata->>? ~ '${TimeMetadata.PostgresIsoPattern}' THEN " +
+        "CASE WHEN pg_input_is_valid(substr(metadata->>?, 1, 19), 'timestamp') THEN " +
+        "CAST(extract(epoch FROM CAST(substr(metadata->>?, 1, 19) AS timestamp)) AS bigint) * 1000 + " +
+        "CAST(rpad(COALESCE(substring(metadata->>? FROM '[.]([0-9]{1,3})'), '0'), 3, '0') AS bigint) END " +
+        s"END ${operator.sql} CAST(? AS bigint), FALSE)",
+      Seq.fill(7)(key) :+ millis.toString
+    )
+  }
 }

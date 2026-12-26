@@ -260,12 +260,11 @@ final private[vectorstore] class SearchIndexStore(
    * index, whose metadata fields no filter can match.
    */
   private def checkLayout(filter: Option[MetadataFilter]): Result[Unit] =
-    if (filter.exists(MetadataFilter.usesRange))
-      Left(
-        ValidationError("filter", s"$product does not compare numbers in a filter yet: Gt, Gte, Lt and Lte are refused")
-      )
-    else if (filter.isEmpty || layoutChecked) Right(())
-    else indexExists().map(_ => ())
+    MetadataFilter.refuseComparisons(product, filter) match {
+      case Some(error)                             => Left(error)
+      case None if filter.isEmpty || layoutChecked => Right(())
+      case None                                    => indexExists().map(_ => ())
+    }
 
   private def ensureIndex(dimension: Int): Result[Unit] =
     indexExists().flatMap {

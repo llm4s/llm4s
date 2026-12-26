@@ -4,6 +4,8 @@ import org.llm4s.vectorstore.MetadataFilter._
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
+import java.time.Instant
+
 /**
  * The SQL the Postgres stores send for each [[MetadataFilter]] (#2996). The `@Docker` contract suites and
  * `PgMetadataFilterParitySpec` in `modules/it` run it against Postgres, against the answers of `MetadataFilterMatrix`.
@@ -67,11 +69,55 @@ class PgMetadataFilterSqlSpec extends AnyWordSpec with Matchers {
       }
     }
 
+    "read a time only where the server says the cast will work, so no text fails the query" in {
+      val (sql, params) = PgMetadataFilterSql(CompareTime("at", Comparison.Gte, Instant.ofEpochMilli(1767225600000L)))
+      sql shouldBe
+        "COALESCE(CASE " +
+        "WHEN metadata->>? ~ '^-{0,1}[0-9]+$' THEN " +
+        "CASE WHEN pg_input_is_valid(metadata->>?, 'bigint') THEN CAST(metadata->>? AS bigint) END " +
+        "WHEN metadata->>? ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]" +
+        "([.][0-9]{1,9}){0,1}(Z|[+]00:00)$' THEN " +
+        "CASE WHEN pg_input_is_valid(substr(metadata->>?, 1, 19), 'timestamp') THEN " +
+        "CAST(extract(epoch FROM CAST(substr(metadata->>?, 1, 19) AS timestamp)) AS bigint) * 1000 + " +
+        "CAST(rpad(COALESCE(substring(metadata->>? FROM '[.]([0-9]{1,3})'), '0'), 3, '0') AS bigint) END " +
+        "END >= CAST(? AS bigint), FALSE)"
+      params shouldBe Seq.fill(7)("at") :+ "1767225600000"
+      sql.count(_ == '?') shouldBe params.size
+      (sql should not).include("\\")
+    }
+
+    "use the operator of each time filter, and keep Not two-valued" in {
+      Comparison.values.toSeq.map(op => op -> PgMetadataFilterSql(CompareTime("t", op, Instant.EPOCH))._1).foreach {
+        case (op, sql) => sql should include(s"END ${op.sql} CAST(? AS bigint)")
+      }
+      PgMetadataFilterSql(Not(MetadataFilter.after("t", Instant.EPOCH)))._1 should startWith("NOT (COALESCE(CASE WHEN")
+    }
+
+    "keep a time bound beyond every Long of milliseconds beyond every value" in {
+      def bound(op: Comparison, value: Instant): (String, String) = {
+        val (sql, params) = PgMetadataFilterSql(CompareTime("t", op, value))
+        (sql.substring(sql.lastIndexOf("END ") + 4, sql.lastIndexOf(" CAST(?")), params.last)
+      }
+      val (min, max) = (Long.MinValue.toString, Long.MaxValue.toString)
+      Seq(Comparison.Gt, Comparison.Gte).foreach { op =>
+        bound(op, Instant.MAX) shouldBe (">", max)
+        bound(op, Instant.MIN) shouldBe (">=", min)
+      }
+      Seq(Comparison.Lt, Comparison.Lte).foreach { op =>
+        bound(op, Instant.MAX) shouldBe ("<=", max)
+        bound(op, Instant.MIN) shouldBe ("<", min)
+      }
+      bound(Comparison.Gte, Instant.ofEpochMilli(Long.MaxValue).plusNanos(1)) shouldBe (">=", max)
+    }
+
     "bind exactly as many parameters as the SQL has placeholders" in {
       val filter =
         And(
           Not(In("x", Set("1", "2", "3"))),
-          Or(Contains("y", "?"), Or(Not(HasKey("z")), MetadataFilter.between("w", 1, 2)))
+          Or(
+            Contains("y", "?"),
+            Or(Not(HasKey("z")), Or(MetadataFilter.between("w", 1, 2), MetadataFilter.after("v", Instant.EPOCH)))
+          )
         )
       val (sql, params) = PgMetadataFilterSql(filter)
       sql.count(_ == '?') shouldBe params.size

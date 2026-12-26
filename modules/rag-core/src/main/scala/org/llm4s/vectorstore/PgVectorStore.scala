@@ -202,8 +202,7 @@ final class PgVectorStore private (
     filter: Option[MetadataFilter]
   ): Result[Seq[ScoredRecord]] =
     Try {
-      withConnection { conn =>
-        val (whereClause, params) = filter.map(filterToSql).getOrElse(("TRUE", Seq.empty))
+      withFilter(filter) { (conn, whereClause, params) =>
 
         // Only rows of the query's dimension can be compared, and ordering by `embedding::vector(n)` within them is
         // the expression `createHnswIndex` indexes, so an index is used when one exists (#3005). The cosine distance
@@ -380,26 +379,26 @@ final class PgVectorStore private (
 
   override def deleteByFilter(filter: MetadataFilter): Result[Long] =
     Try {
-      withConnection { conn =>
-        val (whereClause, params) = filterToSql(filter)
-        val sql                   = s"DELETE FROM $tableName WHERE $whereClause"
+      withFilter(Some(filter)) { (conn, whereClause, params) =>
+        val sql = s"DELETE FROM $tableName WHERE $whereClause"
 
         Using.resource(conn.prepareStatement(sql)) { stmt =>
           params.zipWithIndex.foreach { case (param, idx) =>
             setParameter(stmt, idx + 1, param)
           }
-          stmt.executeUpdate().toLong
+          Right(stmt.executeUpdate().toLong)
         }
       }
-    }.toEither.left.map(e =>
-      ProcessingError("pgvector-store", s"Failed to delete by filter: ${Redaction.scrubKnown(e.getMessage)}")
-    )
+    }.toEither.left
+      .map[LLMError](e =>
+        ProcessingError("pgvector-store", s"Failed to delete by filter: ${Redaction.scrubKnown(e.getMessage)}")
+      )
+      .flatMap(identity)
 
   override def count(filter: Option[MetadataFilter]): Result[Long] =
     Try {
-      withConnection { conn =>
-        val (whereClause, params) = filter.map(filterToSql).getOrElse(("TRUE", Seq.empty))
-        val sql                   = s"SELECT COUNT(*) FROM $tableName WHERE $whereClause"
+      withFilter(filter) { (conn, whereClause, params) =>
+        val sql = s"SELECT COUNT(*) FROM $tableName WHERE $whereClause"
 
         Using.resource(conn.prepareStatement(sql)) { stmt =>
           params.zipWithIndex.foreach { case (param, idx) =>
@@ -407,18 +406,17 @@ final class PgVectorStore private (
           }
           Using.resource(stmt.executeQuery()) { rs =>
             rs.next()
-            rs.getLong(1)
+            Right(rs.getLong(1))
           }
         }
       }
-    }.toEither.left.map(e =>
-      ProcessingError("pgvector-store", s"Failed to count: ${Redaction.scrubKnown(e.getMessage)}")
-    )
+    }.toEither.left
+      .map[LLMError](e => ProcessingError("pgvector-store", s"Failed to count: ${Redaction.scrubKnown(e.getMessage)}"))
+      .flatMap(identity)
 
   override def list(limit: Int, offset: Int, filter: Option[MetadataFilter]): Result[Seq[VectorRecord]] =
     Try {
-      withConnection { conn =>
-        val (whereClause, params) = filter.map(filterToSql).getOrElse(("TRUE", Seq.empty))
+      withFilter(filter) { (conn, whereClause, params) =>
         val sql = s"SELECT * FROM $tableName WHERE $whereClause ORDER BY created_at, id LIMIT ? OFFSET ?"
 
         Using.resource(conn.prepareStatement(sql)) { stmt =>
@@ -527,7 +525,13 @@ final class PgVectorStore private (
     }
   }
 
-  private def filterToSql(filter: MetadataFilter): (String, Seq[Any]) = PgMetadataFilterSql(filter)
+  /** [[withConnection]], with `filter` as SQL this server can run; a filter it cannot run is refused. */
+  private def withFilter[A](filter: Option[MetadataFilter])(
+    f: (Connection, String, Seq[String]) => Result[A]
+  ): Result[A] =
+    withConnection { conn =>
+      PgMetadataFilterSql.forServer(conn, filter).flatMap { case (condition, params) => f(conn, condition, params) }
+    }
 
   private def setParameter(stmt: PreparedStatement, index: Int, value: Any): Unit = value match {
     case s: String  => stmt.setString(index, s)

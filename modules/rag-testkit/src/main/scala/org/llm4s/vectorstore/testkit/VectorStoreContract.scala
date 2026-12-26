@@ -4,6 +4,7 @@ import org.llm4s.annotation.Experimental
 import org.llm4s.vectorstore.{ MetadataFilter, ScoredRecord, VectorRecord, VectorStore }
 import org.llm4s.vectorstore.MetadataFilter._
 
+import java.time.Instant
 import scala.util.Random
 
 /**
@@ -55,6 +56,12 @@ trait VectorStoreContract extends StoreContractCases[VectorStore] {
    * `false` unless a store says otherwise, so a store written before these filters existed is not broken by them.
    */
   protected def supportsRanges: Boolean = false
+
+  /**
+   * Whether the backend compares times in `CompareTime`. When `false`, the contract checks that it refuses such a
+   * filter, as for [[supportsRanges]].
+   */
+  protected def supportsTimes: Boolean = false
 
   /**
    * The lowest score the backend gives a vector pointing away from the query: `0`, as `(1 + cos) / 2` gives, unless
@@ -258,9 +265,23 @@ trait VectorStoreContract extends StoreContractCases[VectorStore] {
   }
 
   contractCase("the range filters select by number, or are refused when the store cannot compare numbers") { store =>
+    checkComparisons(store, supportsRanges, MetadataFilterMatrix.rangeCases, Gt("rank", 9))
+  }
+
+  contractCase("the time filters select by time, or are refused when the store cannot compare times") { store =>
+    checkComparisons(store, supportsTimes, MetadataFilterMatrix.timeCases, MetadataFilter.after("at", Instant.EPOCH))
+  }
+
+  /** The store selects what `cases` state in every method that takes a filter, or refuses `filter` in every one. */
+  private def checkComparisons(
+    store: VectorStore,
+    supported: Boolean,
+    cases: Seq[MetadataFilterMatrix.Case],
+    filter: MetadataFilter
+  ): Unit = {
     ok(store.upsertBatch(matrixRecords))
-    if (supportsRanges) {
-      MetadataFilterMatrix.rangeCases.foreach { c =>
+    if (supported) {
+      cases.foreach { c =>
         withClue(c.filter) {
           ids(ok(store.list(limit = 100, filter = Some(c.filter)))) shouldBe c.expected
           ok(store.count(Some(c.filter))) shouldBe c.expected.size.toLong
@@ -272,7 +293,6 @@ trait VectorStoreContract extends StoreContractCases[VectorStore] {
         }
       }
     } else {
-      val filter = Gt("rank", 9)
       def refused[A](result: org.llm4s.types.Result[A]): Unit = result match {
         case Left(_: org.llm4s.error.ValidationError) => ()
         case other                                    => fail(s"expected a ValidationError, got $other")

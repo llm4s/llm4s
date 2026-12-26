@@ -444,6 +444,10 @@ final class SQLiteVectorStore private (
     case MetadataFilter.Lt(key, bound)  => range(key, "<", bound)
     case MetadataFilter.Lte(key, bound) => range(key, "<=", bound)
 
+    case MetadataFilter.CompareTime(key, op, value) =>
+      val (operator, millis) = TimeMetadata.bound(op, value)
+      (metadataEntry(TimeMetadata.sqlite(operator)), Seq(key, millis.toString))
+
     case MetadataFilter.And(left, right) =>
       val (leftSql, leftParams)   = filterToSql(left)
       val (rightSql, rightParams) = filterToSql(right)

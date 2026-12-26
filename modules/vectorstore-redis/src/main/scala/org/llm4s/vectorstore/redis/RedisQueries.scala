@@ -111,8 +111,8 @@ private[redis] object RedisQueries {
       case In(key, values) =>
         Expr(s"@$TagsField:{${values.toSeq.sorted.map(entryTag(key, _)).mkString(" | ")}}")
       case HasKey(key) => Expr(s"@$KeysField:{${keyTag(key)}}")
-      // the store refuses a range filter before it gets here; if one did, match nothing, never everything
-      case _: Gt | _: Gte | _: Lt | _: Lte => Nothing
+      // the store refuses these before they get here; if one did, match nothing, never everything
+      case _: Gt | _: Gte | _: Lt | _: Lte | _: CompareTime => Nothing
       case Contains(key, substring) =>
         val pattern = if (substring.isEmpty) s"${keyTag(key)}x*" else s"${keyTag(key)}x*${hex(substring)}*"
         Expr(s"@$TagsField:{w'$pattern'}")
