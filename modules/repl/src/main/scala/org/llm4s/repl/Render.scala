@@ -67,7 +67,9 @@ private[repl] object Render {
     if (messages.isEmpty) "(no messages yet)" else messages.map(message).mkString("\n")
 
   private def preview(text: String): String = {
-    val oneLine = text.replace('\n', ' ')
-    if (oneLine.length > PreviewLength) oneLine.take(PreviewLength - 3) + "..." else oneLine
+    // Every line break, so no carriage return reaches a terminal, and never half an emoji (#4359)
+    val oneLine = text.replaceAll("\\r\\n|\\r|\\n", " ")
+    if (oneLine.length > PreviewLength) org.llm4s.util.CodePointBoundary.take(oneLine, PreviewLength - 3) + "..."
+    else oneLine
   }
 }
