@@ -8,6 +8,7 @@ import org.llm4s.error.{ CancelledError, LLMError, ProcessingError, ValidationEr
 import org.llm4s.security.Secret
 import org.llm4s.types.Result
 import org.llm4s.util.{ DurationRounding, Redaction }
+import org.llm4s.vectorstore.PgErrors
 
 import java.sql.{ Connection, DriverManager, PreparedStatement, ResultSet, SQLException }
 import java.time.{ Instant, OffsetDateTime, ZoneOffset }
@@ -1578,7 +1579,7 @@ object PostgresCheckpointer:
     ProcessingError(
       s"postgres-checkpointer.$operation",
       s"$message (${PostgresSchema.description(context.schema)})",
-      cause
+      cause.map(PgErrors.withoutRow)
     )
 
   private def undecodable(
@@ -1617,7 +1618,7 @@ object PostgresCheckpointer:
 
   /** What went wrong, from an exception: a timeout the server enforced is named as one. */
   private[postgres] def describe(e: Throwable): String =
-    val message = Option(Redaction.scrubKnown(e.getMessage)).getOrElse(e.getClass.getName)
+    val message = PgErrors.message(e)
     sqlState(e) match
       case Some("57014") => s"the call reached its call timeout on the server: $message"
       case Some("55P03") => s"the call waited its whole call timeout for a lock another connection holds: $message"

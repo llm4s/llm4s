@@ -15,7 +15,7 @@ import org.llm4s.security.Secret
 import org.scalatest.funsuite.AnyFunSuite
 import org.scalatest.matchers.should.Matchers
 
-import java.sql.SQLException
+import java.sql.{ BatchUpdateException, SQLException }
 import scala.concurrent.duration._
 
 /** [[PostgresGraphStore]] over scripted connections: what it sends, how it maps rows back, and its transactions. */
@@ -498,6 +498,29 @@ class PostgresGraphStoreUnitSpec extends AnyFunSuite with Matchers {
       case p: ProcessingError =>
         p.message should include("Failed to op: RuntimeException")
         p.cause shouldBe defined
+    }
+  }
+
+  test("a failed batch is reported with the server's error, without the nodes it was writing (#4367)") {
+    val server = new SQLException(
+      "ERROR: unsupported Unicode escape sequence\n  Where: JSON data, line 1: {\"owner\":\"PROPSECRET...",
+      "22P05"
+    )
+    val batch = new BatchUpdateException(
+      "Batch entry 0 INSERT INTO kg_nodes VALUES (('IDSECRET'), ('P'), ('{\"owner\":\"PROPSECRET\"}')::jsonb) was aborted",
+      Array.empty[Int]
+    )
+    batch.setNextException(server)
+    val db   = new ScriptedPostgres(current, failing = Map("INSERT INTO \"kg_unit\".kg_nodes" -> batch))
+    val node = Node("IDSECRET", "P", Map("owner" -> ujson.Str("PROPSECRET")))
+
+    storeOver(db).upsertAll(Graph(Map(node.id -> node), Nil)) match {
+      case Left(e: ProcessingError) =>
+        e.message should endWith("ERROR: unsupported Unicode escape sequence")
+        e.cause.flatMap(PostgresGraphStore.sqlState) shouldBe Some("22P05")
+        (e.formatted should not).include("IDSECRET")
+        (e.formatted should not).include("PROPSECRET")
+      case other => fail(s"expected a ProcessingError, got $other")
     }
   }
 
