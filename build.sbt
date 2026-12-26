@@ -2091,9 +2091,9 @@ lazy val spiffe = (project in file("modules/spiffe"))
       Deps.spiffeCore,
       Deps.spiffeNettyLinux % Runtime,
       Deps.grpcApi,
-      Deps.grpcStub         % Test,
-      Deps.grpcProtobuf     % Test,
-      Deps.scalatest        % Test
+      Deps.grpcStub     % Test,
+      Deps.grpcProtobuf % Test,
+      Deps.scalatest    % Test
     )
   )
 
