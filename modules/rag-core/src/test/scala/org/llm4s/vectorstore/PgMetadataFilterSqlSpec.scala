@@ -110,13 +110,34 @@ class PgMetadataFilterSqlSpec extends AnyWordSpec with Matchers {
       bound(Comparison.Gte, Instant.ofEpochMilli(Long.MaxValue).plusNanos(1)) shouldBe (">=", max)
     }
 
+    "cast an integer only where it is known to fit, on any server version" in {
+      val (sql, params) = PgMetadataFilterSql(CompareInteger("n", Comparison.Gte, Long.MinValue))
+      sql shouldBe
+        "COALESCE(CASE WHEN metadata->>? ~ '^-{0,1}0*[0-9]{1,19}$' THEN " +
+        "CASE WHEN CAST(metadata->>? AS numeric) BETWEEN -9223372036854775808 AND 9223372036854775807 " +
+        "THEN CAST(metadata->>? AS bigint) >= CAST(? AS bigint) END END, FALSE)"
+      params shouldBe Seq("n", "n", "n", "-9223372036854775808")
+      sql.count(_ == '?') shouldBe params.size
+      Seq("\\", "pg_input_is_valid", "double precision").foreach(text => (sql should not).include(text))
+      Comparison.values.foreach { op =>
+        PgMetadataFilterSql(CompareInteger("n", op, 1))._1 should include(s" ${op.sql} CAST(? AS bigint)")
+      }
+      PgMetadataFilterSql(Not(CompareInteger("n", Comparison.Gt, 1)))._1 should startWith("NOT (COALESCE(CASE WHEN")
+    }
+
     "bind exactly as many parameters as the SQL has placeholders" in {
       val filter =
         And(
           Not(In("x", Set("1", "2", "3"))),
           Or(
             Contains("y", "?"),
-            Or(Not(HasKey("z")), Or(MetadataFilter.between("w", 1, 2), MetadataFilter.after("v", Instant.EPOCH)))
+            Or(
+              Not(HasKey("z")),
+              Or(
+                MetadataFilter.between("w", 1, 2),
+                And(MetadataFilter.after("v", Instant.EPOCH), CompareInteger("u", Comparison.Lt, 3))
+              )
+            )
           )
         )
       val (sql, params) = PgMetadataFilterSql(filter)

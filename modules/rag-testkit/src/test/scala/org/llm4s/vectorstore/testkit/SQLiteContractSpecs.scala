@@ -50,6 +50,7 @@ class InMemorySQLiteVectorStoreContractSpec extends AnyFunSuite with VectorStore
   override protected def knownFailures: Map[String, String] = SQLiteKnownFailures.vectorStore
   override protected def supportsRanges: Boolean            = true
   override protected def supportsTimes: Boolean             = true
+  override protected def supportsIntegers: Boolean          = true
 }
 
 /** `SQLiteVectorStore` over a file passes the contract. */
@@ -60,6 +61,7 @@ class FileSQLiteVectorStoreContractSpec extends AnyFunSuite with VectorStoreCont
   override protected def knownFailures: Map[String, String] = SQLiteKnownFailures.vectorStore
   override protected def supportsRanges: Boolean            = true
   override protected def supportsTimes: Boolean             = true
+  override protected def supportsIntegers: Boolean          = true
 }
 
 /** The default keyword backend, `KeywordIndex.inMemory()`, passes the contract. */
@@ -69,6 +71,7 @@ class InMemorySQLiteKeywordIndexContractSpec extends AnyFunSuite with KeywordInd
   override protected def knownFailures: Map[String, String] = SQLiteKnownFailures.keywordIndex
   override protected def supportsRanges: Boolean            = true
   override protected def supportsTimes: Boolean             = true
+  override protected def supportsIntegers: Boolean          = true
   override protected def unsupported: Map[String, String]   = SQLiteKnownFailures.unicode61Unsupported
 }
 
@@ -80,6 +83,7 @@ class FileSQLiteKeywordIndexContractSpec extends AnyFunSuite with KeywordIndexCo
   override protected def knownFailures: Map[String, String] = SQLiteKnownFailures.keywordIndex
   override protected def supportsRanges: Boolean            = true
   override protected def supportsTimes: Boolean             = true
+  override protected def supportsIntegers: Boolean          = true
   override protected def unsupported: Map[String, String]   = SQLiteKnownFailures.unicode61Unsupported
 }
 
@@ -91,6 +95,7 @@ class InMemoryTrigramSQLiteKeywordIndexContractSpec extends AnyFunSuite with Key
   override protected def knownFailures: Map[String, String] = SQLiteKnownFailures.keywordIndex
   override protected def supportsRanges: Boolean            = true
   override protected def supportsTimes: Boolean             = true
+  override protected def supportsIntegers: Boolean          = true
 }
 
 /** `SQLiteKeywordIndex` over a file with the `Trigram` tokenizer passes the whole contract (#3026). */
@@ -103,4 +108,5 @@ class FileTrigramSQLiteKeywordIndexContractSpec extends AnyFunSuite with Keyword
   override protected def knownFailures: Map[String, String] = SQLiteKnownFailures.keywordIndex
   override protected def supportsRanges: Boolean            = true
   override protected def supportsTimes: Boolean             = true
+  override protected def supportsIntegers: Boolean          = true
 }

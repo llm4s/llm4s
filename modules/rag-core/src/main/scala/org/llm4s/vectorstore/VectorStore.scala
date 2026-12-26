@@ -310,13 +310,29 @@ object MetadataFilter {
   /** Match records whose metadata value of `key`, read as a number, is from `from` to `to`, both included. */
   def between(key: String, from: Double, to: Double): MetadataFilter = And(Gte(key, from), Lte(key, to))
 
-  /** How a [[CompareTime]] compares the metadata value, on the left, with its bound. */
+  /** How a [[CompareInteger]] or a [[CompareTime]] compares the metadata value, on the left, with its bound. */
   enum Comparison(private[llm4s] val sql: String) {
     case Gt  extends Comparison(">")
     case Gte extends Comparison(">=")
     case Lt  extends Comparison("<")
     case Lte extends Comparison("<=")
   }
+
+  /**
+   * Match records where the metadata value of `key`, read as an integer, compares with `value` as `op` asks:
+   * `CompareInteger("revision", Comparison.Gt, 9007199254740992L)`.
+   *
+   * Every `Long` is compared exactly. [[Gt]], [[Gte]], [[Lt]] and [[Lte]] compare doubles, which cannot tell some
+   * integers beyond 2^53 (about 9 * 10^15) apart; use those for a value that may have decimals.
+   *
+   * A value is an integer when it is digits, with an optional minus sign, that fit in a `Long`; `007` is 7. `7.0`,
+   * `+7`, `1e3`, a larger number, any other text and a missing key are not: no comparison matches them, so
+   * `Not(CompareInteger(...))` keeps the record, as `Not(Equals(...))` keeps one without the key.
+   *
+   * The SQLite and PostgreSQL stores run it. Any other store refuses it with a
+   * [[org.llm4s.error.ValidationError]].
+   */
+  final case class CompareInteger(key: String, op: Comparison, value: Long) extends MetadataFilter
 
   /**
    * Match records where the metadata value of `key`, read as a time, compares with `value` as `op` asks:
@@ -352,6 +368,12 @@ object MetadataFilter {
     case _                               => false
   }
 
+  /** Whether `filter` holds a [[CompareInteger]]. */
+  private[llm4s] def usesInteger(filter: MetadataFilter): Boolean = holds(filter) {
+    case _: CompareInteger => true
+    case _                 => false
+  }
+
   /** Whether `filter` holds a [[CompareTime]]. */
   private[llm4s] def usesTime(filter: MetadataFilter): Boolean = holds(filter) {
     case _: CompareTime => true
@@ -363,10 +385,11 @@ object MetadataFilter {
    * filter, and never runs it without the condition.
    */
   private[llm4s] def refuseComparisons(store: String, filter: Option[MetadataFilter]): Option[ValidationError] =
-    Option.when(filter.exists(f => usesRange(f) || usesTime(f)))(
+    Option.when(filter.exists(f => usesRange(f) || usesInteger(f) || usesTime(f)))(
       ValidationError(
         "filter",
-        s"$store does not compare numbers or times in a filter yet: Gt, Gte, Lt, Lte and CompareTime are refused"
+        s"$store does not compare numbers or times in a filter yet: " +
+          "Gt, Gte, Lt, Lte, CompareInteger and CompareTime are refused"
       )
     )
 

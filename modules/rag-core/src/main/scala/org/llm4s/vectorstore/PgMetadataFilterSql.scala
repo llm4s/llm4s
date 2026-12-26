@@ -63,7 +63,8 @@ private[llm4s] object PgMetadataFilterSql {
     case MetadataFilter.Lt(key, bound)  => range(key, "<", bound)
     case MetadataFilter.Lte(key, bound) => range(key, "<=", bound)
 
-    case MetadataFilter.CompareTime(key, op, value) => time(key, op, value)
+    case MetadataFilter.CompareTime(key, op, value)    => time(key, op, value)
+    case MetadataFilter.CompareInteger(key, op, value) => integer(key, op, value)
 
     case MetadataFilter.And(left, right) =>
       val (leftSql, leftParams)   = apply(left)
@@ -95,6 +96,18 @@ private[llm4s] object PgMetadataFilterSql {
         Seq(key, key, key, NumericMetadata.text(bound))
       )
     else ("FALSE", Seq.empty)
+
+  /**
+   * An integer filter, on any PostgreSQL version. `numeric` holds every number that [[IntegerMetadata.PostgresPattern]]
+   * matches, so its cast cannot fail, and the cast to `bigint` is reached only for a value that fits.
+   */
+  private def integer(key: String, op: MetadataFilter.Comparison, value: Long): (String, Seq[String]) =
+    (
+      s"COALESCE(CASE WHEN metadata->>? ~ '${IntegerMetadata.PostgresPattern}' THEN " +
+        s"CASE WHEN CAST(metadata->>? AS numeric) BETWEEN ${Long.MinValue} AND ${Long.MaxValue} " +
+        s"THEN CAST(metadata->>? AS bigint) ${op.sql} CAST(? AS bigint) END END, FALSE)",
+      Seq(key, key, key, value.toString)
+    )
 
   /**
    * A time filter: the value becomes epoch milliseconds, and each cast is reached only where the server says that it
