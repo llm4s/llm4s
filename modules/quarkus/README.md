@@ -28,3 +28,11 @@ mvn install
 
 The tests are `QuarkusExtensionTest` applications over `llm4s-ollama` and a stub Ollama server on a loopback port: no model,
 no key, no Docker. CI's `Kotlin, Java and framework consumers` job runs them, then builds and tests the sample against the extension.
+The same job exercises Ollama Dev Services with a real container. With Docker or Podman running, run that test locally
+from `modules/quarkus` after publishing the llm4s modules:
+
+```bash
+mvn -Dllm4s.test.ollama-dev-services=true -Dtest=OllamaDevServicesTest -Dsurefire.failIfNoSpecifiedTests=false test
+```
+
+If the first image download times out, run `docker pull ollama/ollama:0.13.5` and retry the test.
