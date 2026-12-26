@@ -1,7 +1,7 @@
 package org.llm4s.vectorstore
 
 import com.zaxxer.hikari.{ HikariConfig, HikariDataSource }
-import org.llm4s.error.ProcessingError
+import org.llm4s.error.{ LLMError, ProcessingError, ValidationError }
 import org.llm4s.reranker.{ RerankRequest, Reranker }
 import org.llm4s.types.Result
 import org.llm4s.util.Redaction
@@ -99,7 +99,15 @@ object FusionStrategy {
   val default: FusionStrategy = RRF()
 }
 
-/** What a fused (RRF or weighted) search does when one of its two legs fails and the other succeeds (#2995). */
+/**
+ * What a fused (RRF or weighted) search does when one of its two legs fails and the other succeeds (#2995).
+ *
+ * A refused filter is an error under both cases (#4284): only the caller can fix it, so the search returns it and does
+ * not answer from the other leg, also when the other leg fails for another reason. A [[VectorStore]], [[KeywordIndex]]
+ * or `SearchIndex` refuses a filter that it cannot run with a `ValidationError` whose `field` is `filter`, such as
+ * `ValidationError("filter", "this store does not compare numbers")`. Any other error, a `ValidationError` on another
+ * field included, follows the policy.
+ */
 enum LegFailurePolicy {
 
   /** Answer from the leg that succeeded, and log the failed leg's error as a WARN. The default. */
@@ -115,7 +123,8 @@ private[llm4s] object HybridLegs {
 
   /**
    * Both legs' results; under `Degrade`, an empty list for a failed leg when the other succeeded. When both fail, or
-   * under `Fail`, the first failure: the vector leg's, then the keyword leg's.
+   * under `Fail`, the first failure: the vector leg's, then the keyword leg's. A refused filter comes before all of
+   * this: it is returned whatever the policy and the other leg's result.
    */
   def combine[V, K](
     vector: Result[Seq[V]],
@@ -123,7 +132,9 @@ private[llm4s] object HybridLegs {
     policy: LegFailurePolicy
   ): Result[(Seq[V], Seq[K])] =
     (vector, keyword, policy) match {
-      case (Right(v), Right(k), _) => Right((v, k))
+      case (Left(e), _, _) if refusesFilter(e) => Left(e)
+      case (_, Left(e), _) if refusesFilter(e) => Left(e)
+      case (Right(v), Right(k), _)             => Right((v, k))
       case (Left(e), Right(k), LegFailurePolicy.Degrade) =>
         logger.warn(s"Hybrid search answered from keyword results only: the vector search failed: ${e.message}")
         Right((Seq.empty, k))
@@ -133,6 +144,11 @@ private[llm4s] object HybridLegs {
       case (Left(e), _, _) => Left(e)
       case (_, Left(e), _) => Left(e)
     }
+
+  private def refusesFilter(error: LLMError): Boolean = error match {
+    case e: ValidationError => e.field == "filter"
+    case _                  => false
+  }
 }
 
 /**
