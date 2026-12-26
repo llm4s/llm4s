@@ -114,8 +114,8 @@ class AguiRelayedFollowSpec
   }
 
   /**
-   * Streams `reply` in two halves; its call number `at` sends the second once `rest` is released, and then `tail`, if
-   * there is one, once `end` is.
+   * Streams `reply` in two halves; its call number `at` sends the second once `rest` is released. Then comes
+   * `tail`, if there is one, in that call once `end` is released.
    */
   final private class Halting(reply: String, at: Int = 1, tail: String = "") extends LLMClient {
     private val calls = new AtomicInteger()
@@ -132,13 +132,14 @@ class AguiRelayedFollowSpec
     ): Result[Completion] = {
       val (a, b) = reply.splitAt(reply.length / 2)
       onChunk(StreamedChunk("c", Some(a)))
-      if (calls.incrementAndGet() == at) {
+      val halts = calls.incrementAndGet() == at
+      if (halts) {
         halfway.countDown()
         rest.await(10, TimeUnit.SECONDS)
       } else until(shown())
       onChunk(StreamedChunk("c", Some(b)))
       if (tail.nonEmpty) {
-        end.await(10, TimeUnit.SECONDS)
+        if (halts) end.await(10, TimeUnit.SECONDS)
         onChunk(StreamedChunk("c", Some(tail)))
       }
       complete(conversation, options)
@@ -375,10 +376,13 @@ class AguiRelayedFollowSpec
     val follow = instances.following(first, seen.emit)
     instances.worker.start()
     ended(follow)
+    // the second run waits for a worker until its follower is there
+    instances.worker.shutdown()
     val seenNext = new Seen
     client.follower = seenNext
     val second = instances.submit("r-two", "two")
     val next   = instances.following(second, seenNext.emit)
+    instances.newWorker().start()
     ended(next)
     streamed(checked(seen.all)) shouldBe "the first answer"
     val events = checked(seenNext.all)
@@ -412,7 +416,7 @@ class AguiRelayedFollowSpec
   }
 
   it should "still bring its text when the thread's earlier events were compacted away" in {
-    val client    = new Halting("Deployed to production", at = 2)
+    val client    = new Halting("Deployed to production", at = 2, tail = " today")
     val instances = new Instances(client)
     val thread    = ThreadId("r-compacted")
     val first     = instances.submit(thread.value, "one")
@@ -429,11 +433,13 @@ class AguiRelayedFollowSpec
     eventually(instances.relay.subscribed.get should be >= 2)
     Thread.sleep(200)
     client.rest.countDown()
+    // the first half too, if it had not been sent yet when the subscription was made
+    eventually(streamed(seen.all) should endWith(" production"))
+    client.end.countDown()
     ended(follow)
     val events = checked(seen.all)
-    // the first half too, if it had not been sent yet when the subscription was made
-    streamed(events) should endWith(" production")
-    answer(events) shouldBe "Deployed to production"
+    streamed(events) should endWith(" production today")
+    answer(events) shouldBe "Deployed to production today"
     events.last shouldBe a[RunFinished]
   }
 

@@ -311,7 +311,8 @@ class PostgresLiveRelaySpec extends AnyFlatSpec with Matchers with EitherValues 
   }
 
   it should "count every frame it drops, however they come between two recordings" in over { f =>
-    val relay = f.relay(RelaySettings.default.withOutboundFrames(1))
+    // its `NOTIFY` is held for as long as the frames take
+    val relay = f.relay(RelaySettings.default.withOutboundFrames(1), callTimeout = 1.minute)
     val many  = 50000
     behind(f, relay) {
       relay.publish(frame(2))
