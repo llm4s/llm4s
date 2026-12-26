@@ -1349,13 +1349,24 @@ object PostgresCheckpointer:
     properties.putAll(hikari.getDataSourceProperties)
     Option(hikari.getUsername).foreach(properties.setProperty("user", _))
     Option(hikari.getPassword).foreach(properties.setProperty("password", _))
+    dedicated(properties, config, ListenerApplicationName)
+
+  /**
+   * `properties` with what a dedicated connection, one outside a pool, needs: the store's connection and call timeouts,
+   * and the `ApplicationName` it is shown as.
+   */
+  private[postgres] def dedicated(
+    properties: java.util.Properties,
+    config: PostgresCheckpointerConfig,
+    applicationName: String
+  ): java.util.Properties =
     // whole seconds, rounded up: the driver reads 0 as no timeout
     val connectSeconds = math.max(1L, (config.connectionTimeout.toMillis + 999) / 1000)
     properties.setProperty("connectTimeout", connectSeconds.toString)
     properties.setProperty("loginTimeout", connectSeconds.toString)
     properties.setProperty("socketTimeout", socketTimeoutSeconds(config.callTimeout).toString)
     properties.setProperty("tcpKeepAlive", "true")
-    properties.setProperty("ApplicationName", ListenerApplicationName)
+    properties.setProperty("ApplicationName", applicationName)
     properties
 
   /** The database server's clock, read once a call holds its locks. */

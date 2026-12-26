@@ -11,7 +11,7 @@ module: llm4s-agent
 
 # RFC 0015: A relay for live events across instances
 
-- **Status:** Accepted (2026-12-22), with the two amendments under [Decisions](#decisions); slices R1 and R2
+- **Status:** Accepted (2026-12-22), with the two amendments under [Decisions](#decisions); slices R1 to R3
   implemented for 1.2.0
 - **Author(s):** @Somay-kousis
 - **Tracking issue:** [#3458](https://github.com/llm4s/llm4s/issues/3458)
@@ -359,9 +359,11 @@ enum RelayProtection:
   case Sealed(keys: EncryptionKeySource, settings: EncryptionSettings)
   case Plaintext
 object PostgresLiveRelay:
-  def open(config: PostgresCheckpointerConfig, protection: RelayProtection,
+  def open(jdbcUrl: String, user: String, password: Secret, protection: RelayProtection,
+           config: PostgresCheckpointerConfig = PostgresCheckpointerConfig.default,
            settings: RelaySettings = RelaySettings.default,
-           postgres: PostgresRelaySettings = PostgresRelaySettings.default): Result[LiveRelay]
+           postgres: PostgresRelaySettings = PostgresRelaySettings.default,
+           metrics: MetricsCollector = MetricsCollector.noop): Result[LiveRelay]
 
 final case class PostgresRelaySettings private (
   queueGuard: Double,               // 0.25 of PostgreSQL's notification queue
@@ -370,8 +372,8 @@ final case class PostgresRelaySettings private (
 ```
 
 `RelayProtection` has no default: a deployment names `Plaintext` to send content in the clear, as an AG-UI server names
-`AguiScope.Unscoped`. One channel per schema, `llm4s_live_<schema>` (hashed past 63 bytes, as `channelFor` does,
-`ChangeNotifier.scala:215-221`), on two dedicated connections outside the store's pool: one listens, one sends in
+`AguiScope.Unscoped`. One channel per schema, `llm4s_live_<schema>` (hashed past 63 bytes, by
+`ChannelListener.channelFor`, as the store's is), on two dedicated connections outside the store's pool: one listens, one sends in
 autocommit.
 
 What the PostgreSQL documentation says, and what the relay does about it (checked 2026-12-15 against the
@@ -384,9 +386,9 @@ What the PostgreSQL documentation says, and what the relay does about it (checke
   group id per frame and `i of n`. A group not complete within `holdFor` is dropped. One event over `maxEventBytes` is
   not sent and is counted in the next `firstIndex`.
 - **Order.** Notifications of one transaction arrive in the order sent, and those of different transactions in commit
-  order. The sender's autocommit connection makes each part its own transaction, so one publisher's parts arrive in
-  order; nothing is promised across publishers, and nothing needs to be. Identical payloads in one transaction are
-  folded into one; autocommit sends never share a transaction, and each part's header differs.
+  order. One connection sends a relay's parts, so one publisher's parts arrive in order; nothing is promised across
+  publishers, and nothing needs to be. Identical payloads in one transaction are folded into one; each part's header
+  differs, so none are.
 - **Queue size.** The queue is "8GB in a standard installation" and is cluster-wide. From PostgreSQL 17 its size is
   `max_notify_queue_pages` (default 1048576 pages of 8 KB, set at server start); PostgreSQL 16's documentation names
   no setting. "If this queue becomes full, transactions calling `NOTIFY` will fail at commit": the store's own commit
@@ -394,16 +396,17 @@ What the PostgreSQL documentation says, and what the relay does about it (checke
   filling the queue would fail commits. The sender therefore reads `pg_notification_queue_usage()` ("the fraction of
   the queue that is currently occupied") at most once a second and drops frames, counted, above `queueGuard` (0.25).
 - **The commit lock.** A transaction that sent a `NOTIFY` takes one lock for the whole cluster as it commits and holds
-  it until the commit is complete, its WAL flush included
+  it until the commit is complete
   ([pgsql-hackers](https://www.postgresql.org/message-id/54e97953-34e2-4400-8ae1-8128671df3a0%40app.fastmail.com)), so
-  such commits run one at a time. At the default `flushEvery` a streaming run can send about 20 frames a second, each
-  part its own transaction, and every checkpoint commit takes the same lock for its hint: relay traffic can slow the
-  store's commits long before the queue fills, and the queue guard does not see it. Slice R3 therefore measures
-  checkpoint commit latency with the relay off and on, over a growing number of runs streaming at once, and publishes
-  the numbers in the guide with the load they hold for. It sets its defaults from them: `flushEvery`, and whether the
-  sending connection uses `synchronous_commit = off`, which should shorten the time the lock is held and risks only live
-  detail. If the relay slows commits materially at a load the guide would recommend, the channel design comes back to
-  the maintainers before R3 ships.
+  such commits run one at a time, and every checkpoint commit takes the same lock for its hint. A checkpoint holds it
+  across its WAL flush. The relay's transactions do not: one that only notifies has written no WAL when it commits, and
+  `RecordTransactionCommit` waits for a flush only `if ((wrote_xlog && markXidCommitted && ...` (`xact.c`, read in the 16, 17 and
+  18 stable branches on 2026-12-24; this RFC first said that each part holds the lock for a flush). So the relay hardly
+  delays the store, but the store delays the relay, whose every transaction waits behind the commits before it. With a
+  transaction for each part, a server that takes long to flush lets through little more than a part for each commit,
+  and frames are lost. The relay therefore sends what waits in one transaction, up to 256 parts. It sets no
+  `synchronous_commit`, which changes nothing for it, and `flushEvery` keeps its default. The measurements are in
+  `modules/it/POSTGRES-RELAY-BASELINE.md`.
 - **A stalled listener.** "No cleanup can take place if a session executes `LISTEN` and then enters a transaction for
   a very long time." The listener connection never opens a transaction, and `onFrame` never blocks it.
 - **Silent failures.** A hot standby refuses `LISTEN` and `NOTIFY`
@@ -469,7 +472,7 @@ None: everything is opt-in. R1 adds a `changelog.d/agent-runtime/3458.md` fragme
 sections; R3 adds the PostgreSQL module's line. A deployment turns the relay on per runtime:
 
 ```scala
-val relay   = PostgresLiveRelay.open(config, RelayProtection.Sealed(keys, EncryptionSettings.default))
+val relay   = PostgresLiveRelay.open(jdbcUrl, user, password, RelayProtection.Sealed(keys))
 val runtime = relay.map(r => new GraphRuntime(store, relay = r))
 ```
 

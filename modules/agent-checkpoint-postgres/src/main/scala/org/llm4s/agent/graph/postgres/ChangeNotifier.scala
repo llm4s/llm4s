@@ -4,16 +4,13 @@ import org.llm4s.agent.graph.{ Checkpointer, ThreadId }
 import org.llm4s.agent.service.EntryId
 import org.llm4s.error.CancelledError
 import org.llm4s.types.Result
-import org.llm4s.util.Redaction
-import org.postgresql.PGConnection
+import org.postgresql.PGNotification
 import org.slf4j.LoggerFactory
 
 import java.sql.Connection
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.{ ConcurrentHashMap, Semaphore, TimeUnit }
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
-import scala.util.{ Try, Using }
 
 /**
  * A [[PostgresCheckpointer]]'s change notification (design 4.51): one dedicated connection that `LISTEN`s on the
@@ -25,11 +22,8 @@ import scala.util.{ Try, Using }
  * itself, only on their own `timeout`, so a listener that is connecting, lost or stalled leaves each call bounded and
  * the store polling under its callers' `WatchPolicy` until it listens again.
  *
- * The listener starts with the first waiter and lives until [[close]], on a daemon thread of its own: connect, `LISTEN`,
- * wake every waiter (so anything committed before the `LISTEN` took effect is read), then receive notifications,
- * running a bounded heartbeat (`SELECT 1`, aborted after `callTimeout`) whenever `callTimeout` passes without one, so
- * a connection the network lost silently is noticed. A connection that fails is discarded, and connecting is retried
- * with a backoff from 100 ms up to `callTimeout`.
+ * The listener ([[ChannelListener]]) starts with the first waiter and lives until [[close]]. As it begins to listen it
+ * wakes every waiter, so anything committed before the `LISTEN` took effect is read.
  */
 final private[postgres] class ChangeNotifier(
   val channel: String,
@@ -39,21 +33,18 @@ final private[postgres] class ChangeNotifier(
 ):
   import ChangeNotifier.*
 
-  private val waiters                                  = new ConcurrentHashMap[String, java.util.Set[Waiter]]()
-  private val started                                  = new AtomicBoolean(false)
-  private val opened                                   = new java.util.concurrent.atomic.AtomicInteger(0)
-  @volatile private var closed                         = false
-  @volatile private var current: Option[Listen]        = None
-  @volatile private var listenerThread: Option[Thread] = None
+  private val waiters = new ConcurrentHashMap[String, java.util.Set[Waiter]]()
+  private val listener =
+    new ChannelListener(channel, connect, callTimeout, s"llm4s-postgres-checkpointer-listener-$name", new Waking(this))
 
   /** Whether the listener is connected and `LISTEN`ing: a commit then wakes its waiters as soon as it is delivered. */
-  def listening: Boolean = current.isDefined
+  def listening: Boolean = listener.listening
 
   /** The listening connection's backend process id, while it is listening: for tests that kill it. */
-  def listenerPid: Option[Int] = current.map(_.pid)
+  def listenerPid: Option[Int] = listener.pid
 
   /** How many listening connections it has opened: one, unless one was lost. */
-  def connectionsOpened: Int = opened.get
+  def connectionsOpened: Int = listener.connectionsOpened
 
   /**
    * A waiter for commits on `threadId`, registered before the caller reads the log, so a commit that lands after that
@@ -75,7 +66,7 @@ final private[postgres] class ChangeNotifier(
         set
       }
     ): Unit
-    if !closed && started.compareAndSet(false, true) then start()
+    listener.start()
     waiter
 
   private[postgres] def remove(waiter: Waiter): Unit =
@@ -96,129 +87,42 @@ final private[postgres] class ChangeNotifier(
 
   /** Stops the listener and closes its connection; every waiter is woken, so it reads again (and finds the store shut). */
   def close(): Unit =
-    closed = true
-    current.foreach(listen => abort(listen.connection))
-    listenerThread.foreach(_.interrupt())
+    listener.close()
     wakeAll()
-
-  private def start(): Unit =
-    val thread =
-      Thread.ofPlatform().daemon(true).name(s"llm4s-postgres-checkpointer-listener-$name").unstarted(() => run())
-    listenerThread = Some(thread)
-    thread.start()
-
-  private def run(): Unit =
-    var backoff              = InitialBackoff
-    var warned: Option[Long] = None
-    var permanent            = false
-    while !closed && !permanent do
-      listen() match
-        case Left(Unlistenable.Never(problem)) =>
-          // a connection that is not PostgreSQL's never will be: said once, and the store polls from now on (#3098)
-          logger.warn(
-            s"cannot listen on channel $channel: $problem; the store will poll for commits instead (WatchPolicy.pollInterval)"
-          )
-          permanent = true
-        case Left(Unlistenable.Now(problem)) =>
-          // said at once, then at most once a minute while it lasts, so a database that refuses it is seen (#3098)
-          val now = System.nanoTime()
-          if warned.forall(at => now - at >= WarnEvery.toNanos) then
-            logger.warn(s"cannot listen on channel $channel, polling until it can: $problem")
-            warned = Some(now)
-          // the waiters poll meanwhile; each attempt is bounded by the connection's own timeouts, and only close
-          // interrupts this sleep, after which the loop ends
-          CancelledError.catchInterrupt(Thread.sleep(backoff.toMillis)): Unit
-          backoff = (backoff * 2).min(callTimeout.max(InitialBackoff))
-        case Right(listen) =>
-          warned = None
-          backoff = InitialBackoff
-          current = Some(listen)
-          if closed then abort(listen.connection)
-          else
-            logger.info(s"listening for checkpoint commits on channel $channel")
-            // a commit made before the LISTEN took effect sent this store nothing: every waiter reads again
-            wakeAll()
-            receive(listen)
-          current = None
-          abort(listen.connection)
-          // a waiter that saw the listener up waits on notifications alone: woken now, it sees it down and polls
-          wakeAll()
-          if !closed then logger.warn(s"lost the connection listening on channel $channel; polling until it is back")
-
-  /** A connection `LISTEN`ing on the channel, or why there is none: for now, or for good. */
-  private def listen(): Either[Unlistenable, Listen] =
-    Try(connect()).toEither.left.map(e => Unlistenable.Now(describe(e))).flatMap { c =>
-      opened.incrementAndGet(): Unit
-      // the driver's own connection first: one that is not PostgreSQL's never will be
-      val listening = Try(c.unwrap(classOf[PGConnection])).toEither.left
-        .map(e => Unlistenable.Never(s"its connections are not PostgreSQL JDBC connections (${describe(e)})"))
-        .flatMap { pg =>
-          Try {
-            c.setAutoCommit(true)
-            bounded(c)(Using.resource(c.createStatement())(_.execute(s"""LISTEN "$channel"""")): Unit)
-            Listen(c, pg)
-          }.toEither.left.map(e => Unlistenable.Now(describe(e)))
-        }
-      if listening.isLeft then abort(c)
-      listening
-    }
-
-  /** Receives notifications until the connection fails, or the notifier is closed. */
-  private def receive(listen: Listen): Unit =
-    val waitMillis = math.max(1L, callTimeout.toMillis).min(Int.MaxValue.toLong).toInt
-    var healthy    = true
-    while healthy && !closed do
-      Try(listen.pg.getNotifications(waitMillis)) match
-        case scala.util.Failure(_) => healthy = false
-        case scala.util.Success(found) =>
-          val notes = Option(found).toVector.flatten
-          if notes.isEmpty then
-            // quiet for a whole interval: prove the connection still answers, within the call timeout
-            healthy = Try(bounded(listen.connection)(Using.resource(listen.connection.createStatement()) {
-              _.execute("SELECT 1"): Unit
-            })).isSuccess
-          else notes.foreach(note => wake(note.getParameter))
-
-  /** `body` on `c`, which is aborted if `body` runs past the call timeout. */
-  private def bounded[A](c: Connection)(body: => A): A =
-    val watch   = PostgresCheckpointer.Watch.arm(c, callTimeout)
-    val outcome = Try(body)
-    val fired   = !watch.disarm()
-    if fired then throw new java.sql.SQLTimeoutException(PostgresCheckpointer.timedOut(callTimeout))
-    outcome.get
 
 private[postgres] object ChangeNotifier:
 
   private val logger = LoggerFactory.getLogger(classOf[ChangeNotifier])
 
-  private val InitialBackoff: FiniteDuration = 100.millis
+  /** What the listener's news means to a store's waiters. */
+  final private class Waking(notifier: ChangeNotifier) extends ChannelListener.Heard:
+    private def channel = notifier.channel
 
-  /** How often a listener that still cannot listen says so (#3098). */
-  private val WarnEvery: FiniteDuration = 1.minute
+    def cannotListen(problem: String, forGood: Boolean): Unit =
+      if forGood then
+        logger.warn(
+          s"cannot listen on channel $channel: $problem; the store will poll for commits instead (WatchPolicy.pollInterval)"
+        )
+      else logger.warn(s"cannot listen on channel $channel, polling until it can: $problem")
 
-  /** Why there is no listening connection: for now (retried), or for good (never retried). */
-  private enum Unlistenable:
-    case Now(problem: String)
-    case Never(problem: String)
+    def listening(): Unit =
+      logger.info(s"listening for checkpoint commits on channel $channel")
+      // a commit made before the LISTEN took effect sent this store nothing: every waiter reads again
+      notifier.wakeAll()
 
-  /** A failure's message for a log line, its known secrets scrubbed. */
-  private def describe(e: Throwable): String =
-    Redaction.scrubKnown(Option(e.getMessage).getOrElse(e.getClass.getName))
+    def notified(note: PGNotification): Unit = notifier.wake(note.getParameter)
 
-  /** PostgreSQL's longest identifier, which a channel name must fit. */
-  private val MaxChannel = 63
-
-  final private case class Listen(connection: Connection, pg: PGConnection):
-    val pid: Int = pg.getBackendPID
+    def stopped(lost: Boolean): Unit =
+      // a waiter that saw the listener up waits on notifications alone: woken now, it sees it down and polls
+      notifier.wakeAll()
+      if lost then logger.warn(s"lost the connection listening on channel $channel; polling until it is back")
 
   /**
    * The channel of the stores over `schema`: `llm4s_checkpoint_<schema>` where that fits an identifier, and otherwise
    * a hash of the schema after `llm4s_checkpoint.` (a `.` no schema name has), so stores over two schemas of one
    * database never wake each other's waiters.
    */
-  def channelFor(schema: String): String =
-    val readable = s"llm4s_checkpoint_$schema"
-    if readable.length <= MaxChannel then readable else s"llm4s_checkpoint.${digest(schema)}"
+  def channelFor(schema: String): String = ChannelListener.channelFor("llm4s_checkpoint", schema)
 
   /**
    * A thread's notification payload: a 64-bit hash of its id, in hex. Fixed in size and carrying nothing of the thread
@@ -262,10 +166,6 @@ private[postgres] object ChangeNotifier:
   val NotifySql: String = "SELECT pg_notify(?, ?)"
 
   private def digest(value: String): String = org.llm4s.util.Hex.sha256(value).take(16)
-
-  private def abort(c: Connection): Unit =
-    Try(c.abort(command => command.run())): Unit
-    Try(c.close()): Unit
 
   /** One waiting call's wake-up: woken any number of times, each wake ending at most one [[await]]. */
   final class Waiter private[postgres] (private[postgres] val key: String, notifier: ChangeNotifier)
