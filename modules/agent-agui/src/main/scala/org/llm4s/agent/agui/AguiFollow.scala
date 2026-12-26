@@ -269,7 +269,7 @@ final private[agui] class AguiFollow(
 
   private def state(checkpointId: String): Vector[AguiEvent] =
     def read = agent.runtime.checkpoint(threadId, checkpointId, config)
-    // once more, as a read can fail once; after that the closing brings the last state ([[finish]])
+    // once more, as a read can fail once; after that the closing checkpoint gives it, if it is read ([[finish]])
     read.orElse(read) match
       case Right(checkpoint) =>
         stateMissed = false
@@ -338,7 +338,7 @@ final private[agui] class AguiFollow(
             .map(c => AgentResult(threadId, RunId(c.runId), agent.id, s, Vector.empty, UsageSummary(), UsageSummary()))
             .toRight(ProcessingError("queued run", "the closing checkpoint could not be read"))
         }
-        if stateMissed then closing.foreach(c => send(mapper.stateDelta(c)))
+        if stateMissed then closing.foreach(c => send(mapper.lateState(c)))
         send(mapper.finished(result, closing))
 
   /**

@@ -172,6 +172,14 @@ final class AguiMapper private[agui] (
     if !viewing || !begun then Vector.empty
     else viewOf(checkpoint).fold(Vector.empty[AguiEvent])(stateEvents)
 
+  /**
+   * [[stateDelta]] of a checkpoint whose own event has long been answered, as it could not be read then: a message may
+   * have been opened since, and is closed first. For the caller of [[onEvent]] only.
+   */
+  private[agui] def lateState(checkpoint: Checkpoint): Vector[AguiEvent] =
+    val events = stateDelta(checkpoint)
+    if events.isEmpty then Vector.empty else close() ++ events
+
   /** [[stateDelta]] for a state the caller has viewed already: what takes the client from the state last sent to it. */
   private[agui] def stateEvents(value: ujson.Value): Vector[AguiEvent] =
     if !viewing || !begun then Vector.empty

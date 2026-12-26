@@ -141,6 +141,19 @@ class AguiMapperSpec extends AnyFlatSpec with Matchers:
     )
   }
 
+  "A state that could not be read in its place" should "close the message opened since, and only for a state" in {
+    val viewing = AguiOptions.default.withStateView(AguiStateView(c => Right(Some(ujson.Obj("checkpoint" -> c.id)))))
+    val last    = checkpoint(history)
+    val m       = mapper(viewing)
+    m.on(textDelta("a"))
+    valid(m.lateState(last)) shouldBe
+      Vector(TextMessageEnd(text1), StateSnapshot(ujson.Obj("checkpoint" -> last.id)))
+    // the text goes on in a message of its own; the same state again is none, and ends nothing
+    m.on(textDelta("b"))
+    m.lateState(last) shouldBe empty
+    m.on(textDelta("c")) shouldBe Vector(TextMessageContent(s"$text1.2", "c"))
+  }
+
   // ---- a queued run's next attempt: another run, doing again the task the last one did not commit (#3458) ----
 
   /** `event`, as run `r2` sends it, of `task`. */
