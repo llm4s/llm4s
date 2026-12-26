@@ -30,8 +30,8 @@ extension over the [Java API](java). Every snippet on this page is a file of the
 builds and tests against the extension on every pull request.
 
 **Status.** The extension is new ([#2280](https://github.com/llm4s/llm4s/issues/2280)) and **not published**: it is outside the 1.0 scope
-(publishing it with each release comes after 1.0), so build it from this repository as below. It is built and tested against **Quarkus 3.40.1**, in JVM mode only. Dev Services,
-a Dev UI card and native images are not there yet ([What is not supported](#what-is-not-supported)).
+(publishing it with each release comes after 1.0), so build it from this repository as below. It is built and tested against **Quarkus 3.40.1**, in JVM mode only. A Dev UI
+card and native images are not there yet ([What is not supported](#what-is-not-supported)).
 
 ## Run the sample
 
@@ -117,6 +117,24 @@ llm4s.providers.main.model=llama3.2
 - **Profiles and variables.** These are Quarkus properties: `%dev.` and `%test.` profiles and `${...}` expressions work
   as usual, and an environment variable such as `LLM4S_PROVIDERS_MAIN_MODEL` overrides a key that
   `application.properties` declares. A `llm4s.providers` block in an `application.conf` is not read.
+
+### Ollama Dev Services
+
+If the app includes `llm4s-ollama_3`, Quarkus can start Ollama in dev and test mode. With Docker or Podman
+running, omit the chat provider sections and `llm4s.default-provider` for that profile and run
+`mvn quarkus:dev`. Quarkus starts the container, pulls `smollm2:135m-instruct-q4_K_M`, and registers a default
+`JLlmClient` also available as `@Named("ollama-dev")`. For the sample, remove its `llm4s.providers.main.*`
+properties and its default selection before running the `/chat` command above.
+
+| Property | Default | Purpose |
+|---|---|---|
+| `llm4s.ollama.devservices.enabled` | `true` | Set to `false` to turn off the Ollama Dev Service. |
+| `llm4s.ollama.devservices.model` | `smollm2:135m-instruct-q4_K_M` | Model to pull before the application starts. |
+| `llm4s.ollama.devservices.image-name` | `ollama/ollama:0.13.5` | Ollama container image. |
+
+A configured chat provider takes precedence. The global `quarkus.devservices.enabled=false` also turns the
+service off. If the app needs the fallback and no container runtime is available, Quarkus logs how to start a
+runtime or configure an external provider. Production apps still supply their own provider configuration.
 
 ### Checked at build time
 
@@ -257,8 +275,7 @@ The sample took that form before the extension; its last version is at commit
   metadata yet. That work is the spike in [#1463](https://github.com/llm4s/llm4s/issues/1463). Run the application on
   the JVM.
 - **Not yet in the extension** ([#2280](https://github.com/llm4s/llm4s/issues/2280),
-  [#2725](https://github.com/llm4s/llm4s/issues/2725)): Dev Services (an Ollama container in dev and test mode), a Dev
-  UI card, tracing settings, and publication to Maven Central with an entry in `llm4s-bom`.
+  [#2725](https://github.com/llm4s/llm4s/issues/2725)): A Dev UI card, tracing settings, and publication to Maven Central with an entry in `llm4s-bom`.
 - **The agent API from Java.** This page uses `JLlmClient` and `ConversationBuilder` only; the Java agent API is
   still changing.
 

@@ -40,7 +40,7 @@ import org.llm4s.quarkus.runtime.Llm4sRecorder;
 
 class Llm4sProcessor {
 
-    private static final String FEATURE = "llm4s";
+    static final String FEATURE = "llm4s";
 
     private static final DotName NAMED = DotName.createSimple(Named.class);
 
@@ -68,8 +68,10 @@ class Llm4sProcessor {
      * names the property to fix.
      */
     @BuildStep
-    Llm4sClientsBuildItem checkConfiguration() {
+    Llm4sClientsBuildItem checkConfiguration(Optional<OllamaDevServiceBuildItem> ollama) {
         Map<String, String> properties = Llm4sProperties.of(ConfigProvider.getConfig());
+        // Quarkus starts the service after augmentation. The bean plan needs the same section before then.
+        ollama.ifPresent(service -> properties.putAll(service.providerProperties()));
         List<String> problems = FrameworkConfig.problems(properties);
         if (!problems.isEmpty()) {
             throw new ConfigurationException(
