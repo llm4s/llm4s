@@ -94,6 +94,22 @@ class PgSearchIndexHnswSpec extends AnyFlatSpec with Matchers with BeforeAndAfte
       }
     }
 
+  /**
+   * Whether an index build on the table waits for a transaction to end. On a connection of its own: a transaction keeps
+   * the `pg_stat_activity` of its first look.
+   */
+  private def waiting(): Boolean =
+    scala.util.Using.resource(java.sql.DriverManager.getConnection(pgUrl.get, pgUser, pgPassword.reveal)) { conn =>
+      scala.util.Using.resource(conn.createStatement()) { stmt =>
+        stmt
+          .executeQuery(
+            s"SELECT 1 FROM pg_stat_activity WHERE query LIKE 'CREATE INDEX CONCURRENTLY%$tableName%' " +
+              "AND wait_event_type = 'Lock'"
+          )
+          .next()
+      }
+    }
+
   private def scans(indexName: String): Long =
     scala.util.Using.resource(java.sql.DriverManager.getConnection(pgUrl.get, pgUser, pgPassword.reveal)) { conn =>
       scala.util.Using.resource(
@@ -138,14 +154,12 @@ class PgSearchIndexHnswSpec extends AnyFlatSpec with Matchers with BeforeAndAfte
 
   it should "let the schema be initialised again while it builds concurrently (#4283)" in {
     Tier.require(searchIndex.isDefined, "PostgreSQL with pgvector not available")
-    val waits = s"SELECT 1 FROM pg_stat_activity WHERE query LIKE 'CREATE INDEX CONCURRENTLY%$tableName%' " +
-      "AND wait_event_type = 'Lock'"
     scala.util.Using.resource(java.sql.DriverManager.getConnection(pgUrl.get, pgUser, pgPassword.reveal)) { conn =>
       scala.util.Using.resource(conn.createStatement()) { stmt =>
         conn.setAutoCommit(false)
         stmt.execute(s"LOCK TABLE $tableName IN ROW EXCLUSIVE MODE")
         val build = Future(searchIndex.get.createHnswIndex(3, m = 16, efConstruction = 64, concurrently = true))
-        eventually(stmt.executeQuery(waits).next() shouldBe true)
+        eventually(waiting() shouldBe true)
         // waiting for a lock on the table here would be a deadlock with the build
         Await.result(Future(searchIndex.get.initializeSchema()), 20.seconds) shouldBe Right(())
         build.isCompleted shouldBe false
