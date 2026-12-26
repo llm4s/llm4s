@@ -1121,6 +1121,9 @@ final class RAG private (
    * Chunk indices run `0 until n` with no gaps, so a document is stored exactly when its chunk 0 is, and its `n`
    * chunks are the ones carrying `docId` in their metadata, the same way `storedVersion` counts them. The ids are
    * exact, so the chunks of another document whose id starts with `docId-chunk-` are not among them.
+   *
+   * If an older version left a document partially deleted with vector chunk 0 missing, this returns no ids.
+   * Any legacy orphaned keyword chunks need manual cleanup.
    */
   private def storedChunkIds(docId: String): Result[Seq[String]] =
     hybridSearcher.vectorStore.get(chunkId(docId, 0)).flatMap {
