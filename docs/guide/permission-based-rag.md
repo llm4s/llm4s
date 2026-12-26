@@ -723,6 +723,10 @@ val bm25 = for {
 `initializeSchema()` creates the extension and builds the index over the chunks already stored, so nothing is embedded
 again. It fails with a message if the extension is missing or too old; the index never falls back to another ranking.
 
+The first `initializeSchema()` blocks writes to the table while it builds the index, so on a large table run it when
+writes can wait. Switching back to `FullText` keeps the BM25 index, and PostgreSQL goes on updating it on every write.
+To remove it, drop it by hand: `DROP INDEX idx_<table>_content_bm25`.
+
 A query means what it means in [any-word mode](hybrid-search#which-chunks-a-postgresql-keyword-query-finds): quoted
 phrases and `-` exclusions work, and permissions and metadata filters apply inside the query. Scores are higher for
 better matches and work with both fusion strategies.

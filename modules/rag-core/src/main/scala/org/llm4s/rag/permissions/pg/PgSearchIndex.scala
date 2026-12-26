@@ -66,10 +66,10 @@ final class PgSearchIndex private (
   private val logger            = LoggerFactory.getLogger(getClass)
   private val rateLimitedLogger = RateLimitedLogger(logger, throttle = 60.seconds, throttleCount = 100)
   private val keywordBackend: PgKeywordBackend = keywordEngine match {
-    case PgKeywordEngine.FullText    => new FullTextBackend(keywordSearch, logger)
-    case PgKeywordEngine.Bm25(k1, b) =>
+    case PgKeywordEngine.FullText   => new FullTextBackend(keywordSearch, logger)
+    case bm25: PgKeywordEngine.Bm25 =>
       // a query with nothing to rank by, such as only `-word`, is answered as the full-text backend answers it
-      new Bm25Backend(k1, b, new FullTextBackend(PgKeywordSearchOptions.default, logger))
+      new Bm25Backend(bm25.k1, bm25.b, new FullTextBackend(PgKeywordSearchOptions.default, logger))
   }
 
   /**
@@ -81,8 +81,8 @@ final class PgSearchIndex private (
    */
   def withKeywordEngine(engine: PgKeywordEngine): Result[PgSearchIndex] = {
     val valid = engine match {
-      case PgKeywordEngine.Bm25(k1, b) => k1 >= 0.1 && k1 <= 10 && b >= 0 && b <= 1
-      case PgKeywordEngine.FullText    => true
+      case bm25: PgKeywordEngine.Bm25 => bm25.k1 >= 0.1 && bm25.k1 <= 10 && bm25.b >= 0 && bm25.b <= 1
+      case PgKeywordEngine.FullText   => true
     }
     if (valid)
       Right(new PgSearchIndex(dataSource, vectorTableName, _pgConfig, ownsDataSource, keywordSearch, engine))
@@ -234,6 +234,8 @@ final class PgSearchIndex private (
    * the words instead (#4291). `initializeSchema` creates the GIN index this search uses, and `ANALYZE` (autovacuum
    * runs it) the statistics on it that say which words are rare. PostgreSQL shows those to the owner of the table only:
    * for any other role, each search counts words in the first rows instead.
+   *
+   * [[withKeywordEngine]] can have BM25 answer these queries instead, matching as `KeywordMatch.AnyTerm` does.
    */
   override def keywordQuery(
     auth: UserAuthorization,

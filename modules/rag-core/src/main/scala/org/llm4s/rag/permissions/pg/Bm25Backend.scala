@@ -22,58 +22,61 @@ final private[pg] class Bm25Backend(k1: Double, b: Double, fallback: PgKeywordBa
   private val MaxTerms  = 64
 
   private def indexName(tableName: String): String =
-    PgIdentifiers.index(tableName, "_content_bm25").toLowerCase(Locale.ROOT)
+    Bm25Backend.indexName(tableName)
 
   override def initialize(conn: Connection, tableName: String): Result[Unit] =
     Try(conn.getAutoCommit)
       .flatMap { autoCommit =>
         val built = Try {
           conn.setAutoCommit(false)
-          build(conn, indexName(tableName), tableName)
-          conn.commit()
+          val problem = build(conn, indexName(tableName), tableName)
+          if (problem.isEmpty) conn.commit() else conn.rollback()
+          problem
         }.recoverWith { case e =>
           Try(conn.rollback())
           Failure(e)
         }
         val restored = Try(conn.setAutoCommit(autoCommit))
-        built.flatMap(_ => restored)
+        built.flatMap(problem => restored.map(_ => problem))
       }
       .toEither
       .left
-      .map { e =>
-        ProcessingError(Operation, s"BM25 keyword search is not available: ${Redaction.scrubKnown(e.getMessage)}")
-      }
+      .map(e => Redaction.scrubKnown(e.getMessage))
+      .flatMap(_.toLeft(()))
+      .left
+      .map(reason => ProcessingError(Operation, s"BM25 keyword search is not available: $reason"))
 
-  private def build(conn: Connection, index: String, tableName: String): Unit = {
+  /** Creates the extension and the index, and says what is wrong with them, if anything. */
+  private def build(conn: Connection, index: String, tableName: String): Option[String] = {
     Using.resource(conn.createStatement()) { stmt =>
       // so that replicas starting together do not both create the extension or the index
       stmt.execute("SELECT pg_advisory_xact_lock(hashtext('llm4s-pg-bm25'))")
       stmt.execute("CREATE EXTENSION IF NOT EXISTS pg_textsearch")
     }
     val version = column(conn, "SELECT extversion FROM pg_extension WHERE extname = ?", "pg_textsearch")
-    require(
-      version.headOption.exists(Bm25Backend.supported),
-      s"pg_textsearch 1.6.1 or later is needed, found ${version.mkString}. " +
-        "Upgrade it and run ALTER EXTENSION pg_textsearch UPDATE."
-    )
-    Using.resource(conn.createStatement()) { stmt =>
-      // built over the rows already there, so nothing is embedded again
-      stmt.execute(
-        s"CREATE INDEX IF NOT EXISTS $index ON $tableName USING bm25 (content) " +
-          s"WITH (text_config='${PgSearchIndex.TextSearchConfig}', k1=$k1, b=$b)"
+    if (!version.headOption.exists(Bm25Backend.supported))
+      Some(
+        s"pg_textsearch 1.6.1 or later is needed, found ${version.mkString}. " +
+          "Upgrade it and run ALTER EXTENSION pg_textsearch UPDATE."
       )
-      // fails now, not at the first query, if the library cannot be used
-      stmt.execute(s"SELECT to_bm25query('probe', '$index')")
+    else {
+      Using.resource(conn.createStatement()) { stmt =>
+        // built over the rows already there, so nothing is embedded again
+        stmt.execute(
+          s"CREATE INDEX IF NOT EXISTS $index ON $tableName USING bm25 (content) " +
+            s"WITH (text_config='${PgSearchIndex.TextSearchConfig}', k1=$k1, b=$b)"
+        )
+        // fails now, not at the first query, if the library cannot be used
+        stmt.execute(s"SELECT to_bm25query('probe', '$index')")
+      }
+      val options = column(conn, "SELECT unnest(reloptions) FROM pg_class WHERE oid = to_regclass(?)", index)
+        .map(_.split("=", 2))
+        .collect { case Array(key, value) => key -> value }
+        .toMap
+      val same = options.get("k1").flatMap(_.toDoubleOption).contains(k1) &&
+        options.get("b").flatMap(_.toDoubleOption).contains(b)
+      Option.when(!same)(s"Index $index exists with other options than k1=$k1, b=$b. Drop it to rebuild it.")
     }
-    val options = column(conn, "SELECT unnest(reloptions) FROM pg_class WHERE oid = to_regclass(?)", index)
-      .map(_.split("=", 2))
-      .collect { case Array(key, value) => key -> value }
-      .toMap
-    require(
-      options.get("k1").flatMap(_.toDoubleOption).contains(k1) &&
-        options.get("b").flatMap(_.toDoubleOption).contains(b),
-      s"Index $index exists with other options than k1=$k1, b=$b. Drop it to rebuild it."
-    )
   }
 
   private def column(conn: Connection, sql: String, parameter: String): Seq[String] =
@@ -100,7 +103,7 @@ final private[pg] class Bm25Backend(k1: Double, b: Double, fallback: PgKeywordBa
         Using.resource(stmt.executeQuery()) { rs =>
           val words = ArrayBuffer[String]()
           while (rs.next()) words += rs.getString(1)
-          words.take(MaxTerms).toSeq
+          words.toSeq
         }
       }
 
@@ -112,8 +115,9 @@ final private[pg] class Bm25Backend(k1: Double, b: Double, fallback: PgKeywordBa
     queryText: String,
     topK: Int
   ): Seq[KeywordSearchResult] = {
-    val terms  = PgKeywordRanking.terms(queryText)
-    val wanted = searchable(conn, terms.wanted)
+    val terms = PgKeywordRanking.terms(queryText)
+    // only the wanted words are limited: every excluded one must exclude
+    val wanted = searchable(conn, terms.wanted).take(MaxTerms)
     if (wanted.isEmpty) fallback.search(conn, tableName, whereClause, bind, queryText, topK)
     else
       ranked(conn, tableName, whereClause, bind, wanted, searchable(conn, terms.excluded), topK)
@@ -174,6 +178,10 @@ final private[pg] class Bm25Backend(k1: Double, b: Double, fallback: PgKeywordBa
 }
 
 private[pg] object Bm25Backend {
+
+  /** The BM25 index of a vectors table, named from the folded table name, as `dropSchema` finds it. */
+  def indexName(tableName: String): String =
+    PgIdentifiers.index(tableName.toLowerCase(Locale.ROOT), "_content_bm25").toLowerCase(Locale.ROOT)
 
   private val Version = raw"(\d+)\.(\d+)\.(\d+).*".r
 

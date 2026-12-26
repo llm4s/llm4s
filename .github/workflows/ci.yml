@@ -2068,7 +2068,12 @@ jobs:
       # so it is built here and runs beside the pg16 service, on port 5434.
       - name: Start PostgreSQL 17 with pg_textsearch
         run: |
-          docker build -t llm4s-pg-textsearch modules/it/src/test/resources/pg-textsearch
+          # the build downloads from apt and GitHub, so a short outage is retried
+          for attempt in 1 2 3; do
+            docker build -t llm4s-pg-textsearch modules/it/src/test/resources/pg-textsearch && break
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            sleep 30
+          done
           docker run -d --name pg-textsearch -e POSTGRES_PASSWORD=postgres -p 5434:5432 llm4s-pg-textsearch
           for _ in $(seq 1 60); do
             if docker exec pg-textsearch pg_isready -h 127.0.0.1; then exit 0; fi

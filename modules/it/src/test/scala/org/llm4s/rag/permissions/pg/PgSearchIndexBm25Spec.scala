@@ -162,6 +162,54 @@ class PgSearchIndexBm25Spec extends AnyFlatSpec with Matchers with BeforeAndAfte
     }
   }
 
+  it should "apply every exclusion, however many there are" in {
+    val path = leaf("exclusions")
+    ok(index.ingest(path, "both", chunk("walrus zebra")))
+    ok(index.ingest(path, "alone", chunk("walrus alone")))
+
+    val excluded = (1 to 64).map(i => s"-w$i").mkString(" ")
+    search(path, s"walrus $excluded -zebra").map(_.content) shouldBe Seq("walrus alone")
+  }
+
+  it should "rank the chunk with the rarer word higher" in {
+    val path = leaf("rarity")
+    ok(index.ingest(path, "rare", chunk("tamarind banana")))
+    (1 to 9).foreach(i => ok(index.ingest(path, s"common-$i", chunk("quince banana"))))
+
+    search(path, "quince tamarind").head.content shouldBe "tamarind banana"
+  }
+
+  it should "have its index removed by dropSchema" in {
+    Tier.require(url.isDefined, "PGTEXTSEARCH_TEST_URL not set")
+    // dropSchema drops the permission tables every suite shares, so this runs in a database of its own
+    val database = s"llm4s_bm25_reset_${System.currentTimeMillis()}"
+    val own      = url.get.replaceFirst("(//[^/]+/)[^?]+", "$1" + database)
+
+    def run[A](jdbcUrl: String)(f: java.sql.Statement => A): A =
+      Using.resource(java.sql.DriverManager.getConnection(jdbcUrl, user, password)) { conn =>
+        Using.resource(conn.createStatement())(f)
+      }
+    def indexExists(): Boolean = run(own) { stmt =>
+      Using.resource(stmt.executeQuery("SELECT to_regclass('idx_reset_vectors_content_bm25') IS NOT NULL")) { rs =>
+        rs.next() && rs.getBoolean(1)
+      }
+    }
+
+    run(url.get)(_.execute(s"CREATE DATABASE $database"))
+    try {
+      val base = ok(PgSearchIndex.fromJdbcUrl(own, user, Secret(password), "reset_vectors"))
+      try {
+        ok(ok(base.withKeywordEngine(PgKeywordEngine.Bm25())).initializeSchema())
+        indexExists() shouldBe true
+        ok(base.dropSchema())
+        indexExists() shouldBe false
+      } finally base.close()
+    } finally {
+      run(url.get)(_.execute(s"DROP DATABASE IF EXISTS $database WITH (FORCE)"))
+      ()
+    }
+  }
+
   it should "follow a re-ingest, a move and a delete" in {
     val from = leaf("from")
     val to   = leaf("to")
@@ -211,8 +259,8 @@ class PgSearchIndexBm25Spec extends AnyFlatSpec with Matchers with BeforeAndAfte
   }
 
   it should "refuse an existing index with other options, and options out of range" in {
-    ok(both._1.withKeywordEngine(PgKeywordEngine.Bm25(k1 = 2.0))).initializeSchema().isLeft shouldBe true
-    both._1.withKeywordEngine(PgKeywordEngine.Bm25(b = 2.0)).isLeft shouldBe true
+    ok(both._1.withKeywordEngine(PgKeywordEngine.Bm25().withK1(2.0))).initializeSchema().isLeft shouldBe true
+    both._1.withKeywordEngine(PgKeywordEngine.Bm25().withB(2.0)).isLeft shouldBe true
   }
 
   "The pg_textsearch version check" should "accept 1.6.1 and later only" in {

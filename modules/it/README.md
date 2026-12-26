@@ -31,6 +31,17 @@ class PgVectorStoreSpec extends AnyWordSpec with Matchers {
 Tags come from `org.llm4s.it.tags` (see `src/test/java/org/llm4s/it/tags/`). They are Java
 annotations because ScalaTest only honours a whole-suite tag in that form.
 
+### BM25 suites
+
+The BM25 suites need PostgreSQL 17 with pg_textsearch preloaded, and `PGTEXTSEARCH_TEST_URL` pointing at it. From the
+repository root:
+
+```bash
+docker build -t llm4s-pg-textsearch modules/it/src/test/resources/pg-textsearch
+docker run -d --name pg-textsearch -e POSTGRES_PASSWORD=postgres -p 5434:5432 llm4s-pg-textsearch
+export PGTEXTSEARCH_TEST_URL=jdbc:postgresql://localhost:5434/postgres
+```
+
 `sbt "it/testOnly org.llm4s.vectorstore.PgVectorStoreSpec"` still runs a single suite
 whatever tier it is in - the tier filter applies to `test`, not to `testOnly`.
 
