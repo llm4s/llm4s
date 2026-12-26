@@ -1,12 +1,18 @@
 package org.llm4s.agent.graph.postgres
 
-import org.llm4s.agent.graph.ThreadId
+import org.llm4s.agent.graph.{ RelayFrame, RelayRoute, ThreadId }
 import org.llm4s.agent.graph.spi.CheckpointerBackends
 import org.llm4s.config.{ CheckpointerConfigLoader, ReferenceConfig, RuntimeConfigLoader }
 import org.llm4s.it.tags.Docker
+import org.llm4s.metrics.MetricsCollector
 import org.scalatest.EitherValues
+import org.scalatest.concurrent.Eventually
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
+import org.scalatest.time.{ Millis, Seconds, Span }
+
+import java.util.concurrent.{ CountDownLatch, TimeUnit }
+import scala.util.Using
 
 /**
  * Stage 5 slice S5 (#2133, design 4.54): `llm4s.agent.checkpointer.kind = postgres` opens a working
@@ -16,7 +22,10 @@ import org.scalatest.matchers.should.Matchers
  * Tier 2 (`@Docker`): see [[PgCheckpointerDb]].
  */
 @Docker
-class PostgresCheckpointerBackendItSpec extends AnyFlatSpec with Matchers with EitherValues {
+class PostgresCheckpointerBackendItSpec extends AnyFlatSpec with Matchers with EitherValues with Eventually {
+
+  implicit override def patienceConfig: PatienceConfig =
+    PatienceConfig(timeout = Span(10, Seconds), interval = Span(20, Millis))
 
   "kind = postgres" should "open the store the configuration describes, and close its pool with it" in {
     PgCheckpointerDb.require()
@@ -46,6 +55,17 @@ class PostgresCheckpointerBackendItSpec extends AnyFlatSpec with Matchers with E
     store.scheduleStore.value
       .firings(None, org.llm4s.agent.service.ScheduleId.of("absent").toOption.get, 10)
       .value shouldBe empty
+    // and a live relay over the same database and schema, from the same settings (#3458)
+    val settings = CheckpointerConfigLoader.settings(source).value
+    val relay    = PostgresLiveRelay.open(settings, RelayProtection.Plaintext, MetricsCollector.noop).value
+    val other    = PgRelays.open(schema)
+    Using.resource(new AutoCloseable { def close(): Unit = Seq(relay, other).foreach(_.close()) }) { _ =>
+      val seen = new CountDownLatch(1)
+      other.subscribe(ThreadId("t"))(_ => seen.countDown()).value
+      eventually(PgRelays.over(other).listening shouldBe true)
+      relay.publish(RelayFrame(RelayRoute.of(ThreadId("t")), ujson.Obj("events" -> ujson.Arr(0))))
+      seen.await(10, TimeUnit.SECONDS) shouldBe true
+    }
     store.close()
     pg.isClosed shouldBe true
     PgCheckpointerDb.dropSchema(schema)

@@ -35,9 +35,10 @@ import scala.util.Try
  *    the front end to run the tool, and its next input brings the result (RFC 0017). This example takes any name; a real
  *    server lists the ones its own pages ship (`ClientToolPolicy.withAllow`).
  *  - `GET /agui/runs/{entryId}`: a run queued through `POST /threads/{threadId}/runs`, followed wherever a worker runs
- *    it (`AguiRun.follow`): no text events, which are never stored, then the closing `MESSAGES_SNAPSHOT` and terminal
- *    event. As for `GET /runs/{entryId}`: `404` for an id never issued, `410` for an entry reclaimed or
- *    another tenant's (`RunQueue.entry`).
+ *    it (`AguiRun.follow`), then the closing `MESSAGES_SNAPSHOT` and terminal event. Its text and tool calls are never
+ *    stored: they come as they are sent with a relay on (`llm4s.deploy-service.relay`), and otherwise not at all. As
+ *    for `GET /runs/{entryId}`: `404` for an id never issued, `410` for an entry reclaimed or another tenant's
+ *    (`RunQueue.entry`).
  *
  * `X-Tenant-Id` names the tenant, as for [[AgentRoutes]]; nothing in the body picks the tenant, the principal or the
  * llm4s run. That header is not authentication, and this example does not check which user within a tenant owns a

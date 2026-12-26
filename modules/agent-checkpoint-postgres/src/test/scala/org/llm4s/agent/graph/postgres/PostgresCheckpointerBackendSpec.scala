@@ -3,12 +3,14 @@ package org.llm4s.agent.graph.postgres
 import org.llm4s.agent.graph.spi.{ CheckpointerBackends, CheckpointerSettings }
 import org.llm4s.config.{ CheckpointerConfigLoader, ReferenceConfig }
 import org.llm4s.error.ConfigurationError
+import org.llm4s.metrics.MetricsCollector
 import org.llm4s.types.Result
 import org.scalatest.{ EitherValues, OptionValues }
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import scala.concurrent.duration.*
+import scala.util.Using
 
 /**
  * Stage 5 slice S5 (#2133, design 4.54): `llm4s.agent.checkpointer.kind = postgres` through the backend this module
@@ -54,6 +56,17 @@ class PostgresCheckpointerBackendSpec extends AnyFlatSpec with Matchers with Eit
         |}""".stripMargin
     ).value
     c.config shouldBe PostgresCheckpointerConfig("agents", 2.seconds, 500.millis, 3)
+  }
+
+  "The live relay of the same settings" should "be opened with the store's own, and refused where the store is" in {
+    def relay(env: Map[String, String]) =
+      PostgresLiveRelay.open(settings("", env), RelayProtection.Plaintext, MetricsCollector.noop)
+    // it connects when it is first used, so no server is needed
+    val opened = relay(Env).value
+    Using.resource(new AutoCloseable { def close(): Unit = opened.close() })(_ => opened shouldBe a[PostgresLiveRelay])
+    val refused = relay(Env - "LLM4S_CHECKPOINTER_POSTGRES_USER").left.value
+    refused shouldBe a[ConfigurationError]
+    refused.message should include("llm4s.agent.checkpointer.postgres.user")
   }
 
   "A connection with no password" should "use an empty one" in {
