@@ -11,6 +11,7 @@ import org.llm4s.vectorstore.{
   MetadataFilter,
   PgDataSources,
   PgHnswIndex,
+  PgHnswSearch,
   PgIdentifiers,
   PgKeywordRanking,
   PgKeywordSearchOptions,
@@ -104,6 +105,9 @@ final class PgSearchIndex private (
   /**
    * Query for the most similar vectors matching the user's permissions.
    *
+   * An approximate index can give up before it reaches `topK` rows the user may read. A search that finds fewer is
+   * repeated without the index, so it returns `topK` whenever there are that many (#4381).
+   *
    * Note: if the database contains corrupt embeddings, those rows are silently skipped.
    * Because filtering happens after the SQL `LIMIT topK`, fewer than `topK` results may
    * be returned when corrupt rows are present.
@@ -192,9 +196,8 @@ final class PgSearchIndex private (
       val (whereClause, bind) = permissionFilter(auth, collectionIds, additionalFilter)
 
       // only rows of the query's dimension compare; the distance becomes (1 + cos) / 2, as in PgVectorStore (#3006)
-      val dim     = queryVector.length
-      val ordered = PgHnswIndex.searchType(conn, vectorTableName, dim)
-      val sql = s"""
+      val dim = queryVector.length
+      def sql(ordered: String) = s"""
         SELECT id, embedding, embedding_dim, content, metadata,
                (embedding::vector($dim)) <=> ?::vector($dim) AS distance
         FROM $vectorTableName
@@ -204,29 +207,36 @@ final class PgSearchIndex private (
       """
 
       // the same scan budget as PgVectorStore: a permission filter that admits few rows still gets topK (#3005)
-      org.llm4s.vectorstore.PgHnswSearch.prepare(conn, topK)
+      PgHnswSearch.prepare(conn, topK)
 
-      Using.resource(conn.prepareStatement(sql)) { stmt =>
-        // Query vector for similarity calculation
-        stmt.setString(1, vectorStr)
-        val next = bind(conn, stmt, 2)
-        // Query vector for ordering, then the limit
-        stmt.setString(next, vectorStr)
-        stmt.setInt(next + 1, topK)
+      def run(ordered: String): Seq[ScoredRecord] =
+        Using.resource(conn.prepareStatement(sql(ordered))) { stmt =>
+          // Query vector for similarity calculation
+          stmt.setString(1, vectorStr)
+          val next = bind(conn, stmt, 2)
+          // Query vector for ordering, then the limit
+          stmt.setString(next, vectorStr)
+          stmt.setInt(next + 1, topK)
 
-        Using.resource(stmt.executeQuery()) { rs =>
-          val buffer = ArrayBuffer[ScoredRecord]()
-          while (rs.next())
-            rowToRecord(rs).foreach { record =>
-              buffer += ScoredRecord(
-                record,
-                org.llm4s.vectorstore.VectorScores.fromCosineDistance(rs.getDouble("distance"))
-              )
-            }
-          // a relaxed-order iterative scan may return rows slightly out of order (PgHnswSearch)
-          buffer.toSeq.sortBy(r => (-r.score, r.record.id))
+          Using.resource(stmt.executeQuery()) { rs =>
+            val buffer = ArrayBuffer[ScoredRecord]()
+            while (rs.next())
+              rowToRecord(rs).foreach { record =>
+                buffer += ScoredRecord(
+                  record,
+                  org.llm4s.vectorstore.VectorScores.fromCosineDistance(rs.getDouble("distance"))
+                )
+              }
+            // a relaxed-order iterative scan may return rows slightly out of order (PgHnswSearch)
+            buffer.toSeq.sortBy(r => (-r.score, r.record.id))
+          }
         }
-      }
+
+      val found = run(PgHnswIndex.searchType(conn, vectorTableName, dim))
+      if (found.size < topK && PgHnswSearch.mayStopShort(conn, vectorTableName))
+        // at full precision, also where the index is on `halfvec`
+        PgHnswSearch.exact(conn)(run(s"vector($dim)"))
+      else found
     }
   }.toEither.left.map(e => ProcessingError("pg-search-index-query", Redaction.scrubKnown(e.getMessage)))
 

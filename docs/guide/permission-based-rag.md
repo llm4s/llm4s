@@ -584,7 +584,8 @@ Collection: "hr-docs" (queryableBy: [hr-group])
 **Query Flow:**
 1. Filter collections by user's principals (`queryableBy` check)
 2. Search within accessible collections, filtering by `readableBy`: vector search (`SearchIndex.query`), keyword
-   search (`SearchIndex.keywordQuery`) or both, as the pipeline's fusion strategy says
+   search (`SearchIndex.keywordQuery`) or both, as the pipeline's fusion strategy says. `PgSearchIndex` finds `topK`
+   chunks whenever the user may read that many, [also with an HNSW index](vector-store-pgvector)
 3. Fuse the two result lists (RRF or weighted), then rerank if a reranker is configured
 4. Return permission-filtered results
 

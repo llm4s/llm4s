@@ -107,6 +107,11 @@ pgvector version (`SELECT extversion FROM pg_extension WHERE extname = 'vector'`
 
 PostgreSQL may also answer a search without the HNSW index. That search is exact, and neither limit applies.
 
+A search with permissions (`PgSearchIndex.query`) does not come back short this way. When it finds fewer than `topK`
+chunks and the table has an HNSW or IVFFlat index, it runs again without that index, over every chunk that passes the
+filter. The second search takes longer the more chunks the user may read. It also runs when there are fewer than `topK`
+of them.
+
 Every store scores a search hit `(1 + cos) / 2`: identical vectors 1, orthogonal 0.5, opposite 0. A zero vector has
 no direction and scores 0. On Elasticsearch's default quantised index an opposite vector scores 0.5 (see
 [Elasticsearch](vector-store-elasticsearch)).
