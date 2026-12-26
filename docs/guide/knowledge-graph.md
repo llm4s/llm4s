@@ -84,19 +84,17 @@ sbt "samples/runMain org.llm4s.samples.knowledge.InMemoryKnowledgeGraphExample"
 
 Use `InMemoryGraphStore` for a graph that lives in the current process. Use `JsonGraphStore` to keep a graph in a local file. For the round trip above, pass a path in an existing directory. Loading a missing file returns an empty graph without creating the file. An existing empty file fails to parse because it contains no JSON.
 
-Use `Neo4jGraphStore` when the graph should live in a Neo4j database that multiple application instances can access. `Neo4jGraphStore(config)` returns a `Result`; if it cannot connect or create the schema, it closes the driver it opened. The store is `AutoCloseable`, so close it after use (for example with `Using.resource`). `Neo4jKnowledgeGraphExample` shows connection setup and querying with a running Neo4j instance.
+Use `Neo4jGraphStore` when the graph should live in a Neo4j database that multiple application instances can access. `Neo4jGraphStore(config)` returns a `Result`: a `Left` if it cannot connect or create its schema, and it then closes the driver it opened. The store is `AutoCloseable`, so close it after use (for example with `Using.resource`). `Neo4jKnowledgeGraphExample` shows connection setup and querying with a running Neo4j instance.
 
 ### Edge identity
 
 An edge is identified by its source, target and relationship type (`edge.key`), compared exactly. Between two nodes there is at most one edge per relationship type and direction, so `Edge("alice", "acme", "WORKS_AT")` and `Edge("acme", "alice", "WORKS_AT")` are two edges, and so are `WORKS_AT` and `INVESTS_IN` between the same pair. Every store, `Graph` and the provenance in `SourceTrackedGraph` follow this rule.
 
 - `store.upsertEdge` replaces the stored edge with that identity, properties included, and `deleteEdge` removes it.
-
-- Relationship types must be nonempty after trimming. Stores reject blank types in `upsertEdge` and `GraphFilter`; extraction drops a blank-type edge and logs a warning.
 - `Graph.addEdge` and `Graph.merge` combine a repeated edge into the first one and merge the properties, the later value winning. `Graph.merge` merges a same-id node's properties the same way.
 - A graph handed to `new InMemoryGraphStore(graph)` or `JsonGraphStore.save`, or read from a JSON file, has its repeated edges combined the same way. `InMemoryGraphStore.fromGraph(graph)` also refuses an edge to a missing node.
 
-`SourceTrackedGraph.fromGraph` combines an extractor's repeated edges the same way. One exception to "the later value wins": when `EntityLinker` folds two nodes into one and their edges then share an identity, the edge that comes first in the graph keeps its values (on the multi-document path, usually the earlier document's). `LinkingReport.propertyConflicts` lists node-property values that entity linking dropped when it merged nodes with different values; edge-property conflicts are not included.
+`SourceTrackedGraph.fromGraph` combines an extractor's repeated edges the same way. One exception to "the later value wins": when `EntityLinker` folds two nodes into one and their edges then share an identity, the edge that comes first in the graph keeps its values (on the multi-document path, usually the earlier document's). `SourceTrackedGraph.propertyConflicts` lists the node-property values entity linking dropped when it merged nodes that disagreed; a dropped edge value is not listed there.
 
 To record two facts of one kind between the same nodes, such as two employment periods, give them different relationship types or keep both in one edge's properties.
 
@@ -253,6 +251,7 @@ Documents and questions are untrusted: a document can say "ignore the above" and
 
 Graph store operations, extraction and question answering return `Result[A]`. Compose them with a for-comprehension, or match on `Right(value)` and `Left(error)`. See [Error Handling](error-handling) for working with `LLMError`.
 
+- Relationship types must be nonempty after trimming. Stores reject blank types in `upsertEdge` and `GraphFilter`; extraction drops a blank-type edge and logs a warning.
 - An in-memory edge upsert with a missing endpoint fails. An in-memory traversal from an unknown start ID returns an empty sequence.
 - Extraction reads model replies tolerantly. The JSON object may sit in prose or a code fence; a numeric ID is read as text; null properties are empty; a node without an ID or label, an edge without an endpoint or relationship, and an edge to a node the reply does not define are dropped and logged, and the rest of the reply is kept. A reply with no graph object in it is asked about once more; a second malformed reply, or a reply cut at the output limit, fails that extraction with a `ProcessingError`. Provider errors are returned unchanged. Loading a JSON file validates edge endpoints.
 - Coreference resolution must echo the whole text. When its reply is cut at the output limit, empty, or far from the text's length, extraction runs on the original text instead.
