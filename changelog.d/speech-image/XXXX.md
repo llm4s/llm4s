@@ -1,1 +1,0 @@
-- **Fixed** The vision clients no longer post to a path with `//` when `baseUrl` ends in `/` ([#XXXX](https://github.com/llm4s/llm4s/issues/XXXX)).
