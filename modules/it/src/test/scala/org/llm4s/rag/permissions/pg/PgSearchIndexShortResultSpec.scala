@@ -17,8 +17,10 @@ import scala.util.Using
 /**
  * A permission search gets `topK` rows when the HNSW index scan gives up before it reaches a row the user may read
  * (#4381): 2,000 vectors close to the query are in a collection the user may not search, and 400 far from it in one
- * they may. That is so for 3 dimensions, indexed as `vector`, and for 2,001, indexed as `halfvec`. The connections stop an iterative scan after 100 rows, so a small table is enough. They also make a
- * comparison dear, so that the planner reads the index as it would on a large table, and keep cached plans.
+ * they may. That is so for 3 dimensions, indexed as `vector`, and for 2,001, indexed as `halfvec`. The 400 differ by
+ * less than half precision can tell, so only a search at full precision puts them in order. The connections stop an
+ * iterative scan after 100 rows, so a small table is enough. They also make a comparison dear, so that the planner
+ * reads the index as it would on a large table, and keep cached plans.
  *
  * To run:
  *   export PGVECTOR_TEST_URL=jdbc:postgresql://localhost:5432/postgres
@@ -68,7 +70,7 @@ class PgSearchIndexShortResultSpec extends AnyFlatSpec with Matchers with Before
           _      <- index.collections.create(CollectionConfig.restrictedLeaf(under("few"), Set(few)))
           _      <- index.collections.create(CollectionConfig.restrictedLeaf(under("closed"), Set(other)))
           _      <- index.ingest(under("closed"), "near", chunks(2000, dims)(x => Array(1f, x / 100f, x * x / 100f)))
-          _      <- index.ingest(under("open"), "far", chunks(400, dims)(x => Array(0.1f, 1f, x)))
+          _      <- index.ingest(under("open"), "far", chunks(400, dims)(x => Array(0.1f, 1f + (1 - x) * 0.0004f, 0f)))
           _      <- index.ingest(under("few"), "three", chunks(3, dims)(x => Array(0.1f, x, 1f)))
           _      <- index.createHnswIndex(dimensions = 3, m = 16, efConstruction = 64)
           _      <- index.createHnswIndex(dimensions = 2001, m = 16, efConstruction = 64)
