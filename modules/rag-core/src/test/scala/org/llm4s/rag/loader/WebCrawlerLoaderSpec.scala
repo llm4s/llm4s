@@ -339,6 +339,28 @@ class WebCrawlerLoaderSpec extends AnyFlatSpec with Matchers with BeforeAndAfter
     }
   }
 
+  it should "record Last-Modified as epoch milliseconds, as UrlLoader does, and leave out a date it cannot read (#4284)" in {
+    def page(lastModified: String) =
+      Reply(200, "<html><body>page</body></html>", Map("Content-Type" -> "text/html", "Last-Modified" -> lastModified))
+    withServer(
+      "/dated"  -> page("Wed, 21 Oct 2015 07:28:00 GMT"),
+      "/odd"    -> page("yesterday"),
+      "/epoch"  -> page("Thu, 01 Jan 1970 00:00:00 GMT"),
+      "/absent" -> html("<html><body>page</body></html>")
+    ) { site =>
+      val config = noDelay.withRobotsTxt(false).withUrlPolicy(loopbackPolicy)
+      def lastModified(results: Iterator[LoadResult]) =
+        results.next().asInstanceOf[LoadResult.Success].document.metadata.get("lastModified")
+
+      Seq("/dated", "/odd", "/epoch", "/absent").map { path =>
+        val url     = s"${site.baseUrl}$path"
+        val crawled = lastModified(WebCrawlerLoader(Seq(url), config).load())
+        crawled shouldBe lastModified(UrlLoader(url).withUrlPolicy(loopbackPolicy).load())
+        crawled
+      } shouldBe Seq(Some("1445412480000"), None, None, None)
+    }
+  }
+
   it should "carry the policy through withUrlPolicy" in {
     WebCrawlerLoader("https://example.com").withUrlPolicy(loopbackPolicy).config.urlPolicy shouldBe loopbackPolicy
   }
