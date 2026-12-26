@@ -7,6 +7,7 @@ import org.llm4s.llmconnect.config.{ EmbeddingModelConfig, EmbeddingProviderConf
 import org.llm4s.llmconnect.model.*
 import org.llm4s.error.EmbeddingError
 import org.llm4s.model.ModelRegistryService
+import org.llm4s.rag.embed.EmbeddingBatching
 import org.llm4s.trace.Tracing
 import org.llm4s.types.Result
 import org.llm4s.util.Margin.margin
@@ -93,25 +94,31 @@ final class RAGPipeline private (
       val startTime                    = System.nanoTime()
       var embeddingTokens: Option[Int] = None
 
-      // Get embeddings for all chunks
-      val contents = chunks.map(_.content)
-      val request =
-        EmbeddingRequest(input = contents, model = embeddingModelConfig)
+      var requestTokens = Vector.empty[Option[Int]]
 
       val result = for {
-        response <- tracedEmbeddingClient.withOperation("indexing").embed(request)
-        _          = { embeddingTokens = response.usage.map(_.totalTokens) }
-        embeddings = response.embeddings
-        // fewer vectors than chunks would drop the rest of the document from the index without a word (#3019)
-        _ <- Either.cond(
-          embeddings.size == chunks.size,
-          (),
-          EmbeddingError(
-            None,
-            s"the provider returned ${embeddings.size} embeddings for $docId's ${chunks.size} chunks",
-            ProviderId(embeddingModelConfig.name.asString)
-          )
-        )
+        // in requests within the default bounds, as `RAG` and `FileEmbedder` send them (#3001)
+        embeddings <- EmbeddingBatching.default.embedAll(chunks.map(_.content)) { batch =>
+          tracedEmbeddingClient
+            .withOperation("indexing")
+            .embed(EmbeddingRequest(input = batch, model = embeddingModelConfig))
+            .flatMap { response =>
+              requestTokens :+= response.usage.map(_.totalTokens)
+              // fewer vectors than chunks would drop the rest of the document from the index without a word (#3019)
+              Either.cond(
+                response.embeddings.size == batch.size,
+                response.embeddings,
+                EmbeddingError(
+                  None,
+                  s"the provider returned ${response.embeddings.size} embeddings for ${batch.size} of $docId's " +
+                    s"${chunks.size} chunks",
+                  ProviderId(embeddingModelConfig.name.asString)
+                )
+              )
+            }
+        }((error, _, _) => error)
+        // a total that left out a request would be too low, so there is none unless every request reports its tokens
+        _ = { embeddingTokens = Option.when(requestTokens.forall(_.isDefined))(requestTokens.flatten.sum) }
         _ <- {
           // Create vector records
           val vectorRecords = chunks.zip(embeddings).map { case (chunk, embedding) =>
