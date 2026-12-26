@@ -21,7 +21,10 @@ import scala.util.Using
 @Docker
 class PgSearchIndexReingestSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll {
 
-  private val pgUrl      = sys.env.get("PGVECTOR_TEST_URL")
+  // The pool would hide the detail of a server error; with it, the test of the collection errors sees what the store hides
+  private val pgUrl = sys.env
+    .get("PGVECTOR_TEST_URL")
+    .map(url => s"$url${if (url.contains("?")) "&" else "?"}logServerErrorDetail=true")
   private val pgUser     = sys.env.getOrElse("PGVECTOR_USER", "postgres")
   private val pgPassword = Secret(sys.env.getOrElse("PGVECTOR_PASSWORD", "postgres"))
 

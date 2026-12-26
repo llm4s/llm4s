@@ -109,6 +109,8 @@ val pool = {
   config.setJdbcUrl("jdbc:postgresql://localhost:5432/app")
   config.setUsername("app")
   config.setPassword("app-password")
+  // Keeps the rows of a failed batch out of the pool's log
+  config.addDataSourceProperty("logServerErrorDetail", "false")
   new HikariDataSource(config)
 }
 
