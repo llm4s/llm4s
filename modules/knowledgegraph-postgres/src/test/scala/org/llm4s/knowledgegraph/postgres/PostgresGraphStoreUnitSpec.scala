@@ -66,7 +66,7 @@ class PostgresGraphStoreUnitSpec extends AnyFunSuite with Matchers {
   test("opening a schema at the current version runs no DDL: it reads the version and nothing else") {
     val db = new ScriptedPostgres(current)
     ok(PostgresGraphStore.create(db.dataSource, ownsDataSource = false, config))
-    db.eventLog shouldBe Vector(PostgresGraphStore.begin(readOnly = false, config), "COMMIT")
+    db.eventLog shouldBe Vector(PostgresGraphStore.beginSchema(config), "COMMIT")
     db.made shouldBe Vector(
       "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))" -> Vector("llm4s-knowledgegraph:kg_unit"),
       sql.versionTableExists                                 -> Vector(sql.version),
@@ -91,7 +91,7 @@ class PostgresGraphStoreUnitSpec extends AnyFunSuite with Matchers {
     db.made.find(_._1 == sql.writeVersion).map(_._2) shouldBe Some(Vector(2))
   }
 
-  private val begin = PostgresGraphStore.begin(readOnly = false, config)
+  private val begin = PostgresGraphStore.beginSchema(config)
 
   /** A schema at version 1 with these nodes, read a page at a time. */
   private def atVersion1(nodes: Seq[Node]): PartialFunction[(String, Vector[Any]), Vector[Vector[Any]]] = {
@@ -99,6 +99,7 @@ class PostgresGraphStoreUnitSpec extends AnyFunSuite with Matchers {
     val (firstPage, _) = sql.pageNodes(GraphFilter(), after = false)
     val (nextPage, _)  = sql.pageNodes(GraphFilter(), after = true)
     atVersion(1).orElse {
+      case (sql.mayCreateInSchema, _)                       => Vector(Vector(true))
       case (`firstPage`, Vector(limit: Long))               => rows.take(limit.toInt)
       case (`nextPage`, Vector(after: String, limit: Long)) => rows.dropWhile(_.head != after).slice(1, limit.toInt + 1)
     }
@@ -128,10 +129,25 @@ class PostgresGraphStoreUnitSpec extends AnyFunSuite with Matchers {
     val versions = Iterator(1, 2)
     val db = new ScriptedPostgres({
       case (q, _) if q == sql.versionTableExists => Vector(Vector(true))
+      case (q, _) if q == sql.mayCreateInSchema  => Vector(Vector(true))
       case (q, _) if q == sql.readVersion        => Vector(Vector(versions.next()))
     })
     ok(PostgresGraphStore.create(db.dataSource, ownsDataSource = false, config))
     db.eventLog shouldBe (begin +: sql.addNameWords) ++ Vector("COMMIT", begin, "COMMIT")
+  }
+
+  test("an upgrade by a role that may not create in the schema is a Left before any change") {
+    val db = new ScriptedPostgres(atVersion(1).orElse {
+      case (q, Vector(schema)) if q == sql.mayCreateInSchema && schema == config.schema => Vector(Vector(false))
+    })
+    val refused = PostgresGraphStore.create(db.dataSource, ownsDataSource = false, config)
+    refused.left.map(_.message).swap.toOption.get should include("CREATE on the schema: nothing was changed")
+    db.eventLog shouldBe Vector(begin, "ROLLBACK")
+  }
+
+  test("the schema is read under its lock at read committed, whatever the default of the database is") {
+    begin shouldBe "SET TRANSACTION ISOLATION LEVEL READ COMMITTED; " +
+      PostgresGraphStore.begin(readOnly = false, config)
   }
 
   test("an upgrade that fails is a Left, and the version stays") {

@@ -363,11 +363,14 @@ object PostgresGraphStore {
    * so opening it needs no right to create anything. A database that cannot be reached, a missing schema the user
    * may not create, or a schema a newer build wrote is a `Left`, and an owned `dataSource` is then closed.
    *
-   * '''Upgrade.''' Opening a schema at version 1 upgrades it, which only the owner of its tables may do. It takes two
-   * transactions: one adds the column for the words of the names, the next fills it, a page of nodes at a time, and
-   * creates its index. Instances of an older build can still read, but can no longer write nodes. If the upgrade
-   * fails, opening is a `Left` and the next open goes on with it. `callTimeout` bounds each statement of it, and the
-   * index is one statement, so a very large graph can need a higher `callTimeout` for this open.
+   * '''Upgrade.''' Opening a schema at version 1 upgrades it, which needs the owner of its tables with `CREATE` on the
+   * schema; without that right, opening is a `Left` that changes nothing. It takes two transactions: one adds the
+   * column for the words of the names, the next fills it, a page of nodes at a time, and creates its index. Instances
+   * of an older build can still read, but can no longer write nodes, and there is no way back to version 1 other than
+   * undoing it by hand. If the upgrade fails, opening is a `Left` and the next open goes on with it. `callTimeout`
+   * bounds each statement of it, and the index is one statement, so a very large graph can need a higher `callTimeout`
+   * for this open. It also bounds two waits: adding the column waits for the reads that are running, and new reads wait
+   * behind it; another instance that opens the store waits for the upgrade, and is a `Left` if that takes longer.
    */
   def create(
     dataSource: DataSource,
@@ -388,6 +391,7 @@ object PostgresGraphStore {
    *
    * Adding a column locks readers out until its transaction ends, so an upgrade commits the column before it fills it.
    * Another instance may finish the upgrade in between, so the second transaction reads the version again.
+   * The index comes last but needs a right the column does not, so that right is checked before anything changes.
    */
   private def migrate(dataSource: DataSource, config: PostgresGraphStoreConfig): Result[Unit] = {
     val sql = new PostgresGraphSql(config.schema)
@@ -403,19 +407,27 @@ object PostgresGraphStore {
     }
 
     withVersion(dataSource, config, sql) {
-      case (_, Some(SchemaVersion)) => false
+      case (_, Some(SchemaVersion)) => Right(false)
+      case (c, Some(_)) if !isTrue(c, sql.mayCreateInSchema, config.schema) =>
+        Left(
+          ProcessingError(
+            "postgres-graph-store",
+            s"Upgrading schema '${config.schema}' to version $SchemaVersion needs a role that owns its tables and has " +
+              "CREATE on the schema: nothing was changed"
+          )
+        )
       case (c, stored) =>
         if (stored.isEmpty) {
-          if (!exists(c, sql.schemaExists, config.schema)) execute(c, sql.createSchema)
+          if (!isTrue(c, sql.schemaExists, config.schema)) execute(c, sql.createSchema)
           execute(c, sql.createVersionTable)
           sql.createV1.foreach(execute(c, _))
         }
-        if (!exists(c, sql.nameWordsExist, sql.nodes)) sql.addNameWords.foreach(execute(c, _))
+        if (!isTrue(c, sql.nameWordsExist, sql.nodes)) sql.addNameWords.foreach(execute(c, _))
         if (stored.isEmpty) finish(c) // no other transaction can see the tables yet
-        stored.isDefined
+        Right(stored.isDefined)
     }.flatMap { unfinished =>
       if (unfinished)
-        withVersion(dataSource, config, sql)((c, stored) => if (!stored.contains(SchemaVersion)) finish(c))
+        withVersion(dataSource, config, sql)((c, stored) => Right(if (!stored.contains(SchemaVersion)) finish(c)))
       else Right(())
     }
   }
@@ -440,18 +452,19 @@ object PostgresGraphStore {
 
   /**
    * Runs `body` with the schema's stored version, if it has one, in one transaction under the schema's advisory lock.
-   * A version newer than this build's is a `Left`.
+   * A version newer than this build's is a `Left`. The transaction is read committed whatever the database's default:
+   * a repeatable-read one would keep the snapshot it took before it had the lock, and miss what the last holder did.
    */
   private def withVersion[A](dataSource: DataSource, config: PostgresGraphStoreConfig, sql: PostgresGraphSql)(
-    body: (Connection, Option[Int]) => A
+    body: (Connection, Option[Int]) => Result[A]
   ): Result[A] =
-    transaction(dataSource, "create or upgrade schema", begin(readOnly = false, config)) { c =>
+    transaction(dataSource, "create or upgrade schema", beginSchema(config)) { c =>
       Using.resource(c.prepareStatement("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))")) { st =>
         st.setString(1, sql.lockKey)
         Using.resource(st.executeQuery())(_.next())
       }
       val stored =
-        if (exists(c, sql.versionTableExists, sql.version)) select(c, sql.readVersion, Nil)(_.getInt(1)).headOption
+        if (isTrue(c, sql.versionTableExists, sql.version)) select(c, sql.readVersion, Nil)(_.getInt(1)).headOption
         else None
       stored match {
         case Some(v) if v > SchemaVersion =>
@@ -462,7 +475,7 @@ object PostgresGraphStore {
                 "upgrade llm4s-knowledgegraph-postgres"
             )
           )
-        case _ => Right(body(c, stored))
+        case _ => body(c, stored)
       }
     }
 
@@ -481,6 +494,10 @@ object PostgresGraphStore {
     val mode = if (readOnly) Vector("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY") else Vector.empty
     (mode ++ bounds).mkString("; ")
   }
+
+  /** [[begin]] for the transactions that create or upgrade the schema (see [[withVersion]]). */
+  private[postgres] def beginSchema(config: PostgresGraphStoreConfig): String =
+    "SET TRANSACTION ISOLATION LEVEL READ COMMITTED; " + begin(readOnly = false, config)
 
   /**
    * Runs `body` in one transaction on a connection of `dataSource`: committed when it returns a `Right`, rolled back
@@ -537,7 +554,7 @@ object PostgresGraphStore {
   private def execute(c: Connection, statement: String): Unit =
     Using.resource(c.createStatement())(_.execute(statement)): Unit
 
-  private def exists(c: Connection, query: String, param: String): Boolean =
+  private def isTrue(c: Connection, query: String, param: String): Boolean =
     Using.resource(c.prepareStatement(query)) { st =>
       st.setString(1, param)
       Using.resource(st.executeQuery())(rs => rs.next() && rs.getBoolean(1))
