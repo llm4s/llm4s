@@ -23,6 +23,8 @@ import org.llm4s.vectorstore.{ PgMetadataFilterSql, PgMetadataJson }
 
 import org.slf4j.LoggerFactory
 
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 import java.sql.{ Array => SqlArray, Connection, PreparedStatement, ResultSet }
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.sql.DataSource
@@ -531,7 +533,7 @@ final class PgSearchIndex private (
         )
 
       case None =>
-        rateLimitedLogger.warn(s"Skipping corrupt vector record: id=$id, embedding_dim=$embeddingDim")
+        rateLimitedLogger.warn(PgSearchIndex.corruptRecordWarning(id, embeddingDim))
         None
     }
   }
@@ -588,6 +590,21 @@ object PgSearchIndex {
    * The id a chunk is stored under. It includes the collection id, so the same document id ingested into two
    * collections does not overwrite the other's chunks.
    */
+  /**
+   * The warning for a row whose embedding cannot be read. A record id holds the document id, which can be a URL with
+   * a secret, so the row is named by a digest of the id. To find it:
+   * `SELECT id FROM <table> WHERE left(encode(sha256(convert_to(id, 'UTF8')), 'hex'), 12) = '<digest>'`
+   */
+  private[pg] def corruptRecordWarning(id: String, embeddingDim: Int): String = {
+    val digest = MessageDigest
+      .getInstance("SHA-256")
+      .digest(id.getBytes(StandardCharsets.UTF_8))
+      .take(6)
+      .map(b => f"${b & 0xff}%02x")
+      .mkString
+    s"Skipping corrupt vector record: id_sha256=$digest, embedding_dim=$embeddingDim"
+  }
+
   private[pg] def chunkId(collectionId: Int, documentId: String, chunkIndex: Int): String =
     s"coll-$collectionId-$documentId-chunk-$chunkIndex"
 
