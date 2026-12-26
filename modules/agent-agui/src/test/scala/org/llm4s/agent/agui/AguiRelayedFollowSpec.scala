@@ -79,6 +79,40 @@ class AguiRelayedFollowSpec
     }
   }
 
+  /** Waits until `shown`, or 10 seconds, after which the test finds what is missing. */
+  private def until(shown: => Boolean): Unit = {
+    val deadline = System.nanoTime() + 10.seconds.toNanos
+    while (!shown && System.nanoTime() < deadline) Thread.sleep(5)
+  }
+
+  /**
+   * Streams each scripted reply as `StreamingClient` does, the second half of its text once `follower` has been shown the
+   * first. A run that nothing holds back can end before its first live event reaches the follower, which then gets the
+   * closing alone, as the guide says: a test of the text must not depend on that not happening.
+   */
+  final private class Held(replies: Completion*) extends LLMClient {
+    private val script           = ScriptedLLMClient.of(replies*)
+    @volatile var follower: Seen = new Seen
+    override def complete(conversation: Conversation, options: CompletionOptions): Result[Completion] =
+      script.complete(conversation, options)
+    override def streamComplete(conversation: Conversation, options: CompletionOptions)(
+      onChunk: StreamedChunk => Unit
+    ): Result[Completion] =
+      script.complete(conversation, options).map { completion =>
+        val text   = completion.message.text.getOrElse("")
+        val (a, b) = text.splitAt(text.length / 2)
+        if (text.nonEmpty) {
+          onChunk(StreamedChunk("c", Some(a)))
+          until(streamed(follower.all).endsWith(a))
+          onChunk(StreamedChunk("c", Some(b)))
+        }
+        completion.message.toolCalls.foreach(tc => onChunk(StreamedChunk("c", None, toolCallDelta = Some(tc))))
+        completion
+      }
+    override def contextWindow: Int     = 128000
+    override def reserveCompletion: Int = 4096
+  }
+
   /**
    * Streams `reply` in two halves; its call number `at` sends the second once `rest` is released, and then `tail`, if
    * there is one, once `end` is.
@@ -88,6 +122,9 @@ class AguiRelayedFollowSpec
     val halfway       = new CountDownLatch(1)
     val rest          = new CountDownLatch(1)
     val end           = new CountDownLatch(1)
+
+    /** What the calls it does not halt wait for between the halves (see [[Held]]). */
+    @volatile var shown: () => Boolean = () => true
     override def complete(conversation: Conversation, options: CompletionOptions): Result[Completion] =
       Right(CompletionFixture.simple(reply + tail))
     override def streamComplete(conversation: Conversation, options: CompletionOptions)(
@@ -98,7 +135,7 @@ class AguiRelayedFollowSpec
       if (calls.incrementAndGet() == at) {
         halfway.countDown()
         rest.await(10, TimeUnit.SECONDS)
-      }
+      } else until(shown())
       onChunk(StreamedChunk("c", Some(b)))
       if (tail.nonEmpty) {
         end.await(10, TimeUnit.SECONDS)
@@ -182,18 +219,24 @@ class AguiRelayedFollowSpec
       .asInstanceOf[RunQueue]
     val submitter: RunSubmitter = new RunSubmitter(queue, store, queueSettings)
 
-    def submit(thread: String, query: String, busy: BusyThreadPolicy = BusyThreadPolicy.Reject): EntryId =
-      submitter.submit(ThreadId(thread), follower.id, QueuedInput.query(query), None, policy = busy).value.entryId
+    def submit(
+      thread: String,
+      query: String,
+      busy: BusyThreadPolicy = BusyThreadPolicy.Reject,
+      tenant: Option[TenantId] = None
+    ): EntryId =
+      submitter.submit(ThreadId(thread), follower.id, QueuedInput.query(query), tenant, policy = busy).value.entryId
 
     /** Follows `entry` on a thread of its own, once its subscription to the relay is made. */
     def following(
       entry: EntryId,
       emit: AguiEvent => Unit,
-      options: AguiOptions = AguiOptions.default
+      options: AguiOptions = AguiOptions.default,
+      scope: AguiScope = AguiScope.Unscoped
     ): Thread = {
       val before = relay.subscribed.get
       val thread = Thread.ofPlatform().daemon(true).start { () =>
-        AguiRun.follow(follower, submitter, entry, AguiScope.Unscoped, options, pageSize = 2, pageWait = 200.millis)(
+        AguiRun.follow(follower, submitter, entry, scope, options, pageSize = 2, pageWait = 200.millis)(
           emit
         ): Unit
       }
@@ -251,17 +294,38 @@ class AguiRelayedFollowSpec
   }
 
   it should "bring its tool calls too" in {
-    val script =
-      new StreamingClient(ScriptedLLMClient.of(calling(call("c1", "deploy", "a")), CompletionFixture.simple("Done")))
+    val script    = new Held(calling(call("c1", "deploy", "a")), CompletionFixture.simple("Done"))
     val instances = new Instances(script, _.withToolSet(SpecTools.set(deploy(new CopyOnWriteArrayList[String]()))))
     val entry     = instances.submit("r-tool", "deploy a")
     val seen      = new Seen
-    val follow    = instances.following(entry, seen.emit)
+    script.follower = seen
+    val follow = instances.following(entry, seen.emit)
     instances.worker.start()
     ended(follow)
     val events = checked(seen.all)
     (events.map(_.eventType) should contain).allOf("TOOL_CALL_START", "TOOL_CALL_END", "TOOL_CALL_RESULT")
     streamed(events) shouldBe "Done"
+    events.last shouldBe a[RunFinished]
+  }
+
+  it should "bring a tenant's run to that tenant, and refuse another's client" in {
+    val client    = new Held(CompletionFixture.simple("Deployed to production"))
+    val instances = new Instances(client)
+    val entry     = instances.submit("r-tenant", "deploy", tenant = Some(TenantId("a")))
+    val seen      = new Seen
+    client.follower = seen
+    val follow = instances.following(entry, seen.emit, scope = AguiScope.Tenant(TenantId("a"), Principal("p")))
+    val others = new Seen
+    AguiRun
+      .follow(instances.follower, instances.submitter, entry, AguiScope.Tenant(TenantId("b"), Principal("p")))(
+        others.emit
+      )
+      .isLeft shouldBe true
+    others.all shouldBe empty
+    instances.worker.start()
+    ended(follow)
+    val events = checked(seen.all)
+    streamed(events) shouldBe "Deployed to production"
     events.last shouldBe a[RunFinished]
   }
 
@@ -303,23 +367,24 @@ class AguiRelayedFollowSpec
   }
 
   it should "show nothing of the thread's other runs" in {
-    val client = new StreamingClient(
-      ScriptedLLMClient.of(CompletionFixture.simple("the first answer"), CompletionFixture.simple("the second answer"))
-    )
+    val client = new Held(CompletionFixture.simple("the first answer"), CompletionFixture.simple("the second answer"))
     val instances = new Instances(client)
     val first     = instances.submit("r-two", "one")
     val seen      = new Seen
-    val follow    = instances.following(first, seen.emit)
+    client.follower = seen
+    val follow = instances.following(first, seen.emit)
     instances.worker.start()
     ended(follow)
-    val second   = instances.submit("r-two", "two")
     val seenNext = new Seen
-    val next     = instances.following(second, seenNext.emit)
+    client.follower = seenNext
+    val second = instances.submit("r-two", "two")
+    val next   = instances.following(second, seenNext.emit)
     ended(next)
     streamed(checked(seen.all)) shouldBe "the first answer"
     val events = checked(seenNext.all)
     // the first run's text is in the snapshot, as history, and nowhere before it
     (events.takeWhile(!_.isInstanceOf[MessagesSnapshot]).mkString should not).include("first answer")
+    streamed(events) shouldBe "the second answer"
     answer(events) shouldBe "the second answer"
   }
 
@@ -330,7 +395,8 @@ class AguiRelayedFollowSpec
     val second = instances.submit("r-queue", "two", BusyThreadPolicy.Enqueue)
     instances.worker.start()
     client.halfway.await(10, TimeUnit.SECONDS) shouldBe true
-    val seen   = new Seen
+    val seen = new Seen
+    client.shown = () => streamed(seen.all) == "Deployed to"
     val follow = instances.following(second, seen.emit)
     // the first run sends the rest of its text now, to a subscription that is there, and ends; then the second runs
     client.rest.countDown()
@@ -685,6 +751,7 @@ class AguiRelayedFollowSpec
     val follow    = instances.following(entry, seen.emit)
     instances.worker.start()
     eventually(streamed(seen.all) shouldBe "Deployed to")
+    client.shown = () => streamed(seen.all) == "Deployed toDeployed to"
     // stopped part-way, it gives the run back to the queue, and the next one goes on from the last checkpoint
     instances.worker.shutdown()
     instances.newWorker().start()
