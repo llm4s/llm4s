@@ -404,6 +404,10 @@ object PgSchemaManager {
                 conn,
                 s"DROP INDEX IF EXISTS ${quoted(table.schema)}.${quoted(PgIdentifiers.index(table.name, "_content_fts"))}"
               )
+              execute(
+                conn,
+                s"DROP INDEX IF EXISTS ${quoted(table.schema)}.${quoted(Bm25Backend.indexName(table.name))}"
+              )
               collections.foreach(c => execute(conn, s"DROP TABLE IF EXISTS ${c.sql} CASCADE"))
               relations.get(PrincipalsTable).foreach(p => execute(conn, s"DROP TABLE IF EXISTS ${p.sql} CASCADE"))
               relations.get(GroupSequence).foreach(s => execute(conn, s"DROP SEQUENCE IF EXISTS ${s.sql}"))

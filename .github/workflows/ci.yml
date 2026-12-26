@@ -2064,6 +2064,24 @@ jobs:
           wait_for Vault http://localhost:8200/v1/sys/health
           wait_for moto http://localhost:5000/moto-api/
 
+      # The BM25 suites (#4292) need PostgreSQL 17 with pg_textsearch preloaded, which no published image we use has,
+      # so it is built here and runs beside the pg16 service, on port 5434.
+      - name: Start PostgreSQL 17 with pg_textsearch
+        run: |
+          # the build downloads from apt and GitHub, so a short outage is retried
+          for attempt in 1 2 3; do
+            docker build -t llm4s-pg-textsearch modules/it/src/test/resources/pg-textsearch && break
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            sleep 30
+          done
+          docker run -d --name pg-textsearch -e POSTGRES_PASSWORD=postgres -p 5434:5432 llm4s-pg-textsearch
+          for _ in $(seq 1 60); do
+            if docker exec pg-textsearch pg_isready -h 127.0.0.1; then exit 0; fi
+            sleep 2
+          done
+          docker logs pg-textsearch
+          exit 1
+
       # The suites run with coverage instrumentation on the modules whose code only they reach against real services
       # (#2349): the pgvector, Qdrant and permission-index stores in rag, the Elasticsearch/OpenSearch and
       # Redis/Valkey stores, memory-postgres, the Neo4j graph store, and the Postgres checkpointer and run queue.
@@ -2088,6 +2106,7 @@ jobs:
           PGVECTOR_PASSWORD: postgres
           PGVECTOR_TEST_USER: postgres
           PGVECTOR_TEST_PASSWORD: postgres
+          PGTEXTSEARCH_TEST_URL: jdbc:postgresql://localhost:5434/postgres
           POSTGRES_TEST_ENABLED: "true"
           POSTGRES_HOST: localhost
           POSTGRES_PORT: "5432"
