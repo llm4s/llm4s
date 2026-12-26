@@ -16,9 +16,9 @@ import scala.util.{ Failure, Try, Using }
  * expression both searches order by. Above pgvector's 2,000 dimensions for `vector` it is on
  * `(embedding::halfvec(n))`, half precision, which takes 4,000 (#4283). An index is built under a new name before the
  * one it replaces is dropped, and only a valid one replaces it, so a failed build leaves the old index in place, and
- * the next one clears what a build that stopped halfway left. One session at a time builds an index. Names are fitted
- * to Postgres's 63-byte limit by [[PgIdentifiers]]. The table name is interpolated into SQL, so callers have validated
- * it.
+ * the next one clears what a build that stopped halfway left. One session at a time builds an index on a table. Names
+ * are fitted to Postgres's 63-byte limit by [[PgIdentifiers]]. The table name is interpolated into SQL, so callers have
+ * validated it.
  */
 private[llm4s] object PgHnswIndex {
 
@@ -62,98 +62,105 @@ private[llm4s] object PgHnswIndex {
   /**
    * Builds one index per dimension the table holds, then drops the whole-column index (`idx_<table>_hnsw`) earlier
    * versions of `PgVectorStore` tried to build. A dimension pgvector cannot index is a `Left`, after the others are
-   * built.
+   * built. The lock is held until all of it is done: dropping an index deadlocks with a concurrent build too.
    */
-  def buildAll(conn: Connection, tableName: String, options: Build, errorId: String): Result[Unit] = {
-    val dims = Using.resource(conn.createStatement()) { stmt =>
-      Using.resource(stmt.executeQuery(s"SELECT DISTINCT embedding_dim FROM $tableName ORDER BY embedding_dim")) { rs =>
-        val found = ArrayBuffer.empty[Int]
-        while (rs.next()) found += rs.getInt(1)
-        found.toSeq
+  def buildAll(conn: Connection, tableName: String, options: Build, errorId: String): Result[Unit] =
+    alone(conn, tableName, options, errorId) {
+      val dims = Using.resource(conn.createStatement()) { stmt =>
+        Using.resource(stmt.executeQuery(s"SELECT DISTINCT embedding_dim FROM $tableName ORDER BY embedding_dim")) {
+          rs =>
+            val found = ArrayBuffer.empty[Int]
+            while (rs.next()) found += rs.getInt(1)
+            found.toSeq
+        }
       }
+      val (indexed, refused) = dims.partition(checkDimensions(_, errorId).isRight)
+      for {
+        _ <- indexed.foldLeft[Result[Unit]](Right(()))((built, dim) =>
+          built.flatMap(_ => checkVersion(conn, dim, errorId)).map(_ => replace(conn, tableName, dim, options))
+        )
+        _ = execute(conn, s"DROP INDEX ${concurrently(options)}IF EXISTS ${PgIdentifiers.index(tableName, "_hnsw")}")
+        _ <- refused.headOption.fold[Result[Unit]](Right(()))(checkDimensions(_, errorId))
+      } yield ()
     }
-    val (indexed, refused) = dims.partition(checkDimensions(_, errorId).isRight)
-    for {
-      _ <- indexed.foldLeft[Result[Unit]](Right(()))((built, dim) =>
-        built.flatMap(_ => build(conn, tableName, dim, options, errorId))
-      )
-      wholeColumn = PgIdentifiers.index(tableName, "_hnsw")
-      _ =
-        if (options.concurrently)
-          outsideTransaction(conn)(execute(conn, s"DROP INDEX CONCURRENTLY IF EXISTS $wholeColumn"))
-        else execute(conn, s"DROP INDEX IF EXISTS $wholeColumn")
-      _ <- refused.headOption.fold[Result[Unit]](Right(()))(checkDimensions(_, errorId))
-    } yield ()
-  }
 
   /** Builds the index for the rows of dimension `dim`, whether or not the table holds any yet. */
   def build(conn: Connection, tableName: String, dim: Int, options: Build, errorId: String): Result[Unit] =
-    checkDimensions(dim, errorId).flatMap { _ =>
-      if (dim > MaxVectorDimensions && !PgHnswSearch.extensionAtLeast(conn, 0, 7))
-        Left(
-          ProcessingError(
-            errorId,
-            s"An HNSW index on $dim dimensions, over $MaxVectorDimensions, needs pgvector 0.7 or later"
-          )
+    for {
+      _ <- checkDimensions(dim, errorId)
+      _ <- checkVersion(conn, dim, errorId)
+      _ <- alone(conn, tableName, options, errorId)(Right(replace(conn, tableName, dim, options)))
+    } yield ()
+
+  /** A refusal of a dimension that needs `halfvec`, on a pgvector without it. */
+  private def checkVersion(conn: Connection, dim: Int, errorId: String): Result[Unit] =
+    if (dim > MaxVectorDimensions && !PgHnswSearch.extensionAtLeast(conn, 0, 7))
+      Left(
+        ProcessingError(
+          errorId,
+          s"An HNSW index on $dim dimensions, over $MaxVectorDimensions, needs pgvector 0.7 or later"
         )
-      else {
-        def locked = alone(conn, tableName, dim, errorId)(replace(conn, tableName, dim, options))
-        if (options.concurrently) outsideTransaction(conn)(locked) else locked
-      }
-    }
+      )
+    else Right(())
 
   /**
-   * Runs `f` while this session holds the lock on building the index, or says that another one does. It never waits: a
-   * concurrent build waits for each session that is running a statement, and would deadlock with one waiting for it.
-   * The lock is the transaction's when there is one, since a failed statement in it would keep `pg_advisory_unlock`
-   * from running.
+   * Runs `f` while this session holds the lock on building an index on the table, or says that another one does. The
+   * lock is on the table and not on one dimension of it, since Postgres runs one `CREATE INDEX CONCURRENTLY` on a table
+   * at a time: a second one, for any dimension, waits for the table while the first waits for its transaction, which is
+   * a deadlock. For the same reason it never waits for the lock. The lock is the transaction's when there is one, since
+   * a failed statement in it would keep `pg_advisory_unlock` from running.
    */
-  private def alone(conn: Connection, tableName: String, dim: Int, errorId: String)(f: => Unit): Result[Unit] = {
+  private def alone(conn: Connection, tableName: String, options: Build, errorId: String)(
+    f: => Result[Unit]
+  ): Result[Unit] = {
     def call(function: String): Boolean =
       Using.resource(
         conn.prepareStatement(
-          s"SELECT $function(hashtextextended(concat_ws(' ', 'llm4s-hnsw', to_regclass(?)::oid, ?), 0))"
+          s"SELECT $function(hashtextextended(concat_ws(' ', 'llm4s-hnsw', to_regclass(?)::oid), 0))"
         )
       ) { stmt =>
         stmt.setString(1, tableName)
-        stmt.setString(2, dim.toString)
         Using.resource(stmt.executeQuery())(rs => rs.next() && rs.getBoolean(1))
       }
 
-    val session = conn.getAutoCommit
-    if (!call(if (session) "pg_try_advisory_lock" else "pg_try_advisory_xact_lock"))
-      Left(ProcessingError(errorId, s"Another session is building the HNSW index on $dim dimensions of $tableName"))
-    else if (session)
-      Using.resource(new AutoCloseable {
-        override def close(): Unit = { call("pg_advisory_unlock"); () }
-      })(_ => Right(f))
-    else Right(f)
+    def locked: Result[Unit] = {
+      val session = conn.getAutoCommit
+      if (!call(if (session) "pg_try_advisory_lock" else "pg_try_advisory_xact_lock"))
+        Left(ProcessingError(errorId, s"Another session is building an HNSW index of $tableName"))
+      else if (session)
+        Using.resource(new AutoCloseable {
+          override def close(): Unit = { call("pg_advisory_unlock"); () }
+        })(_ => f)
+      else f
+    }
+    if (options.concurrently) outsideTransaction(conn)(locked) else locked
   }
 
+  private def concurrently(options: Build): String = if (options.concurrently) "CONCURRENTLY " else ""
+
   private def replace(conn: Connection, tableName: String, dim: Int, options: Build): Unit = {
-    val current      = name(tableName, dim)
-    val fresh        = freshName(tableName, dim)
-    val concurrently = if (options.concurrently) "CONCURRENTLY " else ""
+    val current = name(tableName, dim)
+    val fresh   = freshName(tableName, dim)
 
     // a build that stopped between dropping the old index and renaming the new one left only the new one: keep it
     if (isValid(conn, fresh) && !isValid(conn, current)) {
-      execute(conn, s"DROP INDEX ${concurrently}IF EXISTS $current")
+      execute(conn, s"DROP INDEX ${concurrently(options)}IF EXISTS $current")
       execute(conn, s"ALTER INDEX $fresh RENAME TO $current")
     }
-    def dropFresh(): Unit = execute(conn, s"DROP INDEX ${concurrently}IF EXISTS $fresh")
+    def dropFresh(): Unit = execute(conn, s"DROP INDEX ${concurrently(options)}IF EXISTS $fresh")
 
     dropFresh()
     // a failed concurrent build leaves an invalid index, which every write would go on maintaining
     Try(
       execute(
         conn,
-        s"CREATE INDEX $concurrently$fresh ON $tableName USING hnsw " +
+        s"CREATE INDEX ${concurrently(options)}$fresh ON $tableName USING hnsw " +
           s"((embedding::${indexedType(dim)}) ${indexedType(dim).takeWhile(_ != '(')}_cosine_ops) " +
           s"WITH (m = ${options.m}, ef_construction = ${options.efConstruction}) WHERE embedding_dim = $dim"
       )
     ).recoverWith { case e if options.concurrently => Try(dropFresh()); Failure(e) }.get
 
-    execute(conn, s"DROP INDEX ${concurrently}IF EXISTS $current")
+    execute(conn, s"DROP INDEX ${concurrently(options)}IF EXISTS $current")
     execute(conn, s"ALTER INDEX $fresh RENAME TO $current")
   }
 

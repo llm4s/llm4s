@@ -136,8 +136,8 @@ object PgSchemaManager {
       PgVectorTableSchema.statements(tableName).foreach(sql => stmt.execute(sql))
 
       // The permission columns, whatever schema the table is in and however its name is cased (#3015)
-      stmt.execute(s"ALTER TABLE $tableName ADD COLUMN IF NOT EXISTS collection_id INTEGER")
-      stmt.execute(s"ALTER TABLE $tableName ADD COLUMN IF NOT EXISTS readable_by INTEGER[] DEFAULT '{}'")
+      stmt.execute(PgVectorTableSchema.addColumn(tableName, "collection_id", "INTEGER"))
+      stmt.execute(PgVectorTableSchema.addColumn(tableName, "readable_by", "INTEGER[] DEFAULT '{}'"))
 
       // collection_id is a real foreign key: a collection holding chunks cannot be deleted, so no chunk is left
       // pointing at none (#3015). NOT VALID leaves the rows already there unchecked, so a table with old orphans
@@ -156,21 +156,13 @@ object PgSchemaManager {
       """)
 
       // Create indexes
-      stmt.execute(s"""
-        CREATE INDEX IF NOT EXISTS ${PgIdentifiers.index(tableName, "_collection")}
-        ON $tableName(collection_id)
-      """)
-
-      stmt.execute(s"""
-        CREATE INDEX IF NOT EXISTS ${PgIdentifiers.index(tableName, "_readable_by")}
-        ON $tableName USING GIN(readable_by)
-      """)
+      stmt.execute(PgVectorTableSchema.createIndex(tableName, "_collection", "(collection_id)"))
+      stmt.execute(PgVectorTableSchema.createIndex(tableName, "_readable_by", "USING GIN(readable_by)"))
 
       // Full-text index for PgSearchIndex.keywordQuery, on exactly the expression it matches
-      stmt.execute(s"""
-        CREATE INDEX IF NOT EXISTS ${PgIdentifiers.index(tableName, "_content_fts")}
-        ON $tableName USING GIN(${PgSearchIndex.ContentTsVector})
-      """)
+      stmt.execute(
+        PgVectorTableSchema.createIndex(tableName, "_content_fts", s"USING GIN(${PgSearchIndex.ContentTsVector})")
+      )
 
       ()
     }

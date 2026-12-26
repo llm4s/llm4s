@@ -10,7 +10,9 @@ import org.scalatest.concurrent.Eventually
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
+import scala.concurrent.ExecutionContext.Implicits.global
 import scala.concurrent.duration.DurationInt
+import scala.concurrent.{ Await, Future }
 
 /**
  * `PgSearchIndex.createHnswIndex` builds the partial per-dimension HNSW index (#3351), and a permission search over
@@ -132,6 +134,25 @@ class PgSearchIndexHnswSpec extends AnyFlatSpec with Matchers with BeforeAndAfte
     hnswIndexes().keySet shouldBe Set(s"idx_${tableName}_hnsw_3")
     searchIndex.get.hasHnswIndex(3) shouldBe Right(true)
     searchIndex.get.hasHnswIndex(4) shouldBe Right(false)
+  }
+
+  it should "let the schema be initialised again while it builds concurrently (#4283)" in {
+    Tier.require(searchIndex.isDefined, "PostgreSQL with pgvector not available")
+    val waits = s"SELECT 1 FROM pg_stat_activity WHERE query LIKE 'CREATE INDEX CONCURRENTLY%$tableName%' " +
+      "AND wait_event_type = 'Lock'"
+    scala.util.Using.resource(java.sql.DriverManager.getConnection(pgUrl.get, pgUser, pgPassword.reveal)) { conn =>
+      scala.util.Using.resource(conn.createStatement()) { stmt =>
+        conn.setAutoCommit(false)
+        stmt.execute(s"LOCK TABLE $tableName IN ROW EXCLUSIVE MODE")
+        val build = Future(searchIndex.get.createHnswIndex(3, m = 16, efConstruction = 64, concurrently = true))
+        eventually(stmt.executeQuery(waits).next() shouldBe true)
+        // waiting for a lock on the table here would be a deadlock with the build
+        Await.result(Future(searchIndex.get.initializeSchema()), 20.seconds) shouldBe Right(())
+        build.isCompleted shouldBe false
+        conn.commit()
+        Await.result(build, 30.seconds) shouldBe Right(())
+      }
+    }
   }
 
   it should "serve a permission search over 2,000 dimensions from a half-precision index (#4283)" in {

@@ -473,6 +473,10 @@ final class PgSearchIndex private (
       PgHnswIndex.buildAll(conn, vectorTableName, options, "pg-search-index")
     }
 
+  /** The method as 1.1.0 had it, for Java callers and for code compiled against that version. */
+  def createHnswIndex(m: Int, efConstruction: Int): Result[Unit] =
+    createHnswIndex(m, efConstruction, concurrently = false)
+
   /**
    * Creates the HNSW index for the rows of dimension `dimensions` (see the other overload), whether or not the table
    * holds any yet: 1 to 4,000 dimensions, pgvector's limit.

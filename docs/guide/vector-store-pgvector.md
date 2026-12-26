@@ -59,8 +59,9 @@ and deletes until it is done, which takes longer the larger the table is. A conc
 waits for the transactions already open on the table. If it fails, the old index stays and searches go on using it. If
 the process stops halfway, searches still have an index, and the next call clears what was left.
 
-One session at a time builds an index: a second call for the same dimension returns a `Left` at once. A session-level
-advisory lock sees to that, so behind a pooler in transaction mode, such as PgBouncer, build over a direct connection.
+One session at a time builds an index on a table: until it is done, a call from another session returns a `Left` at
+once, also for another dimension and for a plain build. A session-level advisory lock sees to that, so behind a pooler
+in transaction mode, such as PgBouncer, build over a direct connection.
 
 `createHnswIndex` builds the index again each time it is called. To create it only when it is missing, ask first:
 

@@ -146,7 +146,6 @@ class PgVectorHnswIndexSpec extends AnyFlatSpec with Matchers with EitherValues 
 
   it should "let one of two sessions build an index, and tell the other" in withStore { (store, table) =>
     store.upsert(VectorRecord("a", Array(1f, 2f, 3f))).value
-    // opened first: opening a store waits for the transaction below
     withPool(autoCommit = true)(table) { other =>
       withPool(autoCommit = false)(table) { manual =>
         Using.resource(DriverManager.getConnection(url.get, user, password)) { conn =>
@@ -157,12 +156,13 @@ class PgVectorHnswIndexSpec extends AnyFlatSpec with Matchers with EitherValues 
 
           for {
             pool         <- Seq(other, manual)
+            dimensions   <- Seq(3, 2)
             concurrently <- Seq(true, false)
           } {
             // in a Future, so that a build waiting for the open transaction fails the test instead of hanging it
-            val second  = Future(pool.createHnswIndex(dimensions = 3, m = 8, efConstruction = 32, concurrently))
+            val second  = Future(pool.createHnswIndex(dimensions, m = 8, efConstruction = 32, concurrently))
             val refused = Await.result(second, 30.seconds).left.value.message
-            refused should include("Another session is building the HNSW index on 3 dimensions")
+            refused should include(s"Another session is building an HNSW index of $table")
           }
           first.isCompleted shouldBe false
           conn.commit()
@@ -173,6 +173,29 @@ class PgVectorHnswIndexSpec extends AnyFlatSpec with Matchers with EitherValues 
         indexes(table).values.head should include("m='8'")
       }
     }
+  }
+
+  it should "drop the whole-column index of earlier versions, but not beside another session's build" in withStore {
+    (store, table) =>
+      sql(s"CREATE INDEX idx_${table}_hnsw ON $table (id)")
+      withPool(autoCommit = true)(table) { other =>
+        Using.resource(DriverManager.getConnection(url.get, user, password)) { conn =>
+          conn.setAutoCommit(false)
+          Using.resource(conn.createStatement())(_.execute(s"LOCK TABLE $table IN ROW EXCLUSIVE MODE"))
+          val first = Future(store.createHnswIndex(dimensions = 3, m = 16, efConstruction = 64, concurrently = true))
+          eventually(waiting(table) shouldBe true)
+          // the table is empty, so that dropping the old index is all these have to do
+          Seq(true, false).foreach { concurrently =>
+            val second = Future(other.createHnswIndex(concurrently = concurrently))
+            Await.result(second, 30.seconds).left.value.message should include("Another session is building")
+          }
+          conn.commit()
+          Await.result(first, 30.seconds).value
+        }
+        indexes(table).keySet shouldBe Set(s"idx_${table}_hnsw", s"idx_${table}_hnsw_3")
+        other.createHnswIndex(concurrently = true).value
+        indexes(table).keySet shouldBe Set(s"idx_${table}_hnsw_3")
+      }
   }
 
   it should "build concurrently, also over an index left invalid and with auto-commit off" in withStore {
@@ -240,6 +263,21 @@ class PgVectorHnswIndexSpec extends AnyFlatSpec with Matchers with EitherValues 
       Using
         .resource(indexed)(_.search(query, 5).value.map(_.record.id) shouldBe after.map(_.record.id))(using _.close())
       eventually(scans(table) should be > 0L)
+  }
+
+  it should "let another store open on the table while it builds concurrently" in withStore { (store, table) =>
+    store.upsert(VectorRecord("a", Array(1f, 2f, 3f))).value
+    Using.resource(DriverManager.getConnection(url.get, user, password)) { conn =>
+      conn.setAutoCommit(false)
+      Using.resource(conn.createStatement())(_.execute(s"UPDATE $table SET content = 'x' WHERE id = 'a'"))
+      val build = Future(store.createHnswIndex(dimensions = 3, m = 16, efConstruction = 64, concurrently = true))
+      eventually(waiting(table) shouldBe true)
+      // waiting for a lock on the table here would be a deadlock with the build
+      Await.result(Future(withPool(autoCommit = true)(table)(_.count().value)), 20.seconds) shouldBe 1L
+      build.isCompleted shouldBe false
+      conn.commit()
+      Await.result(build, 30.seconds).value
+    }
   }
 
   "hasHnswIndex" should "say no for a dimension without an index, or with an invalid one" in withStore {
