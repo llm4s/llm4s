@@ -139,8 +139,9 @@ private[vectorstore] object ElasticsearchQueries {
         "terms" -> ujson.Obj(EntriesField -> ujson.Arr.from(values.toSeq.sorted.map(v => ujson.Str(entry(key, v)))))
       )
 
-    // the store refuses a range filter before it gets here; if one did, match nothing, never everything
-    case _: MetadataFilter.Gt | _: MetadataFilter.Gte | _: MetadataFilter.Lt | _: MetadataFilter.Lte =>
+    // the store refuses these before they get here; if one did, match nothing, never everything
+    case _: MetadataFilter.Gt | _: MetadataFilter.Gte | _: MetadataFilter.Lt | _: MetadataFilter.Lte |
+        _: MetadataFilter.CompareTime =>
       MatchNone
 
     case MetadataFilter.And(left, right) =>

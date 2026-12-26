@@ -52,6 +52,7 @@ private object PgContractTables {
 @Docker
 class PgVectorStoreContractSpec extends AnyFunSuite with VectorStoreContract {
   override protected def supportsRanges: Boolean = true
+  override protected def supportsTimes: Boolean  = true
 
   protected def newStore(): VectorStore =
     PgContractTables.open("v", base => Seq(base)) { (url, table) =>
@@ -78,6 +79,7 @@ abstract private class PgKeywordIndexContract(options: PgKeywordSearchOptions)
     extends AnyFunSuite
     with KeywordIndexContract {
   override protected def supportsRanges: Boolean = true
+  override protected def supportsTimes: Boolean  = true
 
   protected def newStore(): KeywordIndex =
     PgContractTables.open("k", base => Seq(s"${base}_keyword")) { (url, table) =>

@@ -1,10 +1,14 @@
 package org.llm4s.vectorstore
 
+import org.llm4s.error.ValidationError
 import org.llm4s.rag.permissions.{ CollectionPath, CollectionPattern, UserAuthorization }
 import org.llm4s.rag.permissions.pg.PgSearchIndex
+import org.llm4s.types.Result
 import org.llm4s.vectorstore.MetadataFilter._
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
+
+import java.time.Instant
 
 /**
  * Every Postgres store sends the [[PgMetadataFilterSql]] condition for a filter and binds its parameters (#2996),
@@ -59,6 +63,76 @@ class PgStoresMetadataFilterSpec extends AnyWordSpec with Matchers {
       val docs  = CollectionPattern.Exact(CollectionPath.unsafe("docs"))
       index.keywordQuery(UserAuthorization.Admin, docs, "words", 5, None) shouldBe Right(Seq.empty)
       db.writes.exists(_._1.contains("metadata->>")) shouldBe false
+    }
+  }
+
+  /** Every search and every other method that takes a filter, on the three stores over a server of `version`. */
+  private def filtered(version: Int): Seq[(String, ScriptedDb, MetadataFilter => Result[Any])] = {
+    val collection = Map("id" -> 7, "path" -> "docs", "parent_path" -> null, "is_leaf" -> true, "metadata" -> "{}")
+    val docs       = CollectionPattern.Exact(CollectionPath.unsafe("docs"))
+    def db =
+      new ScriptedDb(sql => if (sql.contains("llm4s_collections")) Seq(collection) else Nil, serverVersion = version)
+    val (vectors, keywords, permissions) = (db, db, db)
+    val store                            = PgVectorStore(vectors.dataSource, "vectors").toOption.get
+    val index                            = PgKeywordIndex(keywords.dataSource, "documents").toOption.get
+    val search                           = PgSearchIndex.fromDataSource(permissions.dataSource).toOption.get
+    Seq(
+      ("PgVectorStore.search", vectors, f => store.search(Array(0.1f), 5, Some(f))),
+      ("PgVectorStore.list", vectors, f => store.list(filter = Some(f))),
+      ("PgVectorStore.deleteByFilter", vectors, f => store.deleteByFilter(f)),
+      ("PgKeywordIndex.search", keywords, f => index.search("words", 5, Some(f))),
+      ("PgKeywordIndex.searchWithHighlights", keywords, f => index.searchWithHighlights("words", 5, filter = Some(f))),
+      ("PgSearchIndex.query", permissions, f => search.query(UserAuthorization.Admin, docs, Array(0.1f), 5, Some(f))),
+      (
+        "PgSearchIndex.keywordQuery",
+        permissions,
+        f => search.keywordQuery(UserAuthorization.Admin, docs, "words", 5, Some(f))
+      ),
+      ("PgVectorStore.count", vectors, f => store.count(Some(f)))
+    )
+  }
+
+  private val time = MetadataFilter.after("at", Instant.EPOCH)
+
+  "A time filter on PostgreSQL 15" should {
+    "be refused by every method with the version it needs, and never sent" in {
+      filtered(15).foreach { case (method, db, run) =>
+        withClue(method) {
+          Seq[MetadataFilter](time, Not(time), And(Equals("lang", "en"), Or(All, time))).foreach { f =>
+            run(f) match {
+              case Left(e: ValidationError) =>
+                e.field shouldBe "filter"
+                e.message should include("PostgreSQL 16")
+                e.message should include("15.4")
+              case other => fail(s"expected a ValidationError, got $other")
+            }
+          }
+          db.statements.filter(_.contains("metadata->>")) shouldBe empty
+        }
+      }
+    }
+
+    "not stop any other filter" in {
+      // count reads a row, which the scripted server does not have
+      filtered(15).init.foreach { case (method, db, run) =>
+        withClue(method) {
+          run(MetadataFilter.between("rank", 1, 5)).isRight shouldBe true
+          db.statements.exists(_.contains("metadata->>")) shouldBe true
+        }
+      }
+    }
+  }
+
+  "A time filter on PostgreSQL 16 or later" should {
+    "be sent by every method" in {
+      Seq(16, 18).foreach { version =>
+        filtered(version).init.foreach { case (method, db, run) =>
+          withClue(s"$method on $version") {
+            run(time).isRight shouldBe true
+            db.statements.exists(_.contains("pg_input_is_valid")) shouldBe true
+          }
+        }
+      }
     }
   }
 }

@@ -583,24 +583,21 @@ final class QdrantVectorStore private (
   /** Refuses a filter on a key holding `"` or a backslash, which Qdrant's path syntax cannot quote. */
   private def checkFilter(filter: Option[MetadataFilter]): Result[Unit] = {
     def keys(f: MetadataFilter): Seq[String] = f match {
-      case MetadataFilter.All              => Seq.empty
-      case MetadataFilter.Equals(key, _)   => Seq(key)
-      case MetadataFilter.Contains(key, _) => Seq(key)
-      case MetadataFilter.HasKey(key)      => Seq(key)
-      case MetadataFilter.In(key, _)       => Seq(key)
-      case MetadataFilter.Gt(key, _)       => Seq(key)
-      case MetadataFilter.Gte(key, _)      => Seq(key)
-      case MetadataFilter.Lt(key, _)       => Seq(key)
-      case MetadataFilter.Lte(key, _)      => Seq(key)
-      case MetadataFilter.And(left, right) => keys(left) ++ keys(right)
-      case MetadataFilter.Or(left, right)  => keys(left) ++ keys(right)
-      case MetadataFilter.Not(inner)       => keys(inner)
+      case MetadataFilter.All                  => Seq.empty
+      case MetadataFilter.Equals(key, _)       => Seq(key)
+      case MetadataFilter.Contains(key, _)     => Seq(key)
+      case MetadataFilter.HasKey(key)          => Seq(key)
+      case MetadataFilter.In(key, _)           => Seq(key)
+      case MetadataFilter.Gt(key, _)           => Seq(key)
+      case MetadataFilter.Gte(key, _)          => Seq(key)
+      case MetadataFilter.Lt(key, _)           => Seq(key)
+      case MetadataFilter.Lte(key, _)          => Seq(key)
+      case MetadataFilter.CompareTime(k, _, _) => Seq(k)
+      case MetadataFilter.And(left, right)     => keys(left) ++ keys(right)
+      case MetadataFilter.Or(left, right)      => keys(left) ++ keys(right)
+      case MetadataFilter.Not(inner)           => keys(inner)
     }
-    if (filter.exists(MetadataFilter.usesRange))
-      Left(
-        ValidationError("filter", "Qdrant does not compare numbers in a filter yet: Gt, Gte, Lt and Lte are refused")
-      )
-    else
+    MetadataFilter.refuseComparisons("Qdrant", filter).toLeft(()).flatMap { _ =>
       filter.toSeq.flatMap(keys).find(k => k.contains('"') || k.contains('\\')) match {
         case Some(key) =>
           Left(
@@ -611,6 +608,7 @@ final class QdrantVectorStore private (
           )
         case None => Right(())
       }
+    }
   }
 
   private def filterToQdrant(filter: MetadataFilter): ujson.Obj = filter match {
@@ -652,9 +650,10 @@ final class QdrantVectorStore private (
         )
       )
 
-    // `checkFilter` has refused a range filter, so these are not reached; if one were, match nothing, never everything:
+    // `checkFilter` has refused these, so they are not reached; if one were, match nothing, never everything:
     // the same condition `Not(All)` becomes
-    case _: MetadataFilter.Gt | _: MetadataFilter.Gte | _: MetadataFilter.Lt | _: MetadataFilter.Lte =>
+    case _: MetadataFilter.Gt | _: MetadataFilter.Gte | _: MetadataFilter.Lt | _: MetadataFilter.Lte |
+        _: MetadataFilter.CompareTime =>
       ujson.Obj("must_not" -> ujson.Arr(ujson.Obj()))
 
     case MetadataFilter.And(left, right) =>

@@ -585,13 +585,18 @@ class QdrantVectorStoreHttpSpec extends AnyFlatSpec with Matchers with MockFacto
     (mockClient.onPost _).verify(*, *, *, *).never()
   }
 
-  it should "refuse a range filter, without a request, rather than run it without the condition" in {
+  it should "refuse a range or time filter, without a request, rather than run it without the condition" in {
     val mockClient = createMockClient()
     val store      = createStore(mockClient)
 
     store.count(Some(MetadataFilter.Gt("rank", 9))).left.toOption.get shouldBe a[org.llm4s.error.ValidationError]
     store.search(Array(1f), 5, Some(MetadataFilter.Not(MetadataFilter.Lte("rank", 9)))).isLeft shouldBe true
     store.deleteByFilter(MetadataFilter.between("rank", 1, 9)).isLeft shouldBe true
+
+    val time = MetadataFilter.after("at", java.time.Instant.EPOCH)
+    store.count(Some(time)).left.toOption.get shouldBe a[org.llm4s.error.ValidationError]
+    store.search(Array(1f), 5, Some(MetadataFilter.Not(time))).isLeft shouldBe true
+    store.deleteByFilter(time).isLeft shouldBe true
     (mockClient.onPost _).verify(*, *, *, *).never()
   }
 

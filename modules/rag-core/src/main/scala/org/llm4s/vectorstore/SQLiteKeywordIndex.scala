@@ -366,6 +366,9 @@ final class SQLiteKeywordIndex private (
     case MetadataFilter.Gte(key, bound) => range(key, ">=", bound)
     case MetadataFilter.Lt(key, bound)  => range(key, "<", bound)
     case MetadataFilter.Lte(key, bound) => range(key, "<=", bound)
+    case MetadataFilter.CompareTime(key, op, value) =>
+      val (operator, millis) = TimeMetadata.bound(op, value)
+      (metadataEntry(TimeMetadata.sqlite(operator)), Seq(key, millis.toString))
     case MetadataFilter.And(left, right) =>
       val (l, lp) = filterToSql(left)
       val (r, rp) = filterToSql(right)

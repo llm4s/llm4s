@@ -1,8 +1,10 @@
 package org.llm4s.vectorstore.testkit
 
 import org.llm4s.annotation.Experimental
-import org.llm4s.vectorstore.{ KeywordDocument, KeywordIndex, KeywordSearchResult }
+import org.llm4s.vectorstore.{ KeywordDocument, KeywordIndex, KeywordSearchResult, MetadataFilter }
 import org.llm4s.vectorstore.MetadataFilter._
+
+import java.time.Instant
 
 /**
  * The contract every [[org.llm4s.vectorstore.KeywordIndex]] must meet (#3000), as a ScalaTest suite: mix it into a
@@ -41,6 +43,12 @@ trait KeywordIndexContract extends StoreContractCases[KeywordIndex] {
    * refuses such a filter with a [[org.llm4s.error.ValidationError]]. It is `false` unless an index says otherwise.
    */
   protected def supportsRanges: Boolean = false
+
+  /**
+   * Whether the index compares times in `CompareTime`. When `false`, the contract checks that it refuses such a
+   * filter, as for [[supportsRanges]].
+   */
+  protected def supportsTimes: Boolean = false
 
   private def doc(id: String, content: String, meta: (String, String)*): KeywordDocument =
     KeywordDocument(id, content, meta.toMap)
@@ -248,9 +256,23 @@ trait KeywordIndexContract extends StoreContractCases[KeywordIndex] {
   }
 
   contractCase("the range filters select by number, or are refused when the index cannot compare numbers") { index =>
+    checkComparisons(index, supportsRanges, MetadataFilterMatrix.rangeCases, Gt("rank", 9))
+  }
+
+  contractCase("the time filters select by time, or are refused when the index cannot compare times") { index =>
+    checkComparisons(index, supportsTimes, MetadataFilterMatrix.timeCases, MetadataFilter.after("at", Instant.EPOCH))
+  }
+
+  /** The index selects what `cases` state in both searches, or refuses `filter` in both. */
+  private def checkComparisons(
+    index: KeywordIndex,
+    supported: Boolean,
+    cases: Seq[MetadataFilterMatrix.Case],
+    filter: MetadataFilter
+  ): Unit = {
     ok(index.indexBatch(matrixDocs))
-    if (supportsRanges) {
-      MetadataFilterMatrix.rangeCases.foreach { c =>
+    if (supported) {
+      cases.foreach { c =>
         withClue(c.filter) {
           ids(ok(index.search("common", 10, Some(c.filter)))) shouldBe c.expected
           ids(ok(index.searchWithHighlights("common", 10, filter = Some(c.filter)))) shouldBe c.expected
@@ -261,8 +283,8 @@ trait KeywordIndexContract extends StoreContractCases[KeywordIndex] {
         case Left(_: org.llm4s.error.ValidationError) => ()
         case other                                    => fail(s"expected a ValidationError, got $other")
       }
-      refused(index.search("common", 10, Some(Gt("rank", 9))))
-      refused(index.searchWithHighlights("common", 10, filter = Some(Not(Gt("rank", 9)))))
+      refused(index.search("common", 10, Some(filter)))
+      refused(index.searchWithHighlights("common", 10, filter = Some(Not(filter))))
     }
   }
 

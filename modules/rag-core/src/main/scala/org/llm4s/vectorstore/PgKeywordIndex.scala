@@ -234,9 +234,9 @@ final class PgKeywordIndex private (
     topK: Int,
     filter: Option[MetadataFilter]
   ): Result[Seq[KeywordSearchResult]] =
-    find(query, topK, filter, snippetWords = None).toEither.left.map(e =>
-      ProcessingError("pg-keyword-index", s"Search failed: ${Redaction.scrubKnown(e.getMessage)}")
-    )
+    find(query, topK, filter, snippetWords = None).toEither.left
+      .map[LLMError](e => ProcessingError("pg-keyword-index", s"Search failed: ${Redaction.scrubKnown(e.getMessage)}"))
+      .flatMap(identity)
 
   override def searchWithHighlights(
     query: String,
@@ -245,21 +245,22 @@ final class PgKeywordIndex private (
     filter: Option[MetadataFilter]
   ): Result[Seq[KeywordSearchResult]] =
     // ts_headline's MaxWords, approximated from the snippet length
-    find(query, topK, filter, snippetWords = Some(math.max(10, snippetLength / 5))).toEither.left.map(e =>
-      ProcessingError("pg-keyword-index", s"Search with highlights failed: ${Redaction.scrubKnown(e.getMessage)}")
-    )
+    find(query, topK, filter, snippetWords = Some(math.max(10, snippetLength / 5))).toEither.left
+      .map[LLMError](e =>
+        ProcessingError("pg-keyword-index", s"Search with highlights failed: ${Redaction.scrubKnown(e.getMessage)}")
+      )
+      .flatMap(identity)
 
   private def find(
     query: String,
     topK: Int,
     filter: Option[MetadataFilter],
     snippetWords: Option[Int]
-  ): Try[Seq[KeywordSearchResult]] =
+  ): Try[Result[Seq[KeywordSearchResult]]] =
     Try {
-      if (query.trim.isEmpty) Seq.empty[KeywordSearchResult]
+      if (query.trim.isEmpty) Right(Seq.empty)
       else
-        withConnection { conn =>
-          val (filterClause, filterParams) = filter.map(filterToSql).getOrElse(("TRUE", Seq.empty))
+        withFilter(filter) { (conn, filterClause, filterParams) =>
           val bind = (_: Connection, stmt: PreparedStatement, from: Int) => {
             filterParams.zipWithIndex.foreach { case (param, i) => setParameter(stmt, from + i, param) }
             from + filterParams.size
@@ -473,7 +474,13 @@ final class PgKeywordIndex private (
     builder.toSeq
   }
 
-  private def filterToSql(filter: MetadataFilter): (String, Seq[Any]) = PgMetadataFilterSql(filter)
+  /** [[withConnection]], with `filter` as SQL this server can run; a filter it cannot run is refused. */
+  private def withFilter[A](filter: Option[MetadataFilter])(
+    f: (Connection, String, Seq[String]) => A
+  ): Result[A] =
+    withConnection { conn =>
+      PgMetadataFilterSql.forServer(conn, filter).map { case (condition, params) => f(conn, condition, params) }
+    }
 
   private def setParameter(stmt: PreparedStatement, index: Int, value: Any): Unit = value match {
     case s: String  => stmt.setString(index, s)

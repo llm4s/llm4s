@@ -1,7 +1,7 @@
 package org.llm4s.vectorstore
 
 import java.lang.reflect.{ InvocationHandler, Method, Proxy }
-import java.sql.{ Connection, PreparedStatement, ResultSet, Savepoint, Statement }
+import java.sql.{ Connection, DatabaseMetaData, PreparedStatement, ResultSet, Savepoint, Statement }
 import javax.sql.DataSource
 import scala.collection.mutable
 
@@ -9,13 +9,14 @@ import scala.collection.mutable
  * A connection whose queries return `rows(sql)` and which records the parameters of every statement it runs
  * (one entry per `executeUpdate`, `executeQuery`, `execute` or batch row). A statement whose SQL `fails` throws when run, after
  * it is recorded: the `failure` for its SQL. Commits and rollbacks are counted, and so are savepoints: `autoCommit = false` scripts a connection
- * already inside a caller's transaction.
+ * already inside a caller's transaction. `serverVersion` is the PostgreSQL major version the connection reports.
  */
 final class ScriptedDb(
   rows: String => Seq[Map[String, Any]],
   fails: String => Boolean = _ => false,
   autoCommit: Boolean = true,
-  failure: String => java.sql.SQLException = sql => new java.sql.SQLException(s"scripted failure: $sql")
+  failure: String => java.sql.SQLException = sql => new java.sql.SQLException(s"scripted failure: $sql"),
+  serverVersion: Int = 16
 ) {
   val writes: mutable.ListBuffer[(String, Map[Int, Any])] = mutable.ListBuffer.empty
   var commits: Int                                        = 0
@@ -78,11 +79,18 @@ final class ScriptedDb(
     }
   }
 
+  private val metaData: DatabaseMetaData = proxy(classOf[DatabaseMetaData]) {
+    case ("getDatabaseMajorVersion", _)   => serverVersion
+    case ("getDatabaseProductVersion", _) => s"$serverVersion.4"
+    case _                                => null
+  }
+
   val dataSource: DataSource = {
     val connection = proxy(classOf[Connection]) {
       case ("getAutoCommit", _)                     => autoCommit
       case ("prepareStatement", Array(sql: String)) => statement(sql)
       case ("createStatement", _)                   => proxy(classOf[Statement])((_, _) => null)
+      case ("getMetaData", _)                       => metaData
       case ("commit", _)                            => commits += 1
       case ("setSavepoint", _)                      => savepoints += 1; proxy(classOf[Savepoint])((_, _) => null)
       case ("releaseSavepoint", _)                  => savepointReleases += 1

@@ -2,7 +2,7 @@ package org.llm4s.vectorstore
 
 import org.llm4s.it.Tier
 import org.llm4s.it.tags.Docker
-import org.llm4s.rag.permissions.{ ChunkWithEmbedding, CollectionConfig, CollectionPattern }
+import org.llm4s.rag.permissions.{ ChunkWithEmbedding, CollectionConfig, CollectionPattern, PrincipalId }
 import org.llm4s.rag.permissions.UserAuthorization
 import org.llm4s.rag.permissions.pg.{ PgSearchIndex, PgSuiteCleanup }
 import org.llm4s.security.Secret
@@ -15,7 +15,8 @@ import org.scalatest.wordspec.AnyWordSpec
  * `PgSearchIndex` selects the records [[MetadataFilterMatrix]] states for every filter (#2996), in `query` for an admin
  * and for an anonymous reader, and in `keywordQuery`: `HasKey` runs, `Not` keeps a record that lacks the key,
  * `Contains` is a literal substring test, and an empty `In` or `Not(All)` matches nothing. The range filters (`Gt`,
- * `Gte`, `Lt`, `Lte`) select by number, and a value that is not a number is never selected. `PgVectorStore` and
+ * `Gte`, `Lt`, `Lte`) select by number, and a value that is not a number is never selected; `CompareTime` selects by
+ * time in the same way (#4284). No time filter shows a reader a document it may not read. `PgVectorStore` and
  * `PgKeywordIndex` run the same matrix in their contract suites, [[PgVectorStoreContractSpec]] and
  * [[PgKeywordIndexContractSpec]].
  *
@@ -35,7 +36,7 @@ class PgMetadataFilterParitySpec extends AnyWordSpec with Matchers {
   private def requirePg(): Unit = Tier.require(testUrl.isDefined, "PGVECTOR_TEST_URL not set")
 
   private def checkAll(select: MetadataFilter => Result[Set[String]]): Unit =
-    (MetadataFilterMatrix.cases ++ MetadataFilterMatrix.rangeCases)
+    (MetadataFilterMatrix.cases ++ MetadataFilterMatrix.rangeCases ++ MetadataFilterMatrix.timeCases)
       .foreach(c => withClue(c.filter)(select(c.filter) shouldBe Right(c.expected)))
 
   "PgSearchIndex" should {
@@ -74,6 +75,84 @@ class PgMetadataFilterParitySpec extends AnyWordSpec with Matchers {
       } finally {
         PgSuiteCleanup.removeOwn(index, root, testUrl.get, user, password, Seq(table))
         index.close()
+      }
+    }
+
+    "show each reader only its own documents under every time filter, in query and keywordQuery (#4284)" in {
+      requirePg()
+      val table = s"filter_readers_$suffix"
+      val index = PgSearchIndex.fromJdbcUrl(testUrl.get, user, password, table).toOption.get
+      val root  = PgSuiteCleanup.runRoot("filter-readers")
+      try {
+        index.initializeSchema() shouldBe Right(())
+        val path = root.child("leaf").toOption.get
+        index.collections.create(CollectionConfig.publicParent(root)).isRight shouldBe true
+        index.collections.create(CollectionConfig.publicLeaf(path)).isRight shouldBe true
+        // the matrix three times over: for Ann, for Ben, and for everyone
+        val (ann, ben) = (PrincipalId.user(910001), PrincipalId.user(910002))
+        val copies     = Seq("ann" -> Set(ann), "ben" -> Set(ben), "open" -> Set.empty[PrincipalId])
+        for {
+          (owner, readers) <- copies
+          (id, m)          <- MetadataFilterMatrix.records
+        } index.ingest(
+          path,
+          s"$owner-$id",
+          Seq(ChunkWithEmbedding("common words", Array(1.0f, 0.0f), 0)),
+          m,
+          readers
+        ) shouldBe a[Right[?, ?]]
+
+        val pattern = CollectionPattern.Exact(path)
+        val readers = Seq(
+          UserAuthorization.forUser(ann) -> Set("ann", "open"),
+          UserAuthorization.forUser(ben) -> Set("ben", "open"),
+          UserAuthorization.Anonymous    -> Set("open"),
+          UserAuthorization.Admin        -> Set("ann", "ben", "open")
+        )
+        for {
+          (auth, owners) <- readers
+          c              <- MetadataFilterMatrix.timeCases
+          (f, expected) <- Seq(
+            c.filter                     -> c.expected,
+            MetadataFilter.Not(c.filter) -> MetadataFilterMatrix.allIds.diff(c.expected)
+          )
+        } withClue(s"$auth $f") {
+          val allowed = for {
+            owner <- owners
+            id    <- expected
+          } yield s"$owner-$id"
+          def ids(metadata: Seq[Map[String, String]]) = metadata.flatMap(_.get("docId")).toSet
+          index.query(auth, pattern, Array(1.0f, 0.0f), 20, Some(f)).map(r => ids(r.map(_.record.metadata))) shouldBe
+            Right(allowed)
+          index.keywordQuery(auth, pattern, "common", 20, Some(f)).map(r => ids(r.map(_.metadata))) shouldBe
+            Right(allowed)
+        }
+      } finally {
+        PgSuiteCleanup.removeOwn(index, root, testUrl.get, user, password, Seq(table))
+        index.close()
+      }
+    }
+  }
+
+  "A time filter" should {
+    "select the same records whatever the session's time zone and date style (#4284)" in {
+      requirePg()
+      val table      = s"filter_session_$suffix"
+      val dataSource = new org.postgresql.ds.PGSimpleDataSource()
+      dataSource.setURL(testUrl.get)
+      dataSource.setUser(user)
+      dataSource.setPassword(password.reveal)
+      dataSource.setOptions("-c TimeZone=Asia/Kolkata -c DateStyle=SQL,DMY -c IntervalStyle=sql_standard")
+      val store = PgVectorStore(dataSource, table).toOption.get
+      try {
+        val records = MetadataFilterMatrix.records.map { case (id, m) => VectorRecord(id, Array(1f, 0f), None, m) }
+        store.upsertBatch(records) shouldBe Right(())
+        MetadataFilterMatrix.timeCases.foreach(c =>
+          withClue(c.filter)(store.list(filter = Some(c.filter)).map(_.map(_.id).toSet) shouldBe Right(c.expected))
+        )
+      } finally {
+        store.close()
+        PgSuiteCleanup.dropOwnTables(testUrl.get, user, password, Seq(table))
       }
     }
   }

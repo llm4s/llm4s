@@ -308,6 +308,45 @@ NaN or infinite matches nothing.
 The SQLite and PostgreSQL stores and keyword indexes run range filters. Qdrant, Elasticsearch, OpenSearch and Redis
 do not yet: they refuse the filter with a `ValidationError`, and never run it without the condition.
 
+### Times
+
+`after`, `before` and `between` compare a metadata value as a time. `CompareTime` is the full form, with any of the
+four operators:
+
+```scala
+import org.llm4s.vectorstore.MetadataFilter
+import org.llm4s.vectorstore.MetadataFilter._
+
+import java.time.Instant
+
+val start = Instant.parse("2026-01-01T00:00:00Z")
+val end   = Instant.parse("2026-03-31T23:59:59.999Z")
+
+val changedSince = CompareTime("lastModified", Comparison.Gte, start)
+val olderThan    = before("lastModified", start)
+val firstQuarter = MetadataFilter.between("lastModified", start, end)   // both ends included
+```
+
+A value is a time in either of two forms. One store can hold both, and no schema is needed:
+
+| Stored text | Read as |
+|---|---|
+| Digits, with an optional minus sign: `1767225600000` | Epoch milliseconds, any number that fits in a `Long` |
+| UTC ISO-8601: `2026-01-01T00:00:00Z` | A date and time with seconds, up to nine decimals, and `Z` or `+00:00` |
+
+- **Epoch seconds are not supported.** They are digits too, so they are read as milliseconds: `1767225600` is a day in
+  January 1970. Store milliseconds.
+- **Anything else is treated like a missing key:** another time zone or none, a date without a time, a date that does
+  not exist such as `2026-02-30T00:00:00Z`, or other text. No time filter selects it, and
+  `!after("lastModified", start)` keeps it.
+- **Times are compared in whole milliseconds.** Finer decimals, stored or in the bound, are cut off.
+- `FileLoader`, `UrlLoader` and `S3Loader` store `lastModified` in epoch milliseconds, when the source gives a date.
+
+The SQLite stores and keyword indexes run time filters, and so do the PostgreSQL ones and `PgSearchIndex` on
+PostgreSQL 16 or later. An older PostgreSQL server, Qdrant, Elasticsearch, OpenSearch and Redis refuse them with a
+`ValidationError`. No index serves a time filter: every record the rest of the query leaves is read, so on a large
+store combine it with a selective filter.
+
 ### Using Filters
 
 With `byType` and `complex` from the filters above:

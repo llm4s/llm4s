@@ -1,6 +1,9 @@
 package org.llm4s.vectorstore
 
+import org.llm4s.error.ValidationError
 import org.llm4s.types.Result
+
+import java.time.Instant
 
 /**
  * Low-level vector storage abstraction for RAG and semantic search.
@@ -307,16 +310,72 @@ object MetadataFilter {
   /** Match records whose metadata value of `key`, read as a number, is from `from` to `to`, both included. */
   def between(key: String, from: Double, to: Double): MetadataFilter = And(Gte(key, from), Lte(key, to))
 
+  /** How a [[CompareTime]] compares the metadata value, on the left, with its bound. */
+  enum Comparison(private[llm4s] val sql: String) {
+    case Gt  extends Comparison(">")
+    case Gte extends Comparison(">=")
+    case Lt  extends Comparison("<")
+    case Lte extends Comparison("<=")
+  }
+
   /**
-   * Whether `filter` holds a [[Gt]], [[Gte]], [[Lt]] or [[Lte]]: a store that cannot compare numbers refuses such a
-   * filter with a [[org.llm4s.error.ValidationError]], and never runs it without the condition.
+   * Match records where the metadata value of `key`, read as a time, compares with `value` as `op` asks:
+   * `CompareTime("lastModified", Comparison.Gte, cutoff)`. [[after]], [[before]] and `between` are shorter forms.
+   *
+   * A value is a time in either of two forms, and one store may hold both:
+   *  - epoch milliseconds: digits, with an optional minus sign, that fit in a `Long`. The file, URL and S3 loaders
+   *    store `lastModified` so. Epoch seconds are not supported: they would be read as a date in 1970;
+   *  - UTC ISO-8601 text: `2026-12-26T07:26:49Z`, with one to nine decimals of a second if any, and `Z` or `+00:00`.
+   *
+   * Any other text, an impossible date such as `2026-02-30T00:00:00Z` and a missing key are not times: no comparison
+   * matches them, so `Not(CompareTime(...))` keeps the record, as `Not(Equals(...))` keeps one without the key. Both
+   * sides are compared in whole milliseconds; anything finer is cut off.
+   *
+   * The SQLite stores run it, and the PostgreSQL ones on PostgreSQL 16 or later. Any other store or server refuses it
+   * with a [[org.llm4s.error.ValidationError]].
    */
-  private[llm4s] def usesRange(filter: MetadataFilter): Boolean = filter match {
+  final case class CompareTime(key: String, op: Comparison, value: Instant) extends MetadataFilter
+
+  /** Match records whose metadata value of `key`, read as a time ([[CompareTime]]), is later than `time`. */
+  def after(key: String, time: Instant): MetadataFilter = CompareTime(key, Comparison.Gt, time)
+
+  /** Match records whose metadata value of `key`, read as a time ([[CompareTime]]), is earlier than `time`. */
+  def before(key: String, time: Instant): MetadataFilter = CompareTime(key, Comparison.Lt, time)
+
+  /** Match records whose metadata value of `key`, read as a time ([[CompareTime]]), is from `from` to `to`, both included. */
+  def between(key: String, from: Instant, to: Instant): MetadataFilter =
+    And(CompareTime(key, Comparison.Gte, from), CompareTime(key, Comparison.Lte, to))
+
+  /** Whether `filter` holds a [[Gt]], [[Gte]], [[Lt]] or [[Lte]]. */
+  private[llm4s] def usesRange(filter: MetadataFilter): Boolean = holds(filter) {
     case _: Gt | _: Gte | _: Lt | _: Lte => true
-    case And(left, right)                => usesRange(left) || usesRange(right)
-    case Or(left, right)                 => usesRange(left) || usesRange(right)
-    case Not(inner)                      => usesRange(inner)
     case _                               => false
+  }
+
+  /** Whether `filter` holds a [[CompareTime]]. */
+  private[llm4s] def usesTime(filter: MetadataFilter): Boolean = holds(filter) {
+    case _: CompareTime => true
+    case _              => false
+  }
+
+  /**
+   * The error of a store that cannot compare numbers or times, for a filter that asks it to: such a store refuses the
+   * filter, and never runs it without the condition.
+   */
+  private[llm4s] def refuseComparisons(store: String, filter: Option[MetadataFilter]): Option[ValidationError] =
+    Option.when(filter.exists(f => usesRange(f) || usesTime(f)))(
+      ValidationError(
+        "filter",
+        s"$store does not compare numbers or times in a filter yet: Gt, Gte, Lt, Lte and CompareTime are refused"
+      )
+    )
+
+  /** Whether `leaf` holds for `filter` or, through `And`, `Or` and `Not`, for a filter inside it. */
+  private def holds(filter: MetadataFilter)(leaf: MetadataFilter => Boolean): Boolean = filter match {
+    case And(left, right) => holds(left)(leaf) || holds(right)(leaf)
+    case Or(left, right)  => holds(left)(leaf) || holds(right)(leaf)
+    case Not(inner)       => holds(inner)(leaf)
+    case other            => leaf(other)
   }
 
   /**
