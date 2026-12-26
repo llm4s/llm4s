@@ -141,6 +141,43 @@ class AguiMapperSpec extends AnyFlatSpec with Matchers:
     )
   }
 
+  // ---- a queued run's next attempt: another run, doing again the task the last one did not commit (#3458) ----
+
+  /** `event`, as run `r2` sends it, of `task`. */
+  private def next(event: StreamEvent, task: String = "task-1"): StreamEvent = event match {
+    case StreamEvent.Live(e) => live(e.name, e.payload, task, run = "r2")
+    case other               => other
+  }
+
+  "Another run's text for a task" should "discard what the run before it wrote for that task" in {
+    val again = Vector(
+      TextMessageEnd(text1),
+      Custom(AguiMapper.AttemptDiscarded, ujson.Obj("messageId" -> text1)),
+      TextMessageStart("r2.task-1.1"),
+      TextMessageContent("r2.task-1.1", "whole")
+    )
+    mapper().on(modelCall(1), textDelta("dra"), next(modelCall(1)), next(textDelta("whole"))).drop(2) shouldBe again
+    // the same when its ModelCallStarted was lost
+    mapper().on(textDelta("dra"), next(textDelta("whole"))).drop(2) shouldBe again
+  }
+
+  it should "be shown when the run before it had tried its model call more often" in {
+    val events = mapper().on(
+      modelCall(1),
+      modelCall(2),
+      textDelta("dra", attempt = 2),
+      next(modelCall(1)),
+      next(textDelta("whole"))
+    )
+    events.collect { case Custom(AguiMapper.AttemptDiscarded, v) => v("messageId").str } shouldBe Vector("r1.task-1.2")
+    events.last shouldBe TextMessageContent("r2.task-1.1", "whole")
+  }
+
+  it should "leave the text of the tasks that run did not do again" in {
+    val other = next(textDelta("whole"), task = "task-2")
+    mapper().on(textDelta("kept"), other).collect { case Custom(name, _) => name } shouldBe empty
+  }
+
   "A late delta of an attempt a later one replaced" should "give nothing, as the runtime discards it" in {
     mapper().on(modelCall(1), modelCall(2), textDelta("stale", attempt = 1), thinking("stale", attempt = 1)) shouldBe
       empty

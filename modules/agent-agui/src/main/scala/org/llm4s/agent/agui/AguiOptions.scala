@@ -21,7 +21,8 @@ import scala.concurrent.duration.*
  * @param outboundBytes the frames [[AguiRun]] holds for a slow client before the run's listener waits; at least 1
  * @param drainTimeout how long [[AguiRun]] waits, after the run ends, for a resubscription to deliver the run's last
  *   durable events, and for a cancelled run to end
- * @param maxResubscribes how many times [[AguiRun]] resubscribes after the client fell behind; at least 0
+ * @param maxResubscribes how many times [[AguiRun]] resubscribes after the client fell behind, or a relayed follow
+ *                        after its subscription failed; at least 0
  * @param metrics where [[AguiRun]] counts its requests ([[AguiMetrics]]); none by default
  * @param stateView which part of the thread's state the client sees ([[AguiStateView]]); [[AguiStateView.none]] by
  *   default, which sends no state event but the `{}` snapshot of an interrupt ending (design, decision 5)
