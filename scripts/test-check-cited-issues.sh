@@ -196,9 +196,22 @@ cat > "$WORK/drift-gh" <<'FAKE'
 dir="$(dirname "$0")"
 case "$1 $2" in
   "api graphql") exec "$dir/gh" "$@" ;;
+  "api --paginate")
+    [ "$3" = 'repos/llm4s/llm4s/issues?state=open&per_page=100' ] && [ "$4" = '--jq' ] || exit 1
+    echo '[{"number":99,"title":"Docs pages cite issues whose state has changed","pull_request":{}},{"number":98,"title":"Docs pages cite issues whose state has changed (old)"}]' | jq -r "$5"
+    if [ -n "$(cat "$dir/tracking")" ]; then
+      printf '[{"number":%s,"title":"Docs pages cite issues whose state has changed"}]\n' "$(cat "$dir/tracking")" | jq -r "$5"
+    fi
+    ;;
   "api "*) echo "closed as not_planned by someone" ;;
-  "issue list") cat "$dir/tracking" ;;
   "issue view") cat "$dir/body" 2>/dev/null || true ;;
+  "issue edit"|"issue create")
+    echo "$*" >> "$dir/writes"
+    for arg in "$@"; do
+      if [ -f "$dir/persist" ] && [ "${previous:-}" = '--body' ]; then printf '%s\n' "$arg" > "$dir/body"; fi
+      previous="$arg"
+    done
+    ;;
   *) echo "$*" >> "$dir/writes" ;;
 esac
 FAKE
@@ -236,6 +249,20 @@ expect_drift "a later run keeps the reopened issue" 9 "<!-- reopened: 1 -->"
 page $'cites_open_issues: [1]' "$(link 1)"
 expect_drift "listing it closes the tracking issue" 9 "issue close 9"
 rm "$WORK/body"
+
+# Separate reopen runs find the same tracking issue on a later REST page and retain both markers.
+printf '%s\n' '1 open' '3 open' > "$WORK/states.txt"
+page $'title2: x' "$(link 1) $(link 3)"
+touch "$WORK/persist"
+export REOPENED=1
+expect_drift "first reopen creates tracking issue, ignoring PR and partial title" "" "issue create"
+export REOPENED=3
+expect_drift "second reopen edits the tracking issue from the later page" 9 "issue edit 9"
+if grep -qF '<!-- reopened: 1 3 -->' "$WORK/body"; then PASSED=$((PASSED + 1))
+else FAILED=$((FAILED + 1)); echo "FAIL: second reopen preserves both issue numbers"; cat "$WORK/body"; fi
+unset REOPENED
+expect_drift "a later run retains both recorded numbers" 9 "<!-- reopened: 1 3 -->"
+rm "$WORK/body" "$WORK/persist"
 
 # The audit of unlisted links fails while the check of listed ones works
 echo 3 > "$WORK/broken"

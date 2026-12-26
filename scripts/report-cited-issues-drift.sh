@@ -22,8 +22,8 @@ printf '%s\n' "$report"
 # Anything but "passed" or "found problems" means nothing was checked: leave the tracking issue as it is.
 [ "$code" -le 1 ] || exit "$code"
 
-existing="$("$GH" issue list --repo "$REPO" --state open --search "\"$TITLE\" in:title" --json number,title \
-  --jq "[.[] | select(.title == \"$TITLE\")][0].number // empty")"
+existing="$("$GH" api --paginate "repos/$REPO/issues?state=open&per_page=100" \
+  --jq ".[] | select(.pull_request == null and .title == \"$TITLE\") | .number" | sed -n '1p')"
 
 # Reopened issues to report: the new one, and those the tracking issue already records.
 recorded=""

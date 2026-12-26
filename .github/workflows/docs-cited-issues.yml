@@ -15,10 +15,6 @@ on:
     types: [opened, synchronize, reopened, edited]
   workflow_dispatch:
 
-concurrency:
-  group: docs-cited-issues-${{ github.event_name == 'pull_request' && github.ref || 'drift' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 permissions:
   contents: read
 
@@ -26,6 +22,9 @@ jobs:
   cited-issues:
     name: Cited issues are in their stated state
     if: github.event_name == 'pull_request'
+    concurrency:
+      group: docs-cited-issues-${{ github.ref }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -46,6 +45,9 @@ jobs:
 
   drift:
     name: Report pages whose cited issues changed
+    concurrency:
+      group: docs-cited-issues-drift
+      queue: max
     if: github.event_name != 'pull_request' && github.repository == 'llm4s/llm4s'
     runs-on: ubuntu-latest
     timeout-minutes: 10
