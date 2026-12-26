@@ -1,8 +1,8 @@
 package org.llm4s.vectorstore
 
 import org.llm4s.error.LLMError
-import org.llm4s.rag.permissions.{ ChunkWithEmbedding, CollectionPath }
-import org.llm4s.rag.permissions.pg.PgSearchIndex
+import org.llm4s.rag.permissions.{ ChunkWithEmbedding, CollectionConfig, CollectionPath }
+import org.llm4s.rag.permissions.pg.{ PgCollectionStore, PgSearchIndex }
 import org.llm4s.types.Result
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -39,7 +39,11 @@ class PgStoresWriteFailureSpec extends AnyFlatSpec with Matchers {
   }
 
   private def db(failure: SQLException, rows: Seq[Map[String, Any]] = Seq.empty) =
-    new ScriptedDb(_ => rows, _.contains("INSERT INTO"), failure = _ => failure)
+    new ScriptedDb(
+      _ => rows,
+      sql => sql.contains("INSERT INTO") || sql.contains("UPDATE llm4s_collections"),
+      failure = _ => failure
+    )
 
   private def reportsNoRow(result: Result[Any]): Unit = {
     val error: LLMError = result.fold(identity, r => fail(s"expected a failure, got $r"))
@@ -71,5 +75,13 @@ class PgStoresWriteFailureSpec extends AnyFlatSpec with Matchers {
     reportsNoRow(
       index.ingest(CollectionPath.unsafe("docs"), id, Seq(ChunkWithEmbedding(text, vector, 0)), metadata, Set.empty)
     )
+  }
+
+  "PgCollectionStore" should "report no part of the row a write failed on" in {
+    val store = new PgCollectionStore(() => db(single).dataSource.getConnection)
+    val path  = CollectionPath.unsafe("docs")
+
+    reportsNoRow(store.create(CollectionConfig.publicLeaf(path).copy(metadata = metadata)))
+    reportsNoRow(store.updateMetadata(path, metadata))
   }
 }

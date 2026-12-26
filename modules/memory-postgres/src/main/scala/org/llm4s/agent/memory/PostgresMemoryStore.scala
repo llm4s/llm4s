@@ -1217,6 +1217,7 @@ object PostgresMemoryStore {
       hikariConfig.setPassword(config.password.reveal)
       hikariConfig.setMaximumPoolSize(config.maxPoolSize)
       hikariConfig.setMinimumIdle(1)
+      hikariConfig.addDataSourceProperty(PgErrors.DetailProperty, "false")
       new HikariDataSource(hikariConfig)
     }.toEither.left
       .map(initFailure)

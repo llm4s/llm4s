@@ -6,7 +6,7 @@ import org.llm4s.error.ProcessingError
 import org.llm4s.security.Secret
 import org.llm4s.types.Result
 import org.llm4s.util.{ Redaction, SqlIdentifier }
-import org.llm4s.vectorstore.{ HikariDefaults, JdbcUrlCredentials, PgDataSources, PgIdentifiers }
+import org.llm4s.vectorstore.{ HikariDefaults, JdbcUrlCredentials, PgDataSources, PgErrors, PgIdentifiers }
 
 import java.sql.{ Connection, ResultSet, Types }
 import java.util.concurrent.atomic.AtomicBoolean
@@ -174,6 +174,7 @@ object PgDocumentRegistry {
         config.setConnectionTimeout(HikariDefaults.ConnectionTimeout.toMillis)
         config.setIdleTimeout(HikariDefaults.IdleTimeout.toMillis)
         config.setMaxLifetime(HikariDefaults.MaxLifetime.toMillis)
+        config.addDataSourceProperty(PgErrors.DetailProperty, "false")
         new HikariDataSource(config)
       }.flatMap { pool =>
         create(pool, tableName, ownsDataSource = true).left.map { e =>

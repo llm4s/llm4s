@@ -647,6 +647,7 @@ object PgSearchIndex {
         hikariConfig.setConnectionTimeout(HikariDefaults.ConnectionTimeout.toMillis)
         hikariConfig.setIdleTimeout(HikariDefaults.IdleTimeout.toMillis)
         hikariConfig.setMaxLifetime(HikariDefaults.MaxLifetime.toMillis)
+        hikariConfig.addDataSourceProperty(PgErrors.DetailProperty, "false")
 
         val dataSource = new HikariDataSource(hikariConfig)
         new PgSearchIndex(dataSource, config.vectorTableName, Some(config), ownsDataSource = true, keywordSearch)

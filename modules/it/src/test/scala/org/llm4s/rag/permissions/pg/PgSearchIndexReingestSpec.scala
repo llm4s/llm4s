@@ -181,4 +181,23 @@ class PgSearchIndexReingestSpec extends AnyFlatSpec with Matchers with BeforeAnd
       Seq("IDSECRET", "CHUNKSECRET", "METASECRET").foreach(secret => (message should not).include(secret))
     }
   }
+
+  "A failed write of a collection" should "report the server's error without its metadata (#4367)" in {
+    val store = index.collections
+    val path  = under("failed-metadata")
+    store.create(CollectionConfig.publicLeaf(path)).isRight shouldBe true
+
+    def config(path: CollectionPath, owner: String): CollectionConfig =
+      CollectionConfig.publicLeaf(path).copy(metadata = Map("owner" -> owner))
+
+    Seq(
+      "unsupported Unicode escape sequence" -> store.create(config(under("failed-create"), "METASECRET\u0000")),
+      "violates check constraint"           -> store.create(config(CollectionPath.unsafe("not a path"), "METASECRET")),
+      "unsupported Unicode escape sequence" -> store.updateMetadata(path, Map("owner" -> "METASECRET\u0000"))
+    ).foreach { case (serverError, result) =>
+      val message = result.fold(_.formatted, _ => fail("expected the write to fail"))
+      message should include(serverError)
+      (message should not).include("METASECRET")
+    }
+  }
 }

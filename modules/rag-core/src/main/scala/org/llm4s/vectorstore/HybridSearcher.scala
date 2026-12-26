@@ -433,6 +433,7 @@ object HybridSearcher {
       hikariConfig.setConnectionTimeout(HikariDefaults.ConnectionTimeout.toMillis)
       hikariConfig.setIdleTimeout(HikariDefaults.IdleTimeout.toMillis)
       hikariConfig.setMaxLifetime(HikariDefaults.MaxLifetime.toMillis)
+      hikariConfig.addDataSourceProperty(PgErrors.DetailProperty, "false")
 
       new HikariDataSource(hikariConfig)
     }.toEither.left
