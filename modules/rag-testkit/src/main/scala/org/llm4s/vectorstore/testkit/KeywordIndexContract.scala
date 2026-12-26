@@ -50,6 +50,12 @@ trait KeywordIndexContract extends StoreContractCases[KeywordIndex] {
    */
   protected def supportsTimes: Boolean = false
 
+  /**
+   * Whether the index compares integers exactly in `CompareInteger`, over the whole range of a `Long`. When `false`,
+   * the contract checks that it refuses such a filter, as for [[supportsRanges]].
+   */
+  protected def supportsIntegers: Boolean = false
+
   private def doc(id: String, content: String, meta: (String, String)*): KeywordDocument =
     KeywordDocument(id, content, meta.toMap)
 
@@ -261,6 +267,11 @@ trait KeywordIndexContract extends StoreContractCases[KeywordIndex] {
 
   contractCase("the time filters select by time, or are refused when the index cannot compare times") { index =>
     checkComparisons(index, supportsTimes, MetadataFilterMatrix.timeCases, MetadataFilter.after("at", Instant.EPOCH))
+  }
+
+  contractCase("the integer filters compare exactly, or are refused when the index cannot compare integers") { index =>
+    val filter = CompareInteger("count", Comparison.Gt, 0)
+    checkComparisons(index, supportsIntegers, MetadataFilterMatrix.integerCases, filter)
   }
 
   /** The index selects what `cases` state in both searches, or refuses `filter` in both. */

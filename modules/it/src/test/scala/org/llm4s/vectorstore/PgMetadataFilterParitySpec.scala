@@ -15,10 +15,10 @@ import org.scalatest.wordspec.AnyWordSpec
  * `PgSearchIndex` selects the records [[MetadataFilterMatrix]] states for every filter (#2996), in `query` for an admin
  * and for an anonymous reader, and in `keywordQuery`: `HasKey` runs, `Not` keeps a record that lacks the key,
  * `Contains` is a literal substring test, and an empty `In` or `Not(All)` matches nothing. The range filters (`Gt`,
- * `Gte`, `Lt`, `Lte`) select by number, and a value that is not a number is never selected; `CompareTime` selects by
- * time in the same way (#4284). No time filter shows a reader a document it may not read. `PgVectorStore` and
- * `PgKeywordIndex` run the same matrix in their contract suites, [[PgVectorStoreContractSpec]] and
- * [[PgKeywordIndexContractSpec]].
+ * `Gte`, `Lt`, `Lte`) select by number, and a value that is not a number is never selected; `CompareTime` and
+ * `CompareInteger` select by time and by integer in the same way (#4284). Neither shows a reader a document it may not
+ * read. `PgVectorStore` and `PgKeywordIndex` run the same matrix in their contract suites,
+ * [[PgVectorStoreContractSpec]] and [[PgKeywordIndexContractSpec]].
  *
  * To run:
  *   export PGVECTOR_TEST_URL=jdbc:postgresql://localhost:5432/postgres
@@ -35,8 +35,10 @@ class PgMetadataFilterParitySpec extends AnyWordSpec with Matchers {
 
   private def requirePg(): Unit = Tier.require(testUrl.isDefined, "PGVECTOR_TEST_URL not set")
 
+  private val typedCases = MetadataFilterMatrix.timeCases ++ MetadataFilterMatrix.integerCases
+
   private def checkAll(select: MetadataFilter => Result[Set[String]]): Unit =
-    (MetadataFilterMatrix.cases ++ MetadataFilterMatrix.rangeCases ++ MetadataFilterMatrix.timeCases)
+    (MetadataFilterMatrix.cases ++ MetadataFilterMatrix.rangeCases ++ typedCases)
       .foreach(c => withClue(c.filter)(select(c.filter) shouldBe Right(c.expected)))
 
   "PgSearchIndex" should {
@@ -78,7 +80,7 @@ class PgMetadataFilterParitySpec extends AnyWordSpec with Matchers {
       }
     }
 
-    "show each reader only its own documents under every time filter, in query and keywordQuery (#4284)" in {
+    "show each reader only its own documents under every time and integer filter, in query and keywordQuery (#4284)" in {
       requirePg()
       val table = s"filter_readers_$suffix"
       val index = PgSearchIndex.fromJdbcUrl(testUrl.get, user, password, table).toOption.get
@@ -111,7 +113,7 @@ class PgMetadataFilterParitySpec extends AnyWordSpec with Matchers {
         )
         for {
           (auth, owners) <- readers
-          c              <- MetadataFilterMatrix.timeCases
+          c              <- typedCases
           (f, expected) <- Seq(
             c.filter                     -> c.expected,
             MetadataFilter.Not(c.filter) -> MetadataFilterMatrix.allIds.diff(c.expected)

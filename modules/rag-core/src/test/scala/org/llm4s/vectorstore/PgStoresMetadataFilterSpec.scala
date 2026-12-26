@@ -139,7 +139,22 @@ class PgStoresMetadataFilterSpec extends AnyWordSpec with Matchers {
       filtered(15).init.foreach { case (method, db, run) =>
         withClue(method) {
           run(MetadataFilter.between("rank", 1, 5)).isRight shouldBe true
+          run(CompareInteger("rank", Comparison.Gte, 5)).isRight shouldBe true
           db.statements.exists(_.contains("metadata->>")) shouldBe true
+        }
+      }
+    }
+  }
+
+  "An integer filter" should {
+    "be sent by every method, on any version" in {
+      Seq(13, 15, 16, 18).foreach { version =>
+        filtered(version).init.foreach { case (method, db, run) =>
+          withClue(s"$method on $version") {
+            run(CompareInteger("rank", Comparison.Gte, Long.MaxValue)).isRight shouldBe true
+            db.statements.exists(_.contains("AS numeric) BETWEEN")) shouldBe true
+            db.writes.exists(_._2.values.exists(_ == "9223372036854775807")) shouldBe true
+          }
         }
       }
     }

@@ -43,10 +43,6 @@ private[llm4s] object TimeMetadata {
    * character, which every other function here would read only up to it.
    */
   def sqlite(op: Comparison): String = {
-    val digits    = "ltrim(value, '-0')"
-    val limit     = s"CASE WHEN value GLOB '-*' THEN '${Long.MinValue.toString.drop(1)}' ELSE '${Long.MaxValue}' END"
-    val inLong    = s"(length($digits) < 19 OR (length($digits) = 19 AND $digits <= $limit))"
-    val isDigits  = "(value GLOB '[0-9]*' OR value GLOB '-[0-9]*') AND substr(value, 2) NOT GLOB '*[^0-9]*'"
     val second    = "substr(local, 1, 19)"
     val isDate    = s"strftime('%Y-%m-%dT%H:%M:%S', $second, '+0 days') = $second AND local NOT GLOB '0000*'"
     val isDecimal = "length(local) BETWEEN 21 AND 29 AND substr(local, 20, 1) = '.'"
@@ -56,7 +52,7 @@ private[llm4s] object TimeMetadata {
       s"SELECT CASE WHEN $isDate AND $decimals THEN CAST(strftime('%s', $second) AS INTEGER) * 1000 + $millis END FROM " +
         "(SELECT CASE WHEN value GLOB '*Z' THEN substr(value, 1, length(value) - 1) " +
         "WHEN value GLOB '*+00:00' THEN substr(value, 1, length(value) - 6) END AS local)"
-    s"instr(value, char(0)) = 0 AND CASE WHEN $isDigits THEN CASE WHEN $inLong THEN CAST(value AS INTEGER) END " +
+    s"instr(value, char(0)) = 0 AND CASE WHEN ${IntegerMetadata.SqliteIsDigits} THEN ${IntegerMetadata.SqliteLong} " +
       s"ELSE ($iso) END ${op.sql} CAST(? AS INTEGER)"
   }
 
