@@ -19,7 +19,7 @@ import org.llm4s.vectorstore.{
 import org.llm4s.util.RateLimitedLogger
 import org.llm4s.security.Secret
 import org.llm4s.vectorstore.JdbcUrlCredentials
-import org.llm4s.vectorstore.{ PgMetadataFilterSql, PgMetadataJson }
+import org.llm4s.vectorstore.{ PgErrors, PgMetadataFilterSql, PgMetadataJson }
 
 import org.slf4j.LoggerFactory
 
@@ -368,7 +368,7 @@ final class PgSearchIndex private (
         }.get
       }
     }
-  }.toEither.left.map(e => ProcessingError("pg-search-index-insert", Redaction.scrubKnown(e.getMessage)))
+  }.toEither.left.map(e => ProcessingError("pg-search-index-insert", PgErrors.message(e)))
 
   private def lockDocument(conn: Connection, documentId: String): Unit =
     Using.resource(conn.prepareStatement("SELECT pg_advisory_xact_lock(?, hashtext(?))")) { stmt =>

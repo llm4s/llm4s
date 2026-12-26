@@ -404,4 +404,16 @@ class PostgresGraphStoreSpec extends AnyFunSuite with Matchers with BeforeAndAft
       qa.assertExhausted() shouldBe Right(())
     }
   }
+
+  test("a failed write is reported without the id or properties of its node (#4367)") {
+    withStore { (store, _) =>
+      val node = Node("IDSECRET", "P", Map("owner" -> ujson.Str("PROPSECRET\u0000")))
+
+      Seq(store.upsertAll(Graph(Map(node.id -> node), Nil)), store.upsertNode(node)).foreach { result =>
+        val error = result.fold(_.formatted, _ => fail("expected the write to fail"))
+        error should include("unsupported Unicode escape sequence")
+        Seq("IDSECRET", "PROPSECRET").foreach(secret => (error should not).include(secret))
+      }
+    }
+  }
 }

@@ -8,6 +8,7 @@ import org.llm4s.knowledgegraph.storage._
 import org.llm4s.security.Secret
 import org.llm4s.types.Result
 import org.llm4s.util.{ DurationRounding, Redaction }
+import org.llm4s.vectorstore.PgErrors
 
 import java.sql.{ Connection, PreparedStatement, ResultSet, SQLException }
 import javax.sql.DataSource
@@ -509,15 +510,16 @@ object PostgresGraphStore {
     }
 
   private[postgres] def failure(operation: String, e: Throwable): ProcessingError = {
+    val cause = PgErrors.withoutRow(e)
     val detail = sqlState(e) match {
       case Some(QueryCanceled) =>
         "a statement was cancelled: it passed the statement timeout (callTimeout), or a cancel was requested"
       case Some(LockNotAvailable) => "a statement timed out waiting for a lock (callTimeout)"
       case Some(IdleInTransactionTimeout) =>
         "the call timed out (callTimeout) with its transaction idle, and the server closed it"
-      case _ => Option(e.getMessage).map(Redaction.scrubKnown).getOrElse(e.getClass.getSimpleName)
+      case _ => Option(cause.getMessage).map(Redaction.scrubKnown).getOrElse(e.getClass.getSimpleName)
     }
-    ProcessingError("postgres-graph-store", s"Failed to $operation: $detail", Some(e))
+    ProcessingError("postgres-graph-store", s"Failed to $operation: $detail", Some(cause))
   }
 
   private[postgres] def sqlState(e: Throwable): Option[String] =

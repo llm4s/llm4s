@@ -114,9 +114,7 @@ final class PgVectorStore private (
           ()
         }
       }
-    }.toEither.left.map(e =>
-      ProcessingError("pgvector-store", s"Failed to upsert: ${Redaction.scrubKnown(e.getMessage)}")
-    )
+    }.toEither.left.map(e => ProcessingError("pgvector-store", s"Failed to upsert: ${PgErrors.message(e)}"))
 
   override def upsertBatch(records: Seq[VectorRecord]): Result[Unit] =
     if (records.isEmpty) Right(())
@@ -160,13 +158,11 @@ final class PgVectorStore private (
             case scala.util.Failure(e) =>
               conn.rollback()
               conn.setAutoCommit(true)
-              Left(ProcessingError("pgvector-store", s"Failed to upsert batch: ${Redaction.scrubKnown(e.getMessage)}"))
+              Left(ProcessingError("pgvector-store", s"Failed to upsert batch: ${PgErrors.message(e)}"))
           }
         }
       }.toEither.left
-        .map[LLMError](e =>
-          ProcessingError("pgvector-store", s"Failed to upsert batch: ${Redaction.scrubKnown(e.getMessage)}")
-        )
+        .map[LLMError](e => ProcessingError("pgvector-store", s"Failed to upsert batch: ${PgErrors.message(e)}"))
         .flatMap(identity)
 
   /**

@@ -222,5 +222,22 @@ class PgVectorStoreSpec extends AnyWordSpec with Matchers with BeforeAndAfterEac
       stats.toOption.get.dimensions should contain(3)
       stats.toOption.get.dimensions should contain(2)
     }
+
+    "report a failed write without the id, text or metadata of its row (#4367)" in skipIfNoPg {
+      val good = VectorRecord("IDSECRET", Array(0.1f, 0.2f, 0.3f), Some("CHUNKSECRET"), Map("owner" -> "METASECRET"))
+      val bad = Seq(
+        "NaN not allowed in vector"           -> good.copy(embedding = Array(0.1f, Float.NaN, 0.3f)),
+        "invalid byte sequence for encoding"  -> good.copy(content = Some("CHUNKSECRET\u0000")),
+        "unsupported Unicode escape sequence" -> good.copy(metadata = Map("owner" -> "METASECRET\u0000"))
+      )
+
+      bad.foreach { case (serverError, record) =>
+        Seq(store.upsertBatch(Seq(record)), store.upsert(record)).foreach { result =>
+          val error = result.fold(_.formatted, _ => fail("expected the write to fail"))
+          error should include(serverError)
+          Seq("IDSECRET", "CHUNKSECRET", "METASECRET").foreach(secret => (error should not).include(secret))
+        }
+      }
+    }
   }
 }

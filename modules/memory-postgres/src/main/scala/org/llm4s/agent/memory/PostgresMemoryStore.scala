@@ -4,11 +4,11 @@ import org.llm4s.util.Redaction
 import org.llm4s.types.Result
 import org.llm4s.error.{ LLMError, NotFoundError, OptimisticLockFailure, ProcessingError, ValidationError }
 import org.llm4s.security.Secret
-import org.llm4s.vectorstore.{ PgIdentifiers, PostgresVectorHelpers, SearchScores }
+import org.llm4s.vectorstore.{ PgErrors, PgIdentifiers, PostgresVectorHelpers, SearchScores }
 import com.zaxxer.hikari.{ HikariConfig, HikariDataSource }
 import ujson.{ Obj, Str, read, write }
 
-import java.sql.{ BatchUpdateException, Connection, PreparedStatement, ResultSet, Timestamp }
+import java.sql.{ Connection, PreparedStatement, ResultSet, Timestamp }
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -195,8 +195,8 @@ final class PostgresMemoryStore private[memory] (
       }.toEither.left.map(e =>
         ProcessingError(
           "postgres-memory-store",
-          s"Failed to replace memories: ${PostgresMemoryStore.writeFailure(e)}",
-          cause = Some(PostgresMemoryStore.writeCause(e))
+          s"Failed to replace memories: ${PgErrors.message(e)}",
+          cause = Some(PgErrors.withoutRow(e))
         )
       )
     }
@@ -336,8 +336,8 @@ final class PostgresMemoryStore private[memory] (
       .map[LLMError](e =>
         ProcessingError(
           "postgres-memory-store",
-          s"Failed to apply memory write: ${PostgresMemoryStore.writeFailure(e)}",
-          cause = Some(PostgresMemoryStore.writeCause(e))
+          s"Failed to apply memory write: ${PgErrors.message(e)}",
+          cause = Some(PgErrors.withoutRow(e))
         )
       )
       .flatten
@@ -461,8 +461,8 @@ final class PostgresMemoryStore private[memory] (
       }.toEither.left.map(e =>
         ProcessingError(
           "postgres-memory-store",
-          s"Failed to store memory: ${PostgresMemoryStore.writeFailure(e)}",
-          cause = Some(PostgresMemoryStore.writeCause(e))
+          s"Failed to store memory: ${PgErrors.message(e)}",
+          cause = Some(PgErrors.withoutRow(e))
         )
       )
     }
@@ -492,8 +492,8 @@ final class PostgresMemoryStore private[memory] (
       }.toEither.left.map(e =>
         ProcessingError(
           "postgres-memory-store",
-          s"Failed to store memories: ${PostgresMemoryStore.writeFailure(e)}",
-          cause = Some(PostgresMemoryStore.writeCause(e))
+          s"Failed to store memories: ${PgErrors.message(e)}",
+          cause = Some(PgErrors.withoutRow(e))
         )
       )
     }
@@ -616,7 +616,11 @@ final class PostgresMemoryStore private[memory] (
   private def attempt[A](failure: String)(body: => Result[A]): Result[A] =
     Try(body).toEither.left
       .map[LLMError](e =>
-        ProcessingError("postgres-memory-store", s"$failure: ${Redaction.scrubKnown(e.getMessage)}", cause = Some(e))
+        ProcessingError(
+          "postgres-memory-store",
+          s"$failure: ${PgErrors.message(e)}",
+          cause = Some(PgErrors.withoutRow(e))
+        )
       )
       .flatMap(identity)
 
@@ -922,8 +926,8 @@ final class PostgresMemoryStore private[memory] (
               .map(e =>
                 ProcessingError(
                   "postgres-memory-store",
-                  s"Failed to update memory: ${Redaction.scrubKnown(e.getMessage)}",
-                  cause = Some(e)
+                  s"Failed to update memory: ${PgErrors.message(e)}",
+                  cause = Some(PgErrors.withoutRow(e))
                 )
               )
               .flatMap { rowsAffected =>
@@ -1163,21 +1167,6 @@ object PostgresMemoryStore {
 
   /** The most rows `storeAll` (and every other multi-row write) sends in one JDBC batch. */
   private[memory] val WriteBatchSize: Int = 1000
-
-  /**
-   * The scrubbed message of a failed write. A failed JDBC batch reports the statement of its failing row, parameters
-   * and embedding included, and chains the server's error behind it: that error is the message, as it was before
-   * writes were batched.
-   */
-  private[memory] def writeFailure(e: Throwable): String =
-    Redaction.scrubKnown(writeCause(e).getMessage)
-
-  /** The exception a failed write reports: a batch's chained server error, as its own message holds the bound rows. */
-  private[memory] def writeCause(e: Throwable): Throwable =
-    e match {
-      case batch: BatchUpdateException if batch.getNextException != null => batch.getNextException
-      case other                                                         => other
-    }
 
   /**
    * At most 63 characters, PostgreSQL's identifier limit. Every name the store derives from it - `<table>_applied`,
