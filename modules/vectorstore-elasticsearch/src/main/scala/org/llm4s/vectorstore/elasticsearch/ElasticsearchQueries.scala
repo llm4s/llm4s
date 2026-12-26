@@ -141,7 +141,7 @@ private[vectorstore] object ElasticsearchQueries {
 
     // the store refuses these before they get here; if one did, match nothing, never everything
     case _: MetadataFilter.Gt | _: MetadataFilter.Gte | _: MetadataFilter.Lt | _: MetadataFilter.Lte |
-        _: MetadataFilter.CompareTime =>
+        _: MetadataFilter.CompareTime | _: MetadataFilter.CompareInteger =>
       MatchNone
 
     case MetadataFilter.And(left, right) =>

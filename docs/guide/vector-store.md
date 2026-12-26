@@ -308,6 +308,25 @@ NaN or infinite matches nothing.
 The SQLite and PostgreSQL stores and keyword indexes run range filters. Qdrant, Elasticsearch, OpenSearch and Redis
 do not yet: they refuse the filter with a `ValidationError`, and never run it without the condition.
 
+### Exact integers
+
+`Gt` and the others compare doubles, so they cannot tell some integers beyond 2^53 (about 9 × 10^15) apart.
+`CompareInteger` compares every `Long` exactly. Use it for large ids, counters and revisions:
+
+```scala
+import org.llm4s.vectorstore.MetadataFilter._
+
+val newer   = CompareInteger("revision", Comparison.Gt, 9007199254740992L)
+val inBatch = CompareInteger("id", Comparison.Gte, 1000L).and(CompareInteger("id", Comparison.Lt, 2000L))
+```
+
+A value is an integer when it is digits, with an optional minus sign, that fit in a `Long`: `42`, `-7`, and `007`, which
+is 7. `7.0`, `+7`, `1e3`, `1,000`, a number too large for a `Long` and other text are not. They are treated like a missing
+key: no integer filter selects them, and `!CompareInteger("revision", Comparison.Gt, 5L)` keeps them.
+
+The SQLite and PostgreSQL stores and keyword indexes and `PgSearchIndex` run integer filters, on every PostgreSQL
+version the stores support. Qdrant, Elasticsearch, OpenSearch and Redis refuse them with a `ValidationError`.
+
 ### Times
 
 `after`, `before` and `between` compare a metadata value as a time. `CompareTime` is the full form, with any of the

@@ -596,6 +596,8 @@ final class QdrantVectorStore private (
       case MetadataFilter.And(left, right) => keys(left) ++ keys(right)
       case MetadataFilter.Or(left, right)  => keys(left) ++ keys(right)
       case MetadataFilter.Not(inner)       => keys(inner)
+
+      case i: MetadataFilter.CompareInteger => Seq(i.key)
     }
     MetadataFilter.refuseComparisons("Qdrant", filter).toLeft(()).flatMap { _ =>
       filter.toSeq.flatMap(keys).find(k => k.contains('"') || k.contains('\\')) match {
@@ -653,7 +655,7 @@ final class QdrantVectorStore private (
     // `checkFilter` has refused these, so they are not reached; if one were, match nothing, never everything:
     // the same condition `Not(All)` becomes
     case _: MetadataFilter.Gt | _: MetadataFilter.Gte | _: MetadataFilter.Lt | _: MetadataFilter.Lte |
-        _: MetadataFilter.CompareTime =>
+        _: MetadataFilter.CompareTime | _: MetadataFilter.CompareInteger =>
       ujson.Obj("must_not" -> ujson.Arr(ujson.Obj()))
 
     case MetadataFilter.And(left, right) =>

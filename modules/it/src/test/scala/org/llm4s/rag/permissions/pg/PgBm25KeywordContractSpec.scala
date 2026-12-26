@@ -119,8 +119,9 @@ private object Bm25ContractTables {
 @Docker
 class PgBm25KeywordContractSpec extends AnyFunSuite with KeywordIndexContract {
 
-  override protected def supportsRanges: Boolean = true
-  override protected def supportsTimes: Boolean  = true
+  override protected def supportsRanges: Boolean   = true
+  override protected def supportsTimes: Boolean    = true
+  override protected def supportsIntegers: Boolean = true
 
   protected def newStore(): KeywordIndex = {
     val url = sys.env.get("PGTEXTSEARCH_TEST_URL")
