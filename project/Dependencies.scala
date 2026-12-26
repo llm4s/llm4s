@@ -35,7 +35,7 @@ object Versions {
   val azureIdentity = "1.18.7"
   // Apache-2.0. Only llm4s-spiffe (#4294).
   val javaSpiffe = "0.10.1"
-  // The gRPC version java-spiffe is built with; for the fake agent in llm4s-spiffe's tests.
+  // The gRPC version java-spiffe is built with; llm4s-spiffe reads status codes from it, and its tests fake an agent.
   val grpc      = "1.86.0"
   val anthropic = "2.65.0"
   val jtokkit   = "1.1.0"
