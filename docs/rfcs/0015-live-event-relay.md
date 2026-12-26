@@ -485,7 +485,8 @@ Checked against main at 717cba7ab:
   It is `AguiRun.follow(agent, submitter, entryId, ...)` (`AguiRun.scala:89-98`), which pages `RunSubmitter.follow`
   (`RunSubmitter.scala:239`), and the agent's runtime is `private[agent]` (`Agent.scala:52`). So slice R4 must give
   the follow mode a subscription: an `AguiRun.follow` overload that takes the relayed `GraphRuntime` (the AG-UI module
-  is Experimental, so no RFC), not a read of `Agent.runtime`, which RFC 0012 rejected as unguarded.
+  is Experimental, so no RFC), not a read of `Agent.runtime`, which RFC 0012 rejected as unguarded. (Superseded by
+  [decision 7](#decisions): there is no overload, and the module subscribes through the agent's runtime itself.)
 - **AG-UI U3 made a late delta split a message.** With a state view on, the mapper closes the open text message at
   every commit (`AguiMapper.scala:361-368`), so a relayed delta that lands after a later commit (the weaker upper
   bound) opens a second segment, `<run>.<task>.<attempt>.2` (`AguiMapper.scala:281-295`), after the `STATE_DELTA`.
