@@ -1,6 +1,6 @@
 package org.llm4s.vectorstore
 
-import org.llm4s.error.ValidationError
+import org.llm4s.error.{ ProcessingError, ValidationError }
 import org.llm4s.rag.permissions.{ CollectionPath, CollectionPattern, UserAuthorization }
 import org.llm4s.rag.permissions.pg.PgSearchIndex
 import org.llm4s.types.Result
@@ -67,11 +67,18 @@ class PgStoresMetadataFilterSpec extends AnyWordSpec with Matchers {
   }
 
   /** Every search and every other method that takes a filter, on the three stores over a server of `version`. */
-  private def filtered(version: Int): Seq[(String, ScriptedDb, MetadataFilter => Result[Any])] = {
+  private def filtered(
+    version: Int,
+    fails: String => Boolean = _ => false
+  ): Seq[(String, ScriptedDb, MetadataFilter => Result[Any])] = {
     val collection = Map("id" -> 7, "path" -> "docs", "parent_path" -> null, "is_leaf" -> true, "metadata" -> "{}")
     val docs       = CollectionPattern.Exact(CollectionPath.unsafe("docs"))
     def db =
-      new ScriptedDb(sql => if (sql.contains("llm4s_collections")) Seq(collection) else Nil, serverVersion = version)
+      new ScriptedDb(
+        sql => if (sql.contains("llm4s_collections")) Seq(collection) else Nil,
+        fails,
+        serverVersion = version
+      )
     val (vectors, keywords, permissions) = (db, db, db)
     val store                            = PgVectorStore(vectors.dataSource, "vectors").toOption.get
     val index                            = PgKeywordIndex(keywords.dataSource, "documents").toOption.get
@@ -93,6 +100,21 @@ class PgStoresMetadataFilterSpec extends AnyWordSpec with Matchers {
   }
 
   private val time = MetadataFilter.after("at", Instant.EPOCH)
+
+  "A filtered query that fails in the database" should {
+    "be a ProcessingError with the database's message, from every method" in {
+      filtered(16, fails = _.contains("metadata->>")).foreach { case (method, _, run) =>
+        withClue(method) {
+          Seq[MetadataFilter](Equals("lang", "en"), time).foreach { f =>
+            run(f) match {
+              case Left(e: ProcessingError) => e.message should include("scripted failure")
+              case other                    => fail(s"expected a ProcessingError, got $other")
+            }
+          }
+        }
+      }
+    }
+  }
 
   "A time filter on PostgreSQL 15" should {
     "be refused by every method with the version it needs, and never sent" in {

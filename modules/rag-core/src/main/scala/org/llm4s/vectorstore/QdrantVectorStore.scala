@@ -583,19 +583,19 @@ final class QdrantVectorStore private (
   /** Refuses a filter on a key holding `"` or a backslash, which Qdrant's path syntax cannot quote. */
   private def checkFilter(filter: Option[MetadataFilter]): Result[Unit] = {
     def keys(f: MetadataFilter): Seq[String] = f match {
-      case MetadataFilter.All                  => Seq.empty
-      case MetadataFilter.Equals(key, _)       => Seq(key)
-      case MetadataFilter.Contains(key, _)     => Seq(key)
-      case MetadataFilter.HasKey(key)          => Seq(key)
-      case MetadataFilter.In(key, _)           => Seq(key)
-      case MetadataFilter.Gt(key, _)           => Seq(key)
-      case MetadataFilter.Gte(key, _)          => Seq(key)
-      case MetadataFilter.Lt(key, _)           => Seq(key)
-      case MetadataFilter.Lte(key, _)          => Seq(key)
-      case MetadataFilter.CompareTime(k, _, _) => Seq(k)
-      case MetadataFilter.And(left, right)     => keys(left) ++ keys(right)
-      case MetadataFilter.Or(left, right)      => keys(left) ++ keys(right)
-      case MetadataFilter.Not(inner)           => keys(inner)
+      case MetadataFilter.All              => Seq.empty
+      case MetadataFilter.Equals(key, _)   => Seq(key)
+      case MetadataFilter.Contains(key, _) => Seq(key)
+      case MetadataFilter.HasKey(key)      => Seq(key)
+      case MetadataFilter.In(key, _)       => Seq(key)
+      case MetadataFilter.Gt(key, _)       => Seq(key)
+      case MetadataFilter.Gte(key, _)      => Seq(key)
+      case MetadataFilter.Lt(key, _)       => Seq(key)
+      case MetadataFilter.Lte(key, _)      => Seq(key)
+      case t: MetadataFilter.CompareTime   => Seq(t.key)
+      case MetadataFilter.And(left, right) => keys(left) ++ keys(right)
+      case MetadataFilter.Or(left, right)  => keys(left) ++ keys(right)
+      case MetadataFilter.Not(inner)       => keys(inner)
     }
     MetadataFilter.refuseComparisons("Qdrant", filter).toLeft(()).flatMap { _ =>
       filter.toSeq.flatMap(keys).find(k => k.contains('"') || k.contains('\\')) match {
