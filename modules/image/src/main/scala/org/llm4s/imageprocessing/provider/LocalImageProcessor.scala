@@ -226,7 +226,7 @@ class LocalImageProcessor(
     allocate("blur", width, height, typeFor(image)).map { result =>
       // Averaged premultiplied by alpha, so a transparent pixel's colour does not bleed into a visible one (a dark
       // halo where opaque white meets transparent black), then divided back.
-      val source     = image.getRGB(0, 0, width, height, null, 0, width).map(premultiply)
+      val source     = Pixels.argb(image).map(premultiply)
       val horizontal = new Array[Int](source.length)
       boxPass(source, horizontal, lines = height, length = width, stride = 1, lineStride = width, half)
       val vertical = new Array[Int](source.length)
@@ -306,7 +306,7 @@ class LocalImageProcessor(
     val width  = image.getWidth
     val height = image.getHeight
     allocate(operation, width, height, typeFor(image)).map { result =>
-      val pixels          = image.getRGB(0, 0, width, height, null, 0, width)
+      val pixels          = Pixels.argb(image)
       def channel(v: Int) = math.max(0, math.min(255, f(v)))
       pixels.indices.foreach { i =>
         val p = pixels(i)
@@ -341,7 +341,7 @@ class LocalImageProcessor(
    * channel scaled alike so colours keep their balance. An image of one value is returned unchanged.
    */
   private def normalizeImage(image: BufferedImage): Either[LLMError, BufferedImage] = {
-    val pixels = image.getRGB(0, 0, image.getWidth, image.getHeight, null, 0, image.getWidth)
+    val pixels = Pixels.argb(image)
     val (low, high) = pixels.foldLeft((255, 0)) { case ((lo, hi), p) =>
       val r = (p >> 16) & 0xff; val g = (p >> 8) & 0xff; val b = p & 0xff
       (math.min(lo, math.min(r, math.min(g, b))), math.max(hi, math.max(r, math.max(g, b))))
@@ -355,7 +355,7 @@ class LocalImageProcessor(
     val width  = image.getWidth
     val height = image.getHeight
     allocate(operation, width, height, typeFor(image)).map { result =>
-      val pixels = image.getRGB(0, 0, width, height, null, 0, width)
+      val pixels = Pixels.argb(image)
       pixels.indices.foreach(i => pixels(i) = f(pixels(i)))
       result.setRGB(0, 0, width, height, pixels, 0, width)
       result
@@ -364,7 +364,8 @@ class LocalImageProcessor(
 
   /**
    * `image` encoded as `format`. JPEG and BMP have no alpha channel, so a transparent image is first flattened onto
-   * white. WebP is refused: the JDK has no WebP writer, and PNG bytes labelled WebP would be sent as WebP. A writer
+   * white. JPEG, BMP and GIF hold 8 bits a sample, so a 16-bit image is brought down to 8 first, a grey one keeping its
+   * grey values. WebP is refused: the JDK has no WebP writer, and PNG bytes labelled WebP would be sent as WebP. A writer
    * that writes nothing is a `Left`, never empty bytes.
    */
   private def convertToByteArray(image: BufferedImage, format: ImageMediaType): Either[LLMError, Array[Byte]] =
@@ -379,6 +380,12 @@ class LocalImageProcessor(
         )
       case MediaType.Jpeg | MediaType.Bmp if image.getColorModel.hasAlpha =>
         flattenOntoWhite(image).flatMap(BoundedImageIO.encode(_, formatNameOf(format), "encode"))
+      // JPEG's and BMP's writers take 8 bits a sample, and GIF's converts 16-bit grey as linear light, so a 16-bit
+      // image is brought down first (#4368)
+      case MediaType.Jpeg | MediaType.Bmp | MediaType.Gif if Pixels.deeperThan8Bits(image) =>
+        Pixels
+          .eightBits(image)((w, h, imageType) => allocate("encode", w, h, imageType))
+          .flatMap(BoundedImageIO.encode(_, formatNameOf(format), "encode"))
       case other =>
         BoundedImageIO.encode(image, formatNameOf(other), "encode")
     }

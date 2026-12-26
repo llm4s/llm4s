@@ -43,16 +43,16 @@ private[imageprocessing] object BoundedImageIO {
 
   /**
    * Decodes the image at `imagePath`, refusing a file over `maxBytes` or an image over `maxPixels`. A JPEG is
-   * turned upright for its EXIF orientation, as a viewer shows it.
+   * turned upright for its EXIF orientation, as a viewer shows it. A grey image with an alpha channel is read as
+   * `TYPE_INT_ARGB`, with its grey values as stored ([[Pixels.drawable]], #4368).
    */
   def read(imagePath: String, operation: String, maxBytes: Long, maxPixels: Long): Either[LLMError, BufferedImage] =
     withReader(imagePath, operation, maxBytes) { reader =>
       checkPixels(operation, reader.getWidth(0), reader.getHeight(0), maxPixels).flatMap { _ =>
         guarded(operation)(reader.read(0)).flatMap { decoded =>
+          def make(w: Int, h: Int, imageType: Int) = allocate(operation, w, h, imageType, maxPixels)
           guarded(operation) {
-            ExifOrientation.upright(decoded, orientation(reader, imagePath)) { (w, h, imageType) =>
-              allocate(operation, w, h, imageType, maxPixels)
-            }
+            ExifOrientation.upright(decoded, orientation(reader, imagePath))(make).flatMap(Pixels.drawable(_)(make))
           }.flatten
         }
       }
