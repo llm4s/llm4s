@@ -1,12 +1,23 @@
 package org.llm4s.vectorstore
 
+import ch.qos.logback.classic.Logger
+import ch.qos.logback.classic.spi.{ ILoggingEvent, ThrowableProxyUtil }
+import ch.qos.logback.core.read.ListAppender
 import org.llm4s.security.Secret
+import org.scalatest.concurrent.Eventually
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 import org.scalatest.BeforeAndAfterEach
-import scala.util.Try
+import org.slf4j.LoggerFactory
 import org.llm4s.it.Tier
 import org.llm4s.it.tags.Docker
+
+import java.sql.DriverManager
+import scala.concurrent.{ Await, Future }
+import scala.concurrent.ExecutionContext.Implicits.global
+import scala.concurrent.duration._
+import scala.jdk.CollectionConverters._
+import scala.util.{ Try, Using }
 
 /**
  * Tests for PgVectorStore.
@@ -23,7 +34,7 @@ import org.llm4s.it.tags.Docker
  *   sbt "it/testOnly org.llm4s.vectorstore.PgVectorStoreSpec"
  */
 @Docker
-class PgVectorStoreSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach {
+class PgVectorStoreSpec extends AnyWordSpec with Matchers with Eventually with BeforeAndAfterEach {
 
   // Skip tests if no PostgreSQL available
   private val testUrl   = sys.env.get("PGVECTOR_TEST_URL")
@@ -56,6 +67,31 @@ class PgVectorStoreSpec extends AnyWordSpec with Matchers with BeforeAndAfterEac
   private def skipIfNoPg(test: => Unit): Unit = {
     Tier.require(!skipTests, "PGVECTOR_TEST_URL not set")
     test
+  }
+
+  private def connect() =
+    DriverManager.getConnection(
+      testUrl.get,
+      sys.env.getOrElse("PGVECTOR_TEST_USER", "postgres"),
+      sys.env.getOrElse("PGVECTOR_TEST_PASSWORD", "")
+    )
+
+  /** What HikariCP logs while `body` runs, with the exceptions. */
+  private def poolLog(body: => Unit): String = {
+    val logger   = LoggerFactory.getLogger("com.zaxxer.hikari").asInstanceOf[Logger]
+    val appender = new ListAppender[ILoggingEvent]()
+    appender.start()
+    logger.addAppender(appender)
+    try body
+    finally {
+      logger.detachAppender(appender)
+      appender.stop()
+    }
+    appender.list.asScala
+      .map(e =>
+        e.getFormattedMessage + Option(e.getThrowableProxy).fold("")(t => "\n" + ThrowableProxyUtil.asString(t))
+      )
+      .mkString("\n")
   }
 
   "PgVectorStore" should {
@@ -238,6 +274,32 @@ class PgVectorStoreSpec extends AnyWordSpec with Matchers with BeforeAndAfterEac
           Seq("IDSECRET", "CHUNKSECRET", "METASECRET").foreach(secret => (error should not).include(secret))
         }
       }
+    }
+
+    "keep the rows of a batch out of the pool's log when its connection is lost (#4367)" in skipIfNoPg {
+      val record = VectorRecord("IDSECRET", Array(0.1f, 0.2f, 0.3f), Some("CHUNKSECRET"), Map("owner" -> "METASECRET"))
+      val logged = poolLog {
+        Using.resource(connect()) { admin =>
+          admin.setAutoCommit(false)
+          Using.resource(admin.createStatement()) { sql =>
+            // the batch waits for this lock, and its connection is closed while it waits
+            sql.execute(s"LOCK TABLE $testTableName IN ACCESS EXCLUSIVE MODE")
+            val batch = Future(store.upsertBatch(Seq(record)))
+            eventually(timeout(10.seconds), interval(50.millis)) {
+              Using.resource(
+                sql.executeQuery(
+                  "SELECT pg_terminate_backend(pid) FROM pg_locks " +
+                    s"WHERE relation = '$testTableName'::regclass AND NOT granted"
+                )
+              )(_.next() shouldBe true)
+            }
+            Await.result(batch, 10.seconds).isLeft shouldBe true
+          }
+        }
+      }
+
+      logged should include("marked as broken")
+      Seq("IDSECRET", "CHUNKSECRET", "METASECRET").foreach(secret => (logged should not).include(secret))
     }
   }
 }

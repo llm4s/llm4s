@@ -16,21 +16,33 @@ import java.sql.{ BatchUpdateException, SQLException }
  */
 private[llm4s] object PgErrors {
 
+  /**
+   * The pgjdbc property that every pool a store creates sets to `"false"`: the driver's exceptions then hold no row.
+   * HikariCP logs such an exception itself when a connection breaks, before the store can clean it.
+   */
+  val DetailProperty: String = "logServerErrorDetail"
+
+  // the first line of a batch's own message can hold the statement with its values
+  private val NoServerError = "the batch failed without an error from the server"
+
   /** The first line of the server's error, with every registered credential redacted. */
   def message(e: Throwable): String =
     Option(withoutRow(e).getMessage).map(Redaction.scrubKnown).getOrElse(e.getClass.getName)
 
   /** `e` as an error may carry it as its cause: with the SQLSTATE and the stack trace, but without the row. */
   def withoutRow(e: Throwable): Throwable = e match {
-    case batch: BatchUpdateException if batch.getNextException != null => firstLine(batch.getNextException)
-    case sql: SQLException                                             => firstLine(sql)
-    case other                                                         => other
+    case batch: BatchUpdateException =>
+      Option(batch.getNextException).fold(withMessage(batch, NoServerError))(firstLine)
+    case sql: SQLException => firstLine(sql)
+    case other             => other
   }
 
   private def firstLine(e: SQLException): SQLException =
-    Option(e.getMessage).flatMap(_.linesIterator.nextOption()).filter(_ != e.getMessage).fold(e) { line =>
-      val short = new SQLException(line, e.getSQLState, e.getErrorCode)
-      short.setStackTrace(e.getStackTrace)
-      short
-    }
+    Option(e.getMessage).flatMap(_.linesIterator.nextOption()).filter(_ != e.getMessage).fold(e)(withMessage(e, _))
+
+  private def withMessage(e: SQLException, message: String): SQLException = {
+    val short = new SQLException(message, e.getSQLState, e.getErrorCode)
+    short.setStackTrace(e.getStackTrace)
+    short
+  }
 }

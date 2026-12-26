@@ -653,7 +653,8 @@ object PgVectorStore {
     }
 
   /** A store over a pool it creates from `hikariConfig` and owns; the pool is closed if the schema cannot be set up. */
-  private def ownedStore(hikariConfig: HikariConfig, tableName: String): Result[PgVectorStore] =
+  private def ownedStore(hikariConfig: HikariConfig, tableName: String): Result[PgVectorStore] = {
+    hikariConfig.addDataSourceProperty(PgErrors.DetailProperty, "false")
     Try(new HikariDataSource(hikariConfig)).toEither.left
       .map(e => ProcessingError("pgvector-store", s"Failed to create store: ${Redaction.scrubKnown(e.getMessage)}"))
       .flatMap(dataSource =>
@@ -662,6 +663,7 @@ object PgVectorStore {
           e
         }
       )
+  }
 
   /**
    * Create a PgVectorStore with default local settings.

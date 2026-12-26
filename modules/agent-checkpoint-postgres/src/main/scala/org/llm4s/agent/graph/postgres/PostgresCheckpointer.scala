@@ -1300,6 +1300,7 @@ object PostgresCheckpointer:
       hikari.addDataSourceProperty("socketTimeout", socketTimeoutSeconds(config.callTimeout).toString)
       hikari.addDataSourceProperty("tcpKeepAlive", "true")
       hikari.addDataSourceProperty("ApplicationName", "llm4s-agent-checkpoint-postgres")
+      hikari.addDataSourceProperty(PgErrors.DetailProperty, "false")
       new HikariDataSource(hikari)
     }.toEither.left
       .map(e => failure("open", describe(e), Some(e)))

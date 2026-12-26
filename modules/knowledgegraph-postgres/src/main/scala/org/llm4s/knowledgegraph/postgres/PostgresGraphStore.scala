@@ -351,6 +351,7 @@ object PostgresGraphStore {
       hikari.addDataSourceProperty("socketTimeout", (DurationRounding.ceilSeconds(config.callTimeout) + 30).toString)
       hikari.addDataSourceProperty("tcpKeepAlive", "true")
       hikari.addDataSourceProperty("ApplicationName", "llm4s-knowledgegraph-postgres")
+      hikari.addDataSourceProperty(PgErrors.DetailProperty, "false")
       new HikariDataSource(hikari)
     }.toEither.left
       .map(e => failure("open", e))

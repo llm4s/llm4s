@@ -184,3 +184,8 @@ Every store call is blocking JDBC. From cats-effect code run it with `IO.blockin
 with `ZIO.attemptBlocking`, so it never occupies a compute thread. Any `DataSource` works, not only HikariCP's: pgjdbc's
 `PGSimpleDataSource` opens a connection per call, which is fine for tests and scripts. Hikari stays an implementation
 detail of the config-based factories, and no public signature names it.
+
+A HikariCP pool logs the driver's exception when a connection breaks, and if that happens during a batch, the exception
+holds the rows of the batch. The pools LLM4S creates set pgjdbc's `logServerErrorDetail=false`, which leaves the rows
+out. Set it on your own pool too, for example in the JDBC URL:
+`jdbc:postgresql://localhost:5432/mydb?logServerErrorDetail=false`.

@@ -29,6 +29,16 @@ class PgErrorsSpec extends AnyFlatSpec with Matchers {
     (PgErrors.withoutRow(batch(server)) should be).theSameInstanceAs(server)
   }
 
+  it should "not report the statement of a failed batch that has no server error" in {
+    val alone = new BatchUpdateException("Batch entry 0 INSERT INTO docs VALUES (('ID')) was aborted", "08006", 7, null)
+
+    PgErrors.message(alone) shouldBe "the batch failed without an error from the server"
+    PgErrors.withoutRow(alone) match {
+      case sql: SQLException => (sql.getSQLState, sql.getErrorCode) shouldBe (("08006", 7))
+      case other             => fail(s"expected a SQLException, got $other")
+    }
+  }
+
   it should "leave out the lines of a server error that quote the row" in {
     val json = new SQLException(
       "ERROR: unsupported Unicode escape sequence\n  Detail: \\u0000 cannot be converted to text.\n" +
