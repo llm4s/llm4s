@@ -96,8 +96,7 @@ final private[postgres] class RelaySender(
   private def dropped(reason: String, frames: Vector[RelayFrame]): Unit =
     if counts.active then
       val events = frames.map(RelayFrame.events(_).toLong).sum
-      withLock(lock) { lost = lost.updated(reason, lost.getOrElse(reason, 0L) + events) }
-      note()
+      note { lost = lost.updated(reason, lost.getOrElse(reason, 0L) + events) }
 
   /**
    * Has the depth of the queue and what was dropped recorded, by a virtual thread that lives while there is something to
@@ -105,8 +104,10 @@ final private[postgres] class RelaySender(
    * sending thread calls it for these. The sending thread may also be held up in a `NOTIFY`, which is when the depth matters. One
    * recorder runs at a time and reads the depth as it records it, so the gauge never goes back to an older one.
    */
-  private def note(): Unit =
+  private def note(change: => Unit = ()): Unit =
     val start = counts.active && withLock(lock) {
+      // with `changed`, in one hold of the lock: a recorder between the two would clear what it did not record
+      change
       val idle = !recording
       changed = true
       recording = true

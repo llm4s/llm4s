@@ -310,6 +310,16 @@ class PostgresLiveRelaySpec extends AnyFlatSpec with Matchers with EitherValues 
     eventually(heard() shouldBe Vector(1, 3))
   }
 
+  it should "count every frame it drops, however they come between two recordings" in over { f =>
+    val relay = f.relay(RelaySettings.default.withOutboundFrames(1))
+    val many  = 50000
+    behind(f, relay) {
+      relay.publish(frame(2))
+      (1 to many).foreach(_ => relay.publish(frame(3)))
+      eventually(f.metrics.dropped("outbound_full") shouldBe many.toDouble)
+    }
+  }
+
   "A relay that cannot connect" should "drop and count, trying again only after its backoff" in over { f =>
     val relay = f.relay()
     f.heardBy(relay)
