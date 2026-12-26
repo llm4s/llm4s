@@ -90,9 +90,10 @@ class RAGReingestSpec extends AnyFlatSpec with Matchers {
     override def close(): Unit                                                 = underlying.close()
   }
 
-  /** A keyword index whose batch writes can be told to fail: the second store, written after the vectors. */
+  /** A keyword index whose batch writes or deletes can be told to fail: the second store, written after the vectors. */
   final private class FlakyKeywordIndex(underlying: KeywordIndex) extends KeywordIndex {
-    @volatile var failingWrites: Boolean = false
+    @volatile var failingWrites: Boolean  = false
+    @volatile var failingDeletes: Boolean = false
 
     /** Scripted outcomes for the next batch writes, checked when `failingWrites` is off. */
     @volatile var writes: (=> Result[Unit]) => Result[Unit] = noScript
@@ -105,9 +106,11 @@ class RAGReingestSpec extends AnyFlatSpec with Matchers {
       underlying.search(query, topK, filter)
     override def searchWithHighlights(query: String, topK: Int, snippetLength: Int, filter: Option[MetadataFilter]) =
       underlying.searchWithHighlights(query, topK, snippetLength, filter)
-    override def get(id: String)                = underlying.get(id)
-    override def delete(id: String)             = underlying.delete(id)
-    override def deleteBatch(ids: Seq[String])  = underlying.deleteBatch(ids)
+    override def get(id: String)    = underlying.get(id)
+    override def delete(id: String) = underlying.delete(id)
+    override def deleteBatch(ids: Seq[String]): Result[Unit] =
+      if (failingDeletes) Left(ProcessingError("keyword-index", "the index is down"))
+      else underlying.deleteBatch(ids)
     override def deleteByPrefix(prefix: String) = underlying.deleteByPrefix(prefix)
     override def count()                        = underlying.count()
     override def clear()                        = underlying.clear()
@@ -489,5 +492,32 @@ class RAGReingestSpec extends AnyFlatSpec with Matchers {
     val (vectors, keyword) = contents(store, keywords, fiveIds)
     vectors shouldBe empty
     keyword shouldBe empty
+  }
+
+  it should "finish deleting only the requested document on a retry after its keyword delete failed" in {
+    val (store, keywords, searcher) = flakyStores()
+    val rag                         = build(searcher = Some(searcher))
+    rag.ingestText(fiveChunks, "doc-a").fold(e => fail(e.message), identity) shouldBe 5
+    rag.ingestText(fiveChunks, "doc-b").fold(e => fail(e.message), identity) shouldBe 5
+    val otherIds = (0 until 5).map(i => s"doc-b-chunk-$i")
+    val before   = contents(store, keywords, otherIds)
+    before._1.keySet shouldBe otherIds.toSet
+    before._2.keySet shouldBe otherIds.toSet
+
+    keywords.failingDeletes = true
+    rag.deleteDocument("doc-a").isLeft shouldBe true
+    val (vectors, keyword) = contents(store, keywords, fiveIds)
+    vectors.keySet shouldBe fiveIds.toSet
+    keyword.keySet shouldBe fiveIds.toSet
+    rag.documentCount shouldBe 2
+
+    keywords.failingDeletes = false
+    rag.deleteDocument("doc-a").fold(e => fail(e.message), identity)
+
+    val (remainingVectors, remainingKeywords) = contents(store, keywords, fiveIds)
+    remainingVectors shouldBe empty
+    remainingKeywords shouldBe empty
+    contents(store, keywords, otherIds) shouldBe before
+    rag.documentCount shouldBe 1
   }
 }
