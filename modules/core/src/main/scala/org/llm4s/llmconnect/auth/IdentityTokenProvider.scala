@@ -9,9 +9,10 @@ import org.llm4s.types.Result
 import java.nio.charset.StandardCharsets
 import java.nio.file.{ Files, Path }
 import java.nio.file.attribute.BasicFileAttributes
-import java.util.ServiceLoader
+import java.util.{ ServiceConfigurationError, ServiceLoader }
 import scala.jdk.CollectionConverters.*
-import scala.util.{ Failure, Success, Try, Using }
+import scala.util.control.Exception.catching
+import scala.util.{ Try, Using }
 
 /**
  * Where a workload's identity token comes from - typically a SPIFFE JWT-SVID file that
@@ -121,11 +122,13 @@ object IdentityTokenProvider:
 
   private[auth] def fromSocket(settings: SpiffeSocket, loader: ClassLoader): IdentityTokenProvider =
     def unavailable(reason: String): IdentityTokenProvider = () => Left(ConfigurationError(reason))
-    Try(ServiceLoader.load(classOf[SocketIdentityReader], loader).iterator.asScala.nextOption()) match
-      case Success(Some(reader)) => reader.provider(settings.socket, settings.audience, settings.spiffeId)
-      case Success(None) =>
+    // a reader whose own dependency is missing throws a LinkageError, which `Try` lets through
+    catching(classOf[Exception], classOf[ServiceConfigurationError], classOf[LinkageError])
+      .either(ServiceLoader.load(classOf[SocketIdentityReader], loader).iterator.asScala.nextOption()) match
+      case Right(Some(reader)) => reader.provider(settings.socket, settings.audience, settings.spiffeId)
+      case Right(None) =>
         unavailable("reading the identity token from a SPIFFE socket needs the llm4s-spiffe module on the classpath")
-      case Failure(e) =>
+      case Left(e) =>
         unavailable(
           s"cannot load the SPIFFE socket reader (${e.getClass.getSimpleName}); check llm4s-spiffe and its dependencies"
         )

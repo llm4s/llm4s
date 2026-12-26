@@ -559,14 +559,14 @@ or `PERMISSION_DENIED` (no identity for this workload).
 
 Unix sockets work on Linux out of the box. On macOS, also add one runtime dependency:
 
-```scala
+```sbt
 // Apple silicon; on Intel use "grpc-netty-macos"
 libraryDependencies += "io.spiffe" % "grpc-netty-macos-aarch64" % "0.10.1" % Runtime
 ```
 
-**Logging.** java-spiffe logs through SLF4J under `io.spiffe`, and gRPC under `io.grpc`. Set their levels in your
-logging backend. Keep `io.grpc` above `DEBUG` in production: gRPC's frame logging can include the bytes of a response,
-and here the response holds the token.
+**Logging.** java-spiffe (`io.spiffe`) and gRPC (`io.grpc`) log through `java.util.logging`; to see them in an SLF4J
+backend, add `jul-to-slf4j`. gRPC's Netty transport uses SLF4J when it is on the classpath. Keep `io.grpc` above `DEBUG`
+in production: its frame logging can include the bytes of a response, and here the response holds the token.
 
 ## Corporate networks: a proxy and a custom CA
 

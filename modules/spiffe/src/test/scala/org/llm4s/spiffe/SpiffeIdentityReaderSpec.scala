@@ -19,7 +19,7 @@ import org.scalatest.matchers.should.Matchers
 
 import java.nio.charset.StandardCharsets
 import java.util.Base64
-import java.util.concurrent.{ Callable, CountDownLatch, Executors, TimeUnit }
+import java.util.concurrent.{ Callable, CountDownLatch, ExecutorService, Executors, TimeUnit }
 import java.util.concurrent.atomic.{ AtomicInteger, AtomicReference }
 import scala.collection.mutable.ListBuffer
 import scala.jdk.CollectionConverters.*
@@ -185,9 +185,12 @@ class SpiffeIdentityReaderSpec extends AnyFlatSpec with Matchers:
 
   it should "serve concurrent callers, each with its own SVID" in withAgent(Behaviour.AnswerTogether(8)) { socket =>
     val source                          = provider(socket)
-    val pool                            = Executors.newFixedThreadPool(8)
     val fetch: Callable[Option[String]] = () => source.current().toOption.map(_.reveal)
-    val tokens                          = pool.invokeAll(List.fill(8)(fetch).asJava).asScala.map(_.get)
-    val _                               = pool.shutdownNow()
-    tokens.flatten.distinct should have size 8
+    val shutdown: Releasable[ExecutorService] = pool =>
+      val _ = pool.shutdownNow()
+    // releases the pool even when `invokeAll` is interrupted or an answer throws
+    Using.resource(Executors.newFixedThreadPool(8)) { pool =>
+      val tokens = pool.invokeAll(List.fill(8)(fetch).asJava).asScala.map(_.get)
+      tokens.flatten.distinct should have size 8
+    }(shutdown)
   }
