@@ -119,6 +119,15 @@ class GeminiSchemaSpec extends AnyWordSpec with Matchers {
   }
 
   "responseSchema" should {
+    for {
+      api     <- Api.values.toSeq
+      keyword <- Seq("_", "min__items")
+    } s"send a schema with the unknown keyword '$keyword' as JSON Schema on $api" in {
+      val schema = ujson.Obj("type" -> "array", "items" -> ujson.Obj("type" -> "string"), keyword -> 1)
+
+      GeminiSchema.responseSchema(schema, api) shouldBe ("responseJsonSchema" -> schema)
+    }
+
     // what completeStructured asks for: OpenAI's strict form, closed objects, an optional field required but nullable
     val person = Schema
       .`object`[Any]("A person")

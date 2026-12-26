@@ -75,12 +75,13 @@ private[provider] object GeminiSchema {
       }
     })
 
-  /** `any_of` as `anyOf`; a name with no underscore is left as it is. */
+  /** `any_of` as `anyOf`; an empty component is not part of a proto field name. */
   private def camelCase(name: String): String =
     if (!name.contains('_')) name
     else {
-      val parts = name.split('_')
-      parts.head + parts.tail.map(_.capitalize).mkString
+      val parts = name.split("_", -1)
+      if (parts.contains("")) name
+      else parts.head + parts.tail.map(_.capitalize).mkString
     }
 
   /**
