@@ -323,8 +323,8 @@ object MetadataFilter {
    * `CompareTime("lastModified", Comparison.Gte, cutoff)`. [[after]], [[before]] and `between` are shorter forms.
    *
    * A value is a time in either of two forms, and one store may hold both:
-   *  - epoch milliseconds: digits, with an optional minus sign, that fit in a `Long`. The file, URL and S3 loaders
-   *    store `lastModified` so. Epoch seconds are not supported: they would be read as a date in 1970;
+   *  - epoch milliseconds: digits, with an optional minus sign, that fit in a `Long`. The file, URL, S3 and
+   *    crawler loaders store `lastModified` so. Epoch seconds are not supported: they would be read as a date in 1970;
    *  - UTC ISO-8601 text: `2026-12-26T07:26:49Z`, with one to nine decimals of a second if any, and `Z` or `+00:00`.
    *
    * Any other text, an impossible date such as `2026-02-30T00:00:00Z` and a missing key are not times: no comparison

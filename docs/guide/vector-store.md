@@ -340,7 +340,8 @@ A value is a time in either of two forms. One store can hold both, and no schema
   not exist such as `2026-02-30T00:00:00Z`, or other text. No time filter selects it, and
   `!after("lastModified", start)` keeps it.
 - **Times are compared in whole milliseconds.** Finer decimals, stored or in the bound, are cut off.
-- `FileLoader`, `UrlLoader` and `S3Loader` store `lastModified` in epoch milliseconds, when the source gives a date.
+- `FileLoader`, `UrlLoader`, `S3Loader` and `WebCrawlerLoader` store `lastModified` in epoch milliseconds, when the
+  source gives a date.
 
 The SQLite stores and keyword indexes run time filters, and so do the PostgreSQL ones and `PgSearchIndex` on
 PostgreSQL 16 or later. An older PostgreSQL server, Qdrant, Elasticsearch, OpenSearch and Redis refuse them with a
