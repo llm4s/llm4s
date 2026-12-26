@@ -188,4 +188,6 @@ detail of the config-based factories, and no public signature names it.
 A HikariCP pool logs the driver's exception when a connection breaks, and if that happens during a batch, the exception
 holds the rows of the batch. The pools LLM4S creates set pgjdbc's `logServerErrorDetail=false`, which leaves the rows
 out. Set it on your own pool too, for example in the JDBC URL:
-`jdbc:postgresql://localhost:5432/mydb?logServerErrorDetail=false`.
+`jdbc:postgresql://localhost:5432/mydb?logServerErrorDetail=false`. The setting also removes the server's `Detail` and
+`Where` lines from every exception. To see them while you debug, put `logServerErrorDetail=true` in the URL: it wins over
+the setting of the LLM4S pools too.
