@@ -1,7 +1,10 @@
 package org.llm4s.rag.loader.internal
 
+import org.llm4s.testutil.LinearTime
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
+
+import scala.concurrent.duration._
 
 class HtmlContentExtractorSpec extends AnyFlatSpec with Matchers {
 
@@ -122,6 +125,13 @@ class HtmlContentExtractorSpec extends AnyFlatSpec with Matchers {
     )
     pages.foreach { case (html, expected) =>
       withClue(html)(HtmlContentExtractor.extract(html, "http://example.com").content shouldBe expected)
+    }
+  }
+
+  it should "not slow down on a heading that holds many buttons" in {
+    val html = "<main><h2>T" + "<button>a</button>" * 64000 + "</h2></main>"
+    LinearTime.timed("64,000 buttons in one heading", 60.seconds) {
+      HtmlContentExtractor.extract(html, "http://example.com").content shouldBe "T"
     }
   }
 

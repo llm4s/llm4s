@@ -96,9 +96,13 @@ object HtmlContentExtractor {
     // An accordion's heading is a button: <h3><button>How do I get a refund?</button></h3> is the section's title. A
     // button beside a heading's text is a control (<h2>Install <button>Copy link</button></h2>): one is kept only when
     // it holds the whole heading.
-    removeUnless(doc, "button")(b =>
-      Option(b.closest("h1, h2, h3, h4, h5, h6, summary")).exists(_.text().trim == b.text().trim)
-    )
+    // Found from the headings, so that each heading's text is read once however many buttons it holds.
+    val wholeHeadings = doc
+      .select("h1, h2, h3, h4, h5, h6, summary")
+      .asScala
+      .flatMap(h => h.select("button").asScala.find(_.hasText).filter(_.text().trim == h.text().trim))
+      .toSet
+    removeUnless(doc, "button")(wholeHeadings.contains)
 
     // Extract clean text content
     val content = extractContent(doc)
