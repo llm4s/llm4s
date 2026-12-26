@@ -11,7 +11,7 @@ import java.nio.file.{ Files, Path }
 import java.nio.file.attribute.BasicFileAttributes
 import java.util.ServiceLoader
 import scala.jdk.CollectionConverters.*
-import scala.util.{ Try, Using }
+import scala.util.{ Failure, Success, Try, Using }
 
 /**
  * Where a workload's identity token comes from - typically a SPIFFE JWT-SVID file that
@@ -46,7 +46,9 @@ enum IdentitySource:
 final case class SpiffeSocket private (audience: String, socket: Option[String], spiffeId: Option[String]):
   def withAudience(audience: String): SpiffeSocket         = copy(audience = audience)
   def withSocket(socket: Option[String]): SpiffeSocket     = copy(socket = socket)
+  def withSocket(socket: String): SpiffeSocket             = copy(socket = Some(socket))
   def withSpiffeId(spiffeId: Option[String]): SpiffeSocket = copy(spiffeId = spiffeId)
+  def withSpiffeId(spiffeId: String): SpiffeSocket         = copy(spiffeId = Some(spiffeId))
 
 object SpiffeSocket:
   def apply(audience: String, socket: Option[String] = None, spiffeId: Option[String] = None): SpiffeSocket =
@@ -115,16 +117,18 @@ object IdentityTokenProvider:
     case IdentitySource.File(path)     => file(path)
     case IdentitySource.Literal(token) => static(token)
     case IdentitySource.Socket(settings) =>
-      val readers = ServiceLoader.load(classOf[SocketIdentityReader], classOf[SocketIdentityReader].getClassLoader)
-      readers.iterator.asScala.nextOption() match
-        case Some(reader) => reader.provider(settings.socket, settings.audience, settings.spiffeId)
-        case None =>
-          () =>
-            Left(
-              ConfigurationError(
-                "reading the identity token from a SPIFFE socket needs the llm4s-spiffe module on the classpath"
-              )
-            )
+      fromSocket(settings, classOf[SocketIdentityReader].getClassLoader)
+
+  private[auth] def fromSocket(settings: SpiffeSocket, loader: ClassLoader): IdentityTokenProvider =
+    def unavailable(reason: String): IdentityTokenProvider = () => Left(ConfigurationError(reason))
+    Try(ServiceLoader.load(classOf[SocketIdentityReader], loader).iterator.asScala.nextOption()) match
+      case Success(Some(reader)) => reader.provider(settings.socket, settings.audience, settings.spiffeId)
+      case Success(None) =>
+        unavailable("reading the identity token from a SPIFFE socket needs the llm4s-spiffe module on the classpath")
+      case Failure(e) =>
+        unavailable(
+          s"cannot load the SPIFFE socket reader (${e.getClass.getSimpleName}); check llm4s-spiffe and its dependencies"
+        )
 
   private def nonBlank(raw: String, whenBlank: String): Result[String] =
     val token = raw.trim

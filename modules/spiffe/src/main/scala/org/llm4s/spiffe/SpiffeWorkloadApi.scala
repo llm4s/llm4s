@@ -1,5 +1,6 @@
 package org.llm4s.spiffe
 
+import io.grpc.StatusRuntimeException
 import io.spiffe.spiffeid.SpiffeId
 import io.spiffe.workloadapi.{ DefaultWorkloadApiClient, WorkloadApiClient }
 import org.llm4s.annotation.Experimental
@@ -101,9 +102,16 @@ object SpiffeWorkloadApi:
       case Right(Failure(_: TimeoutException)) =>
         val _ = task.cancel(true)
         failure(s"no answer within $timeout")
-      case Right(Failure(e: ExecutionException)) => failure(e.getCause.getClass.getSimpleName)
+      case Right(Failure(e: ExecutionException)) => failure(describe(e.getCause))
       case Right(Failure(e))                     => failure(e.getClass.getSimpleName)
       case Left(e) =>
         val _ = task.cancel(true)
         Thread.currentThread().interrupt()
         Left(CancelledError(Operation, Some(e)))
+
+  /** Class name and gRPC status code only: an exception's message or status description may quote the token. */
+  private def describe(cause: Throwable): String =
+    val code = Iterator.iterate(cause)(_.getCause).takeWhile(Option(_).isDefined).collectFirst {
+      case e: StatusRuntimeException => e.getStatus.getCode
+    }
+    cause.getClass.getSimpleName + code.fold("")(value => s" (gRPC $value)")

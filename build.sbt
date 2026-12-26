@@ -2090,7 +2090,7 @@ lazy val spiffe = (project in file("modules/spiffe"))
     libraryDependencies ++= Seq(
       Deps.spiffeCore,
       Deps.spiffeNettyLinux % Runtime,
-      Deps.grpcApi          % Test,
+      Deps.grpcApi,
       Deps.grpcStub         % Test,
       Deps.grpcProtobuf     % Test,
       Deps.scalatest        % Test

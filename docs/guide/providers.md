@@ -277,6 +277,11 @@ a managed identity, a workload identity or an IAM role - with no key in `applica
 | AWS | `bedrock` (`llm4s-bedrock`) | The AWS default credentials chain: environment, `~/.aws` profile, an instance, task or IRSA role ([details](../reference/providers/bedrock#aws-bedrock-with-iam-roles)) |
 | Google Cloud | `vertexai` (`llm4s-gemini`) | Application Default Credentials: `GOOGLE_APPLICATION_CREDENTIALS`, gcloud's login, the metadata server ([details](../reference/providers/vertexai#vertex-ai-with-application-default-credentials)) |
 
+With SPIFFE, the `openai` and `openai-compatible` providers can read the workload's identity token from the Workload
+API socket. Add `llm4s-spiffe`; see
+[Identity token from the SPIFFE Workload API](../getting-started/configuration#identity-token-from-the-spiffe-workload-api)
+for the settings, macOS setup and logging.
+
 ## API Key Management
 
 <a id="security-best-practices"></a><a id="using-keys-safely-in-code"></a>
