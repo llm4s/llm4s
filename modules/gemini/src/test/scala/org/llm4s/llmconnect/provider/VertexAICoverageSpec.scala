@@ -343,6 +343,25 @@ class VertexAICoverageSpec extends AnyFlatSpec with Matchers with MockFactory {
     genCfg.obj.contains("responseSchema") shouldBe true
   }
 
+  it should "ask for a schema with an exclusive bound as responseJsonSchema, which responseSchema cannot hold" in {
+    var capturedBody = ""
+    val client       = captureBodyClient(capturedBody = _)
+    val schema = org.llm4s.toolapi.Schema
+      .`object`[Any]("A person")
+      .withRequiredField("age", org.llm4s.toolapi.Schema.integer("Their age").withExclusiveMinimum(0))
+      .toJsonSchema(strict = true)
+
+    client
+      .complete(
+        Conversation(Seq(UserMessage("Hi"))),
+        CompletionOptions().withResponseFormat(ResponseFormat.JsonSchema(schema))
+      )
+      .isRight shouldBe true
+    val genCfg = ujson.read(capturedBody)("generationConfig")
+    genCfg.obj.contains("responseSchema") shouldBe false
+    genCfg("responseJsonSchema") shouldBe schema
+  }
+
   it should "send the googleSearch tool only when the config enables it (#1216)" in {
     var plain = ""
     captureBodyClient(plain = _)
