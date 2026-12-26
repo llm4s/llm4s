@@ -21,4 +21,6 @@ final private[agent] class RelayMetrics(metrics: MetricsCollector):
     count(events)(metrics.increment(RelayDropped, Seq(reason), events.toDouble))
   def silent(): Unit                 = record(metrics.increment(RelaySilent, Nil, 1.0))
   def rejected(reason: String): Unit = record(metrics.increment(RelayRejected, Seq(reason), 1.0))
-  def outbound(frames: Int): Unit    = record(metrics.set(RelayOutbound, Nil, frames.toDouble))
+
+  /** `frames` wait in `queue`: `runtime` or `transport` ([[AgentMetrics.RelayOutbound]]). */
+  def outbound(queue: String, frames: Int): Unit = record(metrics.set(RelayOutbound, Seq(queue), frames.toDouble))

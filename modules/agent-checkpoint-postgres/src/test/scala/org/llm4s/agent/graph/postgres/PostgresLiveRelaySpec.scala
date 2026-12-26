@@ -13,7 +13,7 @@ import org.scalatest.time.{ Millis, Seconds, Span }
 import org.scalatest.EitherValues
 
 import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.{ ConcurrentHashMap, CopyOnWriteArrayList, CountDownLatch }
+import java.util.concurrent.{ ConcurrentHashMap, CopyOnWriteArrayList, CountDownLatch, TimeUnit }
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 import scala.util.Using
@@ -38,21 +38,26 @@ class PostgresLiveRelaySpec extends AnyFlatSpec with Matchers with EitherValues 
       ujson.Obj("n" -> n, "events" -> ujson.Arr.from(Vector.fill(events)(ujson.Num(0))), "text" -> text)
     )
 
-  final private class Counted extends MetricsCollector {
+  private class Counted extends MetricsCollector {
     private val counts = new ConcurrentHashMap[(String, Seq[String]), Double]()
     override def observeRequest(p: String, m: String, o: Outcome, d: FiniteDuration): Unit = ()
     override def addTokens(p: String, m: String, i: Long, o: Long): Unit                   = ()
     override def recordCost(p: String, m: String, c: Double): Unit                         = ()
     override def increment(metric: Metric.Counter, labels: Seq[String], amount: Double): Unit =
       counts.merge(metric.name -> labels, amount, (a, b) => a + b): Unit
+    private val gauges = new ConcurrentHashMap[(String, Seq[String]), Double]()
+    override def set(metric: Metric.Gauge, labels: Seq[String], value: Double): Unit =
+      gauges.put(metric.name -> labels, value): Unit
+
+    /** How many frames wait in the relay, as last recorded. */
+    def waiting: Option[Double] = Option(gauges.get(AgentMetrics.RelayOutbound.name -> Seq("transport")))
     def of(metric: Metric.Counter, labels: String*): Double = counts.getOrDefault(metric.name -> labels, 0.0)
     def dropped(reason: String): Double                     = of(AgentMetrics.RelayDropped, reason)
   }
 
   /** Relays over one server, whose clock moves only when it is told to. */
-  final private class Fixture extends AutoCloseable {
+  final private class Fixture(val metrics: Counted = new Counted) extends AutoCloseable {
     val server         = new FakePostgres
-    val metrics        = new Counted
     private val clock  = new AtomicLong(0)
     private val relays = new CopyOnWriteArrayList[PostgresLiveRelay]()
 
@@ -86,7 +91,9 @@ class PostgresLiveRelaySpec extends AnyFlatSpec with Matchers with EitherValues 
     def close(): Unit = relays.forEach(_.close())
   }
 
-  private def over(body: Fixture => Unit): Unit = Using.resource(new Fixture)(body)
+  private def over(body: Fixture => Unit): Unit = over(new Fixture)(body)
+
+  private def over(fixture: Fixture)(body: Fixture => Unit): Unit = Using.resource(fixture)(body)
 
   "A relay" should "bring a frame to every relay on the channel, its own included" in over { f =>
     val (a, b)     = (f.relay(), f.relay())
@@ -177,9 +184,141 @@ class PostgresLiveRelaySpec extends AnyFlatSpec with Matchers with EitherValues 
     val began = System.nanoTime()
     (2 to 5).foreach(n => relay.publish(frame(n, events = 3)))
     (System.nanoTime() - began).nanos should be < 1.second
-    f.metrics.dropped("outbound_full") shouldBe 6.0
+    // counted by a thread of the relay's own, so perhaps not yet when `publish` returns
+    eventually(f.metrics.dropped("outbound_full") shouldBe 6.0)
     gate.countDown()
     eventually(heard() shouldBe Vector(1, 2, 3))
+  }
+
+  "A relay whose NOTIFY hangs" should "show how many frames wait behind it, and none once they are sent" in over { f =>
+    val relay = f.relay()
+    val heard = f.heardBy(relay)
+    behind(f, relay) {
+      (2 to 6).foreach(n => relay.publish(frame(n)))
+      eventually(f.metrics.waiting shouldBe Some(5.0))
+    }
+    eventually(heard() shouldBe (1 to 6).toVector)
+    eventually(f.metrics.waiting shouldBe Some(0.0))
+  }
+
+  it should "show none once it is closed" in over { f =>
+    val relay = f.relay(callTimeout = 1.minute)
+    f.server.hold = Some(new CountDownLatch(1))
+    relay.publish(frame(1))
+    eventually(relay.pids._2.isDefined shouldBe true)
+    // taken from the queue, so that the others wait behind it
+    Thread.sleep(50)
+    (2 to 4).foreach(n => relay.publish(frame(n)))
+    eventually(f.metrics.waiting shouldBe Some(3.0))
+    relay.close()
+    eventually(f.metrics.waiting shouldBe Some(0.0))
+  }
+
+  it should "not make whoever publishes wait for a slow metrics collector" in {
+    val stuck = new CountDownLatch(1)
+    val slow = new Counted {
+      override def set(metric: Metric.Gauge, labels: Seq[String], value: Double): Unit = {
+        stuck.await(20, TimeUnit.SECONDS)
+        super.set(metric, labels, value)
+      }
+      override def increment(metric: Metric.Counter, labels: Seq[String], amount: Double): Unit = {
+        stuck.await(20, TimeUnit.SECONDS)
+        super.increment(metric, labels, amount)
+      }
+    }
+    over(new Fixture(slow)) { f =>
+      val relay = f.relay()
+      val heard = f.heardBy(relay)
+      val began = System.nanoTime()
+      (1 to 5).foreach(n => relay.publish(frame(n)))
+      (System.nanoTime() - began).nanos should be < 5.seconds
+      eventually(heard() shouldBe (1 to 5).toVector)
+      // one that is refused for lack of room is counted, and that is not waited for either
+      val full  = f.relay(RelaySettings.default.withOutboundFrames(1))
+      val again = System.nanoTime()
+      behind(f, full)((6 to 8).foreach(n => full.publish(frame(n))))
+      (System.nanoTime() - again).nanos should be < 5.seconds
+      stuck.countDown()
+      eventually(slow.waiting shouldBe Some(0.0))
+      eventually(slow.dropped("outbound_full") shouldBe 2.0)
+    }
+  }
+
+  "A relay given a frame that ends its sending thread" should "send the ones after it, over another connection" in over {
+    f =>
+      val relay = f.relay()
+      val heard = f.heardBy(relay)
+      relay.publish(frame(1))
+      eventually(heard() shouldBe Vector(1))
+      val first = relay.pids._2.get
+      // too deep to write: a StackOverflowError, which no `Try` catches. A runtime never sends one (RelayPublisher)
+      val deep = (1 to 200000).foldLeft[ujson.Value](ujson.Num(0))((v, _) => ujson.Arr(v))
+      relay.publish(RelayFrame(route, ujson.Obj("n" -> 2, "events" -> ujson.Arr(0), "text" -> deep)))
+      eventually(f.metrics.dropped("send_failed") shouldBe 1.0)
+      // the next to be offered starts the sending again
+      eventually {
+        relay.publish(frame(3))
+        heard().lastOption shouldBe Some(3)
+      }
+      relay.pids._2.get should not be first
+      eventually(f.server.open shouldBe 2)
+      f.metrics.dropped("send_failed") shouldBe 1.0
+  }
+
+  it should "show that none wait once it was the last" in over { f =>
+    val relay = f.relay()
+    val deep  = (1 to 200000).foldLeft[ujson.Value](ujson.Num(0))((v, _) => ujson.Arr(v))
+    behind(f, relay) {
+      relay.publish(RelayFrame(route, ujson.Obj("n" -> 2, "events" -> ujson.Arr(0), "text" -> deep)))
+      eventually(f.metrics.waiting shouldBe Some(1.0))
+    }
+    eventually(f.metrics.dropped("send_failed") shouldBe 1.0)
+    eventually(f.metrics.waiting shouldBe Some(0.0))
+  }
+
+  "A relay whose metrics collector cannot be linked" should "go on sending" in {
+    // a jar built against another version of the interface, say: no `Try` catches it
+    val broken = new Counted {
+      override def increment(metric: Metric.Counter, labels: Seq[String], amount: Double): Unit =
+        throw new NoSuchMethodError("increment")
+    }
+    over(new Fixture(broken)) { f =>
+      val relay = f.relay()
+      val heard = f.heardBy(relay)
+      f.server.refusing = true
+      relay.publish(frame(1))
+      eventually(f.server.attempts.get should be >= 2)
+      Thread.sleep(100)
+      f.server.refusing = false
+      f.pass(1.second)
+      eventually {
+        relay.publish(frame(2))
+        heard().lastOption shouldBe Some(2)
+      }
+    }
+  }
+
+  "A relay given such a frame" should "send what waited behind it, with nothing more offered" in over { f =>
+    val relay = f.relay(RelaySettings.default.withOutboundFrames(2))
+    val heard = f.heardBy(relay)
+    val deep  = (1 to 200000).foldLeft[ujson.Value](ujson.Num(0))((v, _) => ujson.Arr(v))
+    // the queue is full when the thread ends
+    behind(f, relay) {
+      relay.publish(RelayFrame(route, ujson.Obj("n" -> 2, "events" -> ujson.Arr(0), "text" -> deep)))
+      relay.publish(frame(3))
+    }
+    eventually(heard() shouldBe Vector(1, 3))
+  }
+
+  it should "count every frame it drops, however they come between two recordings" in over { f =>
+    // its `NOTIFY` is held for as long as the frames take
+    val relay = f.relay(RelaySettings.default.withOutboundFrames(1), callTimeout = 1.minute)
+    val many  = 50000
+    behind(f, relay) {
+      relay.publish(frame(2))
+      (1 to many).foreach(_ => relay.publish(frame(3)))
+      eventually(f.metrics.dropped("outbound_full") shouldBe many.toDouble)
+    }
   }
 
   "A relay that cannot connect" should "drop and count, trying again only after its backoff" in over { f =>

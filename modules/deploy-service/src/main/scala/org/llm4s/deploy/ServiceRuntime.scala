@@ -3,6 +3,8 @@ package org.llm4s.deploy
 import io.prometheus.metrics.expositionformats.PrometheusTextFormatWriter
 import io.prometheus.metrics.model.registry.PrometheusRegistry
 import org.llm4s.agent.Agent
+import org.llm4s.agent.graph.{ InMemoryLiveRelay, LiveRelay, RelaySettings }
+import org.llm4s.agent.graph.postgres.{ PostgresCheckpointerBackend, PostgresLiveRelay, RelayProtection }
 import org.llm4s.agent.graph.spi.CheckpointStore
 import org.llm4s.agent.metrics.MeteredCheckpointer
 import org.llm4s.agent.service.{
@@ -27,6 +29,7 @@ import org.llm4s.config.{
   WebhookConfigLoader,
   WorkerConfigLoader
 }
+import org.llm4s.error.ConfigurationError
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.metrics.{ MetricsCollector, PrometheusMetrics }
 import org.llm4s.types.Result
@@ -56,10 +59,11 @@ import scala.util.Try
  *    configured schedule is created when the runtime is built, unless the store already has it.
  *
  * [[agent]] is the AG-UI and A2A routes' ([[AguiRoutes]], [[A2aRoutes]]): the worker's agent with streaming on, over
- * the same runtime, so a turn a route runs in this process shares the queue's threads. The worker's own agent does not stream.
+ * the same runtime, so a turn a route runs in this process shares the queue's threads. The worker's own agent streams only
+ * with a relay (`llm4s.deploy-service.relay`), which carries what its runs send to the instance that follows them.
  *
  * [[start]] starts the worker, the dispatcher and the scheduler; [[drain]] stops the scheduler, then drains the worker
- * (`AgentWorker.shutdown`); [[close]] drains, stops the dispatcher, and closes the client and the store.
+ * (`AgentWorker.shutdown`); [[close]] drains, stops the dispatcher, and closes the client, the relay and the store.
  */
 final class ServiceRuntime private (
   val service: AgentService,
@@ -70,7 +74,8 @@ final class ServiceRuntime private (
   client: LLMClient,
   registry: Option[PrometheusRegistry],
   dispatcher: Option[WebhookDispatcher],
-  val scheduler: Option[RunScheduler]
+  val scheduler: Option[RunScheduler],
+  relay: LiveRelay
 ):
 
   private val logger  = LoggerFactory.getLogger(getClass)
@@ -121,6 +126,7 @@ final class ServiceRuntime private (
         Try(d.shutdown()).failed.foreach(e => logger.warn("Stopping the webhook dispatcher failed", e))
       )
       Try(client.close()).failed.foreach(e => logger.warn("Closing the model client failed", e))
+      Try(relay.close()).failed.foreach(e => logger.warn("Closing the live relay failed", e))
       Try(store.close()).failed.foreach(e => logger.warn("Closing the checkpoint store failed", e))
 
 object ServiceRuntime:
@@ -145,7 +151,8 @@ object ServiceRuntime:
       queue          <- store.runQueue
       queueSettings  <- RunQueueConfigLoader.load()
       workerSettings <- WorkerConfigLoader.load()
-      runtime        <- RuntimeConfigLoader.runtime(checkpointer)
+      relay          <- relayOf(store.kind, config.relay, metrics)
+      runtime        <- RuntimeConfigLoader.runtime(checkpointer, relay)
       // read before anything opens: the dispatcher, which makes its own HTTP client, is built last
       hooks <- config.webhook.fold[Result[Option[(WebhookEndpoints, WebhookOutbox, WebhookSettings)]]](Right(None)) {
         (name, endpoint) =>
@@ -162,7 +169,14 @@ object ServiceRuntime:
       client <- ExampleAgent.client(config)
       built = for
         // the worker's agent, and the AG-UI and A2A routes': the same graph over the same runtime, streaming its model calls
-        agents <- ExampleAgent.queuedAndStreaming(config.agentId, client, runtime, config, metrics)
+        agents <- ExampleAgent.queuedAndStreaming(
+          config.agentId,
+          client,
+          runtime,
+          config,
+          metrics,
+          relayed = config.relay.isDefined
+        )
         (queued, agent) = agents
         worker <- AgentWorker(queue, checkpointer, Seq(QueuedAgent(queued)), workerSettings, queueSettings, metrics)
       yield (agent, worker)
@@ -190,8 +204,24 @@ object ServiceRuntime:
         client,
         registry,
         dispatcher,
-        scheduler
+        scheduler,
+        relay
       )
+
+  /**
+   * The relay between the instances that share the store: over a `postgres` store's own database; within the process for
+   * `memory`, whose runtime is the only one there is; none for a store whose instances have no way to reach each other.
+   * It opens no connection until it is used, so a start that fails later leaves nothing open.
+   */
+  private def relayOf(kind: String, protection: Option[RelayProtection], metrics: MetricsCollector): Result[LiveRelay] =
+    (kind, protection) match
+      case (_, None)           => Right(LiveRelay.none)
+      case ("memory", Some(_)) => Right(new InMemoryLiveRelay(RelaySettings.default, metrics))
+      case (PostgresCheckpointerBackend.Kind, Some(p)) =>
+        CheckpointerConfigLoader.settings().flatMap(PostgresLiveRelay.open(_, p, metrics))
+      case (other, Some(_)) =>
+        val key = s"${AgentServiceConfig.Path}.relay.mode"
+        Left(ConfigurationError(s"$key must be off with a '$other' store: only postgres has a relay", List(key)))
 
   /**
    * Creates the configured schedule unless the store has one of its id (design decision 1: a deployment creates its

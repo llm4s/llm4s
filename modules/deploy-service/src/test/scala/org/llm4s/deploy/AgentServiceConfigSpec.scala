@@ -1,5 +1,6 @@
 package org.llm4s.deploy
 
+import org.llm4s.agent.graph.postgres.RelayProtection
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import pureconfig.ConfigSource
@@ -10,6 +11,9 @@ import scala.concurrent.duration.*
 class AgentServiceConfigSpec extends AnyFlatSpec with Matchers {
 
   private val SecretText = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"
+
+  /** 32 bytes in Base64. */
+  private val RelayKey = java.util.Base64.getEncoder.encodeToString(Array.tabulate[Byte](32)(_.toByte))
 
   private val defaults =
     """agent { id = "assistant", model = "demo", toolDelay = 2 seconds }
@@ -137,6 +141,39 @@ class AgentServiceConfigSpec extends AnyFlatSpec with Matchers {
     an[IllegalArgumentException] should be thrownBy AgentServiceConfig.default.copy(eventsWait = 16.seconds)
     an[IllegalArgumentException] should be thrownBy AgentServiceConfig.default.copy(aguiKeepAlive = 29.seconds)
     AgentServiceConfig.default.copy(eventsWait = 15.seconds, aguiKeepAlive = 15.seconds).eventsWait shouldBe 15.seconds
+  }
+
+  // ---- the live relay (#3458, slice R4) ----
+
+  it should "relay nothing unless told to, and take plaintext, or sealed with a key of 32 bytes" in {
+    AgentServiceConfig.load(source()).map(_.relay) shouldBe Right(None)
+    AgentServiceConfig.load(source("""relay.mode = "off"""")).map(_.relay) shouldBe Right(None)
+    AgentServiceConfig.load(source("""relay.mode = "PlainText"""")).map(_.relay) shouldBe
+      Right(Some(RelayProtection.Plaintext))
+    val sealing = AgentServiceConfig.load(source(s"""relay { mode = "sealed", key = "$RelayKey" }"""))
+    sealing.map(_.relay) should matchPattern { case Right(Some(RelayProtection.Sealed(_, _))) => }
+    (sealing.toString should not).include(RelayKey)
+  }
+
+  it should "refuse a relay of an unknown mode, and a sealed one with no key or a bad one, never echoing it" in {
+    Seq(
+      """relay.mode = "on""""                                -> "relay.mode",
+      "relay.mode = { sealed = true }"                       -> "relay.mode",
+      """relay.mode = "sealed""""                            -> "relay.key",
+      """relay { mode = "sealed", key = " " }"""             -> "relay.key",
+      """relay { mode = "sealed", key = "c2hvcnQ=" }"""      -> "relay.key",
+      """relay { mode = "sealed", key = "not base64 !!" }""" -> "relay.key"
+    ).foreach { (setting, key) =>
+      withClue(setting) {
+        AgentServiceConfig.load(source(setting)).left.map(_.message) match {
+          case Left(message) =>
+            message should include(s"llm4s.deploy-service.$key")
+            (message should not).include("c2hvcnQ")
+            (message should not).include("not base64")
+          case Right(config) => fail(s"accepted $config")
+        }
+      }
+    }
   }
 
   // ---- the one webhook endpoint (#2447, slice H4) ----

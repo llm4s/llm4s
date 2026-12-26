@@ -11,7 +11,7 @@ module: llm4s-agent
 
 # RFC 0015: A relay for live events across instances
 
-- **Status:** Accepted (2026-12-22), with the two amendments under [Decisions](#decisions); slices R1 to R3
+- **Status:** Accepted (2026-12-22), with the two amendments under [Decisions](#decisions); slices R1 to R4
   implemented for 1.2.0
 - **Author(s):** @Somay-kousis
 - **Tracking issue:** [#3458](https://github.com/llm4s/llm4s/issues/3458)
@@ -485,7 +485,8 @@ Checked against main at 717cba7ab:
   It is `AguiRun.follow(agent, submitter, entryId, ...)` (`AguiRun.scala:89-98`), which pages `RunSubmitter.follow`
   (`RunSubmitter.scala:239`), and the agent's runtime is `private[agent]` (`Agent.scala:52`). So slice R4 must give
   the follow mode a subscription: an `AguiRun.follow` overload that takes the relayed `GraphRuntime` (the AG-UI module
-  is Experimental, so no RFC), not a read of `Agent.runtime`, which RFC 0012 rejected as unguarded.
+  is Experimental, so no RFC), not a read of `Agent.runtime`, which RFC 0012 rejected as unguarded. (Superseded by
+  [decision 7](#decisions): there is no overload, and the module subscribes through the agent's runtime itself.)
 - **AG-UI U3 made a late delta split a message.** With a state view on, the mapper closes the open text message at
   every commit (`AguiMapper.scala:361-368`), so a relayed delta that lands after a later commit (the weaker upper
   bound) opens a second segment, `<run>.<task>.<attempt>.2` (`AguiMapper.scala:281-295`), after the `STATE_DELTA`.
@@ -514,7 +515,10 @@ The [design]'s five questions and the two raised by this RFC, decided by the mai
 4. **A mid-run join gets a `LiveGap`**, stricter than a late local `subscribe`? Yes.
 5. **An RFC before R1?** Yes: this one is accepted before R1 merges.
 6. **`RelaySettings.of`**, a `Result` form beside the throwing `apply`, as `WatchPolicy` has? Yes.
-7. **The AG-UI follow mode's entry point**, an `AguiRun.follow` overload taking a relayed `GraphRuntime`? Decided in R4.
+7. **The AG-UI follow mode's entry point**, an `AguiRun.follow` overload taking a relayed `GraphRuntime`? No:
+   decided in R4, without an overload. `AguiRun.follow` already takes an agent, whose runtime has the relay, and a second
+   runtime beside it could be over another store. The AG-UI module subscribes through that runtime itself, inside its
+   scope and for the entry's thread only, so `Agent.runtime` stays private and nothing unguarded is exposed (RFC 0012).
 
 Accepted with two amendments, both in the text above:
 

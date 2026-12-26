@@ -247,9 +247,12 @@ object AgentMetrics:
   val RelaySilent: Metric.Counter =
     Metric.counter("llm4s.relay.silent", "Times a relay heard none of the frames it sent")
 
-  /** Frames waiting to be sent, as the relay's sender last saw them. */
+  /**
+   * Frames waiting to be sent, by `queue`: `runtime`, those a runtime has yet to give its relay, or `transport`, those a
+   * relay with a queue of its own (`PostgresLiveRelay`) has yet to send.
+   */
   val RelayOutbound: Metric.Gauge =
-    Metric.gauge("llm4s.relay.outbound.frames", "Frames waiting in a relay to be sent")
+    Metric.gauge("llm4s.relay.outbound.frames", "Frames waiting to be sent, by the queue they wait in", "queue")
 
   // ---- scheduled runs (RunScheduler, #2446) ----
 

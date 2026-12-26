@@ -293,6 +293,13 @@ final class GraphRuntime(
   )
 
   /**
+   * How long a subscription holds a relayed run's terminal event for the run's last live events; `None` without a
+   * [[LiveRelay]], when a subscription gets no live event of another runtime's run.
+   */
+  private[agent] def relayHold: Option[FiniteDuration] =
+    Option.when(relay ne LiveRelay.none)(relay.settings.holdFor)
+
+  /**
    * Threads with a run admitting or executing in this runtime, each with that run's tenant, so a
    * caller from another tenant is refused even before the thread's first checkpoint exists, and its
    * run id, the holder `ThreadBusy` names; guarded by `activeLock`.
