@@ -3,7 +3,13 @@ package org.llm4s.rag.permissions.pg
 import org.llm4s.error.ProcessingError
 import org.llm4s.types.Result
 import org.llm4s.util.Redaction
-import org.llm4s.vectorstore.{ KeywordSearchResult, PgIdentifiers, PgKeywordRanking, PgMetadataJson }
+import org.llm4s.vectorstore.{
+  KeywordSearchResult,
+  PgIdentifiers,
+  PgKeywordRanking,
+  PgMetadataJson,
+  PgVectorTableSchema
+}
 import org.postgresql.PGStatement
 
 import java.sql.{ Connection, PreparedStatement }
@@ -62,9 +68,13 @@ final private[pg] class Bm25Backend(k1: Double, b: Double, fallback: PgKeywordBa
     else {
       Using.resource(conn.createStatement()) { stmt =>
         // built over the rows already there, so nothing is embedded again
+        // the helper takes no lock when the index exists, so a restart cannot deadlock a concurrent build (#4354)
         stmt.execute(
-          s"CREATE INDEX IF NOT EXISTS $index ON $tableName USING bm25 (content) " +
-            s"WITH (text_config='${PgSearchIndex.TextSearchConfig}', k1=$k1, b=$b)"
+          PgVectorTableSchema.createIndex(
+            tableName.toLowerCase(Locale.ROOT),
+            "_content_bm25",
+            s"USING bm25 (content) WITH (text_config='${PgSearchIndex.TextSearchConfig}', k1=$k1, b=$b)"
+          )
         )
         // fails now, not at the first query, if the library cannot be used
         stmt.execute(s"SELECT to_bm25query('probe', '$index')")

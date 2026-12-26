@@ -7,9 +7,13 @@ import org.llm4s.rag.permissions._
 import org.llm4s.security.Secret
 import org.llm4s.vectorstore._
 import org.scalatest.BeforeAndAfterAll
+import org.scalatest.concurrent.Eventually
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
+import scala.concurrent.ExecutionContext.Implicits.global
+import scala.concurrent.duration.DurationInt
+import scala.concurrent.{ Await, Future }
 import scala.util.Using
 
 /**
@@ -17,7 +21,9 @@ import scala.util.Using
  * (and PGVECTOR_USER, PGVECTOR_PASSWORD).
  */
 @Docker
-class PgSearchIndexBm25Spec extends AnyFlatSpec with Matchers with BeforeAndAfterAll {
+class PgSearchIndexBm25Spec extends AnyFlatSpec with Matchers with BeforeAndAfterAll with Eventually {
+
+  implicit override val patienceConfig: PatienceConfig = PatienceConfig(10.seconds, 100.millis)
 
   private val url      = sys.env.get("PGTEXTSEARCH_TEST_URL")
   private val user     = sys.env.getOrElse("PGVECTOR_USER", "postgres")
@@ -209,6 +215,42 @@ class PgSearchIndexBm25Spec extends AnyFlatSpec with Matchers with BeforeAndAfte
       ()
     }
   }
+
+  it should "let the schema be initialised again while an HNSW index builds concurrently (#4354)" in {
+    val path = leaf("concurrent")
+    ok(index.ingest(path, "doc", chunk("a plover")))
+
+    // its own pool: the build and the initialisation need a connection each
+    val base = ok(PgSearchIndex.fromJdbcUrl(url.get, user, Secret(password), table))
+    try {
+      val bm25 = ok(base.withKeywordEngine(PgKeywordEngine.Bm25()))
+      Using.resource(java.sql.DriverManager.getConnection(url.get, user, password)) { conn =>
+        Using.resource(conn.createStatement()) { stmt =>
+          conn.setAutoCommit(false)
+          stmt.execute(s"LOCK TABLE $table IN ROW EXCLUSIVE MODE")
+          val build = Future(base.createHnswIndex(3, m = 16, efConstruction = 64, concurrently = true))
+          eventually(buildWaiting() shouldBe true)
+          // waiting for a lock on the table here would be a deadlock with the build
+          Await.result(Future(bm25.initializeSchema()), 20.seconds) shouldBe Right(())
+          build.isCompleted shouldBe false
+          conn.commit()
+          Await.result(build, 30.seconds) shouldBe Right(())
+        }
+      }
+    } finally base.close()
+  }
+
+  private def buildWaiting(): Boolean =
+    Using.resource(java.sql.DriverManager.getConnection(url.get, user, password)) { conn =>
+      Using.resource(conn.createStatement()) { stmt =>
+        Using.resource(
+          stmt.executeQuery(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() " +
+              "AND query LIKE 'CREATE INDEX CONCURRENTLY%' AND wait_event_type = 'Lock')"
+          )
+        )(rs => rs.next() && rs.getBoolean(1))
+      }
+    }
 
   it should "follow a re-ingest, a move and a delete" in {
     val from = leaf("from")
