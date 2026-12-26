@@ -49,7 +49,7 @@ final case class Document(
 
   /**
    * Compute version from content if not already set. The timestamp is the `lastModified` metadata as epoch
-   * milliseconds, or as an HTTP date (`Last-Modified`, what `WebCrawlerLoader` records); any other value is ignored,
+   * milliseconds, which the built-in loaders record, or as an HTTP date (`Last-Modified`); any other value is ignored,
    * never thrown (#3027).
    */
   def ensureVersion: Document =
