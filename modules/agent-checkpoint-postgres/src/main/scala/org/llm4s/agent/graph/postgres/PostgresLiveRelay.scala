@@ -133,11 +133,12 @@ final class PostgresLiveRelay private[postgres] (
     if unheard.get.exists(since => now - since >= postgres.silenceWarn.toNanos) then
       val last = warned.get
       if last.forall(at => now - at >= ChannelListener.WarnEvery.toNanos) && warned.compareAndSet(last, Some(now)) then
-        counts.silent()
+        // before the collector, which is the application's code and may throw
         logger.warn(
           s"nothing that was sent on channel $channel for ${postgres.silenceWarn} came back, so live events probably reach nobody: " +
             "LISTEN does not work through a pooler that hands out a connection for each transaction"
         )
+        counts.silent()
 
   /** On the listening thread. */
   private def heard(note: PGNotification): Unit =

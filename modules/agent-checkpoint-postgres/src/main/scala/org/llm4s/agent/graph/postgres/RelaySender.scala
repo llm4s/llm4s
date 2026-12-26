@@ -7,6 +7,7 @@ import org.slf4j.LoggerFactory
 
 import java.sql.{ Connection, PreparedStatement }
 import java.util.concurrent.locks.ReentrantLock
+import scala.annotation.tailrec
 import scala.collection.mutable
 import scala.concurrent.duration.*
 import scala.util.{ Failure, Success, Try, Using }
@@ -50,6 +51,14 @@ final private[postgres] class RelaySender(
 
   @volatile private var current: Option[Sending] = None
 
+  /**
+   * Events dropped, by reason, since they were last recorded; whether they or the depth of `outbound` changed since; and
+   * whether a recorder is at it. Guarded by `lock`.
+   */
+  private var lost      = Map.empty[String, Long]
+  private var changed   = false
+  private var recording = false
+
   /** The sending connection's backend process id, which each of its notifications carries. */
   def pid: Option[Int] = current.map(_.pid)
 
@@ -59,14 +68,19 @@ final private[postgres] class RelaySender(
       val room = !closed && outbound.size < settings.outboundFrames
       if room then
         outbound.enqueue(frame)
-        if thread.isEmpty then
-          val started = Thread.ofPlatform().daemon(true).name(s"llm4s-relay-send-$channel").unstarted(() => run())
-          thread = Some(started)
-          started.start()
         offered.signal()
       room
     }
-    if !taken then counts.dropped("outbound_full", RelayFrame.events(frame))
+    if taken then note() else dropped("outbound_full", Vector(frame))
+    // last, as it throws where no thread is to be had; also with no room, which a sender that ended may have left
+    withLock(lock)(ensureSender())
+
+  /** Starts a sending thread if frames wait and there is none; holding `lock`. */
+  private def ensureSender(): Unit =
+    if thread.isEmpty && !closed && outbound.nonEmpty then
+      val started = Thread.ofPlatform().daemon(true).name(s"llm4s-relay-send-$channel").unstarted(() => run())
+      started.start()
+      thread = Some(started)
 
   /** Sends no more, and closes the connection; what waits is dropped, and not counted. */
   def close(): Unit =
@@ -75,22 +89,76 @@ final private[postgres] class RelaySender(
       outbound.clear()
       offered.signalAll()
     }
+    note()
     current.foreach(sending => ChannelListener.abort(sending.connection))
+
+  /** Counts the events of `frames`, which are not sent, because of `reason`. */
+  private def dropped(reason: String, frames: Vector[RelayFrame]): Unit =
+    if counts.active then
+      val events = frames.map(RelayFrame.events(_).toLong).sum
+      withLock(lock) { lost = lost.updated(reason, lost.getOrElse(reason, 0L) + events) }
+      note()
+
+  /**
+   * Has the depth of the queue and what was dropped recorded, by a virtual thread that lives while there is something to
+   * record. A collector is the application's code: it may be slow or broken, and neither whoever offers a frame nor the
+   * sending thread calls it for these. The sending thread may also be held up in a `NOTIFY`, which is when the depth matters. One
+   * recorder runs at a time and reads the depth as it records it, so the gauge never goes back to an older one.
+   */
+  private def note(): Unit =
+    val start = counts.active && withLock(lock) {
+      val idle = !recording
+      changed = true
+      recording = true
+      idle
+    }
+    if start then
+      unlessDone(withLock(lock) { recording = false }) {
+        Try(Thread.ofVirtual().name("llm4s-relay-metrics").start(() => record())).isSuccess
+      }
+
+  private def record(): Unit =
+    @tailrec def next(): Unit =
+      val noted = withLock(lock) {
+        val now = Option.when(changed)((lost, outbound.size))
+        lost = Map.empty
+        changed = false
+        recording = now.isDefined
+        now
+      }
+      noted match
+        case None => ()
+        case Some((dropped, waiting)) =>
+          dropped.foreach((reason, events) => counts.dropped(reason, events))
+          counts.outbound("transport", waiting)
+          next()
+    // ended by a throw past `Try` (a fatal one): the next change starts another
+    unlessDone(withLock(lock) { recording = false }) {
+      next()
+      true
+    }
 
   /** The next frame, once there is one; `None` once closed. */
   private def next(): Option[RelayFrame] = withLock(lock) {
     while !closed && outbound.isEmpty do offered.awaitUninterruptibly()
-    Option.when(!closed)(outbound.dequeue())
+    Option.when(!closed)(taken(outbound.dequeue()))
   }
 
   /** Another frame if one waits that has at most `room` parts. */
   private def another(room: Int): Option[Outgoing] =
     withLock(lock)(outbound.headOption).map(Outgoing(_)).filter(_.parts.size <= room).filter { _ =>
       // this thread is the only one to take frames, but `close` may have emptied the queue meanwhile
-      withLock(lock)(outbound.removeHeadOption().isDefined)
+      withLock(lock)(outbound.removeHeadOption().map(taken).isDefined)
     }
 
   // ---- the sending thread's from here on
+
+  /** The frames taken from the queue and neither sent nor counted as dropped yet. */
+  private var inHand = Vector.empty[RelayFrame]
+
+  private def taken(frame: RelayFrame): RelayFrame =
+    inHand :+= frame
+    frame
 
   private var retryAt = nanoTime()
   private var backoff = ChannelListener.InitialBackoff
@@ -98,18 +166,47 @@ final private[postgres] class RelaySender(
   private var usageAt = Option.empty[Long]
   private var crowded = false
 
+  /**
+   * Sends until closed. Ended by a throw past `Try` instead (a fatal one: no memory, or a frame nested too deep to be
+   * written, which no runtime sends), it counts what it had taken, and another thread goes on with what waits.
+   */
   private def run(): Unit =
+    unlessDone(replaced()) {
+      sendAll()
+      current.foreach(sending => ChannelListener.abort(sending.connection))
+      true
+    }
+
+  /** Hands over from the sending thread, which is ending though the relay is open, to another. */
+  private def replaced(): Unit =
+    val connection = current.map(_.connection)
+    val unsent     = inHand
+    // the next thread's from when `thread` is free
+    current = None
+    inHand = Vector.empty
+    // also when no thread is to be had: the next frame offered starts one then
+    Using.resource(new AutoCloseable {
+      def close(): Unit =
+        connection.foreach(ChannelListener.abort)
+        dropped("send_failed", unsent)
+    }) { _ =>
+      withLock(lock) {
+        thread = None
+        ensureSender()
+      }
+    }
+
+  private def sendAll(): Unit =
     var going = true
     while going do
       next() match
         case None => going = false
         case Some(frame) =>
           val batch = together(Outgoing(frame))
-          counts.outbound(withLock(lock)(outbound.size))
-          send(batch.flatMap(_.parts)).foreach { reason =>
-            batch.foreach(sent => counts.dropped(reason, RelayFrame.events(sent.frame)))
-          }
-    current.foreach(sending => ChannelListener.abort(sending.connection))
+          note()
+          val refused = send(batch.flatMap(_.parts))
+          inHand = Vector.empty
+          refused.foreach(reason => dropped(reason, batch.map(_.frame)))
 
   /** `first`, and what waits behind it, up to `MaxParts` notifications; a longer frame goes alone. */
   private def together(first: Outgoing): Vector[Outgoing] =
@@ -227,6 +324,11 @@ private[postgres] object RelaySender:
 
   /** How often [[UsageSql]] is read, at most. */
   private val UsageEvery: FiniteDuration = 1.second
+
+  /** Runs `body`, and `otherwise` unless it answered true: also when it threw what no `Try` catches. */
+  private def unlessDone(otherwise: => Unit)(body: => Boolean): Unit =
+    var done = false
+    Using.resource(new AutoCloseable { def close(): Unit = if !done then otherwise })(_ => done = body)
 
   /** A frame, and the payloads of its parts. */
   final private case class Outgoing(frame: RelayFrame):
