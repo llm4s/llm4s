@@ -39,10 +39,12 @@ class AnthropicServiceTierSpec extends AnyFlatSpec with Matchers {
       "message_stop" -> """{"type":"message_stop"}"""
     ).map((event, data) => s"event: $event\ndata: $data\n\n").mkString
 
+  final private case class SentRequest(body: ujson.Value, betaHeader: Option[String])
+
   /** The request body `complete` sends for `options`, and the completion. */
   private def sent(options: CompletionOptions): (ujson.Value, Completion) = {
     val (body, completion) = exchange(options, stream = false)
-    (body, completion.toOption.get)
+    (body.body, completion.toOption.get)
   }
 
   /** The request body `complete`, or `streamComplete`, sends for `options`, and what it returned. */
@@ -50,14 +52,16 @@ class AnthropicServiceTierSpec extends AnyFlatSpec with Matchers {
     options: CompletionOptions,
     stream: Boolean,
     response: String = reply,
-    contentType: String = "application/json"
-  ): (ujson.Value, org.llm4s.types.Result[Completion]) = {
-    val seen   = new AtomicReference[String]()
+    contentType: String = "application/json",
+    model: String = "claude-sonnet-4-6"
+  ): (SentRequest, org.llm4s.types.Result[Completion]) = {
+    val seen   = new AtomicReference[SentRequest]()
     val server = HttpServer.create(new InetSocketAddress("localhost", 0), 0)
     server.createContext(
       "/v1/messages",
       exchange => {
-        seen.set(new String(exchange.getRequestBody.readAllBytes(), StandardCharsets.UTF_8))
+        val body = ujson.read(new String(exchange.getRequestBody.readAllBytes(), StandardCharsets.UTF_8))
+        seen.set(SentRequest(body, Option(exchange.getRequestHeaders.getFirst("anthropic-beta"))))
         val bytes = response.getBytes(StandardCharsets.UTF_8)
         exchange.getResponseHeaders.add("Content-Type", contentType)
         exchange.sendResponseHeaders(200, bytes.length)
@@ -69,7 +73,7 @@ class AnthropicServiceTierSpec extends AnyFlatSpec with Matchers {
     try {
       val config = AnthropicConfig(
         apiKey = Secret("test-key"),
-        model = ModelName("claude-sonnet-4-6"),
+        model = ModelName(model),
         baseUrl = BaseUrl(s"http://localhost:${server.getAddress.getPort}"),
         contextWindow = 200000,
         reserveCompletion = 4096
@@ -78,7 +82,7 @@ class AnthropicServiceTierSpec extends AnyFlatSpec with Matchers {
       val conversation = Conversation(Seq(UserMessage("Hi")))
       val completion =
         if (stream) client.streamComplete(conversation, options)(_ => ()) else client.complete(conversation, options)
-      (ujson.read(seen.get()), completion)
+      (seen.get(), completion)
     } finally server.stop(0)
   }
 
@@ -105,8 +109,53 @@ class AnthropicServiceTierSpec extends AnyFlatSpec with Matchers {
   }
 
   it should "send the tier on a stream too" in {
-    exchange(CompletionOptions().withServiceTier(ServiceTier.Default), stream = true)._1("service_tier").str shouldBe
+    exchange(CompletionOptions().withServiceTier(ServiceTier.Default), stream = true)._1
+      .body("service_tier")
+      .str shouldBe
       "standard_only"
+  }
+
+  it should "send Fast as speed with the preview header for Claude Opus 5" in {
+    val (request, completion) =
+      exchange(CompletionOptions().withServiceTier(ServiceTier.Fast), stream = false, model = "claude-opus-5")
+    request.body("speed").str shouldBe "fast"
+    request.body.obj.keySet should not contain "service_tier"
+    request.betaHeader shouldBe Some("fast-mode-2026-02-01")
+    completion.toOption.get.adjustments shouldBe Nil
+  }
+
+  it should "send Fast on a stream without the preview header for Claude Opus 5.5" in {
+    val (request, completion) = exchange(
+      CompletionOptions().withServiceTier(ServiceTier.Fast),
+      stream = true,
+      response = streamServedAt("standard"),
+      contentType = "text/event-stream",
+      model = "claude-opus-5-5"
+    )
+    request.body("speed").str shouldBe "fast"
+    request.body.obj.keySet should not contain "service_tier"
+    request.betaHeader shouldBe None
+    completion.map(_.adjustments) shouldBe Right(Nil)
+  }
+
+  it should "drop Fast on unavailable and unknown models without sending speed or its beta header" in {
+    Seq("claude-sonnet-4-6", "claude-opus-4-6", "claude-opus-5-6", "unknown-claude-model").foreach { model =>
+      val (request, completion) =
+        exchange(CompletionOptions().withServiceTier(ServiceTier.Fast), stream = false, model = model)
+      request.body.obj.keySet should not contain "speed"
+      request.body.obj.keySet should not contain "service_tier"
+      request.betaHeader shouldBe None
+      completion.map(_.adjustments) shouldBe Right(
+        List(RequestAdjustment.Dropped(RequestOption.ServiceTier, "This Anthropic model does not support Fast mode"))
+      )
+    }
+  }
+
+  it should "leave Fast off unless it is requested" in {
+    val (request, completion) = exchange(CompletionOptions(), stream = false, model = "claude-opus-5")
+    request.body.obj.keySet should not contain "speed"
+    request.betaHeader shouldBe None
+    completion.map(_.adjustments) shouldBe Right(Nil)
   }
 
   it should "send no tier without one" in {

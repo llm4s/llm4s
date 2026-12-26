@@ -228,7 +228,8 @@ class JCompletionOptionsSpec extends AnyFlatSpec with TestTimeLimit with Matcher
       JServiceTier.AUTO     -> ServiceTier.Auto,
       JServiceTier.DEFAULT  -> ServiceTier.Default,
       JServiceTier.FLEX     -> ServiceTier.Flex,
-      JServiceTier.PRIORITY -> ServiceTier.Priority
+      JServiceTier.PRIORITY -> ServiceTier.Priority,
+      JServiceTier.FAST     -> ServiceTier.Fast
     )
     pairs.map(_._1) shouldBe JServiceTier.values.toList
     for ((java, core) <- pairs) {
