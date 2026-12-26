@@ -94,8 +94,10 @@ final class AguiMapper private[agui] (
   // the id of the stored message that made the calls now run
   private var calledIn: Option[String] = resumed
 
-  private var open: Option[Open]                               = None
-  private var parentText: Option[String]                       = None
+  private var open: Option[Open]         = None
+  private var parentText: Option[String] = None
+  // the llm4s run whose attempts of a task are kept below
+  private var taskRuns: Map[String, String]                    = Map.empty
   private var attempts: Map[String, Int]                       = Map.empty
   private var textSegments: Map[(String, Int), Vector[String]] = Map.empty
   private var reasoningSegments: Map[(String, Int), Int]       = Map.empty
@@ -130,11 +132,12 @@ final class AguiMapper private[agui] (
           event match
             case AgentEvents.ModelCallStarted(call) =>
               calledIn = Some(ToolLoop.assistantMessageId(live.taskId))
-              modelCallStarted(live.taskId, call.attempt)
+              runSeen(live.runId, live.taskId) ++ modelCallStarted(live.taskId, call.attempt)
             case AgentEvents.TextDelta(delta) =>
-              attemptSeen(live.taskId, delta.attempt) ++ text(live.runId, live.taskId, delta.attempt, delta.text)
+              runSeen(live.runId, live.taskId) ++ attemptSeen(live.taskId, delta.attempt) ++
+                text(live.runId, live.taskId, delta.attempt, delta.text)
             case AgentEvents.ThinkingDelta(delta) =>
-              attemptSeen(live.taskId, delta.attempt) ++
+              runSeen(live.runId, live.taskId) ++ attemptSeen(live.taskId, delta.attempt) ++
                 reasoning(live.runId, live.taskId, delta.attempt, delta.text)
             case AgentEvents.ToolCallStarted(call) =>
               toolCallStarted(call.toolCallId.asString, call.tool, call.arguments)
@@ -168,6 +171,14 @@ final class AguiMapper private[agui] (
   def stateDelta(checkpoint: Checkpoint): Vector[AguiEvent] =
     if !viewing || !begun then Vector.empty
     else viewOf(checkpoint).fold(Vector.empty[AguiEvent])(stateEvents)
+
+  /**
+   * [[stateDelta]] of a checkpoint whose own event has long been answered, as it could not be read then: a message may
+   * have been opened since, and is closed first. For the caller of [[onEvent]] only.
+   */
+  private[agui] def lateState(checkpoint: Checkpoint): Vector[AguiEvent] =
+    val events = stateDelta(checkpoint)
+    if events.isEmpty then Vector.empty else close() ++ events
 
   /** [[stateDelta]] for a state the caller has viewed already: what takes the client from the state last sent to it. */
   private[agui] def stateEvents(value: ujson.Value): Vector[AguiEvent] =
@@ -329,6 +340,7 @@ final class AguiMapper private[agui] (
     else
       val closed = runOver(used)
       parentText = None
+      taskRuns = Map.empty
       attempts = Map.empty
       textSegments = Map.empty
       reasoningSegments = Map.empty
@@ -353,17 +365,38 @@ final class AguiMapper private[agui] (
     val previous = attempts.get(taskId)
     attempts = attempts.updated(taskId, previous.fold(attempt)(math.max(_, attempt)))
     previous match
-      case Some(p) if attempt > p =>
-        val discarded = textSegments
-          .collect { case ((t, a), ids) if t == taskId && a < attempt => ids }
-          .flatten
-          .toVector
-          .filterNot(announced)
-          .sorted
-        announced ++= discarded
-        if discarded.isEmpty then Vector.empty
-        else close() ++ discarded.map(id => AguiEvent.Custom(AttemptDiscarded, ujson.Obj("messageId" -> id)))
-      case _ => Vector.empty
+      case Some(p) if attempt > p => discarded(taskId, _ < attempt)
+      case _                      => Vector.empty
+
+  /** Says, once for each, that the text messages of those attempts of the task are void. */
+  private def discarded(taskId: String, which: Int => Boolean): Vector[AguiEvent] =
+    val ids = textSegments
+      .collect { case ((t, a), segments) if t == taskId && which(a) => segments }
+      .flatten
+      .toVector
+      .filterNot(announced)
+      .sorted
+    announced ++= ids
+    if ids.isEmpty then Vector.empty
+    else close() ++ ids.map(id => AguiEvent.Custom(AttemptDiscarded, ujson.Obj("messageId" -> id)))
+
+  /**
+   * `run` is at the task. When another run was before it, a queued run is being done again (its worker died, say) from
+   * its last checkpoint, and with it the task, which that run did not commit: what it wrote for the task is void, and
+   * the attempts are counted from the start.
+   */
+  private def runSeen(run: String, taskId: String): Vector[AguiEvent] =
+    val before = taskRuns.get(taskId)
+    taskRuns = taskRuns.updated(taskId, run)
+    if before.forall(_ == run) then Vector.empty
+    else
+      // closed also when it is reasoning, which has no event that voids it
+      val events = close() ++ discarded(taskId, _ => true)
+      parentText = None
+      attempts -= taskId
+      textSegments = textSegments.filterNot { case ((t, _), _) => t == taskId }
+      reasoningSegments = reasoningSegments.filterNot { case ((t, _), _) => t == taskId }
+      events
 
   private def text(run: String, taskId: String, attempt: Int, delta: String): Vector[AguiEvent] =
     if delta.isEmpty || superseded(taskId, attempt) then Vector.empty
@@ -570,7 +603,10 @@ object AguiMapper:
    */
   val LiveGap: String = "llm4s.live_gap"
 
-  /** `CUSTOM` `llm4s.attempt_discarded`: a model call was retried, and the text message `messageId` is void. */
+  /**
+   * `CUSTOM` `llm4s.attempt_discarded`: a model call was retried, or done again by the next attempt of a queued run, and
+   * the text message `messageId` is void.
+   */
   val AttemptDiscarded: String = "llm4s.attempt_discarded"
 
   /** `CUSTOM` `llm4s.handed_off`: the thread's active agent changed (`{from, to}`, agent ids). */

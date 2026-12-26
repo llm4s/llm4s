@@ -2,6 +2,7 @@ package org.llm4s.agent.graph.postgres
 
 import org.llm4s.agent.encryption.EncryptingLiveRelay
 import org.llm4s.agent.graph.*
+import org.llm4s.agent.graph.spi.CheckpointerSettings
 import org.llm4s.agent.metrics.RelayMetrics
 import org.llm4s.annotation.Experimental
 import org.llm4s.error.ValidationError
@@ -133,11 +134,12 @@ final class PostgresLiveRelay private[postgres] (
     if unheard.get.exists(since => now - since >= postgres.silenceWarn.toNanos) then
       val last = warned.get
       if last.forall(at => now - at >= ChannelListener.WarnEvery.toNanos) && warned.compareAndSet(last, Some(now)) then
-        counts.silent()
+        // before the collector, which is the application's code and may throw
         logger.warn(
           s"nothing that was sent on channel $channel for ${postgres.silenceWarn} came back, so live events probably reach nobody: " +
             "LISTEN does not work through a pooler that hands out a connection for each transaction"
         )
+        counts.silent()
 
   /** On the listening thread. */
   private def heard(note: PGNotification): Unit =
@@ -155,6 +157,29 @@ final class PostgresLiveRelay private[postgres] (
 @Experimental
 object PostgresLiveRelay:
   private val logger = LoggerFactory.getLogger(classOf[PostgresLiveRelay])
+
+  /**
+   * The relay for the store that `settings` describe, `llm4s.agent.checkpointer.postgres` as
+   * `CheckpointerConfigLoader.open()` reads it: over the same database, login and schema. A `ConfigurationError` for
+   * settings the store refuses too; otherwise as the other `open`, with the default bounds.
+   */
+  def open(
+    settings: CheckpointerSettings,
+    protection: RelayProtection,
+    metrics: MetricsCollector
+  ): Result[LiveRelay] =
+    PostgresCheckpointerBackend.connection(settings).flatMap { c =>
+      open(
+        c.url,
+        c.user,
+        c.password,
+        protection,
+        c.config,
+        RelaySettings.default,
+        PostgresRelaySettings.default,
+        metrics
+      )
+    }
 
   /** What `pg_stat_activity` shows its connections as, with `-listener` or `-sender` after it. */
   private[postgres] val ApplicationName: String = "llm4s-agent-live-relay"

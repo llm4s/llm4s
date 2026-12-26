@@ -1,5 +1,7 @@
 package org.llm4s.deploy
 
+import org.llm4s.agent.encryption.{ EncryptionKey, KeyId, StaticKeySource }
+import org.llm4s.agent.graph.postgres.RelayProtection
 import org.llm4s.agent.AgentId
 import org.llm4s.agent.service.{ CronExpression, ScheduleId, WebhookEndpoint, WebhookName }
 import org.llm4s.error.ConfigurationError
@@ -42,6 +44,7 @@ final case class ExampleSchedule(
  *   a2a     { url = "http://localhost:8080/a2a" }                          # LLM4S_SERVICE_A2A_URL
  *   maxBodyBytes = 10 MiB                                                  # LLM4S_SERVICE_MAX_BODY_BYTES
  *   events  { wait = 15 seconds, pageSize = 100 }
+ *   relay   { mode = "off", key = ... }                                    # LLM4S_SERVICE_RELAY, LLM4S_SERVICE_RELAY_KEY
  *   metrics { enabled = true }                                             # LLM4S_SERVICE_METRICS
  *   webhook { name = "default", url = ..., secret = ..., allowPrivateAddresses = false }
  *   schedule { id = "example", cron = ..., zone = "UTC", query = "...", keepFor = 7 days }
@@ -70,6 +73,8 @@ final case class ExampleSchedule(
  * @param aguiKeepAlive  how often an AG-UI response, or a streamed A2A one, sends a keep-alive comment, which also finds
  *                       a client that left
  * @param maxBodyBytes   the longest body a POST route reads; a longer one is answered `413` and is not parsed
+ * @param relay          how the runs' live events are relayed between the instances that share the store, so that
+ *                       `GET /agui/runs/{entryId}` brings a queued run's text as it is written; `None` for no relay
  * @param a2aUrl         the URL of `POST /a2a` as A2A clients reach it, which the agent card names
  */
 final case class AgentServiceConfig(
@@ -84,7 +89,8 @@ final case class AgentServiceConfig(
   approval: Boolean = false,
   aguiKeepAlive: FiniteDuration = 15.seconds,
   maxBodyBytes: Int = AgentServiceConfig.DefaultMaxBodyBytes,
-  a2aUrl: String = AgentServiceConfig.DefaultA2aUrl
+  a2aUrl: String = AgentServiceConfig.DefaultA2aUrl,
+  relay: Option[RelayProtection] = None
 ):
   // built in code too, not only by `load`: no event stream may stay silent long enough for the write timeout.
   // A thrown `require`, not a `Result`, deliberately: this is an unpublished example, `load` already returns these
@@ -179,6 +185,7 @@ object AgentServiceConfig:
           (),
           invalid(s"$Path.maxBodyBytes", s"must be 1 to ${Int.MaxValue} bytes, was $maxBody")
         )
+        relay  <- relayOf(c)
         a2aUrl <- if c.hasPath("a2a.url") then field("a2a.url")(c.getString("a2a.url")) else Right(DefaultA2aUrl)
         _      <- A2aRoutes.card(a2aUrl).validated.left.map(e => invalid(s"$Path.a2a.url", e.message))
       yield AgentServiceConfig(
@@ -193,7 +200,8 @@ object AgentServiceConfig:
         approval,
         keepAlive,
         maxBody.toInt,
-        a2aUrl
+        a2aUrl,
+        relay
       )
     }
 
@@ -250,6 +258,26 @@ object AgentServiceConfig:
               .map(e => invalid(at("keepFor"), e.getMessage))
               .flatMap(d => Either.cond(d > Duration.Zero, d, invalid(at("keepFor"), s"must be positive, was $d")))
       yield Some(ExampleSchedule(id, cron, zone, query, keepFor))
+
+  /** The `relay` block's protection, or none when its `mode` is `off`. The key is never echoed in an error. */
+  private def relayOf(c: Config): Result[Option[RelayProtection]] =
+    def string(key: String): Result[Option[String]] =
+      if !c.hasPath(s"relay.$key") then Right(None)
+      else
+        Try(c.getString(s"relay.$key")).toEither.left
+          .map(_ => invalid(s"$Path.relay.$key", "must be text"))
+          .map(text => Some(text.trim).filter(_.nonEmpty))
+    string("mode").map(_.getOrElse("off").toLowerCase(Locale.ROOT)).flatMap {
+      case "off"       => Right(None)
+      case "plaintext" => Right(Some(RelayProtection.Plaintext))
+      case "sealed" =>
+        string("key")
+          .flatMap(_.toRight(invalid(s"$Path.relay.key", "is missing: relay.mode is sealed (LLM4S_SERVICE_RELAY_KEY)")))
+          .flatMap(EncryptionKey.fromBase64(KeyId("relay"), _).left.map(e => invalid(s"$Path.relay.key", e.message)))
+          .map(key => Some(RelayProtection.Sealed(StaticKeySource(key))))
+      // not repeated: it may be the key, set in the wrong variable
+      case _ => Left(invalid(s"$Path.relay.mode", "must be off, sealed or plaintext"))
+    }
 
   private def modelOf(raw: String): Result[AgentModel] =
     raw.trim.toLowerCase(Locale.ROOT) match

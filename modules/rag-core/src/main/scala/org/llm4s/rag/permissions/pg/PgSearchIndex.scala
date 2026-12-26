@@ -62,12 +62,35 @@ final class PgSearchIndex private (
   private val vectorTableName: String,
   private val _pgConfig: Option[SearchIndex.PgConfig],
   private val ownsDataSource: Boolean,
-  private val keywordSearch: PgKeywordSearchOptions
+  private val keywordSearch: PgKeywordSearchOptions,
+  private val keywordEngine: PgKeywordEngine = PgKeywordEngine.FullText
 ) extends SearchIndex {
 
-  private val logger                           = LoggerFactory.getLogger(getClass)
-  private val rateLimitedLogger                = RateLimitedLogger(logger, throttle = 60.seconds, throttleCount = 100)
-  private val keywordBackend: PgKeywordBackend = new FullTextBackend(keywordSearch, logger)
+  private val logger            = LoggerFactory.getLogger(getClass)
+  private val rateLimitedLogger = RateLimitedLogger(logger, throttle = 60.seconds, throttleCount = 100)
+  private val keywordBackend: PgKeywordBackend = keywordEngine match {
+    case PgKeywordEngine.FullText   => new FullTextBackend(keywordSearch, logger)
+    case bm25: PgKeywordEngine.Bm25 =>
+      // a query with nothing to rank by, such as only `-word`, is answered as the full-text backend answers it
+      new Bm25Backend(bm25.k1, bm25.b, new FullTextBackend(PgKeywordSearchOptions.default, logger))
+  }
+
+  /**
+   * This index with `engine` answering its keyword queries. The new index shares this one's connections, so use it in
+   * place of this one and close only one of them. Call `initializeSchema()` on it: that creates what the engine
+   * needs, and fails if the database cannot provide it. No other engine is used in its place.
+   *
+   * @return an error when `k1` or `b` is out of range
+   */
+  def withKeywordEngine(engine: PgKeywordEngine): Result[PgSearchIndex] = {
+    val valid = engine match {
+      case bm25: PgKeywordEngine.Bm25 => bm25.k1 >= 0.1 && bm25.k1 <= 10 && bm25.b >= 0 && bm25.b <= 1
+      case PgKeywordEngine.FullText   => true
+    }
+    if (valid)
+      Right(new PgSearchIndex(dataSource, vectorTableName, _pgConfig, ownsDataSource, keywordSearch, engine))
+    else Left(ProcessingError("pg-search-index-bm25", s"k1 must be 0.1 to 10 and b 0 to 1, got $engine"))
+  }
 
   /** Expose PostgreSQL configuration for automatic RAG integration */
   override def pgConfig: Option[SearchIndex.PgConfig] = _pgConfig
@@ -224,6 +247,8 @@ final class PgSearchIndex private (
    * the words instead (#4291). `initializeSchema` creates the GIN index this search uses, and `ANALYZE` (autovacuum
    * runs it) the statistics on it that say which words are rare. PostgreSQL shows those to the owner of the table only:
    * for any other role, each search counts words in the first rows instead.
+   *
+   * [[withKeywordEngine]] can have BM25 answer these queries instead, matching as `KeywordMatch.AnyTerm` does.
    */
   override def keywordQuery(
     auth: UserAuthorization,

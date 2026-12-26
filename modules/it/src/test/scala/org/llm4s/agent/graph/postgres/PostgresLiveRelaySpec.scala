@@ -116,6 +116,27 @@ class PostgresLiveRelaySpec extends AnyFlatSpec with Matchers with EitherValues 
     }
   }
 
+  it should "end its connections as soon as it is closed, not when a wait on one is over" in {
+    val relay = open(PgCheckpointerDb.freshSchema())
+    closing(relay) {
+      val seen = heardBy(relay)
+      val pg   = PgRelays.over(relay)
+      eventually(pg.listening shouldBe true)
+      relay.publish(frame(1))
+      eventually(seen.size shouldBe 1)
+      val (Some(listening), Some(sending)) = pg.pids: @unchecked
+      val began                            = System.nanoTime()
+      relay.close()
+      eventually {
+        PgCheckpointerDb.scalar(
+          s"SELECT count(*) FROM pg_stat_activity WHERE pid IN ($listening, $sending)"
+        )(_.getInt(1)) shouldBe 0
+      }
+      // the listener waits for `callTimeout`, 2 seconds here, at a time
+      (System.nanoTime() - began).nanos should be < 1.second
+    }
+  }
+
   /** One node that sends three texts and commits, once `ready`. */
   private def graph(ready: CountDownLatch): CompiledGraph[Unit, Unit] = {
     val b = GraphBuilder("relayed", "v1")

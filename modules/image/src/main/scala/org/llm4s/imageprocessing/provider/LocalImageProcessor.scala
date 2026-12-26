@@ -101,6 +101,10 @@ class LocalImageProcessor(
     BoundedImageIO.allocate(operation, width, height, imageType, maxPixels)
 
   /** The type of an operation's result: ARGB when `image` has an alpha channel, so transparency is kept. */
+  /** `image` as an operation that draws it must draw it: a grey image with alpha with its grey values (#4368). */
+  private def drawable(image: BufferedImage): Either[LLMError, BufferedImage] =
+    Pixels.drawable(image)((w, h, imageType) => allocate("process", w, h, imageType))
+
   private def typeFor(image: BufferedImage): Int =
     if (image.getColorModel.hasAlpha) BufferedImage.TYPE_INT_ARGB else BufferedImage.TYPE_INT_RGB
 
@@ -109,19 +113,19 @@ class LocalImageProcessor(
       case ImageOperation.Resize(width, height, maintainAspectRatio) =>
         if (width <= 0 || height <= 0)
           Left(InvalidInputError("resize", s"${width}x${height}", "Width and height must be > 0"))
-        else resizeBufferedImage(image, width, height, maintainAspectRatio)
+        else drawable(image).flatMap(resizeBufferedImage(_, width, height, maintainAspectRatio))
 
       case ImageOperation.Crop(x, y, width, height) =>
         val withinBounds = x >= 0 && y >= 0 && width > 0 && height > 0 &&
           (x.toLong + width) <= image.getWidth && (y.toLong + height) <= image.getHeight
         if (!withinBounds)
           Left(InvalidInputError("crop", s"x=$x y=$y w=$width h=$height", "Crop rectangle out of bounds"))
-        else cropBufferedImage(image, x, y, width, height)
+        else drawable(image).flatMap(cropBufferedImage(_, x, y, width, height))
 
       case ImageOperation.Rotate(degrees) =>
         if (degrees.isNaN || degrees.isInfinite)
           Left(InvalidInputError("rotate", degrees.toString, "Angle must be a finite number of degrees"))
-        else rotateBufferedImage(image, degrees)
+        else drawable(image).flatMap(rotateBufferedImage(_, degrees))
 
       case ImageOperation.Blur(radius) =>
         if (radius.isNaN || radius < 0 || radius > LocalImageProcessor.MaxBlurRadius)
@@ -226,7 +230,7 @@ class LocalImageProcessor(
     allocate("blur", width, height, typeFor(image)).map { result =>
       // Averaged premultiplied by alpha, so a transparent pixel's colour does not bleed into a visible one (a dark
       // halo where opaque white meets transparent black), then divided back.
-      val source     = image.getRGB(0, 0, width, height, null, 0, width).map(premultiply)
+      val source     = Pixels.argb(image).map(premultiply)
       val horizontal = new Array[Int](source.length)
       boxPass(source, horizontal, lines = height, length = width, stride = 1, lineStride = width, half)
       val vertical = new Array[Int](source.length)
@@ -306,7 +310,7 @@ class LocalImageProcessor(
     val width  = image.getWidth
     val height = image.getHeight
     allocate(operation, width, height, typeFor(image)).map { result =>
-      val pixels          = image.getRGB(0, 0, width, height, null, 0, width)
+      val pixels          = Pixels.argb(image)
       def channel(v: Int) = math.max(0, math.min(255, f(v)))
       pixels.indices.foreach { i =>
         val p = pixels(i)
@@ -341,7 +345,7 @@ class LocalImageProcessor(
    * channel scaled alike so colours keep their balance. An image of one value is returned unchanged.
    */
   private def normalizeImage(image: BufferedImage): Either[LLMError, BufferedImage] = {
-    val pixels = image.getRGB(0, 0, image.getWidth, image.getHeight, null, 0, image.getWidth)
+    val pixels = Pixels.argb(image)
     val (low, high) = pixels.foldLeft((255, 0)) { case ((lo, hi), p) =>
       val r = (p >> 16) & 0xff; val g = (p >> 8) & 0xff; val b = p & 0xff
       (math.min(lo, math.min(r, math.min(g, b))), math.max(hi, math.max(r, math.max(g, b))))
@@ -355,7 +359,7 @@ class LocalImageProcessor(
     val width  = image.getWidth
     val height = image.getHeight
     allocate(operation, width, height, typeFor(image)).map { result =>
-      val pixels = image.getRGB(0, 0, width, height, null, 0, width)
+      val pixels = Pixels.argb(image)
       pixels.indices.foreach(i => pixels(i) = f(pixels(i)))
       result.setRGB(0, 0, width, height, pixels, 0, width)
       result
@@ -364,7 +368,8 @@ class LocalImageProcessor(
 
   /**
    * `image` encoded as `format`. JPEG and BMP have no alpha channel, so a transparent image is first flattened onto
-   * white. WebP is refused: the JDK has no WebP writer, and PNG bytes labelled WebP would be sent as WebP. A writer
+   * white. JPEG, BMP and GIF hold 8 bits a sample, so a 16-bit image is brought down to 8 first, a grey one keeping its
+   * grey values. WebP is refused: the JDK has no WebP writer, and PNG bytes labelled WebP would be sent as WebP. A writer
    * that writes nothing is a `Left`, never empty bytes.
    */
   private def convertToByteArray(image: BufferedImage, format: ImageMediaType): Either[LLMError, Array[Byte]] =
@@ -379,6 +384,14 @@ class LocalImageProcessor(
         )
       case MediaType.Jpeg | MediaType.Bmp if image.getColorModel.hasAlpha =>
         flattenOntoWhite(image).flatMap(BoundedImageIO.encode(_, formatNameOf(format), "encode"))
+      // JPEG's and BMP's writers take 8 bits a sample, and GIF's reads 16-bit grey, and grey with alpha, as linear
+      // light, so such an image is brought down first, keeping its alpha for GIF (#4368)
+      case MediaType.Jpeg | MediaType.Bmp | MediaType.Gif
+          if Pixels.deeperThan8Bits(image) || (format == MediaType.Gif && Pixels.greyWithAlpha(image)) =>
+        BoundedImageIO
+          .guarded("encode")(Pixels.eightBits(image)((w, h, imageType) => allocate("encode", w, h, imageType)))
+          .flatten
+          .flatMap(BoundedImageIO.encode(_, formatNameOf(format), "encode"))
       case other =>
         BoundedImageIO.encode(image, formatNameOf(other), "encode")
     }
@@ -390,6 +403,9 @@ class LocalImageProcessor(
   }
 
   private def flattenOntoWhite(image: BufferedImage): Either[LLMError, BufferedImage] =
+    Pixels.drawable(image)((w, h, imageType) => allocate("encode", w, h, imageType)).flatMap(flattened)
+
+  private def flattened(image: BufferedImage): Either[LLMError, BufferedImage] =
     allocate("encode", image.getWidth, image.getHeight, BufferedImage.TYPE_INT_RGB).map { result =>
       val g2d = result.createGraphics()
       g2d.setColor(java.awt.Color.WHITE)

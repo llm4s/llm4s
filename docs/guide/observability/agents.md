@@ -321,7 +321,7 @@ collector records its webhook deliveries. The names below are Micrometer's; Prom
 | `llm4s.relay.received` | counter | none | Live events of other runtimes delivered to a subscription | the relay's collector |
 | `llm4s.relay.dropped` | counter | `reason` (`outbound_full`, `send_failed`, `seal_failed`, `too_large`, `queue_guard`, `inbox_full`, `hold_expired`) | Relayed live events lost; a transport under an `EncryptingLiveRelay` counts one for each frame it drops, as it cannot see how many events a sealed one holds | the relay's collector |
 | `llm4s.relay.rejected` | counter | `reason` (`seal`, `tenant`, `replay`, `superseded`, `stale`) | Relayed frames refused; `stale` is one sent more than `maxAge` from the receiver's clock, or whose durable event did not come within `maxAge`, not counting the time the listener takes | the relay's collector |
-| `llm4s.relay.outbound.frames` | gauge | none | Frames waiting in a relay to be sent | the relay's collector |
+| `llm4s.relay.outbound.frames` | gauge | `queue` (`runtime`, `transport`) | Frames waiting to be sent: those a runtime has yet to give its relay, and those a `PostgresLiveRelay` has yet to send | the relay's collector |
 | `llm4s.relay.silent` | counter | none | Times a `PostgresLiveRelay` sent for `silenceWarn` and heard none of its own frames, at most once a minute | the relay's collector |
 | `llm4s.agent.schedule.firings` | counter | `agent`, `outcome` (`submitted`, `skipped_busy`, `skipped_missed`, `abandoned`, `refused`) | Scheduled fire times settled | scheduler |
 | `llm4s.agent.schedule.missed` | counter | `agent` | Fire times passed over after an outage | scheduler |

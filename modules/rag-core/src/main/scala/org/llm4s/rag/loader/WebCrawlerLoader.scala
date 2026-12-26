@@ -236,7 +236,7 @@ final case class WebCrawlerLoader(
               "crawl_depth" -> depth.toString
             ) ++ extraction.description.map("description" -> _).toMap
               ++ headers.get("ETag").map("etag" -> _).toMap
-              ++ headers.get("Last-Modified").map("lastModified" -> _).toMap,
+              ++ headers.get("Last-Modified").flatMap(UrlLoader.parseHttpDate).map("lastModified" -> _.toString).toMap,
             hints = Some(DocumentHints.prose),
             version = Some(version)
           )

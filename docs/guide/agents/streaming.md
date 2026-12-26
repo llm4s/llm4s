@@ -374,16 +374,17 @@ What a subscription gets:
   event until the rest arrive, at most `RelaySettings.holdFor` (2 seconds). Nothing of a run is delivered after its
   terminal event: what comes later is dropped and counted. The answer is in the run's result and the thread either way.
 - **Lost events as a `LiveGap`** of their count: events dropped on the way, and those a subscription joined too late for.
-  A late local subscription misses earlier events without a word; a relayed run counts its events, so you are told.
+  A late local subscription misses earlier events without a word; a relayed run counts its events, so you are told, by
+  the first of them that arrives. If the run ends before one does, its terminal event comes with no gap.
 - **Only the thread's current run.** A frame from a run that lost the thread, of another tenant, sent twice, or sent
   more than `RelaySettings.maxAge` (30 seconds) away from the receiver's clock is refused. Hosts' clocks must agree
   within that. So is one whose durable event has not come within `maxAge`, not counting the time your listener takes.
 - **Nothing from its own runtime twice.** A runtime knows its own frames and drops them; its subscriptions have those
   events already.
 
-`Agent.stream*` and `AgentRun.subscribe` follow a run of their own runtime, so a relay changes nothing for them. The
-counts are in the relay's `MetricsCollector`: `llm4s.relay.published`, `llm4s.relay.received`, `llm4s.relay.dropped`
-and `llm4s.relay.rejected` by reason, `llm4s.relay.outbound.frames` and `llm4s.relay.silent`.
+`Agent.stream*` and `AgentRun.subscribe` follow a run of their own runtime, so a relay changes nothing for them.
+`AguiRun.follow` uses the relay of its agent's runtime ([AG-UI](ag-ui#text-as-it-is-written)). The counts are in the relay's `MetricsCollector`: `llm4s.relay.published`, `llm4s.relay.received`, `llm4s.relay.dropped`
+and `llm4s.relay.rejected` by reason, `llm4s.relay.outbound.frames` by queue, and `llm4s.relay.silent`.
 
 #### A relay over PostgreSQL
 
@@ -400,6 +401,9 @@ val runtime = for {
   relay <- PostgresLiveRelay.open(jdbcUrl, user, password, RelayProtection.Sealed(keys))
 } yield GraphRuntime(EncryptingCheckpointer(store, keys), relay = relay)
 ```
+
+For a store opened from the configuration, `PostgresLiveRelay.open(settings, protection, metrics)` takes the
+`CheckpointerSettings` of `CheckpointerConfigLoader.settings`, so the URL and the login are written once.
 
 - **Say how the frames are protected.** Every role that can connect to the database can listen on the channel and send
   on it, whatever it may read of the store's tables. `RelayProtection.Sealed(keys)` encrypts each frame;

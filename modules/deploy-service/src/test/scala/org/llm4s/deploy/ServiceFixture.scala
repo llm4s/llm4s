@@ -1,7 +1,7 @@
 package org.llm4s.deploy
 
 import org.llm4s.agent.Agent
-import org.llm4s.agent.graph.{ GraphRuntime, InMemoryCheckpointer }
+import org.llm4s.agent.graph.{ GraphRuntime, InMemoryCheckpointer, LiveRelay }
 import org.llm4s.agent.service.*
 
 import scala.concurrent.duration.*
@@ -14,7 +14,8 @@ final class ServiceFixture(
   webhooks: Option[WebhookEndpoints] = None,
   approval: Boolean = false,
   aguiKeepAlive: FiniteDuration = 15.seconds,
-  maxBodyBytes: Int = AgentServiceConfig.DefaultMaxBodyBytes
+  maxBodyBytes: Int = AgentServiceConfig.DefaultMaxBodyBytes,
+  relay: LiveRelay = LiveRelay.none
 ) {
 
   val config: AgentServiceConfig =
@@ -36,7 +37,13 @@ final class ServiceFixture(
    * them.
    */
   private val (queued, streaming) = ExampleAgent
-    .queuedAndStreaming(config.agentId, new DemoModel(toolDelay), new GraphRuntime(store), config)
+    .queuedAndStreaming(
+      config.agentId,
+      new DemoModel(toolDelay),
+      new GraphRuntime(store, relay = relay),
+      config,
+      relayed = relay ne LiveRelay.none
+    )
     .fold(e => throw new IllegalStateException(e.message), identity)
 
   /** What the AG-UI route runs in this process. */
