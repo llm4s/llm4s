@@ -24,9 +24,10 @@ class LocalImageProcessorGreySpec extends AnyFlatSpec with Matchers {
 
   /** The three kinds of greyscale image ImageIO decodes a PNG to, holding `values` in a row; alpha is opaque. */
   private val kinds: Seq[(String, Seq[Int] => BufferedImage)] = Seq(
-    "8-bit grey"        -> (values => grey(values, DataBuffer.TYPE_BYTE, alpha = false)),
-    "16-bit grey"       -> (values => grey(values, DataBuffer.TYPE_USHORT, alpha = false)),
-    "8-bit grey, alpha" -> (values => grey(values, DataBuffer.TYPE_BYTE, alpha = true))
+    "8-bit grey"         -> (values => grey(values, DataBuffer.TYPE_BYTE, alpha = false)),
+    "16-bit grey"        -> (values => grey(values, DataBuffer.TYPE_USHORT, alpha = false)),
+    "8-bit grey, alpha"  -> (values => grey(values, DataBuffer.TYPE_BYTE, alpha = true)),
+    "16-bit grey, alpha" -> (values => grey(values, DataBuffer.TYPE_USHORT, alpha = true))
   )
 
   /** `values` (0 to 255) in a row, with as many bits a sample as `dataType` has; a 16-bit sample repeats the byte. */
@@ -191,4 +192,104 @@ class LocalImageProcessorGreySpec extends AnyFlatSpec with Matchers {
     }
     Pixels.argb(new BufferedImage(model, raster, true, null)).toSeq shouldBe Seq(0x80808080, 0xff808080, 0x00000000)
   }
+
+  private def decoded(bytes: Array[Byte]): BufferedImage = ImageIO.read(new ByteArrayInputStream(bytes))
+
+  /** An 8 x 1 image whose left half is opaque and right half fully transparent. */
+  private def halfTransparent(model: ComponentColorModel, opaque: Seq[Int]): BufferedImage = {
+    val raster = model.createCompatibleWritableRaster(8, 1)
+    val max    = (1 << model.getComponentSize(0)) - 1
+    (0 until 8).foreach { x =>
+      opaque.indices.foreach(band => raster.setSample(x, 0, band, if (x < 4) opaque(band) else 0))
+      raster.setSample(x, 0, opaque.size, if (x < 4) max else 0)
+    }
+    new BufferedImage(model, raster, false, null)
+  }
+
+  private def withAlpha(space: Int, dataType: Int) =
+    new ComponentColorModel(ColorSpace.getInstance(space), true, false, Transparency.TRANSLUCENT, dataType)
+
+  "convertFormat to GIF" should "keep a transparent pixel transparent, whatever the depth (review of #4370)" in {
+    val images = Seq(
+      "8-bit RGBA"         -> halfTransparent(withAlpha(ColorSpace.CS_sRGB, DataBuffer.TYPE_BYTE), Seq(255, 0, 0)),
+      "16-bit RGBA"        -> halfTransparent(withAlpha(ColorSpace.CS_sRGB, DataBuffer.TYPE_USHORT), Seq(65535, 0, 0)),
+      "8-bit grey, alpha"  -> halfTransparent(withAlpha(ColorSpace.CS_GRAY, DataBuffer.TYPE_BYTE), Seq(128)),
+      "16-bit grey, alpha" -> halfTransparent(withAlpha(ColorSpace.CS_GRAY, DataBuffer.TYPE_USHORT), Seq(128 * 257))
+    )
+    images.foreach { case (kind, image) =>
+      withFile(encoded(image, "png"), ".png") { path =>
+        val gif = decoded(processor.convertFormat(path.toString, MediaType.Gif).fold(e => fail(e.message), _.data))
+        withClue(s"$kind: ") {
+          (gif.getRGB(6, 0) >>> 24) shouldBe 0 // transparent, not opaque black
+          (gif.getRGB(1, 0) >>> 24) shouldBe 255
+          val opaque = gif.getRGB(1, 0) & 0xffffff
+          opaque shouldBe (if (kind.contains("grey")) 0x808080 else 0xff0000)
+        }
+      }
+    }
+  }
+
+  /**
+   * A greyscale TIFF of 32-bit `dataType` samples (integer or floating point), a quarter, half and three quarters of
+   * full scale: not uniform, so Normalize makes a new image (a uniform one it returns as it is, which no PNG writer
+   * takes in floating point, on main too).
+   */
+  private def grey32Tiff(dataType: Int): Array[Byte] = {
+    val model =
+      new ComponentColorModel(ColorSpace.getInstance(ColorSpace.CS_GRAY), false, false, Transparency.OPAQUE, dataType)
+    val raster = model.createCompatibleWritableRaster(3, 1)
+    (0 until 3).foreach { x =>
+      if (dataType == DataBuffer.TYPE_FLOAT) raster.setSample(x, 0, 0, (x + 1) / 4.0f)
+      else raster.setSample(x, 0, 0, (Int.MaxValue / 4) * (x + 1))
+    }
+    encoded(new BufferedImage(model, raster, false, null), "tiff")
+  }
+
+  "A greyscale TIFF of 32-bit samples" should "be processed and converted as before, never failing on its depth (review of #4370)" in
+    Seq("float" -> DataBuffer.TYPE_FLOAT, "integer" -> DataBuffer.TYPE_INT).foreach { case (kind, dataType) =>
+      withFile(grey32Tiff(dataType), ".tiff") { path =>
+        Seq(
+          ImageOperation.Brightness(0),
+          ImageOperation.Contrast(0),
+          ImageOperation.Blur(0.0),
+          ImageOperation.Normalize
+        ).foreach { operation =>
+          val result = processor.preprocessImage(path.toString, List(operation))
+          // Integer samples are read by getRGB as on main, which gives them back as near one value, so Normalize
+          // returns the 32-bit image as it is and the PNG writer refuses it: a Left, as on main
+          val succeeds = kind == "float" || operation != ImageOperation.Normalize
+          withClue(s"$kind, $operation: ")(if (succeeds) result.isRight shouldBe true else result.isLeft shouldBe true)
+        }
+        Seq(MediaType.Png, MediaType.Jpeg, MediaType.Bmp, MediaType.Gif, MediaType.Tiff).foreach { format =>
+          // a Left at most, never a thrown exception
+          withClue(s"$kind as $format: ")(noException should be thrownBy processor.convertFormat(path.toString, format))
+        }
+      }
+    }
+
+  "A grey image with alpha that no operation draws" should "keep its depth and its two channels (review of #4370)" in
+    Seq(DataBuffer.TYPE_BYTE -> 8, DataBuffer.TYPE_USHORT -> 16).foreach { case (dataType, bits) =>
+      val stored = if (bits == 16) 15879 else 62
+      val model  = withAlpha(ColorSpace.CS_GRAY, dataType)
+      val raster = model.createCompatibleWritableRaster(2, 1)
+      (0 until 2).foreach { x =>
+        raster.setSample(x, 0, 0, stored); raster.setSample(x, 0, 1, (1 << bits) - 1)
+      }
+      withFile(encoded(new BufferedImage(model, raster, false, null), "png"), ".png") { path =>
+        val outputs = Seq(
+          "convertFormat PNG"  -> processor.convertFormat(path.toString, MediaType.Png),
+          "convertFormat TIFF" -> processor.convertFormat(path.toString, MediaType.Tiff),
+          "no operation"       -> processor.preprocessImage(path.toString, Nil)
+        )
+        outputs.foreach { case (what, result) =>
+          val image = decoded(result.fold(e => fail(e.message), _.data))
+          withClue(s"$bits-bit, $what: ") {
+            image.getColorModel.getColorSpace.getType shouldBe ColorSpace.TYPE_GRAY
+            image.getRaster.getNumBands shouldBe 2
+            image.getColorModel.getComponentSize(0) shouldBe bits
+            image.getRaster.getSample(0, 0, 0) shouldBe stored
+          }
+        }
+      }
+    }
 }
