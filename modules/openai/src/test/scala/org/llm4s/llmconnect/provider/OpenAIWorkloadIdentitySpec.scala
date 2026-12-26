@@ -1,12 +1,12 @@
 package org.llm4s.llmconnect.provider
 
-import org.llm4s.types.ProviderModelTypes.ProviderId
+import org.llm4s.types.ProviderModelTypes.{ ApiKey, ProviderId }
 import org.llm4s.types.ProviderModelTypes.BaseUrl
 import org.llm4s.types.ProviderModelTypes.ModelName
 import com.openai.auth.SubjectTokenType
 import org.llm4s.config.NamedProviderConfig
 import org.llm4s.error.{ AuthenticationError, ConfigurationError }
-import org.llm4s.llmconnect.auth.IdentitySource
+import org.llm4s.llmconnect.auth.{ ApiKeyProvider, IdentitySource }
 import org.llm4s.llmconnect.config.{ ContextWindowResolver, OpenAIApi, OpenAIConfig, OpenAIWorkloadIdentity }
 import org.llm4s.llmconnect.model.{ CompletionOptions, Conversation, UserMessage }
 import org.llm4s.llmconnect.spi.ProviderRegistry
@@ -17,8 +17,10 @@ import org.scalatest.{ EitherValues, OptionValues }
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
+import java.io.InterruptedIOException
 import java.nio.file.{ Files, Path }
 import java.util.concurrent.CompletionException
+import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 import scala.util.Try
 
@@ -41,6 +43,17 @@ class OpenAIWorkloadIdentitySpec
     """provider = "openai"
       |model = "gpt-4o-mini"
       |auth { identityTokenFile = "/var/run/svid", identityProviderId = "idp_1", serviceAccountId = "sa_1", clientId = "c_1" }""".stripMargin
+
+  "a failed identity token read" should {
+    "be reported as itself, not as a timeout, when the SDK wraps it in one" in {
+      val failure = AuthenticationError(ProviderId("openai"), "token file is missing")
+      val keys = new ApiKeyProvider:
+        def current(): Result[ApiKey] = Left(failure)
+      val thrown  = intercept[RuntimeException](new OpenAIClientTransport.RotatingKey(keys).get())
+      val wrapped = new InterruptedIOException("timeout").initCause(thrown)
+      OpenAIClient.mapErrorWithin(wrapped, ProviderId("openai"), Some(30.seconds), "completion") shouldBe failure
+    }
+  }
 
   "an openai section with auth" should {
     "build an OpenAIConfig carrying the workload identity and no key" in {
