@@ -122,6 +122,7 @@ class PgBm25KeywordContractSpec extends AnyFunSuite with KeywordIndexContract {
   override protected def supportsRanges: Boolean   = true
   override protected def supportsTimes: Boolean    = true
   override protected def supportsIntegers: Boolean = true
+  override protected def supportsLists: Boolean    = true
 
   protected def newStore(): KeywordIndex = {
     val url = sys.env.get("PGTEXTSEARCH_TEST_URL")

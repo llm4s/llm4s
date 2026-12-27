@@ -35,7 +35,8 @@ class PgMetadataFilterParitySpec extends AnyWordSpec with Matchers {
 
   private def requirePg(): Unit = Tier.require(testUrl.isDefined, "PGVECTOR_TEST_URL not set")
 
-  private val typedCases = MetadataFilterMatrix.timeCases ++ MetadataFilterMatrix.integerCases
+  private val typedCases =
+    MetadataFilterMatrix.timeCases ++ MetadataFilterMatrix.integerCases ++ MetadataFilterMatrix.listCases
 
   private def checkAll(select: MetadataFilter => Result[Set[String]]): Unit =
     (MetadataFilterMatrix.cases ++ MetadataFilterMatrix.rangeCases ++ typedCases)
@@ -80,7 +81,7 @@ class PgMetadataFilterParitySpec extends AnyWordSpec with Matchers {
       }
     }
 
-    "show each reader only its own documents under every time and integer filter, in query and keywordQuery (#4284)" in {
+    "show each reader only its own documents under every time, integer and list filter, in query and keywordQuery (#4284)" in {
       requirePg()
       val table = s"filter_readers_$suffix"
       val index = PgSearchIndex.fromJdbcUrl(testUrl.get, user, password, table).toOption.get
@@ -132,6 +133,33 @@ class PgMetadataFilterParitySpec extends AnyWordSpec with Matchers {
       } finally {
         PgSuiteCleanup.removeOwn(index, root, testUrl.get, user, password, Seq(table))
         index.close()
+      }
+    }
+  }
+
+  "A list filter" should {
+    "read long lists and refuse deep nesting, without failing the query (#4284)" in {
+      requirePg()
+      val table = s"filter_lists_$suffix"
+      val store = PgVectorStore(testUrl.get, user, password, table).toOption.get
+      try {
+        val values = Map(
+          "long"     -> (1 to 100000).map(i => s"\"tag$i\"").mkString("[", ",", "]"),
+          "at limit" -> ("[" * 500 + "]" * 500),
+          "deep"     -> ("[" * 200000 + "]" * 200000),
+          "unclosed" -> "[" * 200000,
+          "objects"  -> ("[" + "{\"a\":" * 200000),
+          "no jsonb" -> "[\"tag1\",\"\\u0000\"]"
+        )
+        val records = values.map { case (id, v) => VectorRecord(id, Array(1f, 0f), None, Map("tags" -> v)) }.toSeq
+        store.upsertBatch(records) shouldBe Right(())
+        def ids(f: MetadataFilter) = store.list(filter = Some(f)).map(_.map(_.id).toSet)
+        ids(MetadataFilter.ContainsAll("tags", Set.empty)) shouldBe Right(Set("long", "at limit"))
+        ids(MetadataFilter.ContainsAll("tags", Set("tag1", "tag100000"))) shouldBe Right(Set("long"))
+        ids(MetadataFilter.Not(MetadataFilter.ContainsAny("tags", Set("tag7")))) shouldBe Right(values.keySet - "long")
+      } finally {
+        store.close()
+        PgSuiteCleanup.dropOwnTables(testUrl.get, user, password, Seq(table))
       }
     }
   }

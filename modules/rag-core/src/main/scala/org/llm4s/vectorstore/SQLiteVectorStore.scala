@@ -451,6 +451,15 @@ final class SQLiteVectorStore private (
     case MetadataFilter.CompareInteger(key, op, value) =>
       (metadataEntry(IntegerMetadata.sqlite(op)), Seq(key, value.toString))
 
+    case MetadataFilter.ContainsAny(_, values) if values.isEmpty =>
+      ("1=0", Seq.empty)
+
+    case MetadataFilter.ContainsAny(key, values) =>
+      (metadataEntry(ListMetadata.sqliteAny(values.size)), Seq(key) ++ values.toSeq)
+
+    case MetadataFilter.ContainsAll(key, values) =>
+      (metadataEntry(ListMetadata.sqliteAll(values.size)), Seq(key) ++ values.toSeq)
+
     case MetadataFilter.And(left, right) =>
       val (leftSql, leftParams)   = filterToSql(left)
       val (rightSql, rightParams) = filterToSql(right)
