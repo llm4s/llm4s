@@ -53,7 +53,14 @@ import org.llm4s.llmconnect.model.*
 import org.llm4s.llmconnect.auth.{ ApiKeyProvider, CachingAccessTokenProvider }
 import org.llm4s.llmconnect.provider.ProviderResultOps.*
 import org.llm4s.llmconnect.streaming.*
-import org.llm4s.model.{ AdjustmentLog, ModelCapabilities, ModelRegistryService, TransformationResult, UnmappedOptions }
+import org.llm4s.model.{
+  AdjustmentLog,
+  ModelCapabilities,
+  ModelMetadata,
+  ModelRegistryService,
+  TransformationResult,
+  UnmappedOptions
+}
 import org.llm4s.security.{ KnownSecrets, TokenGenerations }
 import org.llm4s.toolapi.{ RawJsonSchema, ToolFunction }
 import org.llm4s.types.Result
@@ -283,7 +290,7 @@ final class AnthropicClient private[provider] (
         applyThinking(paramsBuilder, thinkingPlan, formatPlan)
         val samplingAdjustments = applySamplingParameters(paramsBuilder, transformed.options, thinkingPlan.thinks)
         val tierAdjustments =
-          AnthropicServiceTier.applyTo(paramsBuilder, config.model, transformed.options, capabilities)
+          AnthropicServiceTier.applyTo(paramsBuilder, config.model, transformed.options, capabilities, config.headers)
         val adjustments =
           transformed.adjustments ++ samplingAdjustments ++ thinkingPlan.adjustments ++ formatPlan.adjustments ++
             AnthropicPromptCache.requested(transformed.options) ++ tierAdjustments ++
@@ -314,13 +321,19 @@ final class AnthropicClient private[provider] (
 
         val messageService = client.messages()
         // Make API call; a turn the service paused (a long web search) is resumed, its replies joined (#3133)
-        val attempt = AnthropicClient.throughPauses(messageParams) { params =>
-          Try(requestOptions.fold(messageService.create(params))(messageService.create(params, _))).toEither.left
-            .map(failure(_, config.timeouts.request, "completion"))
-        }
+        val attempt = AnthropicClient
+          .throughPauses(messageParams) { params =>
+            Try(requestOptions.fold(messageService.create(params))(messageService.create(params, _))).toEither.left
+              .map(failure(_, config.timeouts.request, "completion"))
+          }
+          .map(rounds => (AnthropicClient.joined(rounds), rounds))
         // sealed thinking is bound to the request it answers, so it is replayed only while that holds
         val result = attempt
-          .flatMap(convertFromAnthropicResponse)
+          .flatMap { (response, rounds) =>
+            convertFromAnthropicResponse(response).map { completion =>
+              completion.withEstimatedCost(completion.usage.flatMap(usage => estimatedRoundCost(rounds, usage)))
+            }
+          }
           .flatMap(AnthropicClient.refused)
           // RFC 0009, Part 3: a reply `max_tokens` cut while it made a call runs no call
           .flatMap(ToolCallRules.checked)
@@ -328,7 +341,7 @@ final class AnthropicClient private[provider] (
             c.withMessage(ThinkingReplay.bind(replayOrigin, c.message, transformed.messages, transformed.options))
               .withAdjustments(adjustments ++ answeredCache(transformed.options, c.usage))
           )
-        val responseBody = attempt.toOption.map(serializeResponseBody)
+        val responseBody = attempt.toOption.map((response, _) => serializeResponseBody(response))
         recordingExchange(startedAt, requestBody)(result)(responseBody)
       }
   }
@@ -398,7 +411,7 @@ curl https://api.anthropic.com/v1/messages \
         applyThinking(paramsBuilder, thinkingPlan, formatPlan)
         val samplingAdjustments = applySamplingParameters(paramsBuilder, transformed.options, thinkingPlan.thinks)
         val tierAdjustments =
-          AnthropicServiceTier.applyTo(paramsBuilder, config.model, transformed.options, capabilities)
+          AnthropicServiceTier.applyTo(paramsBuilder, config.model, transformed.options, capabilities, config.headers)
         val adjustments =
           transformed.adjustments ++ samplingAdjustments ++ thinkingPlan.adjustments ++ formatPlan.adjustments ++
             AnthropicPromptCache.requested(transformed.options) ++ tierAdjustments ++
@@ -452,6 +465,9 @@ curl https://api.anthropic.com/v1/messages \
         var round          = 0
         var pausedContent  = Vector.empty[ContentBlock]
         var earlierUsage   = Option.empty[TokenUsage]
+        var earlierCost    = Option(BigDecimal(0))
+        var earlierFast    = false
+        var roundFast      = false
         var roundOutput    = 0
         var roundLongCache = Option.empty[Int]
         // this round's usage in full, for the sum over rounds
@@ -475,6 +491,7 @@ curl https://api.anthropic.com/v1/messages \
             stopReason = None
             streamedInput = AnthropicClient.StreamedInput()
             roundOutput = 0
+            roundFast = false
             roundLongCache = None
             // the round's reply as the SDK assembles it, whose content a paused round sends back
             val roundMessage = com.anthropic.helpers.MessageAccumulator.create()
@@ -494,7 +511,9 @@ curl https://api.anthropic.com/v1/messages \
                 if (messageStartOpt != null && messageStartOpt.isPresent) {
                   val msgStart = messageStartOpt.get()
                   currentMessageId = Some(msgStart.message().id())
-                  servedTier = AnthropicServiceTier.served(msgStart.message().usage())
+                  val usage = msgStart.message().usage()
+                  servedTier = AnthropicServiceTier.served(usage)
+                  AnthropicServiceTier.reportedFast(usage._additionalProperties()).foreach(fast => roundFast = fast)
                   servedModel = Try(msgStart.message().model().asString()).toOption.filter(_.nonEmpty).map(ModelName(_))
                 }
 
@@ -616,8 +635,14 @@ curl https://api.anthropic.com/v1/messages \
                 event
                   .messageDelta()
                   .toScala
-                  .flatMap(d => AnthropicClient.rawStopReason(d.delta().stopReason()))
-                  .foreach(reason => stopReason = Some(reason))
+                  .foreach { delta =>
+                    Try(delta.usage()).toOption
+                      .flatMap(usage => AnthropicServiceTier.reportedFast(usage._additionalProperties()))
+                      .foreach(fast => roundFast = fast)
+                    AnthropicClient
+                      .rawStopReason(delta.delta().stopReason())
+                      .foreach(reason => stopReason = Some(reason))
+                  }
 
                 val messageStopOpt = event.messageStop()
                 if (messageStopOpt != null && messageStopOpt.isPresent) {
@@ -664,6 +689,8 @@ curl https://api.anthropic.com/v1/messages \
               case Some(paused) if stopped =>
                 pausedContent = pausedContent ++ paused.content().asScala
                 earlierUsage = Some(earlierUsage.fold(roundUsage)(AnthropicClient.plus(_, roundUsage)))
+                earlierCost = earlierCost.flatMap(total => estimatedCost(roundUsage, roundFast).map(total + _))
+                earlierFast = earlierFast || roundFast
                 params = AnthropicClient.resumed(messageParams, pausedContent)
                 round += 1
               case _ => resuming = false
@@ -685,7 +712,14 @@ curl https://api.anthropic.com/v1/messages \
                 .toLeft(c)
             )
             .map { c =>
-              val cost = c.usage.flatMap(u => CostEstimator.estimate(config.model, u))
+              val cost = c.usage.flatMap { usage =>
+                if (!earlierFast && !roundFast) estimatedCost(usage, fast = false)
+                else
+                  for {
+                    earlier <- earlierCost
+                    last    <- estimatedCost(if (round == 0) usage else roundUsage, roundFast)
+                  } yield earlier + last
+              }
               // the accumulator knows only the thinking text; the blocks carry their signatures
               val message =
                 if (thinkingBlocks.isEmpty) c.message
@@ -723,6 +757,40 @@ curl https://api.anthropic.com/v1/messages \
       .map(_ => ())
   }
 
+  private lazy val modelMetadata: Option[ModelMetadata] = registryService.lookup(config.model).toOption
+  private lazy val fastMultiplier: Option[Double] =
+    modelMetadata.flatMap(metadata => ModelRegistryService.fastMultiplier(registryService, metadata.modelId))
+
+  private def estimatedCost(usage: TokenUsage, fast: Boolean): Option[BigDecimal] = {
+    val standard = CostEstimator.estimateFromMetadata(modelMetadata, usage)
+    if (fast)
+      for {
+        cost       <- standard
+        multiplier <- fastMultiplier
+      } yield cost * BigDecimal.decimal(multiplier)
+    else standard
+  }
+
+  private def estimatedRoundCost(rounds: Vector[Message], usage: TokenUsage): Option[BigDecimal] = {
+    // The original aggregate estimate applies when none of the rounds reports Fast.
+    val roundUsages = rounds.map { round =>
+      Try(round.usage()).toOption.map { reported =>
+        (reported, AnthropicServiceTier.reportedFast(reported._additionalProperties()).contains(true))
+      }
+    }
+    if (!roundUsages.exists(_.exists(_._2))) estimatedCost(usage, fast = false)
+    else
+      roundUsages.foldLeft(Option(BigDecimal(0))) { (earlier, round) =>
+        for {
+          total <- earlier
+          pair  <- round
+          (reported, fast) = pair
+          tokens <- Try(AnthropicClient.tokenUsage(reported)).toOption
+          cost   <- estimatedCost(tokens, fast)
+        } yield total + cost
+      }
+  }
+
   /**
    * This client's model's capabilities, looked up once (the registry is a static snapshot): the registry's, with
    * what the model's name says where the registry is silent or does not know the id ([[AnthropicModelRules]]).
@@ -730,12 +798,12 @@ curl https://api.anthropic.com/v1/messages \
   private lazy val capabilities: Option[ModelCapabilities] =
     AnthropicModelRules.capabilities(
       config.model.asString,
-      registryService.lookup(config.model).toOption.map(_.capabilities)
+      modelMetadata.map(_.capabilities)
     )
 
   /** The registry's maximum output tokens for this client's model, looked up once; `None` for a model it does not know. */
   private lazy val modelMaxOutput: Option[Int] =
-    registryService.lookup(config.model).toOption.flatMap(_.maxOutputTokens)
+    modelMetadata.flatMap(_.maxOutputTokens)
 
   /** The `max_tokens` of a request whose caller set none: see [[AnthropicMaxTokens]]. */
   private def defaultMaxTokens(streaming: Boolean): Int =
@@ -1012,23 +1080,7 @@ curl https://api.anthropic.com/v1/messages \
       // Extract token usage, including thinking tokens if available
       val usage = response.usage()
 
-      val cachedTokens: Option[Int]        = AnthropicClient.optionalCount(usage.cacheReadInputTokens())
-      val cacheCreationTokens: Option[Int] = AnthropicClient.optionalCount(usage.cacheCreationInputTokens())
-
-      // Anthropic's input_tokens leaves out the cache reads and writes; promptTokens is the whole input
-      val promptTokens = usage.inputTokens().toInt + cachedTokens.getOrElse(0) + cacheCreationTokens.getOrElse(0)
-
-      val tokenUsage = TokenUsage(
-        promptTokens = promptTokens,
-        completionTokens = usage.outputTokens().toInt,
-        totalTokens = promptTokens + usage.outputTokens().toInt,
-        cachedTokens = cachedTokens,
-        cacheCreationTokens = cacheCreationTokens,
-        longCacheCreationTokens = AnthropicClient.longCacheWrites(usage)
-      )
-
-      // Estimate cost using CostEstimator
-      val cost = CostEstimator.estimate(config.model, tokenUsage)
+      val tokenUsage = AnthropicClient.tokenUsage(usage)
 
       // Create completion
       Completion(
@@ -1037,7 +1089,6 @@ curl https://api.anthropic.com/v1/messages \
         created = Instant.now(),
         message = message,
         usage = Some(tokenUsage),
-        estimatedCost = cost,
         citations = AnthropicWebSearch.citations(contentBlocks),
         servedTier = AnthropicServiceTier.served(usage),
         finishReason = AnthropicClient
@@ -1252,20 +1303,20 @@ object AnthropicClient {
 
   /**
    * Calls `call` with `params`, then, while the reply is a paused turn and fewer than [[MaxPauseContinuations]]
-   * continuations were made, again with the paused content sent back ([[resumed]]); the replies [[joined]] into one.
+   * continuations were made, again with the paused content sent back ([[resumed]]). Returns the replies in order.
    * The first `Left` is returned as it is.
    */
   private[provider] def throughPauses[E](params: MessageCreateParams)(
     call: MessageCreateParams => Either[E, Message]
-  ): Either[E, Message] = {
+  ): Either[E, Vector[Message]] = {
     @scala.annotation.tailrec
-    def loop(rounds: Vector[Message], next: MessageCreateParams): Either[E, Message] =
+    def loop(rounds: Vector[Message], next: MessageCreateParams): Either[E, Vector[Message]] =
       call(next) match {
         case Right(m) if paused(m) && rounds.size < MaxPauseContinuations =>
           val all = rounds :+ m
           loop(all, resumed(params, all.flatMap(_.content().asScala)))
-        case Right(m) => Right(joined(rounds :+ m))
-        case left     => left
+        case Right(m)    => Right(rounds :+ m)
+        case Left(error) => Left(error)
       }
     loop(Vector.empty, params)
   }
@@ -1749,6 +1800,13 @@ object AnthropicClient {
       case Some(usage) => usage.map(Some(_))
       case None        => Success(None)
     }
+
+  private def tokenUsage(usage: Usage): TokenUsage = {
+    val raw = startUsage(usage)
+    // Anthropic's input_tokens leaves out cache reads and writes; promptTokens is the whole input.
+    val promptTokens = raw.promptTokens + raw.cachedTokens.getOrElse(0) + raw.cacheCreationTokens.getOrElse(0)
+    raw.withPromptTokens(promptTokens).withTotalTokens(promptTokens + raw.completionTokens)
+  }
 
   private def startUsage(usage: Usage): TokenUsage =
     TokenUsage(

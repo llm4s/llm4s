@@ -19,23 +19,30 @@ class AnthropicServiceTierSpec extends AnyFlatSpec with Matchers {
 
   private given ModelRegistryService = org.llm4s.model.ModelRegistryTestSupport.defaultService()
 
-  private def replyServedAt(usageTier: String) =
+  private def replyServedAt(usageFields: String, inputTokens: Int = 10, outputTokens: Int = 1) =
     s"""{"id":"m","type":"message","role":"assistant","model":"x","content":[{"type":"text","text":"ok"}],
-      |"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":1$usageTier}}""".stripMargin
+      |"stop_reason":"end_turn","stop_sequence":null,
+      |"usage":{"input_tokens":$inputTokens,"output_tokens":$outputTokens$usageFields}}""".stripMargin
 
   private val reply = replyServedAt("")
 
   /** A recorded stream whose `message_start` usage names `tier`. */
-  private def streamServedAt(tier: String): String =
+  private def streamServedAt(
+    tier: String,
+    startUsageFields: String = "",
+    deltaUsageFields: String = "",
+    inputTokens: Int = 10,
+    outputTokens: Int = 2
+  ): String =
     List(
       "message_start" -> (s"""{"type":"message_start","message":{"id":"m","type":"message","role":"assistant",""" +
         s""""model":"x","content":[],"stop_reason":null,"stop_sequence":null,""" +
-        s""""usage":{"input_tokens":10,"output_tokens":1,"service_tier":"$tier"}}}"""),
+        s""""usage":{"input_tokens":$inputTokens,"output_tokens":1,"service_tier":"$tier"$startUsageFields}}}"""),
       "content_block_start" -> """{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}""",
       "content_block_delta" -> """{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}""",
       "content_block_stop"  -> """{"type":"content_block_stop","index":0}""",
       "message_delta" -> ("""{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},""" +
-        """"usage":{"output_tokens":2}}"""),
+        s""""usage":{"output_tokens":$outputTokens$deltaUsageFields}}"""),
       "message_stop" -> """{"type":"message_stop"}"""
     ).map((event, data) => s"event: $event\ndata: $data\n\n").mkString
 
@@ -53,7 +60,8 @@ class AnthropicServiceTierSpec extends AnyFlatSpec with Matchers {
     stream: Boolean,
     response: String = reply,
     contentType: String = "application/json",
-    model: String = "claude-sonnet-4-6"
+    model: String = "claude-sonnet-4-6",
+    headers: Map[String, String] = Map.empty
   ): (SentRequest, org.llm4s.types.Result[Completion]) = {
     val seen   = new AtomicReference[SentRequest]()
     val server = HttpServer.create(new InetSocketAddress("localhost", 0), 0)
@@ -77,7 +85,7 @@ class AnthropicServiceTierSpec extends AnyFlatSpec with Matchers {
         baseUrl = BaseUrl(s"http://localhost:${server.getAddress.getPort}"),
         contextWindow = 200000,
         reserveCompletion = 4096
-      )
+      ).withHeaders(headers)
       val client       = new AnthropicClient(config)
       val conversation = Conversation(Seq(UserMessage("Hi")))
       val completion =
@@ -124,6 +132,26 @@ class AnthropicServiceTierSpec extends AnyFlatSpec with Matchers {
     completion.toOption.get.adjustments shouldBe Nil
   }
 
+  it should "preserve configured beta headers when adding the Fast preview" in {
+    val opts    = CompletionOptions().withServiceTier(ServiceTier.Fast)
+    val beta    = "context-1m-2025-08-07"
+    val model   = "claude-opus-5"
+    val headers = Map("Anthropic-Beta" -> beta)
+
+    val (complete, _) = exchange(opts, stream = false, model = model, headers = headers)
+    complete.betaHeader shouldBe Some(s"$beta,fast-mode-2026-02-01")
+
+    val (stream, _) = exchange(
+      opts,
+      stream = true,
+      response = streamServedAt("standard"),
+      contentType = "text/event-stream",
+      model = model,
+      headers = headers
+    )
+    stream.betaHeader shouldBe complete.betaHeader
+  }
+
   it should "send Fast on a stream without the preview header for Claude Opus 5.5" in {
     val (request, completion) = exchange(
       CompletionOptions().withServiceTier(ServiceTier.Fast),
@@ -165,6 +193,40 @@ class AnthropicServiceTierSpec extends AnyFlatSpec with Matchers {
   it should "send ServiceTier.Other as written" in {
     sent(CompletionOptions().withServiceTier(ServiceTier.Other("standard_only")))._1("service_tier").str shouldBe
       "standard_only"
+  }
+
+  "estimatedCost" should "use the Fast multiplier for the speed the reply reports" in {
+    val fastOptions = CompletionOptions().withServiceTier(ServiceTier.Fast)
+
+    def cost(options: CompletionOptions, speed: String): Option[BigDecimal] =
+      exchange(
+        options,
+        stream = false,
+        response = replyServedAt(speed, inputTokens = 1000000, outputTokens = 1000000),
+        model = "claude-opus-5-5"
+      )._2.toOption.get.estimatedCost
+
+    cost(fastOptions, ""","speed":"fast"""") shouldBe Some(BigDecimal(48))
+    cost(fastOptions, ""","speed":"standard"""") shouldBe Some(BigDecimal(24))
+    cost(fastOptions, "") shouldBe Some(BigDecimal(24))
+    cost(CompletionOptions(), ""","speed":"fast"""") shouldBe Some(BigDecimal(48))
+  }
+
+  it should "read reported speed from either usage event in a stream" in {
+    val fast = ""","speed":"fast""""
+    def cost(start: String, delta: String): Option[BigDecimal] =
+      exchange(
+        CompletionOptions().withServiceTier(ServiceTier.Fast),
+        stream = true,
+        response = streamServedAt("standard", start, delta, inputTokens = 1000000, outputTokens = 1000000),
+        contentType = "text/event-stream",
+        model = "claude-opus-5-5"
+      )._2.toOption.get.estimatedCost
+
+    cost(fast, "") shouldBe Some(BigDecimal(48))
+    cost("", fast) shouldBe Some(BigDecimal(48))
+    cost(fast, ""","speed":"standard"""") shouldBe Some(BigDecimal(24))
+    cost("", "") shouldBe Some(BigDecimal(24))
   }
 
   "servedTier" should "be the tier usage.service_tier names, batch kept as Other, none when it names none (#2746)" in {

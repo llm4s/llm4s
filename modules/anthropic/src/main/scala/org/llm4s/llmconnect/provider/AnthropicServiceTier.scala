@@ -1,6 +1,6 @@
 package org.llm4s.llmconnect.provider
 
-import com.anthropic.core.JsonValue
+import com.anthropic.core.{ JsonString, JsonValue }
 import com.anthropic.models.messages.{ MessageCreateParams, Usage }
 import org.llm4s.llmconnect.model.{ CompletionOptions, RequestAdjustment, RequestOption, ServiceTier }
 
@@ -34,7 +34,8 @@ private[provider] object AnthropicServiceTier {
     builder: MessageCreateParams.Builder,
     model: ModelName,
     options: CompletionOptions,
-    capabilities: Option[ModelCapabilities]
+    capabilities: Option[ModelCapabilities],
+    headers: Map[String, String]
   ): List[RequestAdjustment] =
     options.serviceTier match {
       case None => Nil
@@ -59,14 +60,25 @@ private[provider] object AnthropicServiceTier {
       case Some(ServiceTier.Fast) if FastModels(model.asString) && !capabilities.exists(_.rejectsParam("speed")) =>
         // SDK 2.x exposes speed on its beta builder. Add just this field on the existing Messages path.
         builder.putAdditionalBodyProperty("speed", JsonValue.from("fast"))
-        if (model.asString == FastPreviewModel)
-          builder.putAdditionalHeader("anthropic-beta", "fast-mode-2026-02-01")
+        if (model.asString == FastPreviewModel) {
+          val betas = headers.iterator.collect {
+            case (name, value) if name.equalsIgnoreCase("anthropic-beta") => value
+          }
+          builder.putAdditionalHeader("anthropic-beta", (betas ++ Iterator("fast-mode-2026-02-01")).mkString(","))
+        }
         Nil
       case Some(ServiceTier.Fast) =>
         List(RequestAdjustment.Dropped(RequestOption.ServiceTier, "This Anthropic model does not support Fast mode"))
       case Some(ServiceTier.Other(raw)) =>
         builder.serviceTier(MessageCreateParams.ServiceTier.of(raw))
         Nil
+    }
+
+  /** SDK 2.x keeps Messages API speed in the usage object's additional properties. */
+  def reportedFast(properties: java.util.Map[String, JsonValue]): Option[Boolean] =
+    Option(properties.get("speed")).collect { case speed: JsonString => speed.value() }.collect {
+      case "fast"     => true
+      case "standard" => false
     }
 
   /** The tier a reply's `usage.service_tier` names, `None` when it names none or is not a string. */

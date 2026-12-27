@@ -96,8 +96,10 @@ trait ModelRegistryService:
   def search(query: String): List[ModelMetadata]
 
 final private[model] class DefaultModelRegistryService(
-  private val metadata: Map[String, ModelMetadata]
+  private val metadata: Map[String, ModelMetadata],
+  private[model] val fastMultipliers: Map[String, Double]
 ) extends ModelRegistryService:
+  def this(metadata: Map[String, ModelMetadata]) = this(metadata, Map.empty)
 
   override def findByCapability(capability: String): Result[List[ModelMetadata]] =
     val models = metadata.values.filter(_.supports(capability)).toList
@@ -158,6 +160,12 @@ final private[model] class DefaultModelRegistryService(
 
 object ModelRegistryService:
   private val logger = LoggerFactory.getLogger(getClass)
+
+  /** Looks up the rate multiplier for an already resolved model id. */
+  private[llm4s] def fastMultiplier(registry: ModelRegistryService, modelId: ModelName): Option[Double] =
+    registry match
+      case snapshot: DefaultModelRegistryService => snapshot.fastMultipliers.get(modelId.asString)
+      case _                                     => None
 
   /**
    * The registry of the model catalogue bundled with llm4s ([[ModelRegistryConfig.default]]), read from the
@@ -221,7 +229,7 @@ object ModelRegistryService:
    * @return the registry, or a [[org.llm4s.error.ConfigurationError]] if parsing the document as an object fails
    */
   def fromJsonString(jsonContent: String): Result[ModelRegistryService] =
-    parseMetadataJson(jsonContent).map(metadata => DefaultModelRegistryService(metadata))
+    readMetadataJson(jsonContent).flatMap(parseSnapshot)
 
   /**
    * Loads metadata JSON from a classpath resource. Curated llm4s overrides are applied only when the path
@@ -238,7 +246,7 @@ object ModelRegistryService:
         if resourcePath == ModelRegistryConfig.DefaultResourcePath then
           mergeOverrides(base, ModelRegistryConfig.DefaultOverridesResourcePath)
         else base
-      parseMetadataEntries(merged).map(DefaultModelRegistryService(_))
+      parseSnapshot(merged)
     }
 
   /**
@@ -346,6 +354,22 @@ object ModelRegistryService:
     Try(ujson.read(content).obj).toEither.left
       .map(e => ConfigurationError(s"Failed to parse metadata JSON: ${e.getMessage}"))
       .map(ujson.Obj.from(_))
+
+  private def parseSnapshot(json: ujson.Obj): Result[ModelRegistryService] =
+    parseMetadataEntries(json).map { metadata =>
+      val fastMultipliers = metadata.keysIterator.flatMap { modelId =>
+        json
+          .value(modelId)
+          .objOpt
+          .flatMap(_.get("provider_specific_entry"))
+          .flatMap(_.objOpt)
+          .flatMap(_.get("fast"))
+          .flatMap(_.numOpt)
+          .filter(multiplier => multiplier.isFinite && multiplier > 0)
+          .map(modelId -> _)
+      }.toMap
+      DefaultModelRegistryService(metadata, fastMultipliers)
+    }
 
   private def parseMetadataEntries(json: ujson.Obj): Result[Map[String, ModelMetadata]] =
     Try {
