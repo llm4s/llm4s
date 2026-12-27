@@ -132,8 +132,8 @@ read it.
 |---|---|
 | context (`contextId`) | a thread, `scope.threadId(contextId)`: `a2a/<contextId>`, or `a2a/<digest of tenant and principal>/<contextId>`; a message without a `contextId`, or with an empty one, starts a new one |
 | task | one turn on the thread, from the user's message to its answer, across the runs that answer its interrupts |
-| `SendMessage` | runs the turn here and answers the task when it ends or needs input |
-| `SendStreamingMessage` | the task, then the answer's text as artifact updates, then the final status |
+| `SendMessage` | runs the turn here and answers the task when it ends or needs input; with `returnImmediately: true` it answers the working task at once, the turn goes on in this process, and `GetTask` and `CancelTask` follow it |
+| `SendStreamingMessage` | the task, then the answer's text as artifact updates, then the final status; it ignores `returnImmediately`, as A2A 3.2.2 has it |
 | `TASK_STATE_INPUT_REQUIRED` | the turn is `Suspended`: approvals, questions, breakpoints, a subagent's interrupts |
 | a message with the task's `taskId` | `Agent.resume` with the answers it carries; an empty `taskId` counts as none, and starts a new task |
 | `CancelTask` | `AgentRun.cancel`, then the turn is abandoned so the context takes its next message; on a task waiting for input, [see below](#answering-approvals-and-questions) |
@@ -256,8 +256,8 @@ requests must reach the one that holds its task.
 
 ## Not yet supported
 
-This is the first slice of [#2450](https://github.com/llm4s/llm4s/issues/2450). `SubscribeToTask` and
-`returnImmediately` answer `UnsupportedOperation`; push notifications, the extended card, security requirements of a
+This is the first slice of [#2450](https://github.com/llm4s/llm4s/issues/2450). `SubscribeToTask` answers
+`UnsupportedOperation`; a task started with `returnImmediately` lives in this process only, so a restart ends it; push notifications, the extended card, security requirements of a
 single skill, file parts and the REST and gRPC bindings are not supported; and calling a remote A2A agent from an llm4s
 agent is a later slice. The
 [design](https://github.com/llm4s/llm4s/blob/main/docs/superpowers/specs/2026-12-05-a2a-protocol-design.md) has the

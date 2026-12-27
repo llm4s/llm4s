@@ -120,7 +120,9 @@ task* (the issue's "task ↔ queue entry/run"): see decision 3.
 
 **Decision.** `SendMessage` starts the turn (`Agent.start` / `startResume`) and blocks until it ends or suspends,
 then answers the task. `SendStreamingMessage` streams it (`Agent.stream` / `streamResume`). `returnImmediately: true`
-is refused with `UnsupportedOperation`, rather than ignored, because a client that sets it expects to poll.
+answers `SendMessage` with the working task at once and settles it on a thread of its own, so `GetTask` and `CancelTask`
+follow it; `SendStreamingMessage` ignores it (A2A 3.2.2). It was refused with `UnsupportedOperation` until slice A2's
+first step; that step runs the turn in this process, and the queue below takes it over with the durable store.
 
 **Reasoning.** This is AG-UI's settled point 1: live events never cross runtimes, so a streamed answer needs the run
 in the receiving process. A queued run (`RunSubmitter`) can be followed only at durable fidelity, which is enough for

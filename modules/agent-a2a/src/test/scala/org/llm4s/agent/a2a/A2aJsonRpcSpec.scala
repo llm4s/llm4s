@@ -208,12 +208,11 @@ class A2aJsonRpcSpec extends AnyFlatSpec with Matchers:
     errorCode(fresh.send(userMessage(Seq(ujson.Obj("text" -> ujson.Null))))) shouldBe -32602
   }
 
-  it should "refuse returnImmediately and output modes without text" in {
+  it should "refuse output modes without text" in {
     val s       = fresh
     val message = userMessage(Seq(text("hi")))
     def code(configuration: ujson.Obj) =
       errorCode(s.rpcCall("SendMessage", ujson.Obj("message" -> message, "configuration" -> configuration)))
-    code(ujson.Obj("returnImmediately" -> true)) shouldBe -32004
     code(ujson.Obj("acceptedOutputModes" -> ujson.Arr("image/png"))) shouldBe -32005
   }
 

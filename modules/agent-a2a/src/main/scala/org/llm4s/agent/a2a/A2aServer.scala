@@ -89,8 +89,27 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
     begin(request.params, scope, None) match
       case Left(error) => Wire.error(request.id, error)
       case Right((task, run)) =>
-        settle(task, run, outcome(run))
-        Wire.result(request.id, ujson.Obj("task" -> tasks.json(task)))
+        if returnsImmediately(request.params) then
+          // the task as it was started; a thread of its own settles it, and GetTask and CancelTask see it meanwhile
+          val started = Wire.result(request.id, ujson.Obj("task" -> tasks.json(task)))
+          val _       = Thread.ofVirtual().name(s"a2a-task-${task.id}").start(() => settle(task, run, outcome(run)))
+          started
+        else
+          settle(task, run, outcome(run))
+          Wire.result(request.id, ujson.Obj("task" -> tasks.json(task)))
+
+  /**
+   * Whether `configuration.returnImmediately` is true: `SendMessage` then answers the task as it starts and the run
+   * goes on. `SendStreamingMessage` ignores it, as A2A has it (specification 3.2.2). Read after [[configuration]]
+   * has checked its type.
+   */
+  private def returnsImmediately(params: ujson.Obj): Boolean =
+    params.value
+      .get("configuration")
+      .collect { case config: ujson.Obj => config }
+      .flatMap(_.value.get("returnImmediately"))
+      .flatMap(_.boolOpt)
+      .contains(true)
 
   /**
    * How `run` ended. An interrupt of this thread (the transport giving up on the request) ends the wait and not the
@@ -138,15 +157,13 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
         case _                   => None
       }
       config = settings.getOrElse(ujson.Obj())
-      _         <- Field.historyLength(config)
-      immediate <- Field(config, "returnImmediately", "a boolean")(_.boolOpt)
+      _ <- Field.historyLength(config)
+      _ <- Field(config, "returnImmediately", "a boolean")(_.boolOpt)
       modes <- Field(config, "acceptedOutputModes", "an array of strings")(
         _.arrOpt.map(_.toVector.map(_.strOpt)).filter(_.forall(_.isDefined)).map(_.flatten.map(A2aServer.mediaType))
       )
       _ <-
-        if immediate.contains(true) then
-          Left(RpcError.unsupported("returnImmediately is not supported: use SendStreamingMessage for an early reply"))
-        else if modes.exists(m => m.nonEmpty && !m.exists(A2aServer.TextModes.contains)) then
+        if modes.exists(m => m.nonEmpty && !m.exists(A2aServer.TextModes.contains)) then
           Left(RpcError.contentType("the agent answers in text/plain, which acceptedOutputModes leaves out"))
         else Right(())
     yield ()
