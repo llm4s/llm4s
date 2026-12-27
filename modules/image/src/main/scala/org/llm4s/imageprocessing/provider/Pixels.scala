@@ -47,9 +47,13 @@ private[provider] object Pixels {
       case None => Right(image)
     }
 
-  /** Whether a sample of `image` has more than 8 bits, which the JDK's JPEG and BMP writers refuse (#4368). */
+  /**
+   * Whether a sample of `image` has more than 8 bits, which the JDK's JPEG and BMP writers refuse (#4368), and
+   * [[eightBits]] can bring it down. 32-bit integer samples are left out: the JDK misreads them when it draws them, so a
+   * smooth ramp would come out black and white, and such an image is refused as it was before.
+   */
   def deeperThan8Bits(image: BufferedImage): Boolean =
-    image.getColorModel.getComponentSize.exists(_ > 8)
+    image.getColorModel.getComponentSize.exists(_ > 8) && image.getColorModel.getTransferType != DataBuffer.TYPE_INT
 
   /** Whether `image` is grey with an alpha channel, which GIF's writer reads as `getRGB` does. */
   def greyWithAlpha(image: BufferedImage): Boolean = greyModel(image).exists(_.hasAlpha)
