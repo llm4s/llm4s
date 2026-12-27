@@ -384,7 +384,11 @@ val both = ContainsAll("tags", Set("scala", "python"))
 - **Only strings count.** A number, `true`, `null`, an object or a list inside the array is not an element.
 - **An empty `ContainsAny` selects nothing.** An empty `ContainsAll` selects every record whose value is a list.
 - **Any other value is treated like a missing key:** text such as `scala,python`, broken JSON, or an array with more than
-  500 `[` and `{` in it. No list filter selects it, and `!ContainsAny("tags", Set("scala"))` keeps it.
+  500 `[` and `{` in it or longer than 10,000,000 characters. No list filter selects it, and
+  `!ContainsAny("tags", Set("scala"))` keeps it.
+- **So a negated list filter deletes those records too.** `store.deleteByFilter(!ContainsAny("tags", Set("scala")))`
+  deletes every record that `Not` keeps. That includes one without `tags`, one whose value is not a list, and one whose
+  array is over a limit, even if that array holds `"scala"`.
 - PostgreSQL's `jsonb` cannot hold `\u0000`, half of a surrogate pair or a number like `1e999999`. An array with one of
   those is not a list there, but it is on SQLite.
 
