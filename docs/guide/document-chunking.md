@@ -143,6 +143,9 @@ The Markdown chunker honours `overlap` (a chunk starts with the end of the prose
 `overlap` and `maxSize`; never into or out of a code block) and `minChunkSize` (a chunk under it takes the next section
 while both fit in `maxSize`, so a lone heading goes in with the code block after it).
 
+The simple chunker starts each chunk `targetSize - overlap` characters after the one before, and the chunk that
+reaches the end of the text is the last, so a text no longer than `targetSize` is one chunk.
+
 ## Invalid Chunking Settings
 
 `ChunkingConfig` checks its values when you build it, so a chunker never receives a configuration it cannot handle:
