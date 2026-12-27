@@ -171,6 +171,23 @@ class RedisVectorStoreSpec extends AnyFlatSpec with Matchers with EitherValues {
     second("seq").toLong should be > fields("seq").toLong
   }
 
+  it should "write a large batch in pipelines of at most 500 records, each record whole and in order (#4425)" in {
+    val (fake, store) = fresh()
+    val ids           = (1 to 1001).map(i => s"doc-$i")
+    store.upsertBatch(ids.map(id => rec1.copy(id = id))) shouldBe Right(())
+    fake.pipelineSizes shouldBe Seq(1000, 1000, 2)
+    fake.named("HSET").map(_(1)) shouldBe ids.map(id => s"llm4s-vectors:$id")
+    fake.names.drop(2).grouped(2).toSet shouldBe Set(Seq("DEL", "HSET"))
+  }
+
+  it should "send no more of a large batch after a pipeline that fails (#4425)" in {
+    val refused       = RedisReply.Error("OOM command not allowed")
+    val (fake, store) = fresh()
+    fake.respond { case Seq("HSET", "llm4s-vectors:doc-501", _*) => refused }
+    store.upsertBatch((1 to 1001).map(i => rec1.copy(id = s"doc-$i"))).left.value.message should include("OOM")
+    fake.pipelineSizes shouldBe Seq(1000, 1000)
+  }
+
   it should "ask for the index on every write, and create it again once another process has dropped it (#3025)" in {
     // FT.INFO: missing, then present, then missing again (dropped elsewhere)
     val missing = RedisReply.Error("Unknown index name")
@@ -535,6 +552,17 @@ class RedisVectorStoreSpec extends AnyFlatSpec with Matchers with EitherValues {
     )
     storeWith(fake).getBatch(Seq("doc-1", "nope", "doc-2")) shouldBe Right(Seq(rec1, rec2))
     fake.pipelines shouldBe 1
+  }
+
+  it should "get a large batch in pipelines of at most 500 ids, in order (#4425)" in {
+    val (fake, store) = fresh()
+    val ids           = (1 to 1001).map(i => s"doc-$i")
+    fake.respond {
+      case Seq("HGETALL", key) if key != "llm4s-vectors:doc-700" =>
+        fields(recordFields(key.stripPrefix("llm4s-vectors:"), rec1.embedding)*)
+    }
+    store.getBatch(ids).value.map(_.id) shouldBe ids.filterNot(_ == "doc-700")
+    fake.pipelineSizes shouldBe Seq(500, 500, 1)
   }
 
   it should "report a batch get the server refuses" in {

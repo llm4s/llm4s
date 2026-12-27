@@ -37,7 +37,8 @@ import scala.concurrent.duration.*
  * @param distanceMetric the distance the index is created with
  * @param dimensions     the vector size the index is created with; when unset, the size of the first record upserted.
  *                       A record of another size is refused before it is sent.
- * @param timeout        how long connecting and each command may take
+ * @param timeout        how long connecting and each command may take, sending included. A batch is sent in pipelines of
+ *                       at most 500 records, and each pipeline may take this long.
  */
 final case class RedisConfig private (
   host: String,
