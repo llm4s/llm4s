@@ -98,7 +98,9 @@ How it maps onto Elasticsearch:
   non-negative cosine score and rank as on the other stores.
 - **Filters**: `Equals` and `In` are `term` and `terms` queries on `metadata_entries`, `HasKey` a `term` query on
   `metadata_keys`, `Contains` a `wildcard` query behind the literal key (the substring matched literally), and
-  `And`, `Or` and `Not` are `bool` queries.
+  `And`, `Or` and `Not` are `bool` queries. An entry over Lucene's 32,766-byte term limit is indexed as its SHA-256, so
+  `Equals` and `In` still match a value that long, but `Contains` never does, and `Not(Contains(...))` always does, in
+  `deleteByFilter` too; `HasKey` behaves the same for a key that long.
 - **Errors**: a 401 or 403 is an `AuthenticationError`, a 429 a `RateLimitError`, any other failing status a
   `ServiceError` with the status and the redacted body; configured credentials are masked wherever a body echoes them.
 

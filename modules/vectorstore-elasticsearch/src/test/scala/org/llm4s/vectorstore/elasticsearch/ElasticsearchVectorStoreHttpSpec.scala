@@ -82,8 +82,8 @@ class ElasticsearchVectorStoreHttpSpec extends AnyFlatSpec with Matchers with Ei
     mapping("properties")("content")("type").str shouldBe "text"
     mapping("properties")("seq")("type").str shouldBe "long"
     mapping("properties")("metadata") shouldBe ujson.Obj("type" -> "object", "enabled" -> false)
-    mapping("properties")("metadata_entries")("type").str shouldBe "keyword"
-    mapping("properties")("metadata_keys") shouldBe ujson.Obj("type" -> "keyword", "ignore_above" -> 8191)
+    mapping("properties")("metadata_entries") shouldBe ujson.Obj("type" -> "keyword")
+    mapping("properties")("metadata_keys") shouldBe ujson.Obj("type" -> "keyword")
     mapping.obj.contains("dynamic_templates") shouldBe false
 
     val bulk = fake.sent("POST", s"$IndexUrl/_bulk?refresh=wait_for").head
@@ -458,48 +458,40 @@ class ElasticsearchVectorStoreHttpSpec extends AnyFlatSpec with Matchers with Ei
       ujson.Obj("term" -> ujson.Obj("metadata_keys" -> "author"))
   }
 
-  private def digestOf(entry: String): String =
-    "#" + java.util.HexFormat
-      .of()
-      .formatHex(
-        java.security.MessageDigest.getInstance("SHA-256").digest(entry.getBytes("UTF-8"))
-      )
+  it should "index and look up an entry over Lucene's term limit as its digest" in {
+    val limit = ElasticsearchQueries.MaxTermBytes - "4:lang".length
+    val long  = "x" * (limit + 1)
+    // sha256 of "4:lang" and 32,761 x's: pinned, as indexes hold it
+    val digest = "#7a04e3e53247a881d9b5884d37acd2f566e48dcddaee2646d542ef72315baa19"
 
-  private def entriesTerms(entries: String*): ujson.Obj =
-    ujson.Obj("terms" -> ujson.Obj("metadata_entries" -> ujson.Arr.from(entries.sorted.map(ujson.Str(_)))))
+    ElasticsearchQueries.document("d", Array(1f), None, Map("lang" -> long), 1L)("metadata_entries") shouldBe
+      ujson.Arr(digest)
+    ElasticsearchQueries.filterQuery(MetadataFilter.Equals("lang", long)) shouldBe
+      ujson.Obj("term" -> ujson.Obj("metadata_entries" -> digest))
+    ElasticsearchQueries.filterQuery(MetadataFilter.In("lang", Set("en", long))) shouldBe
+      ujson.Obj("terms" -> ujson.Obj("metadata_entries" -> ujson.Arr(digest, "4:langen")))
 
-  it should "index an entry over the limit as its digest, leaving the others as written" in {
+    // the longest entry Lucene indexes is written as it is, and the limit is in bytes, not characters
+    ElasticsearchQueries.indexedEntry("lang", "x" * limit) shouldBe s"4:lang${"x" * limit}"
+    ElasticsearchQueries.indexedEntry("lang", "é" * (limit / 2)) shouldBe s"4:lang${"é" * (limit / 2)}"
+    ElasticsearchQueries.indexedEntry("lang", "é" * (limit / 2 + 1)) should startWith("#")
+  }
+
+  it should "leave a key over Lucene's term limit out of metadata_keys" in {
+    val longest = "k" * ElasticsearchQueries.MaxTermBytes
+    val doc     = ElasticsearchQueries.document("d", Array(1f), None, Map(longest -> "a", s"${longest}k" -> "b"), 1L)
+    doc("metadata_keys") shouldBe ujson.Arr(longest)
+    doc("metadata").obj.keySet shouldBe Set(longest, s"${longest}k")
+  }
+
+  it should "send a Contains or HasKey as written up to Lucene's term limit, and match_none over it" in {
+    val fits = "x" * 9000
+    ElasticsearchQueries.filterQuery(MetadataFilter.Contains("summary", fits)) shouldBe
+      ujson.Obj("wildcard" -> ujson.Obj("metadata_entries" -> ujson.Obj("value" -> s"7:summary*$fits*")))
+    ElasticsearchQueries.filterQuery(MetadataFilter.HasKey(fits)) shouldBe
+      ujson.Obj("term" -> ujson.Obj("metadata_keys" -> fits))
+
     val long = "x" * 40000
-    val doc  = ElasticsearchQueries.document("d", Array(1f), None, Map("lang" -> "en", "summary" -> long), 1L)
-    doc("metadata_entries") shouldBe ujson.Arr("4:langen", digestOf(s"7:summary$long"))
-    doc("metadata")("summary").str shouldBe long
-  }
-
-  it should "filter on a value too long to be indexed by its digest, so that a negation stays exact" in {
-    // too long for one Lucene term: only the digest is asked for
-    val long   = "x" * 40000
-    val digest = ujson.Obj("term" -> ujson.Obj("metadata_entries" -> digestOf(s"7:summary$long")))
-    ElasticsearchQueries.filterQuery(MetadataFilter.Equals("summary", long)) shouldBe digest
-    ElasticsearchQueries.filterQuery(MetadataFilter.Not(MetadataFilter.Equals("summary", long))) shouldBe
-      ujson.Obj("bool" -> ujson.Obj("must_not" -> ujson.Arr(digest)))
-    ElasticsearchQueries.filterQuery(MetadataFilter.In("summary", Set("a", long))) shouldBe
-      entriesTerms("7:summarya", digestOf(s"7:summary$long"))
-  }
-
-  it should "also ask for a long entry as written when it fits in a term, as an earlier llm4s indexed it" in {
-    val value = "x" * 9000
-    ElasticsearchQueries.filterQuery(MetadataFilter.Equals("summary", value)) shouldBe
-      ujson.Obj(
-        "terms" -> ujson.Obj("metadata_entries" -> ujson.Arr(digestOf(s"7:summary$value"), s"7:summary$value"))
-      )
-    // the longest value that is indexed as written is sent as one term
-    val longest = "x" * (ElasticsearchQueries.MaxIndexedLength - "4:lang".length)
-    ElasticsearchQueries.filterQuery(MetadataFilter.Equals("lang", longest)) shouldBe
-      ujson.Obj("term" -> ujson.Obj("metadata_entries" -> s"4:lang$longest"))
-  }
-
-  it should "translate a Contains or HasKey too long to be indexed to match_none" in {
-    val long = "x" * 9000
     ElasticsearchQueries.filterQuery(MetadataFilter.Contains("summary", long)) shouldBe ElasticsearchQueries.MatchNone
     ElasticsearchQueries.filterQuery(MetadataFilter.HasKey(long)) shouldBe ElasticsearchQueries.MatchNone
   }
