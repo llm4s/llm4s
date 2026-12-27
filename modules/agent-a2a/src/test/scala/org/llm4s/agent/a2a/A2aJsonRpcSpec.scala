@@ -143,13 +143,18 @@ class A2aJsonRpcSpec extends AnyFlatSpec with Matchers:
     errorCode(s.rpcCall("CancelTask", ujson.Obj("id" -> "missing"))) shouldBe -32001
   }
 
-  "GetTask" should "refuse a historyLength that is not a whole number of 0 or more" in {
+  "GetTask" should "read historyLength as ProtoJSON reads an int32, and refuse one below 0" in {
     val s                               = fresh
     val id                              = task(s.send(userMessage(Seq(text("hi")))))("id").str
     def get(historyLength: ujson.Value) = s.rpcCall("GetTask", ujson.Obj("id" -> id, "historyLength" -> historyLength))
-    Seq[ujson.Value](-5, 1.5, "x").foreach(n => withClue(n)(errorCode(get(n)) shouldBe -32602))
-    Seq[ujson.Value](0, 10, ujson.Null).foreach(n =>
-      withClue(n)(state(get(n)("result")) shouldBe "TASK_STATE_COMPLETED")
+    val tooLarge                        = Int.MaxValue + 1.0
+    val refused =
+      Seq[ujson.Value](-5, "-5", 1.5, "1.5", tooLarge, tooLarge.toLong.toString, 3e10, "3e10", true, ujson.Arr(1))
+    // the last four are numbers to Scala, not to JSON
+    val noNumber = Seq[ujson.Value]("x", "", "NaN", "Infinity", " 10", "10d", "0x1p3", "010")
+    (refused ++ noNumber).foreach(n => withClue(n)(errorCode(get(n)) shouldBe -32602))
+    Seq[ujson.Value](0, "0", 10, "10", "10.0", "1e1", "1E+1", Int.MaxValue, Int.MaxValue.toString, ujson.Null).foreach(
+      n => withClue(n)(state(get(n)("result")) shouldBe "TASK_STATE_COMPLETED")
     )
   }
 
@@ -186,6 +191,7 @@ class A2aJsonRpcSpec extends AnyFlatSpec with Matchers:
       ujson.Obj("historyLength"       -> -5),
       ujson.Obj("historyLength"       -> 1.5),
       ujson.Obj("historyLength"       -> "x"),
+      ujson.Obj("historyLength"       -> 3e10),
       ujson.Obj("returnImmediately"   -> "yes"),
       ujson.Obj("acceptedOutputModes" -> "text/plain"),
       ujson.Obj("acceptedOutputModes" -> ujson.Arr("text/plain", 5))

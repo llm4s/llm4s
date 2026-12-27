@@ -36,9 +36,7 @@ private[a2a] object TaskQuery:
       contextId <- field("contextId", "a string")(_.strOpt)
       status    <- field("status", "a task state")(_.strOpt.filter(s => States(s) || s == Unspecified))
       since     <- field("statusTimestampAfter", "an ISO 8601 timestamp")(_.strOpt.flatMap(instant))
-      size <- field("pageSize", s"a whole number from 1 to $MaxPageSize")(
-        _.numOpt.filter(n => n.isWhole && n >= 1 && n <= MaxPageSize).map(_.toInt)
-      )
+      size      <- Field.int32(params, "pageSize", min = 1, max = MaxPageSize)
       before    <- field("pageToken", "a nextPageToken of this agent")(_.strOpt.flatMap(cursor))
       artifacts <- field("includeArtifacts", "a boolean")(_.boolOpt)
       _         <- Field.historyLength(params)
