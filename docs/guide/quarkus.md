@@ -121,7 +121,7 @@ llm4s.providers.main.model=llama3.2
 ### Ollama Dev Services
 
 If the app includes `llm4s-ollama_3`, Quarkus can start Ollama in dev and test mode. With Docker or Podman
-running, omit the chat provider sections and `llm4s.default-provider` for that profile and run
+running, omit the chat provider sections, `llm4s.default-provider` and the embeddings model for that profile and run
 `mvn quarkus:dev`. Quarkus starts the container, pulls `smollm2:135m-instruct-q4_K_M`, and registers a default
 `JLlmClient` also available as `@Named("ollama-dev")`. For the sample, remove its `llm4s.providers.main.*`
 properties and its default selection before running the `/chat` command above.
@@ -131,10 +131,15 @@ properties and its default selection before running the `/chat` command above.
 | `llm4s.ollama.devservices.enabled` | `true` | Set to `false` to turn off the Ollama Dev Service. |
 | `llm4s.ollama.devservices.model` | `smollm2:135m-instruct-q4_K_M` | Model to pull before the application starts. |
 | `llm4s.ollama.devservices.image-name` | `ollama/ollama:0.13.5` | Ollama container image. |
+| `quarkus.devservices.timeout` | Unset | Timeout for each of the container readiness check and the model pull. When unset, Testcontainers uses its default readiness timeout and Ollama has five minutes to pull the model. |
 
-A configured chat provider takes precedence. The global `quarkus.devservices.enabled=false` also turns the
-service off. If the app needs the fallback and no container runtime is available, Quarkus logs how to start a
-runtime or configure an external provider. Production apps still supply their own provider configuration.
+Configuring a chat provider or `llm4s.embeddings.model` turns off the chat fallback. The global
+`quarkus.devservices.enabled=false` also turns the service off. If the app needs the fallback and no container runtime
+is available, Quarkus logs how to start a runtime or configure an external provider. Production apps supply their own
+provider configuration.
+
+The default image download is roughly 2–3 GB, depending on the architecture. Ollama pulls the model again each time
+a new container starts. Increase `quarkus.devservices.timeout` if the model needs more time to download.
 
 ### Checked at build time
 
@@ -275,7 +280,7 @@ The sample took that form before the extension; its last version is at commit
   metadata yet. That work is the spike in [#1463](https://github.com/llm4s/llm4s/issues/1463). Run the application on
   the JVM.
 - **Not yet in the extension** ([#2280](https://github.com/llm4s/llm4s/issues/2280),
-  [#2725](https://github.com/llm4s/llm4s/issues/2725)): A Dev UI card, tracing settings, and publication to Maven Central with an entry in `llm4s-bom`.
+  [#2725](https://github.com/llm4s/llm4s/issues/2725)): a Dev UI card, tracing settings, and publication to Maven Central with an entry in `llm4s-bom`.
 - **The agent API from Java.** This page uses `JLlmClient` and `ConversationBuilder` only; the Java agent API is
   still changing.
 

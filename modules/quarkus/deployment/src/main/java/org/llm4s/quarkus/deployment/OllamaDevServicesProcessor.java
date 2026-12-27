@@ -9,8 +9,13 @@ import io.quarkus.deployment.builditem.DevServicesResultBuildItem;
 import io.quarkus.deployment.builditem.DockerStatusBuildItem;
 import io.quarkus.deployment.builditem.Startable;
 import io.quarkus.deployment.dev.devservices.DevServicesConfig;
-import java.io.IOException;
+import java.time.Duration;
 import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import org.eclipse.microprofile.config.ConfigProvider;
 import org.jboss.logging.Logger;
 import org.llm4s.javaapi.FrameworkConfig;
@@ -26,10 +31,12 @@ class OllamaDevServicesProcessor {
     private static final String OLLAMA_MODULE = "org.llm4s.llmconnect.provider.Llm4sOllamaModule";
     private static final String DEFAULT_IMAGE = "ollama/ollama:0.13.5";
     private static final String DEFAULT_MODEL = "smollm2:135m-instruct-q4_K_M";
+    private static final Duration DEFAULT_PULL_TIMEOUT = Duration.ofMinutes(5);
     private static final int OLLAMA_PORT = 11434;
 
     @BuildStep(onlyIf = { IsDevServicesSupportedByLaunchMode.class, DevServicesConfig.Enabled.class })
-    OllamaDevServiceBuildItem ollama(DockerStatusBuildItem docker, BuildProducer<DevServicesResultBuildItem> services) {
+    OllamaDevServiceBuildItem ollama(DevServicesConfig devServices, DockerStatusBuildItem docker,
+        BuildProducer<DevServicesResultBuildItem> services) {
         var config = ConfigProvider.getConfig();
         if (!config.getOptionalValue(CONFIG_PREFIX + "enabled", Boolean.class).orElse(true)
             || !QuarkusClassLoader.isClassPresentAtRuntime(OLLAMA_MODULE)) {
@@ -37,7 +44,8 @@ class OllamaDevServicesProcessor {
         }
 
         var properties = Llm4sProperties.of(config);
-        if (!FrameworkConfig.sections(properties).isEmpty() || FrameworkConfig.defaultSection(properties).isPresent()) {
+        if (!FrameworkConfig.sections(properties).isEmpty() || FrameworkConfig.defaultSection(properties).isPresent()
+            || FrameworkConfig.embeddingModel(properties).isPresent()) {
             return null;
         }
         if (!docker.isContainerRuntimeAvailable()) {
@@ -48,48 +56,60 @@ class OllamaDevServicesProcessor {
 
         var settings = new OllamaSettings(
             config.getOptionalValue(CONFIG_PREFIX + "image-name", String.class).orElse(DEFAULT_IMAGE),
-            config.getOptionalValue(CONFIG_PREFIX + "model", String.class).orElse(DEFAULT_MODEL));
+            config.getOptionalValue(CONFIG_PREFIX + "model", String.class).orElse(DEFAULT_MODEL),
+            devServices.timeout());
         var service = new OllamaDevServiceBuildItem(settings.model());
         services.produce(DevServicesResultBuildItem.owned()
             .feature(Llm4sProcessor.FEATURE)
             .description("Ollama")
             .serviceConfig(settings)
-            .startable(() -> new OllamaContainer(settings.imageName(), settings.model()))
+            .startable(() -> new OllamaContainer(settings))
             .config(service.providerProperties())
             .configProvider(Map.of(OllamaDevServiceBuildItem.PREFIX + "base-url", OllamaContainer::getConnectionInfo))
             .build());
         return service;
     }
 
-    private record OllamaSettings(String imageName, String model) {
+    private record OllamaSettings(String imageName, String model, Optional<Duration> timeout) {
     }
 
     private static final class OllamaContainer extends GenericContainer<OllamaContainer> implements Startable {
 
         private final String model;
+        private final Duration pullTimeout;
 
-        OllamaContainer(String imageName, String model) {
-            super(DockerImageName.parse(imageName));
-            this.model = model;
+        OllamaContainer(OllamaSettings settings) {
+            super(DockerImageName.parse(settings.imageName()));
+            model = settings.model();
+            pullTimeout = settings.timeout().orElse(DEFAULT_PULL_TIMEOUT);
             withExposedPorts(OLLAMA_PORT);
             waitingFor(Wait.forHttp("/api/tags").forPort(OLLAMA_PORT));
+            settings.timeout().ifPresent(this::withStartupTimeout);
         }
 
         @Override
         protected void containerIsStarted(InspectContainerResponse containerInfo) {
             // Finish pulling the model before Quarkus publishes the connection settings.
             LOG.infof("Pulling Ollama Dev Services model %s", model);
+            var pull = new FutureTask<>(() -> execInContainer("ollama", "pull", model));
+            Thread.ofVirtual().name("ollama-dev-services-model-pull").start(pull);
             try {
-                var result = execInContainer("ollama", "pull", model);
+                var result = pull.get(pullTimeout.toNanos(), TimeUnit.NANOSECONDS);
                 if (result.getExitCode() != 0) {
                     throw new IllegalStateException("Ollama Dev Services could not pull " + model + ": "
                         + result.getStderr().strip());
                 }
+            } catch (TimeoutException e) {
+                throw new IllegalStateException("Ollama Dev Services timed out pulling model '" + model + "' after "
+                    + pullTimeout + ". Increase quarkus.devservices.timeout to allow more time.", e);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new IllegalStateException("Interrupted while pulling the Ollama Dev Services model " + model, e);
-            } catch (IOException e) {
-                throw new IllegalStateException("Ollama Dev Services could not pull " + model, e);
+            } catch (ExecutionException e) {
+                throw new IllegalStateException("Ollama Dev Services could not pull " + model, e.getCause());
+            } finally {
+                // Interrupt the Docker exec wait. Testcontainers removes the container if this hook fails.
+                pull.cancel(true);
             }
         }
 
