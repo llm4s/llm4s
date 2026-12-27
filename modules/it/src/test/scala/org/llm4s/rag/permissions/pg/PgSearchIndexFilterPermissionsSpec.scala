@@ -159,6 +159,7 @@ class PgSearchIndexFilterPermissionsSpec extends AnyFlatSpec with Matchers with 
 
   private def check(label: String, auth: Who => UserAuthorization): Unit =
     s"A filter, for $label" should "return the documents it may read that the filter selects, and no others" in {
+      val _          = index() // first: without a database the test is cancelled, as in the other suites
       val w          = who.getOrElse(fail("no fixture"))
       val principal  = auth(w)
       val readable   = mayRead(principal, w.secret, w.alice, w.bob) _
