@@ -37,7 +37,9 @@ import upickle.default._
 final class SQLiteKeywordIndex private (
   private val connection: Connection,
   val tableName: String,
-  val tokenizer: SQLiteKeywordIndex.Tokenizer
+  val tokenizer: SQLiteKeywordIndex.Tokenizer,
+  // whether the index lives only in this process's memory, so `RAG` can warn beside a durable vector store (#4419)
+  private[llm4s] val isInMemory: Boolean
 ) extends KeywordIndex {
 
   private val ftsTableName = s"${tableName}_fts"
@@ -461,9 +463,14 @@ object SQLiteKeywordIndex {
       }
 
   /** An index over `connection`, which is closed when the index cannot be opened: a leaked one keeps the file locked. */
-  private def open(connection: Connection, tableName: String, tokenizer: Tokenizer): Result[SQLiteKeywordIndex] = {
+  private def open(
+    connection: Connection,
+    tableName: String,
+    tokenizer: Tokenizer,
+    inMemory: Boolean
+  ): Result[SQLiteKeywordIndex] = {
     val opened = checkTokenizer(connection, tableName, tokenizer).flatMap { _ =>
-      Try(new SQLiteKeywordIndex(connection, tableName, tokenizer)).toEither.left
+      Try(new SQLiteKeywordIndex(connection, tableName, tokenizer, inMemory)).toEither.left
         .map(e => ProcessingError("keyword-index", s"Failed to create index: ${e.getMessage}"))
     }
     opened.left.foreach(_ => Try(connection.close()))
@@ -547,7 +554,7 @@ object SQLiteKeywordIndex {
       }.toEither.left
         .map(e => ProcessingError("keyword-index", s"Failed to create index: ${e.getMessage}"))
         // a failed initialisation closes the connection: a leaked one keeps the file locked (#3007)
-        .flatMap(connection => open(connection, validatedTableName, tokenizer))
+        .flatMap(connection => open(connection, validatedTableName, tokenizer, inMemory = false))
     }
 
   /**
@@ -567,7 +574,7 @@ object SQLiteKeywordIndex {
         DriverManager.getConnection("jdbc:sqlite::memory:")
       }.toEither.left
         .map(e => ProcessingError("keyword-index", s"Failed to create in-memory index: ${e.getMessage}"))
-        .flatMap(connection => open(connection, validatedTableName, tokenizer))
+        .flatMap(connection => open(connection, validatedTableName, tokenizer, inMemory = true))
     }
 
   /**

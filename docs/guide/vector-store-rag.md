@@ -52,6 +52,11 @@ def qdrantPipeline(build: RAGConfig => Result[RAG]): Result[Unit] =
   `RAG.close()` closes it. `RAG.clear()` and the deletes a sync makes act on your store like any other.
 - **The other leg.** With only `withVectorStore`, the keyword index is a SQLite one at `keywordIndexPath`, else in
   memory; with only `withKeywordIndex`, the vector store is the pgvector, SQLite or in-memory one the settings name.
+- **A keyword index in memory.** It starts empty in every process, so beside a store that outlives the process
+  (yours, or pgvector without `withPgHybrid`) hybrid search finds no keywords for documents indexed before a restart,
+  and ranks by vectors alone. The pipeline logs a warning when it is built so. Give the keyword leg a store of its
+  own (`withKeywordIndex`, `keywordIndexPath` or `withPgHybrid`), or refill it after a restart with
+  `rag.rebuildKeywordIndex()`, which indexes every chunk the vector store holds from its stored content and metadata.
 - **Precedence.** `withVectorStore` replaces `withSQLite`, `withPgVector` and `withPgHybrid`, and each of those, set
   later, replaces it; `withPgHybrid`'s Postgres keyword index is built only beside its own pgvector store, so to use
   `PgKeywordIndex` with another vector store, pass it to `withKeywordIndex`.

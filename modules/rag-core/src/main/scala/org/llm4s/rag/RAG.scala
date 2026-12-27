@@ -78,7 +78,7 @@ final class RAG private (
   private val embeddingClient: EmbeddingClient,
   private val embeddingModelConfig: EmbeddingModelConfig,
   private val chunker: DocumentChunker,
-  private val hybridSearcher: HybridSearcher,
+  private[rag] val hybridSearcher: HybridSearcher,
   private val reranker: Option[Reranker],
   private val llmClient: Option[LLMClient],
   private val tracer: Option[Tracing],
@@ -2178,6 +2178,32 @@ final class RAG private (
     } yield ()
 
   /**
+   * Index every chunk the vector store holds into the keyword index, from the content and metadata stored with it
+   * (#4419). This is how a keyword index kept in memory beside a durable vector store (pgvector without `withPgHybrid`,
+   * or a store passed to `RAGConfig.withVectorStore`) gets its keywords back after a restart, without re-ingesting.
+   *
+   * Each chunk replaces its own entry in the keyword index; an entry for a chunk the vector store no longer holds is
+   * left as it is. The vector store is read a page at a time, in the order `list` keeps. A failure stops the rebuild
+   * and is returned, with the pages before it indexed; running it again finishes it. Returns how many chunks were
+   * indexed.
+   *
+   * Not available on a RAG built with `.withSearchIndex`, which searches its own index and has no separate keyword
+   * index to rebuild.
+   */
+  def rebuildKeywordIndex(): Result[Long] =
+    config.searchIndex match {
+      case Some(_) =>
+        Left(
+          ConfigurationError(
+            "rebuildKeywordIndex is not available on a RAG built with .withSearchIndex: its searches read the " +
+              "search index's own keyword data, which ingestWithPermissions keeps up to date."
+          )
+        )
+      case None =>
+        RAG.copyToKeywordIndex(hybridSearcher.vectorStore, hybridSearcher.keywordIndex, RAG.RebuildPageSize)
+    }
+
+  /**
    * Close resources: the stores this pipeline built from its storage settings, and the reranker's HTTP client. A store
    * passed to `RAGConfig.withVectorStore` or `withKeywordIndex` is the caller's, and stays open (#3023); so does
    * every loader, the caller's too.
@@ -2730,6 +2756,7 @@ object RAG {
     val chunker = createChunker(config, embeddingClient, embeddingModelConfig)
     // a test's searcher is the pipeline's to close, as before
     existingSearcher.fold(createBackend(config))(s => Right(Backend(s, () => s.close()))).flatMap { backend =>
+      if (existingSearcher.isEmpty) inMemoryKeywordIndexWarning(config, backend.searcher).foreach(logger.warn(_))
       // a later step that fails closes the stores this build opened, rather than leaking its pool (#3003)
       assembleWith(
         config,
@@ -2958,6 +2985,69 @@ object RAG {
       case other =>
         ChunkerFactory.create(other)
     }
+
+  /**
+   * The warning a build logs when its keyword index lives only in this process's memory beside a vector store that
+   * outlives it (#4419): pgvector without `withPgHybrid` or `keywordIndexPath`, or a store passed to `withVectorStore`
+   * with no keyword index beside it. After a restart, or in a second process over the same store, hybrid search then
+   * finds no keywords for the documents already indexed and quietly ranks by vectors alone.
+   *
+   * `None` when the caller supplied the keyword index, the keyword index is on disk or in PostgreSQL, the vector store
+   * is in memory too, the fusion searches no keywords, or the pipeline searches a `SearchIndex`.
+   */
+  private[rag] def inMemoryKeywordIndexWarning(config: RAGConfig, searcher: HybridSearcher): Option[String] = {
+    val keywordsInMemory = config.keywordIndex.isEmpty && (searcher.keywordIndex match {
+      case index: SQLiteKeywordIndex => index.isInMemory
+      case _                         => false
+    })
+    val vectorsInMemory = searcher.vectorStore match {
+      case store: SQLiteVectorStore => store.dbPath == ":memory:"
+      case _                        => false
+    }
+    val searchesKeywords = config.fusionStrategy != FusionStrategy.VectorOnly
+    Option.when(config.searchIndex.isEmpty && keywordsInMemory && !vectorsInMemory && searchesKeywords) {
+      val store = searcher.vectorStore.getClass.getSimpleName
+      s"RAG: the keyword index is in memory beside $store, which outlives this process. After a restart, or in " +
+        "another process over the same store, hybrid search finds no keywords for the documents already indexed " +
+        "and ranks by vectors alone. Keep the keyword index beside the vectors with withKeywordIndex(...) " +
+        "(withPgHybrid for pgvector) or keywordIndexPath, rebuild it with rag.rebuildKeywordIndex(), or search " +
+        "with vectorOnly."
+    }
+  }
+
+  /** How many chunks [[RAG.rebuildKeywordIndex]] reads from the vector store and indexes at a time. */
+  private[rag] val RebuildPageSize = 500
+
+  /**
+   * Index every record of `vectors` that has content into `keywords`, `pageSize` at a time in `list` order, and return
+   * how many were indexed (#4419). A failure stops it and is returned.
+   */
+  private[rag] def copyToKeywordIndex(vectors: VectorStore, keywords: KeywordIndex, pageSize: Int): Result[Long] = {
+    @scala.annotation.tailrec
+    def fromPage(offset: Int, indexed: Long): Result[Long] =
+      vectors.list(pageSize, offset) match {
+        case Left(error) => Left(error)
+        case Right(records) =>
+          val docs    = records.flatMap(record => record.content.map(KeywordDocument(record.id, _, record.metadata)))
+          val written = if (docs.isEmpty) Right(()) else keywords.indexBatch(docs)
+          written match {
+            case Left(error) => Left(error)
+            case Right(_) =>
+              val total = indexed + docs.size
+              if (records.size < pageSize) Right(total)
+              else if (offset.toLong + records.size > Int.MaxValue)
+                Left(
+                  ProcessingError(
+                    "rag-rebuild-keyword-index",
+                    s"the vector store holds more than ${Int.MaxValue} records, past what list can page through; " +
+                      s"$total were indexed"
+                  )
+                )
+              else fromPage(offset + records.size, total)
+          }
+      }
+    fromPage(0, 0L)
+  }
 
   /** The configured backends' searcher, under the configured `LegFailurePolicy` whichever backends they are. */
   private[rag] def createHybridSearcher(config: RAGConfig): Result[HybridSearcher] =
