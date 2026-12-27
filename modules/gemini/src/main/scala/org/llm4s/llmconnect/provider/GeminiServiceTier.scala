@@ -2,6 +2,8 @@ package org.llm4s.llmconnect.provider
 
 import org.llm4s.llmconnect.model.{ CompletionOptions, RequestAdjustment, RequestOption, ServiceTier }
 
+import org.llm4s.model.UnmappedOptions
+
 import scala.util.Try
 
 /**
@@ -34,6 +36,7 @@ private[provider] object GeminiServiceTier {
       case Some(ServiceTier.Flex)       => (Some("flex"), Nil)
       case Some(ServiceTier.Priority)   => (Some("priority"), Nil)
       case Some(ServiceTier.Other(raw)) => (Some(raw), Nil)
+      case Some(ServiceTier.Fast)       => (None, UnmappedOptions.fastTier("Gemini"))
     }
 
   /** The header for `options` on Vertex AI, and what is reported. */
@@ -44,6 +47,7 @@ private[provider] object GeminiServiceTier {
       case Some(ServiceTier.Flex)                       => (Map(SharedRequestType -> "flex"), Nil)
       case Some(ServiceTier.Priority)                   => (Map(SharedRequestType -> "priority"), Nil)
       case Some(ServiceTier.Other(raw))                 => (Map(SharedRequestType -> raw), Nil)
+      case Some(ServiceTier.Fast)                       => (Map.empty, UnmappedOptions.fastTier("Vertex AI"))
     }
 
   /** The Gemini API response header that names the tier that served a request. */

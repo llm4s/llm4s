@@ -107,7 +107,11 @@ class AnthropicPauseTurnSpec extends AnyFlatSpec with Matchers {
   private val streamedPause = streamed("msg_s1", "Searching. ", "pause_turn", 10, 5, search = true)
   private val streamedFinal = streamed("msg_s2", "Scala 3.8 is out.", "end_turn", 30, 7, search = false)
 
-  private def client(baseUrl: String) = new AnthropicClient(testConfig.withBaseUrl(BaseUrl(baseUrl)))
+  private def client(baseUrl: String, config: AnthropicConfig = testConfig) =
+    new AnthropicClient(config.withBaseUrl(BaseUrl(baseUrl)))
+
+  private def withFastUsage(reply: (String, String)): (String, String) =
+    reply._1 -> reply._2.replace(""""usage":{""", """"usage":{"speed":"fast",""")
 
   /** The resumed request: the original messages, then the paused content as the assistant's, and nothing after it. */
   private def checkResumed(first: ujson.Value, resumed: ujson.Value): Unit = {
@@ -130,6 +134,22 @@ class AnthropicPauseTurnSpec extends AnyFlatSpec with Matchers {
       val requests = seen()
       requests should have size 2
       checkResumed(requests.head, requests(1))
+    }
+  }
+
+  it should "price each round at the speed Anthropic reports for it" in {
+    val config  = testConfig.withModel(ModelName("claude-opus-5-5"))
+    val options = CompletionOptions().withServiceTier(ServiceTier.Fast)
+    // 10 input and 5 output tokens at twice the rate, then 30 input and 7 output tokens at standard rates.
+    val expected = Some(BigDecimal("0.00054"))
+
+    withServer(withFastUsage(pausedReply), finalReply) { (baseUrl, _) =>
+      client(baseUrl, config).complete(conversation, options).map(_.estimatedCost) shouldBe Right(expected)
+    }
+    withServer(withFastUsage(streamedPause), streamedFinal) { (baseUrl, _) =>
+      client(baseUrl, config).streamComplete(conversation, options)(_ => ()).map(_.estimatedCost) shouldBe Right(
+        expected
+      )
     }
   }
 

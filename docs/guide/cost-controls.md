@@ -166,15 +166,23 @@ val cheap = CompletionOptions().withServiceTier(ServiceTier.Flex)
 val fast = CompletionOptions().withServiceTier(ServiceTier.Priority)
 ```
 
-| | `Auto` | `Default` | `Flex` | `Priority` |
-|---|---|---|---|---|
-| OpenAI | `service_tier: auto` | `default` | `flex` | `priority` |
-| Azure OpenAI | `auto` | `default` | dropped | `priority` |
-| Anthropic | `service_tier: auto` | `standard_only` | dropped | `auto` (Priority Tier where the organization has a commitment; reported `Adjusted`) |
-| Gemini | not needed (standard) | `serviceTier: standard` | `flex` | `priority` |
-| Vertex AI | not needed | not needed | `X-Vertex-AI-LLM-Shared-Request-Type: flex` (`global` endpoint only) | `X-Vertex-AI-LLM-Shared-Request-Type: priority` |
-| Bedrock | not needed | `serviceTier.type: default` | `flex` | `priority` |
-| Others | dropped | dropped | dropped | dropped |
+| | `Auto` | `Default` | `Flex` | `Priority` | `Fast` |
+|---|---|---|---|---|---|
+| OpenAI | `service_tier: auto` | `default` | `flex` | `priority` | dropped |
+| Azure OpenAI | `auto` | `default` | dropped | `priority` | dropped |
+| Anthropic | `service_tier: auto` | `standard_only` | dropped | `auto` (Priority Tier where the organization has a commitment; reported `Adjusted`) | Supported Claude models |
+| Gemini | not needed (standard) | `serviceTier: standard` | `flex` | `priority` | dropped |
+| Vertex AI | not needed | not needed | `X-Vertex-AI-LLM-Shared-Request-Type: flex` (`global` endpoint only) | `X-Vertex-AI-LLM-Shared-Request-Type: priority` | dropped |
+| Bedrock | not needed | `serviceTier.type: default` | `flex` | `priority` | dropped |
+| Others | dropped | dropped | dropped | dropped | dropped |
+
+For higher output tokens per second on a supported Claude model, explicitly set
+`CompletionOptions().withServiceTier(ServiceTier.Fast)`. This sends `speed: "fast"` at Anthropic's premium
+Fast mode rate. Claude Opus 5 gets the Fast mode preview alongside any configured Anthropic betas.
+Unavailable models and other providers report `Dropped`. The cost estimate uses the Fast rate when
+Anthropic reports `usage.speed: "fast"` in the reply, including on streams. Anthropic's `Completion.servedTier`
+still reports capacity, as named by `usage.service_tier`.
+See [Anthropic Fast mode availability](https://platform.claude.com/docs/en/build-with-claude/fast-mode#availability).
 
 What each tier costs, and which models and accounts may use it, is the provider's. A provider may serve a request at
 another tier than the one asked for (Gemini and Vertex AI serve Priority over its limit at standard), and a Flex
