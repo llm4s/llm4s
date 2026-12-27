@@ -15,7 +15,6 @@ private[a2a] object RpcError:
   val pushNotSupported: RpcError                           = RpcError(-32003, "push notifications are not supported")
   def unsupported(message: String): RpcError               = RpcError(-32004, message)
   def contentType(message: String): RpcError               = RpcError(-32005, message)
-  val noExtendedCard: RpcError                             = RpcError(-32007, "no extended agent card is configured")
   def versionNotSupported(message: String): RpcError       = RpcError(-32009, message)
 
 /** A2A 1.0 task states, as ProtoJSON writes them. */

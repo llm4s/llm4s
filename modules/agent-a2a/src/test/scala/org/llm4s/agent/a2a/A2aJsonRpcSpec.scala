@@ -128,7 +128,7 @@ class A2aJsonRpcSpec extends AnyFlatSpec with Matchers:
       "ListTaskPushNotificationConfigs",
       "DeleteTaskPushNotificationConfig"
     ).foreach(m => errorCode(s.rpcCall(m, ujson.Obj())) shouldBe -32003)
-    errorCode(s.rpcCall("GetExtendedAgentCard", ujson.Obj())) shouldBe -32007
+    errorCode(s.rpcCall("GetExtendedAgentCard", ujson.Obj())) shouldBe -32004
   }
 
   it should "take no params as an empty object" in {
