@@ -113,6 +113,7 @@ private[redis] object RedisQueries {
       case HasKey(key) => Expr(s"@$KeysField:{${keyTag(key)}}")
       // the store refuses these before they get here; if one did, match nothing, never everything
       case _: Gt | _: Gte | _: Lt | _: Lte | _: CompareTime | _: CompareInteger => Nothing
+      case _: ContainsAny | _: ContainsAll                                      => Nothing
       case Contains(key, substring) =>
         val pattern = if (substring.isEmpty) s"${keyTag(key)}x*" else s"${keyTag(key)}x*${hex(substring)}*"
         Expr(s"@$TagsField:{w'$pattern'}")

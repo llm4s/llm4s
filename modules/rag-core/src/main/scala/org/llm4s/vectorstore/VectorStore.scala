@@ -352,6 +352,26 @@ object MetadataFilter {
    */
   final case class CompareTime(key: String, op: Comparison, value: Instant) extends MetadataFilter
 
+  /**
+   * Match records where the metadata value of `key`, read as a list, holds at least one of `values`:
+   * `ContainsAny("tags", Set("scala", "java"))`. An empty `values` matches nothing, as an empty [[In]] does.
+   *
+   * A value is a list when it is a JSON array, such as `["scala","python"]`, and its strings are the elements; a number,
+   * an object, `null` or a list inside it is not one. Elements are compared whole and case-sensitively, whereas
+   * [[Contains]] looks for a substring of the stored text: `Contains("tags", "java")` also matches `["javascript"]`.
+   *
+   * Any other text and a missing key are not lists, and nor is an array with more than 500 `[` and `{` in its text. No
+   * list filter matches them, so `Not(ContainsAny(...))` keeps the record, as `Not(Equals(...))` keeps one without the
+   * key.
+   *
+   * The SQLite stores run it, and the PostgreSQL ones on PostgreSQL 16 or later. Any other store or server refuses it
+   * with a [[org.llm4s.error.ValidationError]].
+   */
+  final case class ContainsAny(key: String, values: Set[String]) extends MetadataFilter
+
+  /** Like [[ContainsAny]], for a list that holds every one of `values`. An empty `values` matches every list. */
+  final case class ContainsAll(key: String, values: Set[String]) extends MetadataFilter
+
   /** Match records whose metadata value of `key`, read as a time ([[CompareTime]]), is later than `time`. */
   def after(key: String, time: Instant): MetadataFilter = CompareTime(key, Comparison.Gt, time)
 
@@ -380,16 +400,22 @@ object MetadataFilter {
     case _              => false
   }
 
+  /** Whether `filter` holds a [[ContainsAny]] or a [[ContainsAll]]. */
+  private[llm4s] def usesList(filter: MetadataFilter): Boolean = holds(filter) {
+    case _: ContainsAny | _: ContainsAll => true
+    case _                               => false
+  }
+
   /**
-   * The error of a store that cannot compare numbers or times, for a filter that asks it to: such a store refuses the
-   * filter, and never runs it without the condition.
+   * The error of a store that cannot compare numbers or times or read lists, for a filter that asks it to: such a store
+   * refuses the filter, and never runs it without the condition.
    */
   private[llm4s] def refuseComparisons(store: String, filter: Option[MetadataFilter]): Option[ValidationError] =
-    Option.when(filter.exists(f => usesRange(f) || usesInteger(f) || usesTime(f)))(
+    Option.when(filter.exists(f => usesRange(f) || usesInteger(f) || usesTime(f) || usesList(f)))(
       ValidationError(
         "filter",
-        s"$store does not compare numbers or times in a filter yet: " +
-          "Gt, Gte, Lt, Lte, CompareInteger and CompareTime are refused"
+        s"$store does not compare numbers or times, or read lists, in a filter yet: " +
+          "Gt, Gte, Lt, Lte, CompareInteger, CompareTime, ContainsAny and ContainsAll are refused"
       )
     )
 
