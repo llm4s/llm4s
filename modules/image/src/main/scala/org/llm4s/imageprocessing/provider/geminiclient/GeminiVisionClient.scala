@@ -165,7 +165,7 @@ class GeminiVisionClient(config: GeminiVisionConfig, httpClient: Llm4sHttpClient
     val requestBody = GeminiRequestBody.serialize(prompt, base64Image, mediaType, config.maxOutputTokens)
     // The key goes in a header: a query-string key is echoed by URI parse errors and could be
     // captured by proxies and access logs.
-    val url     = s"${config.baseUrl}/models/${config.model}:generateContent"
+    val url     = s"${config.baseUrl.replaceAll("/+$", "")}/models/${config.model}:generateContent"
     val headers = Map("Content-Type" -> "application/json", "x-goog-api-key" -> apiKey.reveal)
 
     logger.debug(s"[GeminiVisionClient] Sending request to $url")

@@ -182,7 +182,9 @@ class OpenAIVisionClient(config: OpenAIVisionConfig) extends org.llm4s.imageproc
       )
       .flatMap { requestBody =>
         val headers = Map("Content-Type" -> "application/json", "Authorization" -> s"Bearer ${apiKey.reveal}")
-        httpClient.post(s"${config.baseUrl}/chat/completions", headers, requestBody, config.requestTimeout) match {
+        // a trailing "/" on the base URL would otherwise double the separator
+        val endpoint = s"${config.baseUrl.replaceAll("/+$", "")}/chat/completions"
+        httpClient.post(endpoint, headers, requestBody, config.requestTimeout) match {
           // A failure of the call itself (cancelled, timed out, not connected) is the HTTP client's error, as it is.
           case Left(error)     => Left(error)
           case Right(response) =>

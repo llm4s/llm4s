@@ -182,13 +182,15 @@ class AnthropicVisionClient(config: AnthropicVisionConfig) extends org.llm4s.ima
         ProcessingError("vision-request", s"Anthropic Vision API request could not be built: ${e.getMessage}", Some(e))
       )
       .flatMap { requestBody =>
+        // a trailing "/" on the base URL would otherwise double the separator
+        val endpoint = s"${config.baseUrl.replaceAll("/+$", "")}/v1/messages"
         val headers =
           Map(
             "Content-Type"      -> "application/json",
             "x-api-key"         -> apiKey.reveal,
             "anthropic-version" -> "2023-06-01"
           )
-        httpClient.post(s"${config.baseUrl}/v1/messages", headers, requestBody, config.requestTimeout) match {
+        httpClient.post(endpoint, headers, requestBody, config.requestTimeout) match {
           // A failure of the call itself (cancelled, timed out, not connected) is the HTTP client's error, as it is.
           case Left(error)     => Left(error)
           case Right(response) =>
