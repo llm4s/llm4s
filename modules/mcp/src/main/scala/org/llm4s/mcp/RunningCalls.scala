@@ -72,15 +72,16 @@ final private[mcp] class RunningCalls(
       logger.info(s"Tool call ${request.id} was cancelled before it ran")
       None
     } else {
-      // A handler that lets the interrupt escape is still a cancelled (or failed) call, never a dead pool thread
-      val reply = CancelledError.catchInterrupt(Try(run))
-      beforeCompletes()
-      val completed = registration.forall(_._2.complete())
-      unregister(registration)
+      var completed = false
+      // scalafix:off DisableSyntax.NoKeywordFinally
+      // A handler that lets the interrupt escape is still a cancelled (or failed) call, never a dead pool thread. One
+      // that throws what `Try` lets through, such as a LinkageError, has ended too: left registered, a later cancel
+      // would interrupt this thread in another request
+      val reply =
+        try CancelledError.catchInterrupt(Try(run))
+        finally completed = end(registration)
+      // scalafix:on DisableSyntax.NoKeywordFinally
       if (!completed) {
-        // The cancellation's interrupt was delivered under the call's lock, before `complete` returned: clear it
-        // here, so it never reaches the next request on this pooled thread
-        Thread.interrupted(): Unit
         logger.info(s"Tool call ${request.id} was cancelled; its reply is not sent")
         None
       } else
@@ -96,6 +97,17 @@ final private[mcp] class RunningCalls(
             )
         }
     }
+
+  /** Completes and unregisters a call that has run; `false` when it was cancelled first. */
+  private def end(registration: Registration): Boolean = {
+    beforeCompletes()
+    val completed = registration.forall(_._2.complete())
+    unregister(registration)
+    // The cancellation's interrupt was delivered under the call's lock, before `complete` returned: clear it here, so
+    // it never reaches the next request on this pooled thread
+    if (!completed) Thread.interrupted(): Unit
+    completed
+  }
 
   /** Takes a client's notification: a `notifications/cancelled` cancels the call it names on the same channel. */
   def handleNotification(channel: Option[String], notification: JsonRpcNotification): Unit =

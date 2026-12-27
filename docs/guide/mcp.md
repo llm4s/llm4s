@@ -428,8 +428,9 @@ def answer(
 
 - **Threads.** `handle` returns when the tool does, so call it on a thread that may block.
 - **Callers.** Two requests come from the same caller when their `C` values (`Project` here) are equal. So use a stable id
-  and never the token: a caller that gets a new token would lose its session. A session belongs to the caller that opened it: any other caller gets a 404 for it, and can't cancel its calls. A tool the caller was not
-  given is answered as an unknown tool.
+  and never the token: a caller that gets a new token would lose its session. A session belongs to the caller that
+  opened it: any other caller gets a 404 for it, and can't cancel its calls. A tool the caller was not given is answered
+  as an unknown tool.
 - **`Host` is not checked by default,** because the handler can't know the names it is served under. Set `allowedHosts` to
   the host names you serve, as above. It protects against DNS rebinding, where a web page points a name of its own at your
   server's address and so passes the browser's same-origin check. A request for any other name is answered 403; loopback

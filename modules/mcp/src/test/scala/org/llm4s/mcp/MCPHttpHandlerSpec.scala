@@ -9,9 +9,10 @@ import org.scalatest.matchers.should.Matchers
 import org.slf4j.LoggerFactory
 
 import java.nio.charset.StandardCharsets
-import java.util.concurrent.atomic.{ AtomicLong, AtomicReference }
+import java.util.concurrent.atomic.{ AtomicBoolean, AtomicLong, AtomicReference }
 import java.util.concurrent.{ ConcurrentHashMap, CountDownLatch, TimeUnit }
 import scala.concurrent.duration.*
+import scala.util.Success
 
 /**
  * `MCPHttpHandler` without any HTTP server (#4353): who is let in, which tools each caller gets, whose a session is,
@@ -261,6 +262,28 @@ class MCPHttpHandlerSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAl
     alive("eve-token", eve) shouldBe true
   }
 
+  it should "evict a session of the caller that has the most, not of one that has few" in {
+    val clock  = new AtomicLong(0)
+    val access = new Tokens(Seq("alice", "bob", "carol", "dave").map(name => s"$name-token" -> name)*)(_ => Nil)
+    val handler =
+      new MCPHttpHandler(options.withMaxSessions(10), access, MCPHttpHandler.Hooks(nowMillis = () => clock.get))
+    def opened(token: String) = { clock.incrementAndGet(); open(handler, token) }
+    def alive(token: String, session: String) =
+      send(handler, token, request(1, "ping"), "mcp-session-id" -> session).status == 200
+    // Bob's and Carol's are the ones unused for longest
+    val bob   = opened("bob-token")
+    val carol = opened("carol-token")
+    val alice = Seq.fill(8)(opened("alice-token"))
+
+    val dave = opened("dave-token")
+    val bob2 = opened("bob-token")
+    handler.sessionCount shouldBe 10
+    alice.map(alive("alice-token", _)) shouldBe Seq(false, false) ++ Seq.fill(6)(true)
+    Seq(alive("bob-token", bob), alive("bob-token", bob2)) shouldBe Seq(true, true)
+    alive("carol-token", carol) shouldBe true
+    alive("dave-token", dave) shouldBe true
+  }
+
   it should "expire a session that has gone unused" in {
     val clock  = new AtomicLong(0)
     val access = new Tokens("alice-token" -> "alice")(_ => Nil)
@@ -294,6 +317,22 @@ class MCPHttpHandlerSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAl
     send(handler, "alice-token", request(2, "tools/list")).status shouldBe 503
   }
 
+  it should "not run a call that registers after the handler was closed" in {
+    val ran          = new AtomicBoolean(false)
+    val late         = MCPServedTool(tool("late") { ran.set(true); "ran" })
+    val (_, handler) = twoCallers(extra = Seq(late))
+    // The body is read after the request found the handler open, and before its call is registered
+    val reply = handler.serve(
+      "alice",
+      "POST",
+      Map("Content-Type" -> "application/json").get,
+      () => { handler.close(); Success(call(1, "late").render()) }
+    )
+    reply.status shouldBe 503
+    ran.get shouldBe false
+    handler.registeredCalls shouldBe 0
+  }
+
   it should "never let a call without a session be cancelled by a client" in {
     val waiting      = new Waiting("wait")
     val (_, handler) = twoCallers(extra = Seq(waiting.served))
@@ -319,6 +358,11 @@ class MCPHttpHandlerSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAl
     status(checked, "Host" -> "api.example:8443") shouldBe 200
     status(checked, "Host" -> "localhost:8080") shouldBe 200
     status(checked, "Host" -> "evil.example") shouldBe 403
+    // a port in the setting is left out, as it is in the request
+    val withPort = options.withAllowedHosts(Set("API.example:8443"))
+    status(withPort, "Host" -> "api.example:8443") shouldBe 200
+    status(withPort, "Host" -> "api.example") shouldBe 200
+    status(withPort, "Host" -> "evil.example:8443") shouldBe 403
     send(twoCallers(checked)._2, "alice-token", request(1, "ping")).status shouldBe 403 // no Host at all
   }
 
@@ -339,25 +383,72 @@ class MCPHttpHandlerSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAl
       MCPErrorCodes.PARSE_ERROR
   }
 
-  it should "answer 500 when the access throws, without its message" in {
-    def handler(failing: String) = new MCPHttpHandler(
+  /** A handler whose access throws `error` from its method `failing`, or from the tool `a` it offers. */
+  private def failingIn(failing: String, error: Throwable) = {
+    def orFail(what: String, value: String): String = if (what == failing) throw error else value
+    new MCPHttpHandler(
       options,
       new MCPAccess[String] {
-        private def orFail(what: String, value: => String) =
-          if (what == failing) throw new IllegalStateException("db password is hunter2") else value
         def authenticate(request: MCPHttpRequest): Option[String] = Some(orFail("authenticate", "alice"))
-        def tools(caller: String): Seq[MCPServedTool]             = Seq(MCPServedTool(tool(orFail("tools", "a"))("x")))
+        def tools(caller: String): Seq[MCPServedTool] =
+          Seq(MCPServedTool(tool(orFail("tools", "a"))(orFail("tool", "x"))))
         override def instructions(caller: String): Option[String] = Some(orFail("instructions", "x"))
       }
     )
-    val replies = Seq(
-      send(handler("authenticate"), "t", request(1, "ping")),
-      send(handler("tools"), "t", request(1, "tools/list")),
-      send(handler("tools"), "t", call(1, "a")),
-      send(handler("instructions"), "t", request(1, "initialize"))
-    )
-    replies.map(_.status) shouldBe Seq(500, 500, 500, 500)
-    replies.map(text).distinct shouldBe Seq("Internal server error")
+  }
+
+  it should "answer 500 when the access throws, without its message" in {
+    Seq(new IllegalStateException("db password is hunter2"), new NoClassDefFoundError("hunter2/Driver")).foreach {
+      error =>
+        val requests = Seq(
+          "authenticate" -> request(1, "ping"),
+          "tools"        -> request(1, "tools/list"),
+          "tools"        -> call(1, "a"),
+          "instructions" -> request(1, "initialize")
+        )
+        requests.foreach { case (failing, body) =>
+          withClue(s"$error from $failing, for ${body("method").str}: ") {
+            val handler = failingIn(failing, error)
+            val reply   = send(handler, "t", body)
+            reply.status shouldBe 500
+            text(reply) shouldBe "Internal server error"
+            handler.registeredCalls shouldBe 0
+          }
+        }
+    }
+  }
+
+  it should "answer 500 when the access is interrupted, and keep the thread's interrupt flag" in {
+    Seq(
+      "authenticate" -> request(1, "ping"),
+      "tools"        -> request(1, "tools/list"),
+      "instructions" -> request(1, "initialize")
+    ).foreach { case (failing, body) =>
+      withClue(s"from $failing: ") {
+        val reply = send(failingIn(failing, new InterruptedException("hunter2")), "t", body)
+        // read, and cleared for the next test, before anything else
+        val interrupted = Thread.interrupted()
+        reply.status shouldBe 500
+        text(reply) shouldBe "Internal server error"
+        interrupted shouldBe true
+      }
+    }
+  }
+
+  it should "leave no call behind, whatever a tool throws" in {
+    val missing = failingIn("tool", new NoClassDefFoundError("hunter2/Driver"))
+    val reply   = send(missing, "t", call(1, "a"))
+    reply.status shouldBe 500
+    text(reply) shouldBe "Internal server error"
+    missing.registeredCalls shouldBe 0
+
+    // Not one the handler answers: the application's server decides
+    val overflowing = failingIn("tool", new StackOverflowError())
+    intercept[StackOverflowError](send(overflowing, "t", call(1, "a")))
+    overflowing.registeredCalls shouldBe 0
+    // so closing it later does not interrupt this thread, which has moved on
+    overflowing.close()
+    Thread.interrupted() shouldBe false
   }
 
   "MCPHttpRequest" should "find a header whatever its case, and read a bearer token" in {

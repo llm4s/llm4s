@@ -27,23 +27,30 @@ final private[mcp] class MCPSessions[C](
   private def expired(session: Session, at: Long): Boolean = at - session.lastUsed > idleMillis
 
   /**
-   * Opens a session for `owner`; its id. When the limit is reached the one unused for longest gives way: `owner`'s own
-   * if it has any, so a caller that opens many sessions does not end the others'.
+   * Opens a session for `owner`; its id. When the limit is reached, the caller that has the most, the new one counted,
+   * loses the one it has not used for longest. So a caller that opens many sessions does not end the others'.
    */
   def open(owner: C): String = synchronized {
     val at = now()
     sessions.foreach { case (id, session) => if (expired(session, at)) sessions.remove(id) }
-    while (sessions.size >= math.max(1, maxSessions)) {
-      val own = sessions.values.filter(_.owner == owner)
-      (if (own.nonEmpty) own else sessions.values).minByOption(_.lastUsed).foreach { oldest =>
-        logger.debug("Evicting the MCP session unused for longest: the session limit is reached")
-        sessions.remove(oldest.id)
+    while (sessions.size >= math.max(1, maxSessions))
+      toEvict(owner).foreach { session =>
+        logger.debug("Evicting an MCP session: the session limit is reached")
+        sessions.remove(session.id)
       }
-    }
     val session = new Session(UUID.randomUUID().toString, owner, at)
     sessions(session.id) = session
     session.id
   }
+
+  /** Of the callers that have the most sessions once `opening` has one more, the session unused for longest. */
+  private def toEvict(opening: C): Option[Session] =
+    sessions.values.toSeq
+      .groupBy(_.owner)
+      .toSeq
+      .map { case (owner, held) => (if (owner == opening) held.size + 1 else held.size) -> held.minBy(_.lastUsed) }
+      .minByOption { case (count, oldest) => (-count, oldest.lastUsed) }
+      .map(_._2)
 
   /** Whether `id` names a live session of `caller`, marked used now if so. An expired one is removed. */
   def touch(id: String, caller: C): Boolean = {

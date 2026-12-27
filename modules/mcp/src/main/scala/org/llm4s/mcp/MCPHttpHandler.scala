@@ -5,8 +5,9 @@ import org.llm4s.util.BoundedJson
 import org.slf4j.{ Logger, LoggerFactory }
 
 import java.nio.charset.StandardCharsets
-import java.util.{ Locale, UUID }
+import java.util.UUID
 import scala.concurrent.duration.*
+import scala.util.control.NonFatal
 import scala.util.{ Failure, Success, Try }
 
 /**
@@ -124,8 +125,8 @@ object MCPServedTool {
 trait MCPAccess[C] {
 
   /**
-   * Who sent `request`; `None` is answered 401, with [[MCPHandlerOptions]]' `challenge`. Asked on every request, so a token that is withdrawn stops working at
-   * once, in an open session too.
+   * Who sent `request`; `None` is answered 401, with [[MCPHandlerOptions]]' `challenge`. Asked on every request, so a
+   * token that is withdrawn stops working at once, in an open session too.
    */
   def authenticate(request: MCPHttpRequest): Option[C]
 
@@ -158,8 +159,8 @@ trait MCPAccess[C] {
  *                           application that does
  * @param sessionIdleTimeout how long a session may go unused before it expires; a request naming an expired one is
  *                           answered 404, and the client starts a new one
- * @param maxSessions        the most sessions kept at once, for all callers together. One beyond it evicts the
- *                           caller's own session unused for longest or, if it has none, that of all of them
+ * @param maxSessions        the most sessions kept at once, for all callers together. One beyond it evicts, of the
+ *                           caller that then has the most, the session unused for longest
  * @param challenge          the `WWW-Authenticate` header of a 401. For clients that look for an authorization server,
  *                           add the URL of the protected resource metadata:
  *                           `Bearer resource_metadata="https://api.example.com/.well-known/oauth-protected-resource"`
@@ -238,7 +239,7 @@ final class MCPHttpHandler[C] private[mcp] (
 
   @volatile private var closed = false
 
-  private val allowedHosts   = options.allowedHosts.map(_.map(_.trim.toLowerCase(Locale.ROOT)))
+  private val allowedHosts   = options.allowedHosts.map(_.map(MCPServer.hostName))
   private val allowedOrigins = options.allowedOrigins.map(_.map(MCPServer.normalizeOrigin))
 
   private val requests = new ToolRequests(logger, options.name, options.version)
@@ -257,16 +258,28 @@ final class MCPHttpHandler[C] private[mcp] (
 
   /**
    * Answers `request`, blocking until the tool it calls has returned. It does not throw for a request it cannot serve:
-   * an [[MCPAccess]] that throws is answered 500.
+   * an [[MCPAccess]] that throws is answered 500, for a missing class too. Only an error of the JVM itself, such as an
+   * `OutOfMemoryError`, is thrown on.
    */
-  def handle(request: MCPHttpRequest): MCPHttpResponse =
-    Try(admit(request)).fold(
-      { e =>
-        logger.error(s"Unhandled error in ${request.method} ${request.path}: ${e.getMessage}", e)
-        MCPHttpResponse.text(500, "Internal server error")
-      },
-      identity
-    )
+  def handle(request: MCPHttpRequest): MCPHttpResponse = {
+    // scalafix:off DisableSyntax.NoKeywordCatch
+    // `Try` lets both a LinkageError (an access whose driver jar is missing) and an InterruptedException through
+    val response =
+      try admit(request)
+      catch {
+        case e: InterruptedException =>
+          Thread.currentThread().interrupt()
+          failed(request, e)
+        case e @ (_: LinkageError | NonFatal(_)) => failed(request, e)
+      }
+    // scalafix:on DisableSyntax.NoKeywordCatch
+    response
+  }
+
+  private def failed(request: MCPHttpRequest, e: Throwable): MCPHttpResponse = {
+    logger.error(s"Unhandled error in ${request.method} ${request.path}: ${e.getMessage}", e)
+    MCPHttpResponse.text(500, "Internal server error")
+  }
 
   private def admit(request: MCPHttpRequest): MCPHttpResponse =
     if (!allowedHosts.forall(MCPServer.hostAllowed(request.header("Host").orNull, loopbackBound = true, _)))
