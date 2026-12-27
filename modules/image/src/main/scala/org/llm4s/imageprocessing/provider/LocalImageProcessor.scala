@@ -100,11 +100,11 @@ class LocalImageProcessor(
   private def allocate(operation: String, width: Int, height: Int, imageType: Int) =
     BoundedImageIO.allocate(operation, width, height, imageType, maxPixels)
 
-  /** The type of an operation's result: ARGB when `image` has an alpha channel, so transparency is kept. */
   /** `image` as an operation that draws it must draw it: a grey image with alpha with its grey values (#4368). */
   private def drawable(image: BufferedImage): Either[LLMError, BufferedImage] =
     Pixels.drawable(image)((w, h, imageType) => allocate("process", w, h, imageType))
 
+  /** The type of an operation's result: ARGB when `image` has an alpha channel, so transparency is kept. */
   private def typeFor(image: BufferedImage): Int =
     if (image.getColorModel.hasAlpha) BufferedImage.TYPE_INT_ARGB else BufferedImage.TYPE_INT_RGB
 

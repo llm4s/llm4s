@@ -292,4 +292,25 @@ class LocalImageProcessorGreySpec extends AnyFlatSpec with Matchers {
         }
       }
     }
+
+  /** An opaque TIFF of 32-bit integer samples, grey or RGB, holding a smooth ramp from dark to light. */
+  private def int32Tiff(space: Int): Array[Byte] = {
+    val model =
+      new ComponentColorModel(ColorSpace.getInstance(space), false, false, Transparency.OPAQUE, DataBuffer.TYPE_INT)
+    val raster = model.createCompatibleWritableRaster(8, 1)
+    (0 until 8).foreach { x =>
+      (0 until raster.getNumBands).foreach(band => raster.setSample(x, 0, band, (Int.MaxValue / 8) * x))
+    }
+    encoded(new BufferedImage(model, raster, false, null), "tiff")
+  }
+
+  "A TIFF of 32-bit integer samples" should "be refused as JPEG or BMP, as on main, not written as a wrong picture (review of #4370)" in
+    Seq("grey" -> ColorSpace.CS_GRAY, "RGB" -> ColorSpace.CS_sRGB).foreach { case (kind, space) =>
+      withFile(int32Tiff(space), ".tiff") { path =>
+        Seq(MediaType.Jpeg, MediaType.Bmp).foreach { format =>
+          // the JDK misreads such samples when it draws them, turning a ramp into black and white
+          withClue(s"$kind as $format: ")(processor.convertFormat(path.toString, format).isLeft shouldBe true)
+        }
+      }
+    }
 }
