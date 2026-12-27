@@ -73,13 +73,12 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
           case "CancelTask"           => A2aReply.Single(reply(request.id, cancelTask(request.params, scope)))
           case "ListTasks" =>
             A2aReply.Single(reply(request.id, TaskQuery.of(request.params).map(tasks.list(_, scope))))
-          case "SubscribeToTask" =>
+          case "SubscribeToTask" | "GetExtendedAgentCard" =>
             A2aReply.Single(Wire.error(request.id, RpcError.unsupported(s"${request.method} is not supported")))
           case "CreateTaskPushNotificationConfig" | "GetTaskPushNotificationConfig" |
               "ListTaskPushNotificationConfigs" | "DeleteTaskPushNotificationConfig" =>
             A2aReply.Single(Wire.error(request.id, RpcError.pushNotSupported))
-          case "GetExtendedAgentCard" => A2aReply.Single(Wire.error(request.id, RpcError.noExtendedCard))
-          case other                  => A2aReply.Single(Wire.error(request.id, RpcError.methodNotFound(other)))
+          case other => A2aReply.Single(Wire.error(request.id, RpcError.methodNotFound(other)))
 
   private def reply(id: ujson.Value, result: Either[RpcError, ujson.Value]): String =
     result.fold(Wire.error(id, _), Wire.result(id, _))
