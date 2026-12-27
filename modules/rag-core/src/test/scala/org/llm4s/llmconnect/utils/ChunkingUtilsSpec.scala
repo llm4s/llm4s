@@ -17,8 +17,34 @@ class ChunkingUtilsSpec extends AnyFunSuite with Matchers {
   test("chunkText should handle overlap correctly") {
     val text   = "ABCDEFGHIJ"
     val chunks = ChunkingUtils.chunkText(text, size = 4, overlap = 2)
-    // First: ABCD, next starts at 2: CDEF, next at 4: EFGH, next at 6: GHIJ, next at 8: IJ
-    chunks shouldBe Seq("ABCD", "CDEF", "EFGH", "GHIJ", "IJ")
+    // ABCD, then from 2: CDEF, from 4: EFGH, from 6: GHIJ, which reaches the end: no IJ, which GHIJ holds (#4414)
+    chunks shouldBe Seq("ABCD", "CDEF", "EFGH", "GHIJ")
+  }
+
+  test("chunkText gives a text shorter than the size one chunk, whatever the overlap (#4414)") {
+    val text = "a" * 750
+    // the default ChunkingConfig: 800 target, 150 overlap
+    ChunkingUtils.chunkText(text, size = 800, overlap = 150) shouldBe Seq(text)
+  }
+
+  test("chunkText ends at the first chunk that reaches the end of the text, never one inside the one before (#4414)") {
+    for {
+      length  <- 0 to 40
+      size    <- 1 to 12
+      overlap <- 0 until size
+    } {
+      val text  = "x" * length
+      val spans = ChunkingUtils.chunkSpans(text, size, overlap)
+      withClue(s"length=$length size=$size overlap=$overlap spans=$spans: ") {
+        spans.dropRight(1).foreach { case (_, end) => end should be < length }
+        spans.lastOption.foreach { case (_, end) => end shouldBe length }
+        spans.zip(spans.drop(1)).foreach { case ((s1, e1), (s2, e2)) =>
+          s2 should be > s1
+          e2 should be > e1
+        }
+        spans.map { case (s, e) => e - s }.foreach(_ should be <= size)
+      }
+    }
   }
 
   test("chunkText should return single chunk for text smaller than size") {
@@ -87,8 +113,8 @@ class ChunkingUtilsSpec extends AnyFunSuite with Matchers {
     val sampleRate = 10
     val chunks     = ChunkingUtils.chunkAudio(samples, sampleRate, window = 5.seconds, overlapRatio = 0.5)
     // 50 samples per window, 50% overlap = 25 step
-    // Windows at: 0-50, 25-75, 50-100, 75-100 (padded) = 4 windows
-    chunks.length shouldBe 4
+    // Windows at: 0-50, 25-75, 50-100, which reaches the end: no 75-100, which 50-100 holds (#4414)
+    chunks.length shouldBe 3
   }
 
   test("chunkAudio should throw for invalid sample rate") {
@@ -124,8 +150,8 @@ class ChunkingUtilsSpec extends AnyFunSuite with Matchers {
     val frames = (1 to 100).toSeq
     val clips  = ChunkingUtils.chunkVideo(frames, fps = 10, clip = 5.seconds, overlapRatio = 0.5)
     // 50 frames per clip, 50% overlap = 25 frame step
-    // Clips at: 0-50, 25-75, 50-100, 75-100 = 4 clips
-    clips.length shouldBe 4
+    // Clips at: 0-50, 25-75, 50-100, which reaches the end: no 75-100, which 50-100 holds (#4414)
+    clips.length shouldBe 3
   }
 
   test("chunkVideo should handle fewer frames than clip size") {
@@ -145,6 +171,19 @@ class ChunkingUtilsSpec extends AnyFunSuite with Matchers {
     an[IllegalArgumentException] should be thrownBy {
       ChunkingUtils.chunkVideo(Seq(1), fps = 10, clip = 0.seconds, overlapRatio = 0.0)
     }
+  }
+
+  test("chunkAudio and chunkVideo end at the first window that reaches the end, padded or not (#4414)") {
+    val samples = Array.tabulate(10)(_.toFloat)
+    // 4 samples a window, a step of 2: 0-4, 2-6, 4-8, 6-10, and nothing after 6-10
+    ChunkingUtils.chunkAudio(samples, 1, 4.seconds, 0.5, padToWindow = true).map(_.toSeq) shouldBe
+      Seq(Seq(0f, 1f, 2f, 3f), Seq(2f, 3f, 4f, 5f), Seq(4f, 5f, 6f, 7f), Seq(6f, 7f, 8f, 9f))
+    ChunkingUtils.chunkAudio(samples, 1, 4.seconds, 0.5, padToWindow = false).map(_.length) shouldBe Seq(4, 4, 4, 4)
+    // a last window short of the end is still padded, and is the last
+    ChunkingUtils.chunkAudio(samples.take(9), 1, 4.seconds, 0.5, padToWindow = true).map(_.toSeq).last shouldBe
+      Seq(6f, 7f, 8f, 0f)
+    ChunkingUtils.chunkVideo(0 until 10, 1, 4.seconds, 0.5) shouldBe
+      Seq(0 until 4, 2 until 6, 4 until 8, 6 until 10)
   }
 
   test("chunkVideo handles generic types") {
