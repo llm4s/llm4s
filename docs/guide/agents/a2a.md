@@ -74,8 +74,9 @@ def route(
     case A2aReply.NoReply => response.noContent() // a JSON-RPC notification: nothing ran
 ```
 
-`A2aServer` validates the card (absolute http(s) URLs, no blank field, unique skill ids). The card advertises one
-interface, the card's `url` over `JSONRPC` at protocol version `1.0`, with streaming and without push notifications.
+`A2aServer` validates the card (absolute http(s) URLs, no blank field, unique skill ids, declared security schemes).
+The card advertises one interface, the card's `url` over `JSONRPC` at protocol version `1.0`, with streaming and
+without push notifications.
 
 The `url` is what clients connect to, and a valid card does not prove that they can. A host name with an underscore is
 accepted, because a Docker Compose service may have one (`http://agent_service:8080/a2a`), but keep it to plain HTTP
@@ -89,6 +90,32 @@ for a single-tenant server. A task and a context belong to the scope that create
 another principal of the same tenant gets `TaskNotFound` for the task, and the same `contextId` from them is a
 different thread. Every `Unscoped` request is the same caller, so use it only where each caller may see the others'
 tasks.
+
+**Say on the card how clients authenticate.** `withSecuritySchemes` names the ways, `withSecurityRequirements` the
+alternatives a client has: it satisfies one of them, with every scheme that one names.
+
+```scala
+import org.llm4s.agent.a2a._
+
+val orders = A2aAgentCard("Orders", "Answers questions about orders", "https://agents.example.com/a2a")
+  .withSecuritySchemes(
+    Map(
+      "oauth" -> A2aSecurityScheme.OAuth2(
+        A2aOAuthFlow.ClientCredentials("https://auth.example.com/token", Map("orders:read" -> "Read orders"))
+      ),
+      "key" -> A2aSecurityScheme.ApiKey(A2aApiKeyLocation.Header, "X-API-Key")
+    )
+  )
+  // a token with this scope, or the API key; `.and(...)` would ask for both
+  .withSecurityRequirements(
+    Vector(A2aSecurityRequirement("oauth", Vector("orders:read")), A2aSecurityRequirement("key"))
+  )
+```
+
+The other schemes are `HttpAuth` (`HttpAuth("Bearer")`), `OpenIdConnect` and `MutualTls`. The card only tells clients
+what to send: your server checks it on every request, answers 401 without it, and calls `handle` after that. Anyone can
+read the card, so put no credential on it. `A2aServer` refuses a card whose requirement names a scheme it does not
+declare, or an OAuth scope that the scheme's flow does not list.
 
 **Pass on the client's `A2A-Version`.** `handle` answers `VersionNotSupported` to any version but 1.0 and runs
 nothing. As A2A has it, a missing or empty version means 0.3, and a patch number is ignored. A client may also send the
@@ -230,7 +257,8 @@ requests must reach the one that holds its task.
 ## Not yet supported
 
 This is the first slice of [#2450](https://github.com/llm4s/llm4s/issues/2450). `SubscribeToTask` and
-`returnImmediately` answer `UnsupportedOperation`; push notifications, the extended card, the card's security schemes, file parts and the REST and
-gRPC bindings are not supported; and calling a remote A2A agent from an llm4s agent is a later slice. The
+`returnImmediately` answer `UnsupportedOperation`; push notifications, the extended card, security requirements of a
+single skill, file parts and the REST and gRPC bindings are not supported; and calling a remote A2A agent from an llm4s
+agent is a later slice. The
 [design](https://github.com/llm4s/llm4s/blob/main/docs/superpowers/specs/2026-12-05-a2a-protocol-design.md) has the
 plan.

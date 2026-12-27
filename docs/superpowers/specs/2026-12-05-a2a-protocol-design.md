@@ -219,8 +219,9 @@ defines none.
 or `Unscoped`, which the server derives from the request's authentication; it has no default. Each run gets a fresh
 `RunConfig` with both, so the agent's own tenant checks apply to the context, and each task remembers the scope
 that created it, tenant and principal: in any other `GetTask`, `CancelTask` and a message on the task answer
-`TaskNotFound`, and a context's thread is derived from the scope (section 2). `Unscoped` requests are one caller. The card advertises no security
-scheme in this slice; the server's own (bearer, mTLS) belong on the card once the card can carry them (slice A4).
+`TaskNotFound`, and a context's thread is derived from the scope (section 2). `Unscoped` requests are one caller. The card
+carries the server's own security schemes and requirements (slice A4), which tell a client what to present; the server
+still enforces them.
 
 ### 10. What the server remembers
 
@@ -255,7 +256,8 @@ final case class A2aOptions private (exposeErrors: Boolean, maxTasks: Int, input
   maxRequestChars: Int)                                                                    // growth-prone
 final case class A2aAgentCard private (name: String, description: String, url: String, version: String,
   skills: Vector[A2aSkill], provider: Option[A2aProvider], documentationUrl: Option[String],
-  iconUrl: Option[String]):                                                                   // growth-prone
+  iconUrl: Option[String], securitySchemes: Map[String, A2aSecurityScheme],                   // slice A4
+  securityRequirements: Vector[A2aSecurityRequirement]):                                      // growth-prone
   def toJson: ujson.Obj
   def validated: Result[A2aAgentCard]
 object A2aAgentCard:
@@ -265,6 +267,23 @@ object A2aAgentCard:
 final case class A2aSkill private (id: String, name: String, description: String, tags: Vector[String],
   examples: Vector[String])                                                                   // growth-prone
 final case class A2aProvider private (organization: String, url: String)
+
+enum A2aSecurityScheme:                                                                       // slice A4
+  case ApiKey(location: A2aApiKeyLocation, name: String, description: Option[String])
+  case HttpAuth(scheme: String, bearerFormat: Option[String], description: Option[String])
+  case OAuth2(flow: A2aOAuthFlow, metadataUrl: Option[String], description: Option[String])
+  case OpenIdConnect(url: String, description: Option[String])
+  case MutualTls(description: Option[String])
+enum A2aApiKeyLocation:
+  case Header, Query, Cookie
+enum A2aOAuthFlow:                          // the flows A2A 1.0 does not deprecate
+  case AuthorizationCode(authorizationUrl: String, tokenUrl: String, scopes: Map[String, String],
+    pkceRequired: Boolean, refreshUrl: Option[String])
+  case ClientCredentials(tokenUrl: String, scopes: Map[String, String], refreshUrl: Option[String])
+  case DeviceCode(deviceAuthorizationUrl: String, tokenUrl: String, scopes: Map[String, String],
+    refreshUrl: Option[String])
+final case class A2aSecurityRequirement private (schemes: Map[String, Vector[String]]):
+  def and(scheme: String, scopes: Vector[String]): A2aSecurityRequirement
 
 object A2aSse:
   val ContentType: String       // "text/event-stream"
@@ -278,7 +297,7 @@ object A2aSse:
 | **A1** (this) | The module and its checklist; the card; JSON-RPC handling; `SendMessage`, `SendStreamingMessage`, `GetTask`, `CancelTask`; input-required and resume; tenancy; offline specs. |
 | **A2** queue and durability | `returnImmediately` and `SubscribeToTask` over `RunSubmitter` (a task as a queue entry, cancel as `RunSubmitter.cancel`, durable-fidelity streaming); a durable task store (task id to thread and entry), which `ListTasks` (built on the in-memory store, paged by the time of a task's last status) then reads; `historyLength` read from the thread. |
 | **A3** client side | A remote A2A agent as a tool (`A2aTool`: a message in, the artifact's text out) and as a subagent; its card fetched and validated; its failures as `GraphError`s (unreachable and `FAILED` a tool error the model sees, `REJECTED` a refusal, `INPUT_REQUIRED` a question raised in the calling thread, cancel propagated as `CancelTask`); the wire model made public. |
-| **A4** example and auth | `POST /a2a` and the well-known card in `modules/deploy-service` (built); the card's `securitySchemes` and `securityRequirements`; the `A2A-Version` header (`VersionNotSupported` for anything but 1.0; built); the parity row moved to *Supported*. |
+| **A4** example and auth | `POST /a2a` and the well-known card in `modules/deploy-service` (built); the card's `securitySchemes` and `securityRequirements` (built); the `A2A-Version` header (`VersionNotSupported` for anything but 1.0; built); the parity row moved to *Supported*. |
 | **A5** the rest | Push notifications; file parts (`raw`, `url`) as media content parts; extensions; the REST binding. |
 
 ## Prior art
