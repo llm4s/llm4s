@@ -219,6 +219,12 @@ class AnthropicWorkloadIdentitySpec extends AnyWordSpec with Matchers with Eithe
       result.left.value.message should include("identityTokenFile")
     }
 
+    "reject a SPIFFE socket source, since the SDK reads only a file" in {
+      val body   = section("https://api.anthropic.com", "databricks", "identityTokenAudience")
+      val result = ProviderTestConfig.loadProvider("main", s"llm4s.providers.main {\n$body\n}")
+      result.left.value.message should include("SPIFFE socket is not supported")
+    }
+
     "refuse a plain-http baseUrl, since the SDK posts the identity token there" in {
       val body   = section("http://api.example", "/s")
       val result = ProviderTestConfig.loadProvider("main", s"llm4s.providers.main {\n$body\n}")

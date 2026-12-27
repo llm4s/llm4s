@@ -203,9 +203,12 @@ class AguiFollowSpec
       .value
       .entryId
     val events = instances.follow(entry)
-    AguiRunSpec.starts(events) shouldBe Vector("c1")
-    outcome(events) shouldBe ujson.Obj("type" -> "success", "pendingToolCallIds" -> ujson.Arr("c1"))
-    shownCalls(events) shouldBe Vector("c1")
+    // by the id a request on the thread knows it by, and not the model's
+    val waiting = instances.follower.pending(ThreadId("f-client")).value.value.clientCalls.head._2
+    val id      = AguiMessages.clientId(ThreadId("f-client"), waiting.assistantMessageId, ToolCallId("c1"))
+    AguiRunSpec.starts(events) shouldBe Vector(id)
+    outcome(events) shouldBe ujson.Obj("type" -> "success", "pendingToolCallIds" -> ujson.Arr(id))
+    shownCalls(events) shouldBe Vector(id)
   }
 
   /** An approval instance whose model asks `first` with no tool results, then `second` with one, then "ok". */

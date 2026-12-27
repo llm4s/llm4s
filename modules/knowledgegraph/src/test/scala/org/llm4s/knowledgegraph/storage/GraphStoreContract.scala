@@ -878,4 +878,128 @@ abstract class GraphStoreContract extends AnyFunSuite with Matchers {
     store.removeDocument(" ") shouldBe a[Left[_, _]]
     ok(store.stats()).nodeCount shouldBe 5L
   }
+
+  // --- findByName (#2985) ---
+
+  private def named(id: String, name: String): Node = Node(id, "N", Map("name" -> ujson.Str(name)))
+
+  private def idsByName(store: GraphStore, names: String*): Seq[Seq[String]] =
+    ok(store.findByName(NameLookup(names))).map(_.map(_.id))
+
+  contract("FindByName: a node matches when its name has all the words, in any case and order") { store =>
+    ok(store.upsertAll(graphOf(Seq(named("1", "Acme Corp"), named("2", "Acme Labs"), named("3", "Globex")), Nil)))
+    idsByName(store, "corp acme") shouldBe Seq(Seq("1"))
+    idsByName(store, "ACME") shouldBe Seq(Seq("1", "2"))
+    idsByName(store, "Acme Globex") shouldBe Seq(Seq.empty)
+    idsByName(store, "Acm") shouldBe Seq(Seq.empty)
+    ok(store.findByName(NameLookup(Seq("globex")))) shouldBe Seq(Seq(named("3", "Globex")))
+  }
+
+  contract("FindByName: everything but letters, marks and digits separates words") { store =>
+    val nodes =
+      Seq(named("1", "Node.js"), named("2", "Boeing 737-800"), named("3", "The Who"), named("4", "snake_case"))
+    ok(store.upsertAll(graphOf(nodes, Nil)))
+    idsByName(store, "node", "800", "who", "the", "case", "Boeing-737") shouldBe
+      Seq(Seq("1"), Seq("2"), Seq("3"), Seq("3"), Seq("4"), Seq("2"))
+  }
+
+  contract("FindByName: one list per name, in order, the names with fewer different words first, then by id") { store =>
+    val nodes = Seq(
+      named("a", "Acme Holding Company"),
+      named("b", "Acme"),
+      named("c", "Acme Corp"),
+      named("d", "Acme Acme"),
+      named("e", "Globex")
+    )
+    ok(store.upsertAll(graphOf(nodes, Nil)))
+    idsByName(store, "globex", "acme", "nobody", "acme") shouldBe
+      Seq(Seq("e"), Seq("b", "d", "c", "a"), Seq.empty, Seq("b", "d", "c", "a"))
+    def limited(limit: Int) = ok(store.findByName(NameLookup(Seq("acme", "globex"), limit))).map(_.map(_.id))
+    limited(1) shouldBe Seq(Seq("b"), Seq("e"))
+    limited(3) shouldBe Seq(Seq("b", "d", "c"), Seq("e"))
+    limited(Int.MaxValue) shouldBe Seq(Seq("b", "d", "c", "a"), Seq("e"))
+  }
+
+  contract("FindByName: name and title count together, with their keys in any case") { store =>
+    val nodes = Seq(
+      Node("1", "Book", Map("title" -> ujson.Str("Dune"))),
+      Node("2", "Person", Map("Name" -> ujson.Str("Ada Lovelace"), "TITLE" -> ujson.Str("Countess"))),
+      Node("3", "Person", Map("name" -> ujson.Str("Bob"), "alias" -> ujson.Str("Dune"))),
+      named("4", "Countess Ada of Lovelace")
+    )
+    ok(store.upsertAll(graphOf(nodes, Nil)))
+    idsByName(store, "dune", "countess ada") shouldBe Seq(Seq("1"), Seq("2", "4"))
+  }
+
+  contract("FindByName: a node without a word in its name or title is found by its id, and only then") { store =>
+    val nodes = Seq(
+      Node("doc1__alice", "Person"),
+      Node("doc1__bob", "Person", Map("name" -> ujson.Num(7))),
+      named("doc1__carol", " "),
+      named("doc1__dave", "David")
+    )
+    ok(store.upsertAll(graphOf(nodes, Nil)))
+    idsByName(store, "alice", "bob", "7", "carol", "dave", "david") shouldBe
+      Seq(Seq("doc1__alice"), Seq("doc1__bob"), Seq.empty, Seq("doc1__carol"), Seq.empty, Seq("doc1__dave"))
+  }
+
+  contract("FindByName: a name without words finds nothing, and no names give no lists") { store =>
+    ok(store.upsertAll(graphOf(Seq(named("1", "Acme"), named("2", "???")), Nil)))
+    idsByName(store, "???", "", "acme", " \n") shouldBe Seq(Seq.empty, Seq.empty, Seq("1"), Seq.empty)
+    idsByName(store) shouldBe Seq.empty
+  }
+
+  contract("FindByName: both Unicode forms of a letter match, and its marks count") { store =>
+    val nodes = Seq(
+      named("1", "Caf\u00e9"),
+      named("2", "Cafe\u0301 Noir"),
+      named("3", "\u0939\u093f\u0928\u094d\u0926\u0940") // Hindi, whose vowels and virama are marks
+    )
+    ok(store.upsertAll(graphOf(nodes, Nil)))
+    idsByName(store, "caf\u00e9", "CAFE\u0301", "cafe") shouldBe Seq(Seq("1", "2"), Seq("1", "2"), Seq.empty)
+    idsByName(store, "\u0939\u093f\u0928\u094d\u0926\u0940", "\u0939\u0928\u0926") shouldBe Seq(Seq("3"), Seq.empty)
+  }
+
+  contract("FindByName: letters match in any case where lower-casing alone keeps them apart") { store =>
+    // sharp s is SS in upper case; the last sigma of a Greek word has its own small letter
+    val nodes = Seq(
+      named("1", "Hauptstra\u00dfe"),
+      named("2", "\u039f\u03b4\u03cc\u03c2"),
+      named("3", "\u039c\u03b1\u0390\u03bf\u03c5") // its third letter has no upper case in one character
+    )
+    ok(store.upsertAll(graphOf(nodes, Nil)))
+    idsByName(store, "HAUPTSTRASSE", "hauptstrasse", "\u039f\u0394\u038c\u03a3", "\u03bf\u03b4\u03cc\u03c3") shouldBe
+      Seq(Seq("1"), Seq("1"), Seq("2"), Seq("2"))
+    idsByName(store, "\u039c\u0391\u03aa\u0301\u039f\u03a5") shouldBe Seq(Seq("3"))
+  }
+
+  contract("FindByName: only the first 200 characters of a word count, in the names and in the text") { store =>
+    val x      = "x" * 200
+    val italic = "\ud835\udc65" // a letter above U+FFFF, one character and two chars
+    val nodes  = Seq(named("1", x + "a"), named("2", "x" * 199), named("3", italic * 201), named("4", "y" * 100000))
+    ok(store.upsertAll(graphOf(nodes, Nil)))
+    idsByName(store, x, x + "b", "x" * 199) shouldBe Seq(Seq("1"), Seq("1"), Seq("2"))
+    idsByName(store, italic * 200, italic * 199, "y" * 200) shouldBe Seq(Seq("3"), Seq.empty, Seq("4"))
+  }
+
+  contract("FindByName: a changed name replaces the old one, and a deleted node is not found") { store =>
+    ok(store.upsertNode(named("1", "Old Name")))
+    ok(store.upsertNode(named("2", "Old Friend")))
+    ok(store.upsertNode(named("1", "New Name")))
+    idsByName(store, "old", "new") shouldBe Seq(Seq("2"), Seq("1"))
+    ok(store.deleteNode("2"))
+    idsByName(store, "old") shouldBe Seq(Seq.empty)
+  }
+
+  contract("FindByName: the best node is found wherever it is in a graph of several thousand nodes") { store =>
+    val nodes = (0 until 2500).map(i => named(f"n$i%05d", s"Acme branch $i")) :+ named("z", "Acme")
+    ok(store.upsertAll(graphOf(nodes, Nil)))
+    val found = ok(store.findByName(NameLookup(Seq("acme", "branch 1234"), limit = 2))).map(_.map(_.id))
+    found shouldBe Seq(Seq("z", "n00000"), Seq("n01234"))
+  }
+
+  contract("FindByName: a limit below 1 is a Left") { store =>
+    store.findByName(NameLookup(Seq("acme"), limit = 0)) shouldBe a[Left[_, _]]
+    store.findByName(NameLookup(Seq("???"), limit = -1)) shouldBe a[Left[_, _]]
+  }
 }

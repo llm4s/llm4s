@@ -51,6 +51,7 @@ private object PgContractTables {
 /** `PgVectorStore` against pgvector passes [[VectorStoreContract]] (#3000). */
 @Docker
 class PgVectorStoreContractSpec extends AnyFunSuite with VectorStoreContract {
+  override protected def supportsRanges: Boolean = true
 
   protected def newStore(): VectorStore =
     PgContractTables.open("v", base => Seq(base)) { (url, table) =>
@@ -66,12 +67,22 @@ class PgVectorStoreContractSpec extends AnyFunSuite with VectorStoreContract {
 
 /** `PgKeywordIndex` passes [[KeywordIndexContract]] (#3000), but for what its built-in configurations cannot do. */
 @Docker
-class PgKeywordIndexContractSpec extends AnyFunSuite with KeywordIndexContract {
+class PgKeywordIndexContractSpec extends PgKeywordIndexContract(PgKeywordSearchOptions.default)
+
+/** So it does when a document need not hold every word (#4291). */
+@Docker
+class PgKeywordAnyTermContractSpec
+    extends PgKeywordIndexContract(PgKeywordSearchOptions().withMatching(KeywordMatch.AnyTerm))
+
+abstract private class PgKeywordIndexContract(options: PgKeywordSearchOptions)
+    extends AnyFunSuite
+    with KeywordIndexContract {
+  override protected def supportsRanges: Boolean = true
 
   protected def newStore(): KeywordIndex =
     PgContractTables.open("k", base => Seq(s"${base}_keyword")) { (url, table) =>
-      PgKeywordIndex(url, PgContractTables.user, PgContractTables.password, table)
-        .fold(e => fail(e.formatted), identity)
+      val config = PgKeywordIndex.Config.fromJdbc(url, PgContractTables.user, PgContractTables.password, table)
+      PgKeywordIndex(config.withSearchOptions(options)).fold(e => fail(e.formatted), identity)
     }
 
   protected def releaseStore(index: KeywordIndex): Unit = {

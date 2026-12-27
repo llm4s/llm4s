@@ -6,7 +6,6 @@ search_title: "Evaluate LLM prompts in Scala with llm4s-eval"
 parent: Testing and Evaluation
 nav_order: 3
 grand_parent: User Guide
-cites_issues: [428, 3431]
 type: guide
 module: llm4s-eval
 since: 1.1.0
@@ -565,7 +564,7 @@ compares a new run with it under **thresholds**, each naming a metric by its sco
 | Threshold | Fails when |
 |---|---|
 | `MinMean(metric, min)` | the run's mean is below `min` |
-| `MaxDrop(metric, drop)` | the mean over the cases both runs have fell by more than `drop` |
+| `MaxDrop(metric, drop)` | the mean over the cases both runs scored fell by more than `drop` |
 | `MinPassRate(metric, min)` | the run's pass rate is below `min` (pass/fail metrics only) |
 | `NoNewFailures(metric)` | a case that passed in the baseline fails now (pass/fail metrics only) |
 | `MaxErrors(metric, extra)` | more than `extra` baseline cases are bad now (gone, no output, or an erring or missing score) |

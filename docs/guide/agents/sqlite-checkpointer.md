@@ -6,7 +6,6 @@ search_title: "SQLite checkpointer for Scala LLM agents"
 nav_order: 2
 parent: Durable Checkpointers
 grand_parent: Agents
-cites_issues: [3087]
 type: guide
 module: llm4s-agent-checkpoint-sqlite
 ---

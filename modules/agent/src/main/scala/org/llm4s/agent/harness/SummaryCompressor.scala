@@ -60,8 +60,8 @@ object SummaryCompressor:
    * extending the summary the last call produced; a single message larger than a chunk is cut, and says so.
    *
    * A blank reply is refused with a `ValidationError`, so the summary so far is never replaced by nothing: the model
-   * step fails and commits nothing, and `recover` asks again. A reply cut off at its token limit is kept, cut to
-   * `maxTokens`.
+   * step fails and commits nothing, and `recover` asks again. A non-blank reply cut off at its token limit is kept, cut to
+   * `maxTokens`, so a repeatedly cut-off reply cannot strand the thread.
    */
   def model(
     client: LLMClient,

@@ -93,8 +93,8 @@ final class OutputFormat private (
    * (`$.answer.exits`), and its property's value is the answer. Anything else is checked as the answer itself.
    */
   private[toolloop] def check(answer: String, validator: ToolArgumentValidator): Either[Vector[String], ujson.Value] =
-    OutputFormat
-      .parse(answer)
+    JsonReply
+      .problemOrObject(answer)
       .left
       .map(Vector(_))
       .flatMap { written =>

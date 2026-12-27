@@ -2,7 +2,7 @@
 package org.llm4s.config
 
 import com.typesafe.config.Config
-import org.llm4s.agent.graph.{ Checkpointer, ClaimPolicy, GraphRuntime, WatchPolicy }
+import org.llm4s.agent.graph.{ Checkpointer, ClaimPolicy, GraphRuntime, LiveRelay, WatchPolicy }
 import org.llm4s.annotation.Experimental
 import org.llm4s.error.{ ConfigurationError, LLMError }
 import org.llm4s.types.Result
@@ -43,11 +43,29 @@ object RuntimeConfigLoader:
   /** A runtime over `checkpointer`, on the system clock, with the configured claim and watch policies. */
   def runtime(checkpointer: Checkpointer): Result[GraphRuntime] = runtime(ConfigSource.default, checkpointer)
 
+  /**
+   * [[runtime]], its runs' live events relayed to the other runtimes that share the store, and theirs to its
+   * subscriptions. A `ConfigurationError` naming `llm4s.agent.runtime.watch.enabled` when that is off, as a relay needs it.
+   */
+  def runtime(checkpointer: Checkpointer, relay: LiveRelay): Result[GraphRuntime] =
+    runtime(ConfigSource.default, checkpointer, relay)
+
   private[llm4s] def runtime(source: ConfigSource, checkpointer: Checkpointer): Result[GraphRuntime] =
+    runtime(source, checkpointer, LiveRelay.none)
+
+  private[llm4s] def runtime(source: ConfigSource, checkpointer: Checkpointer, relay: LiveRelay): Result[GraphRuntime] =
     for
       claims <- claimPolicy(source)
       watch  <- watchPolicy(source)
-    yield new GraphRuntime(checkpointer, Clock.systemUTC(), claims, watch)
+      _ <- Either.cond(
+        watch.enabled || (relay eq LiveRelay.none),
+        (),
+        ConfigurationError(
+          s"A LiveRelay needs the store watch: set $Path.watch.enabled to true, or give the runtime no relay",
+          List(s"$Path.watch.enabled")
+        )
+      )
+    yield new GraphRuntime(checkpointer, Clock.systemUTC(), claims, watch, relay)
 
   private[llm4s] def claimPolicy(source: ConfigSource): Result[ClaimPolicy] =
     section(source, "claims").flatMap { c =>

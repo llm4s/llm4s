@@ -6,7 +6,6 @@ search_title: "Use your own sttp backend as the LLM4S HTTP transport"
 parent: Calling Models
 nav_order: 113
 grand_parent: User Guide
-cites_closed_issues: [2341]
 type: guide
 module: llm4s-sttp
 ---

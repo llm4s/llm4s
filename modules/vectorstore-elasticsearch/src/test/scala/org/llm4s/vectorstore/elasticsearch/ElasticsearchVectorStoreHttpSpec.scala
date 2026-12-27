@@ -101,6 +101,17 @@ class ElasticsearchVectorStoreHttpSpec extends AnyFlatSpec with Matchers with Ei
     lines(1)("seq").num should be > 0.0
   }
 
+  it should "refuse a range filter, without a request, rather than run it without the condition" in {
+    val (es, fake) = store(PartialFunction.empty)
+    val filter     = MetadataFilter.Gt("rank", 9)
+
+    es.count(Some(filter)).left.value shouldBe a[org.llm4s.error.ValidationError]
+    es.list(10, 0, Some(filter)).isLeft shouldBe true
+    es.search(Array(0.5f, 0.25f), 5, Some(MetadataFilter.Not(filter))).isLeft shouldBe true
+    es.deleteByFilter(MetadataFilter.between("rank", 1, 9)).isLeft shouldBe true
+    fake.requests shouldBe empty
+  }
+
   it should "encode every metadata entry so a key holding a dot is one key, not a path (#3167)" in {
     ElasticsearchQueries.entry("a.b", "x") shouldBe "3:a.bx"
     ElasticsearchQueries.entry("a", ".bx") shouldBe "1:a.bx"

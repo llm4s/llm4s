@@ -1,18 +1,33 @@
 package org.llm4s.config
 
 // scalafix:off DisableSyntax.NoConfigFactory
+import com.sun.net.httpserver.HttpServer
 import com.typesafe.config.{ Config, ConfigFactory }
 // scalafix:on DisableSyntax.NoConfigFactory
-import org.llm4s.types.ProviderModelTypes.{ ModelName, ProviderName }
+import org.llm4s.types.ProviderModelTypes.{ ModelName, ProviderId, ProviderName }
+import org.llm4s.types.Result
 import org.llm4s.error.ConfigurationError
-import org.llm4s.llmconnect.LLMConnect
-import org.llm4s.llmconnect.config.ProviderConfig
-import org.llm4s.llmconnect.spi.ProviderRegistry
-import org.llm4s.testutil.{ FixtureChatClient, FixtureChatConfig }
+import org.llm4s.llmconnect.{ LLMClient, LLMConnect }
+import org.llm4s.llmconnect.config.{ ContextLimits, ProviderConfig }
+import org.llm4s.llmconnect.spi.{
+  ProviderBuildContext,
+  ProviderConfigContext,
+  ProviderConfigSpec,
+  ProviderDescriptor,
+  ProviderRegistry
+}
+import org.llm4s.testutil.{ FixtureChatClient, FixtureChatConfig, FixtureChatProvider }
 import org.llm4s.trace.TracingMode
 import org.scalatest.EitherValues
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
+import pureconfig.ConfigObjectSource
+
+import java.net.InetSocketAddress
+import java.util.concurrent.{ CountDownLatch, Executors, TimeUnit }
+import java.util.concurrent.atomic.AtomicInteger
+import scala.concurrent.{ Await, ExecutionContext, Future }
+import scala.concurrent.duration.DurationInt
 
 /** `Llm4sConfig.from`: llm4s settings read from a config the application supplies (#2340). */
 class Llm4sSettingsSpec extends AnyWordSpec with Matchers with EitherValues:
@@ -40,6 +55,116 @@ class Llm4sSettingsSpec extends AnyWordSpec with Matchers with EitherValues:
       if original == null then System.clearProperty(key) else System.setProperty(key, original)
       ConfigFactory.invalidateCaches()
     // scalafix:on DisableSyntax.NoConfigFactory
+
+  private def windowOf(settings: Llm4sSettings): Option[Int] =
+    settings.modelRegistryService().value.lookup(ModelName("probe-model")).value.maxInputTokens
+
+  /**
+   * Runs `body` with the URL of a model registry whose `probe-model` has a context window of 1000 on the first request,
+   * 2000 on the second and so on, and with the count of requests so far. A request number in `failing` gets a 500.
+   */
+  private def withChangingRegistry[A](failing: Set[Int] = Set.empty, together: Int = 1)(
+    body: (String, AtomicInteger) => A
+  ): A =
+    val requests = AtomicInteger(0)
+    val arrived  = CountDownLatch(together)
+    val pool     = Executors.newFixedThreadPool(4)
+    val server   = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    server.setExecutor(pool)
+    server.createContext(
+      "/",
+      exchange => {
+        val n = requests.incrementAndGet()
+        arrived.countDown()
+        arrived.await(10, TimeUnit.SECONDS)
+        val reply =
+          s"""{"probe-model":{"litellm_provider":"fixturechat","mode":"chat","max_input_tokens":${n * 1000}}}"""
+        val bytes = reply.getBytes("UTF-8")
+        exchange.sendResponseHeaders(if failing.contains(n) then 500 else 200, bytes.length.toLong)
+        exchange.getResponseBody.write(bytes)
+        exchange.close()
+      }
+    )
+    server.start()
+    try body(s"http://127.0.0.1:${server.getAddress.getPort}/models.json", requests)
+    finally
+      server.stop(0)
+      pool.shutdownNow()
+
+  /** [[FixtureChatProvider]], with the context window the model registry gives, as the real providers resolve it. */
+  private object RegistryWindowProvider extends ProviderDescriptor:
+    val id: ProviderId                 = FixtureChatProvider.id
+    val configSpec: ProviderConfigSpec = FixtureChatProvider.configSpec
+    def buildConfig(section: NamedProviderConfig, context: ProviderConfigContext): Result[ProviderConfig] =
+      FixtureChatProvider.buildConfig(section, context).map { config =>
+        val limits = context.contextWindows.resolve(Seq(id), section.model, 1, 1, _ => ContextLimits(1, 1))
+        fixture(config).copy(contextWindow = limits.contextWindow)
+      }
+    def build(config: ProviderConfig, context: ProviderBuildContext): Result[LLMClient] =
+      FixtureChatProvider.build(config, context)
+
+  private def registryUrl(url: String): String = s"""llm4s.modelRegistry.url = "$url"\n"""
+
+  "The model registry of one Llm4sSettings" should {
+
+    given ProviderRegistry = ProviderRegistry.of(RegistryWindowProvider)
+
+    val main = section("main", """provider = "fixturechat", model = "probe-model", apiKey = "k"""")
+
+    "be loaded once for the registry and every provider config, so they agree" in withChangingRegistry() {
+      (url, requests) =>
+        val s = settings(registryUrl(url) + main)
+
+        s.defaultProvider().value.contextWindow shouldBe 1000
+        windowOf(s) shouldBe Some(1000)
+        s.provider(ProviderName("main")).value.contextWindow shouldBe 1000
+        s.providerConfigs().value(ProviderName("main")).value.contextWindow shouldBe 1000
+        requests.get shouldBe 1
+    }
+
+    "be loaded again by new settings, for the registry and the provider config together" in withChangingRegistry() {
+      (url, _) =>
+        windowOf(settings(registryUrl(url) + main)) shouldBe Some(1000)
+
+        val fresh = settings(registryUrl(url) + main)
+        windowOf(fresh) shouldBe Some(2000)
+        fresh.defaultProvider().value.contextWindow shouldBe 2000
+    }
+
+    "be loaded again when the configuration names another source" in withChangingRegistry() { (url, _) =>
+      var current = parse(registryUrl(url))
+      val s       = Llm4sConfig.of(ConfigObjectSource(Right(current)))
+      windowOf(s) shouldBe Some(1000)
+
+      current = parse(registryUrl(s"$url?other"))
+      windowOf(s) shouldBe Some(2000)
+    }
+
+    "be loaded again after a load that failed" in withChangingRegistry(failing = Set(1)) { (url, requests) =>
+      val s = settings(registryUrl(url))
+
+      s.modelRegistryService().left.value shouldBe a[ConfigurationError]
+      windowOf(s) shouldBe Some(2000)
+      windowOf(s) shouldBe Some(2000)
+      requests.get shouldBe 2
+    }
+
+    "be the same for callers whose first loads overlap" in withChangingRegistry(together = 2) { (url, _) =>
+      val s    = settings(registryUrl(url))
+      val pool = Executors.newFixedThreadPool(2)
+      try
+        given ExecutionContext = ExecutionContext.fromExecutor(pool)
+        val both               = Future.sequence(List.fill(2)(Future(s.modelRegistryService().value)))
+        val registries         = Await.result(both, 30.seconds)
+        (registries.head should be).theSameInstanceAs(registries(1))
+        (s.modelRegistryService().value should be).theSameInstanceAs(registries.head)
+      finally pool.shutdownNow()
+    }
+
+    "be shared by the calls on Llm4sConfig" in {
+      (Llm4sConfig.modelRegistryService().value should be).theSameInstanceAs(Llm4sConfig.modelRegistryService().value)
+    }
+  }
 
   "Llm4sConfig.from" should {
 

@@ -446,6 +446,47 @@ class GeminiVisionClientHttpSpec extends AnyFlatSpec with Matchers with BeforeAn
     (u.promptTokens, u.completionTokens, u.totalTokens) shouldBe ((10, 3, 13))
   }
 
+  it should "count a thinking model's thoughts and the cached prompt tokens in the usage (#3155)" in {
+    def usage(metadata: ujson.Obj) = {
+      reply = Reply(
+        200,
+        ujson.write(
+          ujson.Obj("candidates" -> ujson.Arr(candidate("STOP", text("ok"))), "usageMetadata" -> metadata)
+        )
+      )
+      new GeminiVisionClient(cfg()).analyzeImage(image(".png", "png").toString).toOption.get.usage.get
+    }
+    val reported = usage(
+      ujson.Obj(
+        "promptTokenCount"        -> 100,
+        "candidatesTokenCount"    -> 5,
+        "thoughtsTokenCount"      -> 40,
+        "cachedContentTokenCount" -> 60,
+        "totalTokenCount"         -> 145
+      )
+    )
+    (reported.completionTokens, reported.thinkingTokens, reported.cachedTokens) shouldBe ((5, Some(40), Some(60)))
+    (reported.totalOutputTokens, reported.totalTokens) shouldBe ((45, 145))
+    // without a total, the thoughts are part of the sum
+    usage(
+      ujson.Obj("promptTokenCount" -> 100, "candidatesTokenCount" -> 5, "thoughtsTokenCount" -> 40)
+    ).totalTokens shouldBe 145
+  }
+
+  it should "keep the usage of a reply stopped before it wrote anything, which has no candidatesTokenCount (#3155)" in {
+    val stopped = describe(
+      ujson.Obj(
+        "candidates"    -> ujson.Arr(ujson.Obj("finishReason" -> "SAFETY", "index" -> 0)),
+        "usageMetadata" -> ujson.Obj("promptTokenCount" -> 8, "thoughtsTokenCount" -> 531, "totalTokenCount" -> 539)
+      )
+    )
+    stopped.left.toOption.get match {
+      case e: org.llm4s.error.ContentFilteredError =>
+        e.usage.map(u => (u.promptTokens, u.completionTokens, u.totalOutputTokens)) shouldBe Some((8, 0, 531))
+      case other => fail(s"expected a ContentFilteredError, got $other")
+    }
+  }
+
   for (reason <- Seq("SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "OTHER", "IMAGE_SAFETY"))
     it should s"fail, naming $reason, when a candidate ends with $reason and carries no text" in {
       val json = ujson.Obj(

@@ -125,6 +125,8 @@ final class CachingLLMClient private (
         val currentEmbedding = embeddingResponse.embeddings.head
         val now              = Instant.now(clock)
         val ttlNanos         = config.ttl.toNanos
+        // Built once and before the lock: it renders the definition of every tool
+        val requestKey = CompletionCacheKey.of(options)
 
         // Scan cache for semantic candidates and analyze them
         val (hit, missReason) = cache.synchronized {
@@ -140,11 +142,8 @@ final class CachingLLMClient private (
             .toList
 
           // Find the best valid match (Sim >= Threshold AND Options Match AND TTL Valid)
-          val requestKey = CompletionCacheKey.of(options)
           val validMatch = candidates
-            .filter { case (_, entry, _) =>
-              CompletionCacheKey.of(entry.options) == requestKey && isWithinTtl(entry.timestamp, ttlNanos, now)
-            }
+            .filter { case (_, entry, _) => entry.key == requestKey && isWithinTtl(entry.timestamp, ttlNanos, now) }
             .maxByOption(_._3)
 
           validMatch match {
@@ -156,7 +155,7 @@ final class CachingLLMClient private (
               } else {
                 // We have matches with high similarity, but they are invalid.
                 // Check if any would have been valid except for TTL (i.e., Options matched)
-                if (candidates.exists(c => CompletionCacheKey.of(c._2.options) == requestKey))
+                if (candidates.exists(_._2.key == requestKey))
                   TraceEvent.CacheMissReason.TtlExpired
                 else TraceEvent.CacheMissReason.OptionsMismatch
               }
@@ -181,7 +180,7 @@ final class CachingLLMClient private (
                 logger.warn(s"Failed to emit cache miss trace event: ${err.message}")
               }
             }
-            executeAndCache(conversation, options, currentEmbedding)
+            executeAndCache(conversation, options, currentEmbedding, requestKey)
         }
 
       case Right(_) =>
@@ -214,12 +213,13 @@ final class CachingLLMClient private (
   private def executeAndCache(
     conversation: Conversation,
     options: CompletionOptions,
-    embedding: Seq[Double]
+    embedding: Seq[Double],
+    key: CompletionCacheKey
   ): Result[Completion] =
     baseClient.complete(conversation, options).map { completion =>
       // Key is not used for lookup (we use embedding similarity scan), but required for the Map.
       // Random UUID is sufficient and ensures uniqueness in the LRU cache.
-      cache.put(java.util.UUID.randomUUID().toString, CacheEntry(embedding, completion, Instant.now(clock), options))
+      cache.put(java.util.UUID.randomUUID().toString, CacheEntry(embedding, completion, Instant.now(clock), key))
       completion
     }
 

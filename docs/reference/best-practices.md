@@ -6,7 +6,6 @@ nav_order: 29
 description: "Each OpenSSF Best Practices passing criterion, marked Met, Unmet or N/A for LLM4S with the file, workflow or page that proves it."
 search_title: "LLM4S and the OpenSSF Best Practices passing criteria"
 cites_open_issues: [2307]
-cites_closed_issues: [1408, 1465]
 type: evaluate
 ---
 

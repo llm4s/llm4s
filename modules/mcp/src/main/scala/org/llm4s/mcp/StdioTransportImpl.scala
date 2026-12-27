@@ -392,7 +392,7 @@ class StdioTransportImpl(
    * that find the server gone start one process between them (#3077). `request` is checked against the handshake
    * gate: a restarted server gets `initialize` first, and any other request is refused unsent with
    * [[MCPSessionLost]], so the client can run the handshake and retry it without the server having run it twice.
-   * After [[close]] there is none, and none is started: nobody would stop it (#3082).
+   * After [[close]] none is started: nobody would stop it.
    */
   private def childFor(request: Option[JsonRpcRequest]): Result[Child] = startLock.synchronized {
     val running = child match {
@@ -554,10 +554,7 @@ class StdioTransportImpl(
       }
     }
 
-  /**
-   * Stops the server and every process it started, and fails any call still waiting. The transport stays closed: a
-   * message sent on it afterwards is refused.
-   */
+  /** Stops the server and every process it started, and fails any call still waiting, or made from now on. */
   override def close(): Unit = {
     logger.info(s"StdioTransport($name) closing process and streams")
     val stopped = startLock.synchronized {

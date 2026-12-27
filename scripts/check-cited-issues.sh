@@ -1,35 +1,33 @@
 #!/usr/bin/env bash
-# Fails when a docs page links an llm4s issue without saying how it cites it, or cites an issue as open and the issue is
-# closed, or as done and it is open (#2290, #2833).
+# Fails when a docs page says an llm4s issue is not done yet and the issue is closed (#2290, #2833, #3714).
 #
-# docs/guide/comparison.md described six closed issues as missing features for weeks, and guide/java.md, spring-boot.md
-# and quarkus.md cited four closed issues as open, because nothing noticed when they closed. Every page that links an
-# issue of llm4s/llm4s (https://github.com/llm4s/llm4s/issues/N) declares, in its front matter, how it cites each one:
+# docs/guide/comparison.md described six closed issues as missing features for weeks, because nothing noticed when they
+# closed. A page that says something is not done yet links the issue (https://github.com/llm4s/llm4s/issues/N) and
+# lists it in its front matter:
 #
 #   cites_open_issues: [1442]          # "is an open issue", "tracked in", "not yet": each must still be open
-#   cites_closed_issues: [1475, 1493]  # "added in", "fixed by": each must be closed
-#   cites_issues: [2341]               # a pointer whose state the text does not depend on ("see #2341"): any state
-#   cites_issues: all                  # every link is such a pointer: a release post, a migration guide, an RFC
 #
-# and this check fails when
-#   - a page links an issue that no list names, so a new citation cannot skip the check;
-#   - a listed issue is not linked on the page (a stale list), or is in two lists;
-#   - a cites_open_issues issue is closed, or a cites_closed_issues issue is open: the page needs refreshing.
-#
-# The declaration is required rather than inferred because a link alone does not say what the text claims about the
-# issue: only the author knows whether "(#1472)" means "tracked in" or "added in".
+# Other issue links need no declaration. This check fails when a listed issue is closed, or is not linked on the page.
+# When it reads states for all pages, it also notes links to open issues that the page does not list, without failing.
 #
 # Pages checked: by default every page the site serves (docs/**/*.md, except under a `_` directory other than _posts
 # and the paths `exclude:` in docs/_config.yml names, as scripts/check-doc-seo.sh reads them); or the pages given.
 #
-# The states come from the GitHub REST API through `gh api` (GH_TOKEN must be set in CI), each issue read once. CI runs
-# this weekly and on pull requests that touch docs/ (.github/workflows/docs-cited-issues.yml). `--offline` checks only
-# the declarations, with no network: Quick Checks and scripts/check-docs.sh run it so. scripts/test-check-cited-issues.sh
-# runs it against a fake `gh`.
+# `--pr N` checks only the issues pull request N closes (#3714): it fails when a page still cites one of them as open, so
+# the pull request that closes an issue updates the pages. No other issue's state can fail it, and if GitHub cannot be
+# read it says "Could not check" and passes.
 #
-# Usage: scripts/check-cited-issues.sh [--offline] [page.md ...]
+# The states come from the GitHub GraphQL API through `gh api` (GH_TOKEN must be set in CI), up to 100 issues per query,
+# and a failed call is retried once. CI runs
+# `--pr` on pull requests, and the all-pages check (scripts/report-cited-issues-drift.sh) weekly and when an issue is
+# closed or reopened (.github/workflows/docs-cited-issues.yml). `--offline` checks only the declarations, with no
+# network: Quick Checks and scripts/check-docs.sh run it so. scripts/test-check-cited-issues.sh runs it against a fake
+# `gh`.
+#
+# Usage: scripts/check-cited-issues.sh [--offline | --pr <number>] [page.md ...]
 #   GH        the gh executable (default: gh)
 #   REPO      the repository the issues belong to (default: llm4s/llm4s)
+#   RETRY_DELAY seconds to wait before retrying a failed call (default: 5)
 #   DOCS_ROOT the repository root whose docs/ are checked by default (default: this script's)
 set -euo pipefail
 
@@ -37,9 +35,14 @@ REPO_ROOT="${DOCS_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 GH="${GH:-gh}"
 REPO="${REPO:-llm4s/llm4s}"
 OFFLINE=false
+PR=""
 if [ "${1:-}" = "--offline" ]; then
   OFFLINE=true
   shift
+elif [ "${1:-}" = "--pr" ]; then
+  PR="${2:-}"
+  [[ "$PR" =~ ^[0-9]+$ ]] || { echo "--pr needs a pull request number" >&2; exit 2; }
+  shift 2
 fi
 
 pages=()
@@ -85,18 +88,40 @@ front_matter_list() {
 errors=0
 fail() { echo "ERROR: $*" >&2; errors=$((errors + 1)); }
 
-STATES="$(mktemp)"
-trap 'rm -f "$STATES"' EXIT
-# The state of issue $1, read once per run.
-state_of() {
-  local n="$1" s
-  s="$(sed -nE "s/^$n (.*)/\1/p" "$STATES")"
-  if [ -z "$s" ]; then
-    s="$("$GH" api "repos/$REPO/issues/$n" --jq .state)" || { echo "Could not read the state of #$n" >&2; exit 2; }
-    echo "$n $s" >> "$STATES"
-  fi
-  echo "$s"
+# Runs a GraphQL query on $REPO and prints the JSON reply, retrying once. When a number does not exist, GitHub answers
+# for all the others, adds an error and `gh` exits 1: that reply is used. Any other error is a failed call.
+graphql() {
+  local query="query { repository(owner: \"${REPO%/*}\", name: \"${REPO#*/}\") { $1 } }" out attempt
+  for attempt in 1 2; do
+    if out="$("$GH" api graphql -f query="$query")" ||
+      jq -e '(.data.repository | type) == "object" and all(.errors[]; .type == "NOT_FOUND")' <<< "$out" > /dev/null 2>&1; then
+      printf '%s\n' "$out"
+      return 0
+    fi
+    [ "$attempt" -eq 2 ] || sleep "${RETRY_DELAY:-5}"
+  done
+  return 1
 }
+
+# Prints "<number> <state>" for each issue number given, 100 to a query. A merged pull request counts as closed, and a number
+# that does not exist is "unknown".
+read_states() {
+  local fields n reply
+  while [ $# -gt 0 ]; do
+    fields=""
+    for n in "${@:1:100}"; do
+      fields+=" i$n: issueOrPullRequest(number: $n) { ... on Issue { state } ... on PullRequest { state } }"
+    done
+    shift "$(($# < 100 ? $# : 100))"
+    reply="$(graphql "$fields")" || return 1
+    jq -r '.data.repository | to_entries[] |
+      "\(.key[1:]) \(if .value == null then "unknown" else .value.state | ascii_downcase | sub("merged"; "closed") end)"' <<< "$reply" ||
+      return 1
+  done
+}
+
+open_claims=()   # "<issue> <page>"
+unlisted=()      # "<issue> <page>": linked, not listed
 
 checked=0
 for page in "${pages[@]}"; do
@@ -104,49 +129,60 @@ for page in "${pages[@]}"; do
   name="${page#"$REPO_ROOT"/}"
   linked="$(grep -oE "https://github\.com/${REPO}/issues/[0-9]+" "$page" | sed -E 's#.*/##' | sort -un || true)"
   open_list="$(front_matter_list cites_open_issues "$page" | sort -un)"
-  closed_list="$(front_matter_list cites_closed_issues "$page" | sort -un)"
-  any_value="$(front_matter_value cites_issues "$page")"
-  any_list="$(front_matter_list cites_issues "$page" | sort -un)"
-  all=false
-  [ "$any_value" = "all" ] && all=true
-  [ -n "$linked$open_list$closed_list$any_list" ] || [ "$all" = true ] || continue
+  [ -n "$linked$open_list" ] || continue
   checked=$((checked + 1))
 
-  if [ "$all" = true ]; then
-    [ -z "$open_list$closed_list" ] ||
-      fail "$name declares cites_issues: all, so it cannot also list issues as open or closed"
-    [ -n "$linked" ] || fail "$name declares cites_issues: all but links no issue: remove it"
-    continue
-  fi
-  for n in $linked; do
-    if ! grep -qx "$n" <<< "$open_list" && ! grep -qx "$n" <<< "$closed_list" && ! grep -qx "$n" <<< "$any_list"; then
-      fail "$name links #$n, which neither cites_open_issues, cites_closed_issues nor cites_issues lists"
-    fi
-  done
-  for n in $open_list $closed_list $any_list; do
-    grep -qx "$n" <<< "$linked" || fail "$name lists #$n in its front matter but does not link it"
-  done
-  for n in $(printf '%s\n' $open_list $closed_list $any_list | sort -n | uniq -d); do
-    fail "$name lists #$n in more than one of cites_open_issues, cites_closed_issues and cites_issues"
-  done
-
-  [ "$OFFLINE" = false ] || continue
   for n in $open_list; do
-    state="$(state_of "$n")"
-    [ "$state" = "open" ] || fail "$name cites #$n as open, but it is $state: update the page and move it to cites_closed_issues"
+    grep -qx "$n" <<< "$linked" || fail "$name lists #$n in its front matter but does not link it"
+    open_claims+=("$n $name")
   done
-  for n in $closed_list; do
-    state="$(state_of "$n")"
-    [ "$state" = "closed" ] || fail "$name cites #$n as closed, but it is $state"
+  for n in $linked; do
+    grep -qx "$n" <<< "$open_list" || unlisted+=("$n $name")
   done
 done
+
+if [ -n "$PR" ]; then
+  filter=".data.repository.pullRequest.closingIssuesReferences.nodes[] | select(.repository.nameWithOwner == \"$REPO\") | .number"
+  if reply="$(graphql "pullRequest(number: $PR) { closingIssuesReferences(first: 100) { nodes { number repository { nameWithOwner } } } }")" &&
+    closing="$(jq -r "$filter" <<< "$reply")"; then
+    for claim in ${open_claims[@]+"${open_claims[@]}"}; do
+      n="${claim%% *}"
+      ! grep -qx "$n" <<< "$closing" ||
+        fail "${claim#* } cites #$n as open, but this pull request closes it: update the page and remove it from cites_open_issues"
+    done
+  else
+    echo "Could not check: the issues pull request #$PR closes could not be read from GitHub." >&2
+    PR_UNREAD=true
+  fi
+elif [ "$OFFLINE" = false ]; then
+  wanted="$(printf '%s\n' ${open_claims[@]+"${open_claims[@]}"} | awk 'NF {print $1}' | sort -un)"
+  states="$(read_states $wanted)" || { echo "Could not read the issue states from GitHub" >&2; exit 2; }
+  for claim in ${open_claims[@]+"${open_claims[@]}"}; do
+    n="${claim%% *}"
+    state="$(sed -nE "s/^$n (.*)/\1/p" <<< "$states")"
+    [ "$state" = "open" ] || fail "${claim#* } cites #$n as open, but it is ${state:-unknown}: update the page and remove it from cites_open_issues"
+  done
+  # Advisory, read separately so that a bad link here cannot stop the check above.
+  wanted="$(printf '%s\n' ${unlisted[@]+"${unlisted[@]}"} | awk 'NF {print $1}' | sort -un)"
+  if states="$(read_states $wanted)"; then
+    for claim in ${unlisted[@]+"${unlisted[@]}"}; do
+      n="${claim%% *}"
+      ! grep -qx "$n open" <<< "$states" || echo "NOTE: ${claim#* } links open issue #$n without listing it"
+    done
+  else
+    echo "Could not check: links to unlisted issues." >&2
+  fi
+fi
 
 if [ "$errors" -gt 0 ]; then
   echo "$errors problem(s) with cited issues." >&2
   exit 1
 fi
-if [ "$OFFLINE" = true ]; then
-  echo "Every linked issue is declared ($checked page(s) cite issues; states not checked: --offline)."
+if [ -n "$PR" ]; then
+  [ "${PR_UNREAD:-false}" = true ] ||
+    echo "No page cites as open an issue pull request #$PR closes ($checked page(s) cite issues)."
+elif [ "$OFFLINE" = true ]; then
+  echo "Every listed issue is linked ($checked page(s) cite issues; states not checked: --offline)."
 else
   echo "Cited issues are in the state their pages say ($checked page(s) cite issues)."
 fi

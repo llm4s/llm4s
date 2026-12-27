@@ -23,16 +23,7 @@ object TypedToolFixtures {
     case add, subtract, multiply, divide, power, sqrt, percentage, abs, min, max, modulo
   }
 
-  // The calculator's parameters as its hand-built schema declares them: `b` is required there.
-  @description("Calculator parameters")
-  case class CalculatorAsDeclared(
-    @description("Mathematical operation to perform") operation: Operation,
-    @description("First operand (required for all operations)") a: Double,
-    @description("Second operand (required for binary operations, optional for unary like sqrt/abs)") b: Double
-  ) derives SchemaOf,
-        ReadWriter
-
-  // The calculator's parameters as its handler reads them: `b` may be left out.
+  // The calculator's parameters as its hand-built schema declares them: `b` may be left out.
   @description("Calculator parameters")
   case class CalculatorArgs(
     @description("Mathematical operation to perform") operation: Operation,
@@ -143,24 +134,15 @@ class TypedToolSpec extends AnyFlatSpec with Matchers {
     typedAdd.toolDefinition(strict = false) shouldBe handBuiltAdd.toolDefinition(strict = false)
   }
 
-  it should "send the hand-built calculator's schema for the parameters as it declares them (golden)" in {
-    val typed = built(
-      Tool.of[CalculatorAsDeclared, String]("calculator", calculator.description)(_ => Right("unused"))
-    )
+  it should "send the hand-built calculator's schema in strict mode (golden)" in {
+    val typed = built(Tool.of[CalculatorArgs, String]("calculator", calculator.description)(_ => Right("unused")))
     typed.toolDefinition(strict = true) shouldBe calculator.toolDefinition(strict = true)
-    typed.toolDefinition(strict = false) shouldBe calculator.toolDefinition(strict = false)
   }
 
-  it should "differ from the hand-built calculator only in letting the optional operand be null or absent" in {
-    val typed = built(Tool.of[CalculatorArgs, String]("calculator", calculator.description)(_ => Right("unused")))
-
-    val strict = calculator.toolDefinition(strict = true)
-    strict("function")("parameters")("properties")("b")("type") = ujson.Arr("number", "null")
-    typed.toolDefinition(strict = true) shouldBe strict
-
+  it should "differ from the hand-built calculator's relaxed schema only in letting the optional operand be null" in {
+    val typed   = built(Tool.of[CalculatorArgs, String]("calculator", calculator.description)(_ => Right("unused")))
     val relaxed = calculator.toolDefinition(strict = false)
     relaxed("function")("parameters")("properties")("b")("type") = ujson.Arr("number", "null")
-    relaxed("function")("parameters")("required") = ujson.Arr("operation", "a")
     typed.toolDefinition(strict = false) shouldBe relaxed
   }
 

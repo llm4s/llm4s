@@ -1,5 +1,6 @@
 package org.llm4s.eval
 
+import org.llm4s.error.ProcessingError
 import org.llm4s.eval.dataset.{ Dataset, DatasetId, Example, ExampleId }
 import org.scalatest.BeforeAndAfterEach
 import org.scalatest.flatspec.AnyFlatSpec
@@ -140,6 +141,34 @@ class DatasetFileSpec extends AnyFlatSpec with Matchers with BeforeAndAfterEach 
     result.isLeft shouldBe true
     result.left.map(_.message).swap.toOption.get should include("q1")
     Files.exists(p) shouldBe false
+  }
+
+  it should "return a Left naming the example when a writer throws, and leave the file as it was" in {
+    final case class Fragile(text: String)
+    val refused = new IllegalStateException("cannot encode bad")
+    implicit val w: upickle.default.Writer[Fragile] =
+      upickle.default.writer[String].comap[Fragile](f => if (f.text == "bad") throw refused else f.text)
+
+    val fine         = Example[Fragile, Fragile](ExampleId("fine"), Fragile("x"), Some(Fragile("y")))
+    val badInput     = Example[Fragile, Fragile](ExampleId("q7"), Fragile("bad"), None)
+    val badReference = Example[Fragile, Fragile](ExampleId("q7"), Fragile("x"), Some(Fragile("bad")))
+
+    Seq(badInput, badReference).foreach { bad =>
+      val p = file("golden.jsonl", "old content\n")
+      DatasetFile.writeJsonl(ds(fine, bad), p) match {
+        case Left(e: ProcessingError) =>
+          e.message should include("golden.jsonl")
+          e.message should include("q7")
+          e.message should include("cannot encode bad")
+          e.cause shouldBe Some(refused)
+        case other => fail(s"expected a ProcessingError, got $other")
+      }
+      read(p) shouldBe "old content\n"
+      val listing = Files.list(dir)
+      val names   = listing.iterator().asScala.map(_.getFileName.toString).toList
+      listing.close()
+      names shouldBe List("golden.jsonl")
+    }
   }
 
   it should "return a Left when the directory does not exist" in {

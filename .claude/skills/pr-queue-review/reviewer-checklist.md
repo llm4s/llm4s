@@ -98,7 +98,7 @@ Ask for both if either is missing. Durable events carry no message content (CLAU
 
 ## Docs and changelog
 - **Changelog.** A fragment in `changelog.d/<area>/<issue>.md`, 1–2 lines; a fix to unreleased work edits that issue's fragment instead. Samples and test-only PRs usually add none.
-- **Docs pages.** Each page has a 50–170 character `description`, and any cited issue is in `cites_*` front matter. A spec copying a page's code uses `guide-block` markers. Run `scripts/check-docs.sh` when docs change.
+- **Docs pages.** Each page has a 50–170 character `description`, and an issue the page calls not done yet is in `cites_open_issues`. A spec copying a page's code uses `guide-block` markers. Run `scripts/check-docs.sh` when docs change.
 
 ## Report
 Per PR:

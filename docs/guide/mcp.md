@@ -283,8 +283,8 @@ under `Report`, and a warning says so once.
 ## Using a server without an agent
 
 To call a server's tools yourself, construct an `MCPClientImpl`, run the handshake with `initialize()`, then list the
-tools with `getTools()`. Each tool calls the server when it runs. The client is not thread-safe, and `close()` closes
-its transport:
+tools with `getTools()`. Each tool calls the server when it runs. Calls may run at the same time, and `close()` may be
+called while they do: it closes the connection, and a call that still needs one fails:
 
 ```scala
 import org.llm4s.mcp.{ MCPClientImpl, MCPServerConfig }

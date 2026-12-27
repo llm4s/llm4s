@@ -216,6 +216,37 @@ class LinearTimeSpec extends AnyFlatSpec with Matchers {
     failure.getMessage should include("re-measurements")
   }
 
+  it should "measure again after a reading over the bound, and pass if the second is within it (#4238)" in {
+    val clock     = new SimulatedClock(SimulatedTick, start = Duration.Zero)
+    var largeRuns = 0
+    // 3 warm-up runs and 3 samples of the large input read 10x, every later one 4x
+    val scaling = LinearTime.assertLinearOn(clock, "slow once", 1L, 4L) { units =>
+      if (units == 1L) clock.charge(200.millis)
+      else {
+        largeRuns += 1
+        clock.charge(if (largeRuns <= 6) 2000.millis else 800.millis)
+      }
+    }
+    largeRuns shouldBe 9
+    scaling.ratio should be < 8.0
+  }
+
+  it should "fail when the second measurement is over the bound too (#4238)" in {
+    val clock     = new SimulatedClock(SimulatedTick, start = Duration.Zero)
+    var largeRuns = 0
+    val failure = intercept[TestFailedException] {
+      LinearTime.assertLinearOn(clock, "always quadratic", 1L, 4L) { units =>
+        if (units == 1L) clock.charge(200.millis)
+        else {
+          largeRuns += 1
+          clock.charge(3200.millis)
+        }
+      }
+    }
+    largeRuns shouldBe 9
+    failure.getMessage should include("always quadratic: not linear on two measurements")
+  }
+
   it should "charge the small and the large input the same overhead a run, so a sub-microsecond op reads its own ratio" taggedAs PerformanceTest in {
     // The op's cost does not depend on its input: any ratio well above 1 is the harness's own overhead,
     // charged to one input and not the other - a clock read per run costs more than this op does (#1736).

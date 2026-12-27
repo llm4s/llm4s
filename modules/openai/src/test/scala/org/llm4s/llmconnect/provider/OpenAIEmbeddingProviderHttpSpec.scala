@@ -104,7 +104,30 @@ class OpenAIEmbeddingProviderHttpSpec extends AnyFlatSpec with Matchers {
       "https://proxy.example/openai/v1/embeddings"
   }
 
-  "OpenAIEmbeddingProvider" should "leave usage empty when the reply has none" in {
+  "OpenAIEmbeddingProvider" should "post to the configured path under the base URL, adding no /v1 of its own" in {
+    val cases = Seq(
+      ("https://gateway.example/serving", "/embeddings", "https://gateway.example/serving/embeddings"),
+      ("https://gateway.example/serving/", "embeddings", "https://gateway.example/serving/embeddings"),
+      ("https://gateway.example/v1", "/models/e5/embed", "https://gateway.example/v1/models/e5/embed"),
+      ("https://gateway.example", "/embed?version=2", "https://gateway.example/embed?version=2"),
+      ("https://gateway.example", " ", "https://gateway.example/v1/embeddings")
+    )
+    cases.foreach { case (baseUrl, path, url) =>
+      val http = new MockHttpClient(HttpResponse(200, """{"data":[{"embedding":[1.0]},{"embedding":[2.0]}]}"""))
+      val result = OpenAIEmbeddingProvider
+        .build(
+          config(baseUrl).withExtras(Map("path" -> path)),
+          EmbeddingBuildContext(EmbeddingClientOptions.default.withHttpClient(http))
+        )
+        .flatMap(_.embed(request))
+      withClue(s"$baseUrl and '$path': ") {
+        result.map(_.embeddings) shouldBe Right(Seq(Vector(1.0), Vector(2.0)))
+        http.lastUrl shouldBe Some(url)
+      }
+    }
+  }
+
+  it should "leave usage empty when the reply has none" in {
     val reply = """{"data":[{"embedding":[1.0]},{"embedding":[2.0]}]}"""
     withServer("/v1/embeddings")(ex => sendJsonResponse(ex, 200, reply)) { baseUrl =>
       provider(baseUrl).embed(request).map(_.usage) shouldBe Right(None)

@@ -4,6 +4,7 @@ import org.llm4s.annotation.Experimental
 import java.util.Locale
 import org.llm4s.llmconnect.model._
 import org.llm4s.types.Result
+import org.llm4s.util.CodePointBoundary
 import org.slf4j.LoggerFactory
 
 /**
@@ -181,7 +182,8 @@ final case class CompressionRule private (name: String, transform: Seq[Message] 
  * The text rules leave user messages alone: they rewrite assistant text only.
  *
  *  - '''removeRedundantPhrases''': Removes "as I mentioned before", "like I said"
- *  - '''compressRepetitiveContent''': Deduplicates repeated sentences with "×N" markers
+ *  - '''compressRepetitiveContent''': Deduplicates repeated sentences with "×N" markers, keeping the line breaks
+ *    between the others; text with a code block or JSON in it is left alone
  *  - '''truncateVerboseResponses''': Summarizes very long assistant responses
  *  - '''removeFillerWords''': Cleans "um", "well", "you know" from transcripts
  *  - '''consolidateExamples''': Merges runs of example messages of one type (user, or assistant without tool calls)
@@ -270,16 +272,21 @@ object CompressionRule {
     }
   }
 
+  /**
+   * Brings `content` within `targetTokens`, as `truncateAtWordBoundary` counts them. Up to three sentences are cut at a
+   * word boundary. Longer content keeps its first and last sentences around a marker, and that summary is cut too when
+   * it is still over the cap (#4076).
+   */
   private def summarizeContent(content: String, targetTokens: Int): String = {
     val sentences = content.split("\\.\\s+").filter(_.trim.nonEmpty)
     sentences.length match {
-      case 1           => truncateAtWordBoundary(content, targetTokens)
-      case n if n <= 3 => content
+      case n if n <= 3 => truncateAtWordBoundary(content, targetTokens)
       case n =>
         val firstSentence = sentences.head
-        val lastSentence  = sentences.last
-        val middleCount   = n - 2
-        s"$firstSentence. ...[summarized $middleCount sentences]... $lastSentence."
+        // The split leaves the content's own final full stop on the last sentence.
+        val lastSentence = if (sentences.last.endsWith(".")) sentences.last else s"${sentences.last}."
+        val middleCount  = n - 2
+        truncateAtWordBoundary(s"$firstSentence. ...[summarized $middleCount sentences]... $lastSentence", targetTokens)
     }
   }
 
@@ -288,7 +295,8 @@ object CompressionRule {
     val targetChars         = targetTokens * approxCharsPerToken
     if (content.length <= targetChars) content
     else {
-      val truncated = content.take(targetChars)
+      // Never ends inside a surrogate pair, so the model is not sent half an emoji (#4076).
+      val truncated = CodePointBoundary.take(content, targetChars)
       val lastSpace = truncated.lastIndexOf(' ')
       val finalCut  = if (lastSpace > targetChars * 0.8) truncated.take(lastSpace) else truncated
       s"$finalCut...[content capped for length]"
@@ -444,29 +452,61 @@ object CompressionRule {
   ).map(phrase => ("(?im)(?:^|(?<=[.!?]\\s{1,16}))" + java.util.regex.Pattern.quote(phrase) + ",\\s*(\\p{L})?").r)
 
   private def reduceRepetition(content: String): String = {
-    val sentences = content.split("\\.\\s+").filter(_.trim.nonEmpty)
-    if (sentences.length <= 1) content
-    else deduplicateWithCounts(sentences.toIndexedSeq).mkString(". ") + "."
+    val sentences = sentencesOf(content)
+    if (sentences.length <= 1 || holdsCodeOrJson(content)) content
+    else {
+      val kept = deduplicateWithCounts(sentences)
+      if (kept.length == sentences.length) content
+      else kept.map { case (sentence, end) => sentence + end }.mkString.stripTrailing
+    }
+  }
+
+  private def holdsCodeOrJson(content: String): Boolean =
+    detectContentStructure(content, content.toLowerCase(Locale.ROOT)) match {
+      case ContentStructure.Code | ContentStructure.Json => true
+      case _                                             => false
+    }
+
+  // The full stop after the number of a list item ("2. Check the disk") ends no sentence.
+  private val SentenceEnd = "(?m)(?<!^[ \\t]{0,16}\\d{1,9})\\.\\s+".r
+
+  /**
+   * The sentences of `content`, each with its end as written: the full stop, if there is one, and the white space
+   * after it.
+   */
+  private def sentencesOf(content: String): Vector[(String, String)] = {
+    val ends = SentenceEnd.findAllMatchIn(content).toVector
+    val from = ends.lastOption.fold(0)(_.end)
+    val ended = (0 +: ends.map(_.end)).zip(ends).map { case (start, end) =>
+      (content.substring(start, end.start), end.matched)
+    }
+    val last = content.substring(from)
+    (ended :+ (last.stripSuffix(".") -> (if (last.endsWith(".")) "." else ""))).filter(_._1.trim.nonEmpty)
   }
 
   /**
    * Keeps the first occurrence of each sentence, in its original position, and
    * marks it with `[×N]` when the sentence occurs N > 1 times. Later copies are
-   * dropped; every other sentence is kept where it is.
+   * dropped; every other sentence is kept where it is. A dropped copy that ended
+   * a line or a paragraph still ends it.
    */
-  private def deduplicateWithCounts(sentences: Seq[String]): Seq[String] = {
+  private def deduplicateWithCounts(sentences: Seq[(String, String)]): Seq[(String, String)] = {
     val (_, kept, counts) =
-      sentences.foldLeft((Map.empty[String, Int], Vector.empty[String], Vector.empty[Int])) {
-        case ((firstIndex, kept, counts), sentence) =>
+      sentences.foldLeft((Map.empty[String, Int], Vector.empty[(String, String)], Vector.empty[Int])) {
+        case ((firstIndex, kept, counts), (sentence, end)) =>
           val normalized = normalizeSentence(sentence)
           firstIndex.get(normalized) match {
-            case None    => (firstIndex + (normalized -> kept.length), kept :+ sentence, counts :+ 1)
-            case Some(i) => (firstIndex, kept, counts.updated(i, counts(i) + 1))
+            case None => (firstIndex + (normalized -> kept.length), kept :+ (sentence -> end), counts :+ 1)
+            case Some(i) =>
+              val (last, lastEnd) = kept.last
+              val ended =
+                if (end.count(_ == '\n') > lastEnd.count(_ == '\n')) kept.init :+ (last -> end) else kept
+              (firstIndex, ended, counts.updated(i, counts(i) + 1))
           }
       }
     kept.zip(counts).map {
-      case (sentence, 1)     => sentence
-      case (sentence, count) => s"$sentence [×$count]"
+      case (sentence, 1)            => sentence
+      case ((sentence, end), count) => (s"$sentence [×$count]", end)
     }
   }
 

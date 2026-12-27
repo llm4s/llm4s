@@ -6,7 +6,6 @@ search_title: "Evaluate RAG pipelines in Scala with RAGAS metrics"
 parent: RAG and Data
 nav_order: 307
 grand_parent: User Guide
-cites_issues: [3018]
 type: guide
 module: llm4s-rag
 ---
@@ -618,7 +617,7 @@ When you update your document corpus, re-run benchmarks to verify quality.
 
 ## API Reference
 
-The signatures below are copied from `modules/rag/src/main/scala/org/llm4s/rag/`; Scaladoc and
+The signatures below are copied from `modules/rag-core/src/main/scala/org/llm4s/rag/`; Scaladoc and
 method bodies are omitted.
 
 ### RAGASEvaluator

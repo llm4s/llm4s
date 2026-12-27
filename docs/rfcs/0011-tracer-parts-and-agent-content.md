@@ -6,7 +6,6 @@ description: "Tracing.parts and TraceEvent.agentContent: additive 1.x changes th
 parent: RFCs
 grand_parent: Reference
 nav_exclude: true
-cites_issues: all
 type: project
 since: 1.1.0
 ---

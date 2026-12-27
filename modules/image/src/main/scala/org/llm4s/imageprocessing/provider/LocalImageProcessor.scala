@@ -203,9 +203,10 @@ class LocalImageProcessor(
     allocate("rotate", newWidth, newHeight, typeFor(image)).map { rotatedImage =>
       val g2d = rotatedImage.createGraphics()
       g2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
-      g2d.translate(newWidth / 2, newHeight / 2)
+      // the exact centres: rounded, an odd side is moved by a pixel, which cuts one edge off and leaves a blank line
+      g2d.translate(newWidth / 2.0, newHeight / 2.0)
       g2d.rotate(radians)
-      g2d.translate(-image.getWidth / 2, -image.getHeight / 2)
+      g2d.translate(-image.getWidth / 2.0, -image.getHeight / 2.0)
       g2d.drawImage(image, 0, 0, null)
       g2d.dispose()
       rotatedImage

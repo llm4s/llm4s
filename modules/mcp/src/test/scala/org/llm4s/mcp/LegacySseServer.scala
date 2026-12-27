@@ -30,6 +30,9 @@ final class LegacySseServer(
   val requests = new ConcurrentLinkedQueue[(String, String, Map[String, String])]()
   val posted   = new ConcurrentLinkedQueue[ujson.Value]()
 
+  /** How many event streams are open now: one the client has let go of is noticed at its next keep-alive. */
+  def openStreams: Int = streams.size
+
   /** How many event streams have been opened. */
   @volatile var streamsOpened = 0
 

@@ -5,19 +5,20 @@ import org.llm4s.it.tags.Docker
 import org.llm4s.knowledgegraph.{ Edge, Graph, Node }
 import org.llm4s.knowledgegraph.extraction.{ DocumentSource, KnowledgeGraphGenerator }
 import org.llm4s.knowledgegraph.query.{ GraphQAConfig, GraphQAPipeline }
-import org.llm4s.knowledgegraph.storage.{ Direction, InMemoryGraphStore, TraversalConfig }
+import org.llm4s.knowledgegraph.storage.{ Direction, InMemoryGraphStore, NameLookup, TraversalConfig }
 import org.llm4s.security.Secret
 import org.llm4s.testkit.{ Reply, ScriptedLLMClient }
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.funsuite.AnyFunSuite
 import org.scalatest.matchers.should.Matchers
 
+import java.sql.{ Connection, SQLException }
 import scala.concurrent.duration._
 import scala.util.Using
 
 /**
  * What [[PostgresGraphStore]] promises beyond the shared contract (#2985), against a live PostgreSQL: the versioned
- * schema, opening it without DDL rights, durability across stores, schema isolation, all-or-nothing batches, the call
+ * schema and its upgrade, opening it without DDL rights, durability across stores, schema isolation, all-or-nothing batches, the call
  * timeout, cascades into the provenance tables, `String` order where the database's differs, and the knowledge-graph
  * pipelines running on it unchanged. Tier 2 (`@Docker`): see
  * `PgCheckpointerDb`; the tests cancel unless `POSTGRES_TEST_ENABLED=true`.
@@ -63,10 +64,10 @@ class PostgresGraphStoreSpec extends AnyFunSuite with Matchers with BeforeAndAft
 
   private def count(sql: String): Long = PgCheckpointerDb.scalar(sql)(_.getLong(1))
 
-  test("a fresh schema is created at version 1 with the graph and provenance tables, and reopening keeps the data") {
+  test("a fresh schema is created at version 2 with the graph and provenance tables, and reopening keeps the data") {
     val config = freshConfig()
     Using.resource(open(config))(store => ok(store.upsertNode(Node("a", "P", Map("k" -> ujson.Str("v"))))))
-    count(s"SELECT version FROM ${config.schema}.kg_schema_version") shouldBe 1L
+    count(s"SELECT version FROM ${config.schema}.kg_schema_version") shouldBe 2L
     Seq("kg_nodes", "kg_edges", "kg_node_sources", "kg_edge_sources").foreach { table =>
       count(
         s"SELECT count(*) FROM information_schema.tables WHERE table_schema = '${config.schema}' AND table_name = '$table'"
@@ -91,17 +92,148 @@ class PostgresGraphStoreSpec extends AnyFunSuite with Matchers with BeforeAndAft
     refused.left.map(_.message).swap.toOption.get should include("version 99")
   }
 
-  test("a role with only DML rights opens a schema that is already current, and cannot create one") {
+  // ---- the upgrade from version 1 (#2985) ----
+
+  /** Writes a node as 1.1 does, which does not know `name_words`. */
+  private def writeAsVersion1(c: Connection, config: PostgresGraphStoreConfig, node: Node): Unit =
+    Using.resource(
+      c.prepareStatement(
+        s"INSERT INTO ${config.schema}.kg_nodes (id, label, properties) VALUES (?, ?, ?::jsonb) " +
+          "ON CONFLICT (id) DO UPDATE SET label = EXCLUDED.label, properties = EXCLUDED.properties"
+      )
+    ) { st =>
+      st.setString(1, node.id)
+      st.setString(2, node.label)
+      st.setString(3, ujson.Obj.from(node.properties).render())
+      st.executeUpdate(): Unit
+    }
+
+  /** The schema as 1.1 creates it, holding `nodes`. */
+  private def version1(nodes: Seq[Node]): PostgresGraphStoreConfig = {
+    val config = freshConfig()
+    val sql    = new PostgresGraphSql(config.schema)
+    (Seq(
+      sql.createSchema,
+      sql.createVersionTable
+    ) ++ sql.createV1 :+ s"INSERT INTO ${sql.version} (version) VALUES (1)")
+      .foreach(PgCheckpointerDb.execute)
+    PgCheckpointerDb.withConnection { c =>
+      c.setAutoCommit(false)
+      nodes.foreach(writeAsVersion1(c, config, _))
+      c.commit()
+    }
+    config
+  }
+
+  private def named(id: String, name: String): Node = Node(id, "N", Map("name" -> ujson.Str(name)))
+
+  private def versionOf(config: PostgresGraphStoreConfig): Long =
+    count(s"SELECT version FROM ${config.schema}.kg_schema_version")
+
+  private def nameWordColumns(config: PostgresGraphStoreConfig): Long =
+    count(
+      "SELECT count(*) FROM information_schema.columns " +
+        s"WHERE table_schema = '${config.schema}' AND column_name = 'name_words'"
+    )
+
+  test("a version 1 schema is upgraded: every node is found by its name, as in memory, and nothing else changes") {
+    // one word of 5,000 characters: more than PostgreSQL can index whole
+    val long = Iterator.iterate(7L)(x => (x * 48271) % 2147483647L).map(_.toHexString).take(700).mkString.take(5000)
+    val nodes = (1 to 2500).map(i => named(f"n$i%04d", s"Firm $i, Unit ${i % 7}")) ++
+      Seq(named("long", long), named("who", "The Who"), Node("doc__bob", "P", Map("age" -> ujson.Num(7))))
+    val graph  = Graph(nodes.map(n => n.id -> n).toMap, Nil)
+    val config = version1(nodes)
+    val lookup = NameLookup(Seq("firm 2500", "unit 3", "WHO", "bob", long, long.take(200) + "x", "nobody"), limit = 20)
+    Using.resource(open(config)) { store =>
+      versionOf(config) shouldBe 2L
+      ok(store.loadAll()) shouldBe graph
+      val found = ok(store.findByName(lookup))
+      found shouldBe ok(new InMemoryGraphStore(graph).findByName(lookup))
+      found.map(_.size) shouldBe Seq(1, 20, 1, 1, 1, 1, 0)
+    }
+    Using.resource(open(config))(store => ok(store.findByName(lookup)).map(_.size).sum shouldBe 25)
+  }
+
+  test("after the upgrade a build that does not write the words can read and delete nodes, but not write them") {
+    val config = version1(Seq(named("a", "Old Name"), named("b", "Other")))
+    Using.resource(open(config)) { store =>
+      PgCheckpointerDb.withConnection { c =>
+        Seq(named("a", "New Name"), named("c", "Third")).foreach { node =>
+          intercept[SQLException](writeAsVersion1(c, config, node)).getSQLState shouldBe "23502" // not_null_violation
+        }
+      }
+      PgCheckpointerDb.execute(s"DELETE FROM ${config.schema}.kg_nodes WHERE id = 'b'")
+      ok(store.findByName(NameLookup(Seq("old", "new", "other", "third")))).map(_.map(_.id)) shouldBe
+        Seq(Seq("a"), Nil, Nil, Nil)
+      ok(store.upsertNode(named("a", "New Name")))
+      ok(store.findByName(NameLookup(Seq("old", "new")))).map(_.map(_.id)) shouldBe Seq(Nil, Seq("a"))
+    }
+  }
+
+  test("an upgrade that cannot lock the nodes changes nothing, and a later open does it") {
+    val config = version1(Seq(named("a", "Acme")))
+    PgCheckpointerDb.withConnection { reader =>
+      reader.setAutoCommit(false)
+      Using.resource(reader.createStatement())(_.execute(s"SELECT * FROM ${config.schema}.kg_nodes"))
+      val refused = PostgresGraphStore.open(
+        PgCheckpointerDb.jdbcUrl,
+        PgCheckpointerDb.user,
+        Secret(PgCheckpointerDb.password),
+        config.withCallTimeout(300.millis)
+      )
+      reader.rollback()
+      refused.left.map(_.message).swap.toOption.get should include("callTimeout")
+    }
+    (versionOf(config), nameWordColumns(config)) shouldBe ((1L, 0L))
+    Using.resource(open(config))(store => ok(store.findByName(NameLookup(Seq("acme")))).map(_.size) shouldBe Seq(1))
+  }
+
+  test("an upgrade that stopped after adding the column is finished by the next open") {
+    val config = version1(Seq(named("a", "Acme")))
+    new PostgresGraphSql(config.schema).addNameWords.foreach(PgCheckpointerDb.execute)
+    Using.resource(open(config))(store => ok(store.findByName(NameLookup(Seq("acme")))).map(_.size) shouldBe Seq(1))
+    versionOf(config) shouldBe 2L
+  }
+
+  test("several stores opening a version 1 schema at once all succeed") {
+    val config = version1((1 to 1500).map(i => named(s"n$i", s"Firm $i")))
+    val opened = (1 to 4).map(_ => scala.concurrent.Future(open(config))(scala.concurrent.ExecutionContext.global))
+    val stores = opened.map(f => scala.concurrent.Await.result(f, 60.seconds))
+    stores.map(s => ok(s.findByName(NameLookup(Seq("firm 1500")))).map(_.map(_.id))).distinct shouldBe
+      Seq(Seq(Seq("n1500")))
+    stores.foreach(_.close())
+  }
+
+  test("findByName can use the index on the words") {
+    withStore { (store, config) =>
+      ok(store.upsertNode(named("a", "Acme Corp")))
+      val plan = PgCheckpointerDb.withConnection { c =>
+        c.setAutoCommit(false)
+        Using.resource(c.createStatement())(_.execute("SET LOCAL enable_seqscan = off"))
+        Using.resource(c.prepareStatement("EXPLAIN " + new PostgresGraphSql(config.schema).findByName)) { st =>
+          st.setArray(1, c.createArrayOf("text", Array[AnyRef]("acme corp")))
+          st.setLong(2, 10L)
+          Using.resource(st.executeQuery()) { rs =>
+            Iterator.continually(rs).takeWhile(_.next()).map(_.getString(1)).mkString("\n")
+          }
+        }
+      }
+      plan should include("kg_nodes_name_words_idx")
+    }
+  }
+
+  test("a role with only DML rights opens a schema that is already current, and cannot create or upgrade one") {
     val config = freshConfig()
     open(config).close()
+    val old      = version1(Seq(named("a", "Acme")))
     val role     = s"llm4s_it_dml_${java.util.UUID.randomUUID().toString.replace("-", "").take(16)}"
     val password = "dml-only"
     roles.add(role)
     PgCheckpointerDb.execute(s"CREATE ROLE $role LOGIN PASSWORD '$password'")
-    PgCheckpointerDb.execute(s"GRANT USAGE ON SCHEMA ${config.schema} TO $role")
-    PgCheckpointerDb.execute(
-      s"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA ${config.schema} TO $role"
-    )
+    Seq(config, old).foreach { c =>
+      PgCheckpointerDb.execute(s"GRANT USAGE ON SCHEMA ${c.schema} TO $role")
+      PgCheckpointerDb.execute(s"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA ${c.schema} TO $role")
+    }
     def openAs(c: PostgresGraphStoreConfig) =
       PostgresGraphStore.open(PgCheckpointerDb.jdbcUrl, role, Secret(password), c)
 
@@ -111,6 +243,11 @@ class PostgresGraphStoreSpec extends AnyFunSuite with Matchers with BeforeAndAft
       ok(store.deleteNode("a"))
       ok(store.stats()).nodeCount shouldBe 1L
     }
+    // an upgrade needs the owner of the tables, and the role can open the store after it
+    openAs(old).left.map(_.message).swap.toOption.get should include("must be owner")
+    versionOf(old) shouldBe 1L
+    open(old).close()
+    Using.resource(ok(openAs(old)))(s => ok(s.findByName(NameLookup(Seq("acme")))).map(_.size) shouldBe Seq(1))
     // the role really has no DDL rights: a schema that does not exist yet is refused, not created
     val refused = openAs(freshConfig())
     refused.left.map(_.message).swap.toOption.get should include("permission denied")

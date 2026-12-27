@@ -36,6 +36,7 @@ object PomDescriptions {
       "Built-in tools for LLM4S agents: core utilities, file system, HTTP, shell and web search.",
     "llm4s-anthropic" ->
       "Anthropic Claude chat provider for LLM4S, built on the Anthropic Java SDK.",
+    "llm4s-spiffe" -> "SPIFFE Workload API identity tokens for llm4s workload identity.",
     "llm4s-azure-identity" ->
       "Microsoft Entra ID for LLM4S's Azure OpenAI provider: keyless DefaultAzureCredential or any TokenCredential.",
     "llm4s-bedrock" ->
@@ -110,6 +111,16 @@ object PomDescriptions {
       "Test checks for authors of LLM4S provider modules: discovery, registration and the config-to-client round trip.",
     "llm4s-rag" ->
       "Retrieval-augmented generation for LLM4S: vector stores, chunking, reranking, evaluation and extraction.",
+    "llm4s-rag-core" ->
+      "The RAG pipeline for LLM4S, for applications that choose their own modules; llm4s-rag brings all of them.",
+    "llm4s-rag-loader-api" ->
+      "The contract for LLM4S document connectors: paged changes from a cursor, reading by id, and who may read each document.",
+    "llm4s-rag-loader-testkit" ->
+      "Test suite for authors of LLM4S document connectors: the SourceConnector contract.",
+    "llm4s-rag-documents" ->
+      "PDF, Word and other document parsing for LLM4S RAG, with Apache Tika, POI and PDFBox.",
+    "llm4s-rag-s3" ->
+      "Amazon S3 document loader and connector for LLM4S RAG, also for LocalStack and MinIO.",
     "llm4s-rag-testkit" ->
       "Test suites for authors of LLM4S vector stores and keyword indexes: the VectorStore and KeywordIndex contracts.",
     "llm4s-repl" ->

@@ -47,7 +47,7 @@ object PlatformTests {
     "memoryTestkit",
     "speech",
     "image",
-    "rag"
+    "ragCore"
   )
 
   val suites: Seq[(String, Seq[String])] = Seq(
@@ -66,6 +66,8 @@ object PlatformTests {
       "org.llm4s.config.SharedApiKeyFileSpec",
       "org.llm4s.model.ModelRegistryServiceSpec",
       "org.llm4s.http.Llm4sHttpClientSpec",
+      // a connection a full queue has no room for: Windows refuses it, Linux drops it (#4319)
+      "org.llm4s.http.HttpTimeoutSemanticsSpec",
       "org.llm4s.util.PrivateSqliteFileSpec"
     ),
     "agent" -> Seq(
@@ -111,6 +113,7 @@ object PlatformTests {
       "org.llm4s.mcp.StdioStderrDrainSpec",
       "org.llm4s.mcp.MCPClientImplSpec",
       "org.llm4s.mcp.MCPSessionRecoverySpec",
+      "org.llm4s.mcp.MCPClosedTransportSpec",
       "org.llm4s.mcp.StdioEnvironmentSpec",
       "org.llm4s.mcp.StdioProcessLifecycleSpec",
       "org.llm4s.mcp.MCPStdioServerSpec",

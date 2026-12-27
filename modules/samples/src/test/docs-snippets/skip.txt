@@ -301,7 +301,7 @@ guide/observability/enhanced-tracing-use-cases.md | 13dbdf379a | with | import o
 guide/observability/enhanced-tracing-use-cases.md | f02474eefd | with | import org.llm4s.agent.Agent; import org.llm4s.trace._; import org.llm4s.trace.model._; import org.llm4s.trace.store._; import org.llm4s.types.Result; import java.time.Instant; val store: InMemoryTraceStore = ???; val traceId: TraceId = ???
 guide/observability/enhanced-tracing-use-cases.md | ff7e599e1a | with | import org.llm4s.trace.model.{SpanStatus, TraceId}; import org.llm4s.trace.store.InMemoryTraceStore; val store: InMemoryTraceStore = ???; val traceId: TraceId = ???
 guide/observability/enhanced-tracing-use-cases.md | 31de8cd67d | with | import org.llm4s.agent.Agent; import org.llm4s.trace._; import org.llm4s.trace.model._; import org.llm4s.trace.store._; import org.llm4s.types.Result; import java.time.Instant; val store: InMemoryTraceStore = ???; val traceId: TraceId = ???
-guide/observability/enhanced-tracing-use-cases.md | ea003eb323 | with | import org.llm4s.agent.Agent; import org.llm4s.trace._; import org.llm4s.trace.model._; import org.llm4s.trace.store._; import org.llm4s.types.Result; import java.time.Instant; val store: InMemoryTraceStore = ???; val traceId: TraceId = ???
+guide/observability/enhanced-tracing-use-cases.md | 1ae527110c | with | import org.llm4s.agent.Agent; import org.llm4s.trace._; import org.llm4s.trace.model._; import org.llm4s.trace.store._; import org.llm4s.types.Result; import java.time.Instant; val store: InMemoryTraceStore = ???; val traceId: TraceId = ???
 guide/observability/enhanced-tracing-use-cases.md | 5438afdaf3 | with | import org.llm4s.agent.Agent; import org.llm4s.trace._; import org.llm4s.trace.model._; import org.llm4s.trace.store._; import org.llm4s.types.Result; import java.time.Instant; val store: InMemoryTraceStore = ???; val traceId: TraceId = ???
 guide/observability/enhanced-tracing-use-cases.md | 220ab95b53 | with | import org.llm4s.agent.Agent; import org.llm4s.trace._; import org.llm4s.trace.model._; import org.llm4s.trace.store._; import org.llm4s.types.Result; import java.time.Instant; val store: InMemoryTraceStore = ???; val traceId: TraceId = ???
 guide/observability/enhanced-tracing-use-cases.md | 98f8c6e1f8 | with | import org.llm4s.agent.Agent; import org.llm4s.trace._; import org.llm4s.trace.model._; import org.llm4s.trace.store._; import org.llm4s.types.Result; import java.time.Instant; val store: InMemoryTraceStore = ???; val traceId: TraceId = ???; val userId: String = ???
@@ -313,6 +313,7 @@ guide/permission-based-rag.md | 9abd241bdb | with | import org.llm4s.rag.permiss
 guide/permission-based-rag.md | 75730250b3 | with | import org.llm4s.rag.permissions._; val searchIndex: SearchIndex = ???; val collections: CollectionStore = ???; val userAuth: UserAuthorization = ???
 guide/permission-based-rag.md | 0cb2e058d3 | with | import org.llm4s.rag.RAG; import org.llm4s.rag.permissions._; import org.llm4s.types.Result; val searchIndex: SearchIndex = ???; val collections: CollectionStore = ???
 guide/permission-based-rag.md | 0091c8e45c | with | import org.llm4s.rag.RAG; import org.llm4s.rag.permissions._; import org.llm4s.types.Result; val searchIndex: SearchIndex = ???
+guide/permission-based-rag.md | 560f857a0c | with | import org.llm4s.rag.permissions._; import org.llm4s.types.Result; val collections: CollectionStore = ???
 guide/permission-based-rag.md | 32ca3679f6 | with | import org.llm4s.rag.RAG; import org.llm4s.rag.permissions._; import org.llm4s.types.Result; val collections: CollectionStore = ???
 guide/permission-based-rag.md | ce191da192 | with | import org.llm4s.rag.RAG; import org.llm4s.rag.permissions._; import org.llm4s.types.Result; val searchIndex: SearchIndex = ???; val userId: PrincipalId = ???; val employeesGroup: PrincipalId = ???
 guide/permission-based-rag.md | 659f4b33db | with | import org.llm4s.rag.RAG; import org.llm4s.rag.permissions._; import org.llm4s.types.Result; val rag: RAG = ???
@@ -325,7 +326,7 @@ guide/permission-based-rag.md | 3b6bfc18f8 | with | import org.llm4s.rag.RAG; im
 guide/permission-based-rag.md | 5d0effaf80 | with | import org.llm4s.rag.permissions.pg.PgSearchIndex
 guide/permission-based-rag.md | ed5fc69006 | with | val jdbcUrl: String = ???; val user: String = ???; val password: String = ???
 guide/permission-based-rag.md | cae018ef12 | skip | an outline of the SearchIndex trait's members, for reading; the trait itself is in llm4s-rag
-guide/permission-based-rag.md | 68aefa03b7 | skip | an outline of RAG's permission methods, for reading: not a definition
+guide/permission-based-rag.md | 0124485bed | skip | an outline of RAG's permission methods, for reading: not a definition
 guide/permission-based-rag.md | 2f80e01217 | with | import org.llm4s.rag.RAG; import org.llm4s.rag.permissions._; import org.llm4s.types.Result; val collections: CollectionStore = ???; val userAuth: UserAuthorization = ???; val path: CollectionPath = ???
 guide/agents/checkpointer-claims.md | 5d6b33bae4 | with | import org.llm4s.agent.graph.*; import scala.concurrent.duration.*; val graph: CompiledGraph[String, String] = ???; val b: GraphRuntime = ???
 guide/agents/checkpointer-claims.md | a21e1ab1b2 | with | import org.llm4s.agent.graph.*; import scala.concurrent.duration.*; val graph: CompiledGraph[String, String] = ???; val b: GraphRuntime = ???
@@ -385,3 +386,7 @@ guide/production-deployment.md | 5f4f44c1c1 | with | import org.llm4s.types.Head
 guide/production-deployment.md | a4f1b048df | with | import org.llm4s.llmconnect.LLMClient; import org.llm4s.llmconnect.model.{ Completion, Conversation }; import org.llm4s.types.Result; type Cache[K, V] = scala.collection.mutable.Map[K, V]
 guide/production-deployment.md | 639a49f200 | with | val completion: org.llm4s.llmconnect.model.Completion = ???; val MODEL_INPUT_PRICE_PER_1K: Double = ???; val MODEL_OUTPUT_PRICE_PER_1K: Double = ???; val logger: org.slf4j.Logger = ???
 guide/agents/a2a.md | 34b90fe275 | skip | sbt build definition, not Scala source
+guide/agents/streaming.md | 22095d13da | with | val yourTransport: org.llm4s.agent.graph.LiveRelay = ???; val keys: org.llm4s.agent.encryption.EncryptionKeySource = ???
+guide/agents/checkpoint-encryption.md | 70c04d9d05 | with | val transport: org.llm4s.agent.graph.LiveRelay = ???; val keys: org.llm4s.agent.encryption.EncryptionKeySource = ???; val store: org.llm4s.agent.graph.Checkpointer = ???
+guide/writing-a-connector.md | 88fe52f3bc | skip | sbt build definition, not Scala source
+guide/writing-a-connector.md | 299f613b84 | skip | needs llm4s-rag-loader-testkit, which llm4s-samples does not depend on, and the reader's own GitFixture

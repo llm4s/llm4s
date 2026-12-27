@@ -106,7 +106,8 @@ shape of the schema.
 
 Models often wrap JSON in a markdown fence or write a sentence around it. Before parsing, the reply is
 normalised: a surrounding code fence is stripped, and if the rest is still not JSON, the first balanced
-`{...}` or `[...]` that parses as JSON is taken from it. Both of these give the same `Invoice`:
+`{...}` that parses as JSON is taken from it. An array in the text before it, such as the citation `[1]`, is passed
+over. Both of these give the same `Invoice`:
 
 ````text
 ```json
@@ -123,7 +124,8 @@ reports the failure.
 
 The routine is public: `org.llm4s.llmconnect.JsonReply`. `JsonReply.extract(reply)` returns the JSON text it
 finds (or the trimmed reply, when there is none), and `JsonReply.parse(reply)` reads that text as a `ujson.Value`,
-returning a `ValidationError` when the reply holds no JSON:
+returning a `ValidationError` when the reply holds no JSON. They don't know that you expect an object, so they take the
+first `{...}` or `[...]`, a citation included:
 
 ```scala
 import org.llm4s.llmconnect.JsonReply

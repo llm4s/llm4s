@@ -178,6 +178,19 @@ class MCPOutputSchemaSpec extends AnyFlatSpec with Matchers with BeforeAndAfterA
     ).isLeft shouldBe true
   }
 
+  it should "count a oneOf branch with a format, which it does not check, as a possible match only (#3406)" in {
+    val when = """{"oneOf":[{"type":"string","format":"date"},{"type":"string","format":"date-time"}]}"""
+    check(ujson.Str("2026-12-23"), ujson.read(when)) shouldBe Right(())
+    // at any depth
+    val nested = ujson.read(
+      """{"oneOf":[{"type":"object","properties":{"at":{"type":"string","format":"date"}}},
+        |{"type":"object","properties":{"at":{"type":"string","format":"date-time"}}}]}""".stripMargin
+    )
+    check(ujson.read("""{"at":"2026-12-23"}"""), nested) shouldBe Right(())
+    // the rules it does check still refuse a value no branch can match
+    check(ujson.Num(1), ujson.read(when)).isLeft shouldBe true
+  }
+
   it should "check a boolean items schema, so a oneOf of array shapes is decided" in {
     val schema = ujson.read("""{"oneOf":[{"type":"array","items":false},{"type":"array","minItems":1}]}""")
     check(ujson.read("[1]"), schema) shouldBe Right(())

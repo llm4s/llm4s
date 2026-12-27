@@ -57,9 +57,16 @@ trait Response:
   def openEvents(): Unit               // 200, text/event-stream
   def write(frame: String): Unit       // one SSE frame, flushed
 
-// POST /a2a, after your server has authenticated the caller
-def route(server: A2aServer, body: String, tenant: String, user: String, response: Response): Unit =
-  server.handle(body, A2aScope.Tenant(TenantId(tenant), Principal(user))) match
+// POST /a2a, after your server has authenticated the caller; `version` is the request's A2A-Version header
+def route(
+  server: A2aServer,
+  body: String,
+  version: Option[String],
+  tenant: String,
+  user: String,
+  response: Response
+): Unit =
+  server.handle(body, A2aScope.Tenant(TenantId(tenant), Principal(user)), version) match
     case A2aReply.Single(json) => response.json(json)
     case A2aReply.Events(write) =>
       response.openEvents()
@@ -70,12 +77,23 @@ def route(server: A2aServer, body: String, tenant: String, user: String, respons
 `A2aServer` validates the card (absolute http(s) URLs, no blank field, unique skill ids). The card advertises one
 interface, the card's `url` over `JSONRPC` at protocol version `1.0`, with streaming and without push notifications.
 
+The `url` is what clients connect to, and a valid card does not prove that they can. A host name with an underscore is
+accepted, because a Docker Compose service may have one (`http://agent_service:8080/a2a`), but keep it to plain HTTP
+inside a network whose clients take it: Java's own `java.net.http.HttpClient`, for one, refuses such a URL. Over TLS,
+or for clients you do not control, use a DNS host name of letters, digits and hyphens
+(`https://agents.example.com/a2a`).
+
 **Authentication is the server's.** The adapter reads no credential. Pass the caller's tenant and principal as
 `A2aScope.Tenant` (each run gets them in its `RunConfig`, so the agent's tenant checks apply), or `A2aScope.Unscoped`
 for a single-tenant server. A task and a context belong to the scope that created them, tenant and principal both:
 another principal of the same tenant gets `TaskNotFound` for the task, and the same `contextId` from them is a
 different thread. Every `Unscoped` request is the same caller, so use it only where each caller may see the others'
 tasks.
+
+**Pass on the client's `A2A-Version`.** `handle` answers `VersionNotSupported` to any version but 1.0 and runs
+nothing. As A2A has it, a missing or empty version means 0.3, and a patch number is ignored. A client may also send the
+version as a request parameter of the same name. A caller in the same process passes
+`Some(A2aAgentCard.ProtocolVersion)`.
 
 **Cap the request body in your server.** `handle` refuses a body longer than `A2aOptions.maxRequestChars` (1,048,576
 characters) or nested deeper than 64 levels, with `InvalidRequest` and before parsing it, but by then your server has
@@ -85,14 +103,15 @@ read it.
 
 | A2A | LLM4S |
 |---|---|
-| context (`contextId`) | a thread, `scope.threadId(contextId)`: `a2a/<contextId>`, or `a2a/<digest of tenant and principal>/<contextId>`; a message without a `contextId` starts a new one |
+| context (`contextId`) | a thread, `scope.threadId(contextId)`: `a2a/<contextId>`, or `a2a/<digest of tenant and principal>/<contextId>`; a message without a `contextId`, or with an empty one, starts a new one |
 | task | one turn on the thread, from the user's message to its answer, across the runs that answer its interrupts |
 | `SendMessage` | runs the turn here and answers the task when it ends or needs input |
 | `SendStreamingMessage` | the task, then the answer's text as artifact updates, then the final status |
 | `TASK_STATE_INPUT_REQUIRED` | the turn is `Suspended`: approvals, questions, breakpoints, a subagent's interrupts |
-| a message with the task's `taskId` | `Agent.resume` with the answers it carries |
+| a message with the task's `taskId` | `Agent.resume` with the answers it carries; an empty `taskId` counts as none, and starts a new task |
 | `CancelTask` | `AgentRun.cancel`, then the turn is abandoned so the context takes its next message; on a task waiting for input, [see below](#answering-approvals-and-questions) |
 | `GetTask` | the task as this server remembers it; the history stays in the thread, so `historyLength` has nothing to limit |
+| `ListTasks` | the caller's tasks this server remembers, [see below](#listing-tasks) |
 
 A message's text parts, and its data parts as JSON, joined by newlines, are the turn's query. File parts (`raw`,
 `url`) are refused with `ContentTypeNotSupported`.
@@ -161,6 +180,22 @@ and the task keeps waiting. See [Human Review](human-review) for where interrupt
 turn, so that context takes no further message (`UnsupportedOperation`) and the client starts another. To decline and
 keep the conversation, answer with a rejection.
 
+## Listing tasks
+
+`ListTasks` answers the tasks the server remembers for the request's scope, tenant and principal both, the latest
+updated first. `contextId`, `status` and `statusTimestampAfter` filter them; `pageSize` is 1 to 100, 50 by default.
+`totalSize` counts every task that matches. While there are more, `nextPageToken` is not empty: send it back as
+`pageToken`, with the same filters, for the next page.
+
+```json
+{"jsonrpc": "2.0", "id": 1, "method": "ListTasks",
+ "params": {"status": "TASK_STATE_INPUT_REQUIRED", "pageSize": 20}}
+```
+
+A listed task has no `artifacts` unless the request sets `includeArtifacts`. A task whose status changes while a
+client pages moves to the front: no page repeats an unchanged task or skips one, and a new first page shows what
+changed. A filter the server cannot read is refused with `InvalidParams`.
+
 ## What the server remembers
 
 Tasks are held in the `A2aServer`, up to `A2aOptions.maxTasks` (10,000): past that the oldest finished task is
@@ -172,10 +207,30 @@ next message as before. One whose turn was waiting for input or cut short takes 
 `TaskNotFound` and a message on the context `UnsupportedOperation`, telling the client to start a new context. A
 durable task store is a later slice.
 
+## Try it: the example service
+
+`modules/deploy-service` serves the card and the endpoint, over a demo model that needs no provider or key:
+
+```bash
+sbt deployService/run    # LLM4S_SERVICE_APPROVAL=true asks before each tool call
+
+curl localhost:8080/.well-known/agent-card.json
+curl -N localhost:8080/a2a -H 'Content-Type: application/json' -H 'A2A-Version: 1.0' -d '{
+  "jsonrpc": "2.0", "id": 1, "method": "SendStreamingMessage",
+  "params": {"message": {"role": "ROLE_USER", "messageId": "m1", "parts": [{"text": "hello"}]}}}'
+```
+
+An A2A 1.0 client pointed at `http://localhost:8080` works the same way: it reads the card and follows its `url`. Set
+`LLM4S_SERVICE_A2A_URL` when clients reach the service at another address. A streamed reply sends a keep-alive comment
+(`agui.keepAlive`, 15 seconds), which finds a client that left and cancels its turn. `X-Tenant-Id` names the tenant. It
+is **not authentication**, and every caller of a tenant is the same principal, so each can read the others' tasks: the
+example shows the wiring, not a production server. Tasks live in one process, so with several instances a client's
+requests must reach the one that holds its task.
+
 ## Not yet supported
 
-This is the first slice of [#2450](https://github.com/llm4s/llm4s/issues/2450). `ListTasks`, `SubscribeToTask` and
-`returnImmediately` answer `UnsupportedOperation`; push notifications, the extended card, file parts and the REST and
+This is the first slice of [#2450](https://github.com/llm4s/llm4s/issues/2450). `SubscribeToTask` and
+`returnImmediately` answer `UnsupportedOperation`; push notifications, the extended card, the card's security schemes, file parts and the REST and
 gRPC bindings are not supported; and calling a remote A2A agent from an llm4s agent is a later slice. The
 [design](https://github.com/llm4s/llm4s/blob/main/docs/superpowers/specs/2026-12-05-a2a-protocol-design.md) has the
 plan.

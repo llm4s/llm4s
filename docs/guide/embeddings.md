@@ -39,7 +39,7 @@ one, the vendor's key.
 
 | Provider id | Artifact | What it needs | Block variables (`llm4s.embeddings.<id>`) |
 |---|---|---|---|
-| `openai` | `llm4s-openai` | `OPENAI_API_KEY` | `OPENAI_EMBEDDING_BASE_URL` |
+| `openai` | `llm4s-openai` | `OPENAI_API_KEY` | `OPENAI_EMBEDDING_BASE_URL`, `OPENAI_EMBEDDING_PATH` |
 | `ollama` | `llm4s-ollama` | a running Ollama, no key | `OLLAMA_EMBEDDING_BASE_URL` |
 | `voyage` | `llm4s-voyage` | `VOYAGE_API_KEY` | `VOYAGE_EMBEDDING_BASE_URL` |
 | `jina` | `llm4s-jina` | `JINA_API_KEY` | `JINA_EMBEDDING_BASE_URL` |

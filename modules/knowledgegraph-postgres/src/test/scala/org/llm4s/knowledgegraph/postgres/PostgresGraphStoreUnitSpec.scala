@@ -8,6 +8,7 @@ import org.llm4s.knowledgegraph.storage.{
   GraphFilter,
   GraphSchema,
   GraphStats,
+  NameLookup,
   TraversalConfig
 }
 import org.llm4s.security.Secret
@@ -47,19 +48,19 @@ class PostgresGraphStoreUnitSpec extends AnyFunSuite with Matchers {
 
   // ---- opening ----
 
-  test("opening an empty schema creates it at version 1 under the advisory lock, in one committed transaction") {
+  test("opening an empty schema creates it at version 2 under the advisory lock, in one committed transaction") {
     val db = new ScriptedPostgres()
     ok(PostgresGraphStore.create(db.dataSource, ownsDataSource = false, config))
     db.made.head shouldBe ((
       "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))",
       Vector("llm4s-knowledgegraph:kg_unit")
     ))
-    db.made.map(_._1) should contain(sql.writeVersion)
-    db.made.find(_._1 == sql.writeVersion).map(_._2) shouldBe Some(Vector(1))
+    db.made.last shouldBe (sql.writeVersion -> Vector(2))
     val events = db.eventLog
     events.head should include("SET LOCAL statement_timeout = 1500")
-    events should contain allElementsOf (Seq(sql.createSchema, sql.createVersionTable) ++ sql.createV1)
-    events.last shouldBe "COMMIT"
+    events.tail shouldBe
+      (Seq(sql.createSchema, sql.createVersionTable) ++ sql.createV1 ++ sql.addNameWords ++
+        Seq(sql.lockNodes, sql.indexNameWords, "COMMIT"))
   }
 
   test("opening a schema at the current version runs no DDL: it reads the version and nothing else") {
@@ -87,13 +88,73 @@ class PostgresGraphStoreUnitSpec extends AnyFunSuite with Matchers {
     ok(PostgresGraphStore.create(db.dataSource, ownsDataSource = false, config))
     db.eventLog should not contain sql.createSchema
     db.eventLog should contain allElementsOf (sql.createVersionTable +: sql.createV1)
-    db.made.find(_._1 == sql.writeVersion).map(_._2) shouldBe Some(Vector(1))
+    db.made.find(_._1 == sql.writeVersion).map(_._2) shouldBe Some(Vector(2))
+  }
+
+  private val begin = PostgresGraphStore.begin(readOnly = false, config)
+
+  /** A schema at version 1 with these nodes, read a page at a time. */
+  private def atVersion1(nodes: Seq[Node]): PartialFunction[(String, Vector[Any]), Vector[Vector[Any]]] = {
+    val rows = nodes.map(n => Vector(n.id, n.label, PostgresGraphStore.renderProperties(n.properties))).toVector
+    val (firstPage, _) = sql.pageNodes(GraphFilter(), after = false)
+    val (nextPage, _)  = sql.pageNodes(GraphFilter(), after = true)
+    atVersion(1).orElse {
+      case (`firstPage`, Vector(limit: Long))               => rows.take(limit.toInt)
+      case (`nextPage`, Vector(after: String, limit: Long)) => rows.dropWhile(_.head != after).slice(1, limit.toInt + 1)
+    }
+  }
+
+  test("a schema at version 1 is upgraded in two transactions: the column, then the words, the index and the version") {
+    val nodes = (1 to 2001).map(i => Node(f"n$i%04d", "N", Map("name" -> ujson.Str(s"Firm No. $i"))))
+    val db    = new ScriptedPostgres(atVersion1(nodes))
+    ok(PostgresGraphStore.create(db.dataSource, ownsDataSource = false, config))
+    db.eventLog shouldBe
+      (begin +: sql.addNameWords) ++ Vector("COMMIT", begin, sql.lockNodes, sql.indexNameWords, "COMMIT")
+    val filled = db.made.collect { case (sql.fillNameWords, params) => params }
+    filled shouldBe (1 to 2001).map(i => Vector(Vector(i.toString, "firm", "no"), f"n$i%04d"))
+    db.made.last shouldBe (sql.writeVersion -> Vector(2))
+  }
+
+  test("an upgrade that stopped after its first transaction goes on with the second") {
+    val db = new ScriptedPostgres(atVersion1(Seq(Node("a", "N"))).orElse {
+      case (q, Vector(table)) if q == sql.nameWordsExist && table == sql.nodes => Vector(Vector(true))
+    })
+    ok(PostgresGraphStore.create(db.dataSource, ownsDataSource = false, config))
+    db.eventLog shouldBe Vector(begin, "COMMIT", begin, sql.lockNodes, sql.indexNameWords, "COMMIT")
+    db.made should contain(sql.fillNameWords -> Vector(Vector("a"), "a"))
+  }
+
+  test("an upgrade that another instance finished between the two transactions is not done again") {
+    val versions = Iterator(1, 2)
+    val db = new ScriptedPostgres({
+      case (q, _) if q == sql.versionTableExists => Vector(Vector(true))
+      case (q, _) if q == sql.readVersion        => Vector(Vector(versions.next()))
+    })
+    ok(PostgresGraphStore.create(db.dataSource, ownsDataSource = false, config))
+    db.eventLog shouldBe (begin +: sql.addNameWords) ++ Vector("COMMIT", begin, "COMMIT")
+  }
+
+  test("an upgrade that fails is a Left, and the version stays") {
+    val db = new ScriptedPostgres(
+      atVersion1(Seq(Node("a", "N"))),
+      failing = Map(sql.indexNameWords -> new SQLException("canceling statement due to statement timeout", "57014"))
+    )
+    PostgresGraphStore
+      .create(db.dataSource, ownsDataSource = true, config)
+      .left
+      .map(_.message)
+      .swap
+      .toOption
+      .get should include("Failed to create or upgrade schema: a statement was cancelled")
+    db.eventLog.last shouldBe "ROLLBACK"
+    db.made.map(_._1) should not contain sql.writeVersion
+    db.closed shouldBe true
   }
 
   test("a schema a newer build wrote is refused, rolled back, and an owned pool closed") {
-    val db      = new ScriptedPostgres(atVersion(2))
+    val db      = new ScriptedPostgres(atVersion(3))
     val refused = PostgresGraphStore.create(db.dataSource, ownsDataSource = true, config)
-    refused.left.map(_.message).swap.toOption.get should include("version 2, newer than this build's 1")
+    refused.left.map(_.message).swap.toOption.get should include("version 3, newer than this build's 2")
     db.eventLog.last shouldBe "ROLLBACK"
     db.closed shouldBe true
   }
@@ -141,8 +202,8 @@ class PostgresGraphStoreUnitSpec extends AnyFunSuite with Matchers {
   test("a write runs in a transaction bounded by the call timeout and is committed") {
     val db    = new ScriptedPostgres(current)
     val store = storeOver(db)
-    ok(store.upsertNode(Node("a", "Person", Map("age" -> ujson.Num(30)))))
-    db.made shouldBe Vector(sql.upsertNode -> Vector("a", "Person", """{"age":30}"""))
+    ok(store.upsertNode(Node("a", "Person", Map("name" -> ujson.Str("Ada L. Ada")))))
+    db.made shouldBe Vector(sql.upsertNode -> Vector("a", "Person", """{"name":"Ada L. Ada"}""", Vector("ada", "l")))
     db.eventLog shouldBe Vector(PostgresGraphStore.begin(readOnly = false, config), "COMMIT")
     PostgresGraphStore.begin(readOnly = false, config) shouldBe
       "SET LOCAL statement_timeout = 1500; SET LOCAL lock_timeout = 1500; " +
@@ -226,8 +287,8 @@ class PostgresGraphStoreUnitSpec extends AnyFunSuite with Matchers {
     ok(store.upsertAll(graph))
     db.made shouldBe Vector(
       sql.existingIds -> Vector(Vector("z")),
-      sql.upsertNode  -> Vector("a", "P", "{}"),
-      sql.upsertNode  -> Vector("b", "P", "{}"),
+      sql.upsertNode  -> Vector("a", "P", "{}", Vector("a")),
+      sql.upsertNode  -> Vector("b", "P", "{}", Vector("b")),
       sql.upsertEdge  -> Vector("a", "b", "R", """{"x":1,"y":2}"""),
       sql.upsertEdge  -> Vector("a", "z", "S", "{}")
     )
@@ -289,6 +350,32 @@ class PostgresGraphStoreUnitSpec extends AnyFunSuite with Matchers {
     )
     ok(store.getNode("missing")) shouldBe None
     ok(store.getNeighbors("a")).map(p => (p.edge, p.node)) shouldBe Seq((Edge("a", "b", "KNOWS"), Node("b", "Person")))
+  }
+
+  test("findByName sends the names that have words in one query, and puts each row back to its name") {
+    val db = new ScriptedPostgres(current.orElse {
+      case (q, _) if q == sql.findByName =>
+        Vector(
+          Vector(2L, 3, "c", "N", "{}"),
+          Vector(1L, 1, fullwidth, "N", "{}"),
+          Vector(1L, 1, emoji, "N", "{}"),
+          Vector(2L, 2, "z", "N", "{}")
+        )
+    })
+    val store = storeOver(db)
+    val found = ok(store.findByName(NameLookup(Seq("Acme", "???", "corp acme", "nobody"), limit = 7)))
+    // nodes with equally many words are in String order, where the database's code-point order differs
+    found.map(_.map(_.id)) shouldBe Seq(Seq(emoji, fullwidth), Nil, Seq("z", "c"), Nil)
+    db.made shouldBe Vector(sql.findByName -> Vector(Vector("acme", "corp acme", "nobody"), 7L))
+  }
+
+  test("findByName without a word to look for, or with a limit below 1, sends nothing") {
+    val db    = new ScriptedPostgres(current)
+    val store = storeOver(db)
+    ok(store.findByName(NameLookup(Seq("???", "")))) shouldBe Seq(Nil, Nil)
+    ok(store.findByName(NameLookup(Nil))) shouldBe Nil
+    store.findByName(NameLookup(Seq("acme"), limit = 0)) shouldBe a[Left[_, _]]
+    db.eventLog shouldBe empty
   }
 
   test("traverse binds the visited ids, the start and the depth cap, and returns the rows by depth") {

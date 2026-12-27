@@ -82,7 +82,8 @@ object JSONTool {
         Schema.string(
           "JSON path for query operation (e.g., 'data.users[0].name'). " +
             "Use dot notation for objects, brackets for arrays, and [\"a.b\"] for a key holding '.', '[' or ']'."
-        )
+        ),
+        required = false
       )
     )
 

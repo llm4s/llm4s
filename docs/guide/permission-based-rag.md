@@ -375,9 +375,31 @@ collections.updateVisibility(CollectionPath.unsafe("hr"), Visibility.Nobody)
 searchIndex.ingest(CollectionPath.unsafe("hr"), "draft", Seq.empty, Map.empty, Visibility.Nobody)
 ```
 
-`rag.ingestWithPermissions` and `rag.moveWithPermissions` take a `Visibility` too, with the metadata given
-explicitly. `Nobody` is stored as the reserved principal id 0, which no principal has (`PrincipalId(0)` throws), so it needs no
+`rag.ingestWithPermissions`, `rag.moveWithPermissions` and `rag.moveChunksWithPermissions` take a `Visibility` too,
+with the metadata given explicitly. `Nobody` is stored as the reserved principal id 0, which no principal has (`PrincipalId(0)` throws), so it needs no
 schema change and a search admits no one to it. `Collection.visibility` reads a collection's.
+
+An admin console reads the list, has someone edit it, and saves it later. Pass the `queryableBy` it read as `expected`,
+and the save applies only if the list has not changed meanwhile, instead of silently undoing the other change:
+
+```scala
+val hrPath = CollectionPath.unsafe("hr")
+
+// Read: queryableBy is what the administrator starts from, and what the save expects to find
+val read: Result[Option[Collection]] = collections.get(hrPath)
+
+// Edit, then save
+def save(before: Collection, edited: Visibility): String =
+  collections.updateVisibility(hrPath, edited, expected = before.queryableBy) match {
+    case Right(saved)                => s"saved: ${saved.visibility}"
+    case Left(_: VisibilityConflict) => "409: someone else changed it; read it again" // nothing was written
+    case Left(other)                 => s"failed: ${other.message}"
+  }
+```
+
+Read with `get(path)`, not `get(path, userAuth)`, which cuts the list for a non-admin. A list that was changed and changed
+back counts as unchanged. A `CollectionStore` that is not `PgCollectionStore` refuses this update with a
+`ConfigurationError` until it overrides it.
 
 ### Permission Inheritance
 
@@ -525,6 +547,9 @@ val indexed: Result[Seq[IndexedChunk]] = rag.ingestChunksWithPermissions(
 // later: ChunkMetadata.fromRecordMetadata(searchResult.metadata)
 ```
 
+`moveChunksWithPermissions` takes the same arguments and also deletes the document from every other collection, as
+`moveWithPermissions` does.
+
 `ingestBytesWithPermissions(collectionPath, bytes, filename, documentId, metadata, readableBy)` extracts a PDF, DOCX
 or other file first, as `ingestBytes` does.
 
@@ -564,7 +589,10 @@ Collection: "hr-docs" (queryableBy: [hr-group])
 4. Return permission-filtered results
 
 `PgSearchIndex.keywordQuery` is PostgreSQL full-text search over the chunks' content, with the `english` text search
-configuration; `initializeSchema()` creates its GIN index. A `SearchIndex` of your own without `keywordQuery` serves
+configuration; `initializeSchema()` creates its GIN index. A chunk must hold every word of the question, unless
+`SearchIndex.PgConfig`'s `keywordSearch` [asks for any or some of them](hybrid-search#which-chunks-a-postgresql-keyword-query-finds).
+A word's rarity is then measured over the whole table, not the caller's collections, so it affects the scores of the
+chunks a caller may read, never which chunks they may read. A `SearchIndex` of your own without `keywordQuery` serves
 only a pipeline configured `.vectorOnly`; a hybrid query on it fails rather than quietly drop the keyword search.
 
 ### Deleting Documents
@@ -1007,6 +1035,14 @@ class RAG {
   ): Result[Int]
 
   def ingestChunksWithPermissions(
+    collectionPath: CollectionPath,
+    documentId: String,
+    chunks: Seq[DocumentChunk],
+    metadata: Map[String, String] = Map.empty,
+    readableBy: Set[PrincipalId] = Set.empty
+  ): Result[Seq[IndexedChunk]]
+
+  def moveChunksWithPermissions(
     collectionPath: CollectionPath,
     documentId: String,
     chunks: Seq[DocumentChunk],

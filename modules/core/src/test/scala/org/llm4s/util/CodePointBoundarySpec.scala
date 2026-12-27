@@ -10,7 +10,7 @@ import org.scalatest.matchers.should.Matchers
  */
 class CodePointBoundarySpec extends AnyFlatSpec with Matchers:
 
-  private val Emoji = "😀" // U+1F600: one code point, two UTF-16 units
+  private val Emoji = "\uD83D\uDE00" // U+1F600: one code point, two UTF-16 units
 
   "CodePointBoundary.take" should "return text that fits whole" in {
     CodePointBoundary.take("abc", 3) shouldBe "abc"
@@ -49,6 +49,17 @@ class CodePointBoundarySpec extends AnyFlatSpec with Matchers:
   it should "not end on a high surrogate that has no low half after it" in {
     // text that is already invalid: the unit at the limit is half a pair with nothing to pair with, so it is left out
     CodePointBoundary.take("ab\uD83Dcd", 3) shouldBe "ab"
+  }
+
+  it should "not repair text that is already malformed" in {
+    // a surrogate with no other half is kept like any other unit, apart from the case above
+    CodePointBoundary.take("ab\uD83D", 3) shouldBe "ab\uD83D"   // the text fits: returned as it is
+    CodePointBoundary.take("a\uD83Dbcd", 3) shouldBe "a\uD83Db" // a high half before the cut
+    CodePointBoundary.take("a\uDE00bcd", 2) shouldBe "a\uDE00"  // a low half as the last unit kept
+
+    // the Long overload follows the same rule
+    CodePointBoundary.take("ab\uD83Dcd", 3L) shouldBe "ab"
+    CodePointBoundary.take("ab\uD83D", 10L) shouldBe "ab\uD83D"
   }
 
   it should "take a Long limit as it takes an Int one" in {

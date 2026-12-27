@@ -6,9 +6,8 @@ search_title: "Declarative AI services for Java with LLM4S"
 parent: Java and Kotlin
 nav_order: 402
 grand_parent: User Guide
-# Issues this page links, by how it cites them; scripts/check-cited-issues.sh fails when one of them closes.
+# Issues this page calls not done yet (scripts/check-cited-issues.sh); the pull request that closes one updates the page.
 cites_open_issues: [1474]
-cites_closed_issues: [2277]
 type: guide
 module: llm4s-java-api
 ---

@@ -67,7 +67,8 @@ object CalculatorTool {
     .withProperty(
       Schema.property(
         "b",
-        Schema.number("Second operand (required for binary operations, optional for unary like sqrt/abs)")
+        Schema.number("Second operand (required for binary operations, optional for unary like sqrt/abs)"),
+        required = false
       )
     )
 

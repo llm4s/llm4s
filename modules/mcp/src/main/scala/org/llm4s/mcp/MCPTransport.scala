@@ -262,6 +262,9 @@ private[mcp] object MCPTransportImpl {
       params = Some(ujson.Obj("requestId" -> ujson.Str(requestId), "reason" -> ujson.Str(reason)))
     )
 
+  /** The notification that ends the handshake. */
+  val Initialized = "notifications/initialized"
+
   /**
    * Waits up to `millis` for `thread` to end, keeping an interrupt of this thread set rather than throwing it (#4001).
    * Not `Try`, which rethrows `InterruptedException`.

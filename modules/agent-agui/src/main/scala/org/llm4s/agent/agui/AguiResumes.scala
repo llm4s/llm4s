@@ -39,6 +39,15 @@ private[agui] object AguiResumes:
   def clientOwned(s: Suspension, isClient: String => Boolean): Set[ToolCallId] =
     s.clientCalls.map(_._2.call.id).toSet ++ held(s).filter(c => isClient(c.name)).map(_.id)
 
+  /** The id of the stored message that made the calls of `s`: they are all of one. */
+  def message(s: Suspension): Option[String] =
+    s.clientCalls
+      .map(_._2.assistantMessageId)
+      .headOption
+      .orElse(s.approvals.map(_._2.assistantMessageId).headOption)
+      .orElse(s.questions.map(_._2.assistantMessageId).headOption)
+      .orElse(s.middlewareQuestions.flatMap(_._2.call.map(_.assistantMessageId)).headOption)
+
   /** The calls the interrupts of `s` hold. */
   private def held(s: Suspension): Vector[ToolCall] =
     s.approvals.map(_._2.call) ++

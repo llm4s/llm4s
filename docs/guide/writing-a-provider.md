@@ -5,7 +5,6 @@ description: "Publish your own LLM4S provider module, a chat client or embedding
 search_title: "Write a custom LLM provider module for LLM4S"
 parent: Contribute
 nav_order: 9
-cites_closed_issues: [1493, 1818]
 type: guide
 module: llm4s-provider-testkit
 ---

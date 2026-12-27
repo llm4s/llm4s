@@ -243,7 +243,7 @@ See [AGENTS.md](AGENTS.md#testing-guidelines) for details:
 A test that checks how an operation's cost grows with its input - linear, not quadratic - with
 `LinearTime.assertLinear` (or any other timing ratio) is tagged `taggedAs(PerformanceTest)`, from
 `org.llm4s.testutil`. `sbt test` and the coverage run leave the tag out, and `sbt
-testPerformance` runs only it, in the modules `performanceTestProjects` in `build.sbt` lists (core and agent; a
+testPerformance` runs only it, in the modules `performanceTestProjects` in `build.sbt` lists (core, agent and rag-core; a
 module whose tests start using the tag joins the list, or `scripts/check-performance-tests.sh` fails Quick Checks): CI runs it once, uninstrumented, in the ubuntu `Performance tests`
 job and nightly, not on Windows or under coverage, where it cost most of each job's time and
 measured nothing more. Keep one ordinary test per such spec that pushes a single ~1 MB worst-case
@@ -491,10 +491,9 @@ sbt scalafmtAll       # Format code
   table, cited issues, ...) and lists the ones that failed. `--model FILE` adds the checks that read the build model
   (`sbt "dumpBuildModel FILE"`), `--online` the state of each cited issue. The code blocks need sbt:
   `sbt "samples/Test/compile; testDocs"`.
-- **Issue links:** a page that links an llm4s issue says in its front matter how it cites it:
-  `cites_open_issues` ("tracked in", "not yet"), `cites_closed_issues` ("added in") or `cites_issues` (a pointer
-  whose state the text does not rely on; `cites_issues: all` for a release post, a migration guide or an RFC).
-  `scripts/check-cited-issues.sh` fails an undeclared link, and weekly CI fails a page whose open issue has closed.
+- **Issue links:** a page that says something is not done yet links its issue and lists it in `cites_open_issues`.
+  The pull request that closes an issue updates every page that lists it; CI fails that pull request otherwise. Other
+  issue links need no declaration.
 - **Description:** every page has a `description` of 50 to 170 characters (`scripts/check-doc-seo.sh`).
 - **Type, module, since** (`scripts/check-doc-front-matter.sh`, #3779):
   - `type:` on every page, by what the page does: `start` (nothing to a first call), `tutorial` (one app, one

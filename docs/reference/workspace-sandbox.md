@@ -5,8 +5,6 @@ description: "Configure the LLM4S workspace sandbox: command allowlists, program
 search_title: "LLM4S workspace sandbox configuration"
 parent: Reference
 nav_order: 17
-cites_closed_issues: [1721, 1728, 1730, 1738, 1756, 1761, 1763, 1766, 1774, 1776, 1790, 1792, 1805, 1807, 1845, 1906, 1983, 2008, 2009, 2014]
-cites_issues: [870, 3046, 3047, 3051, 3052, 3053, 3063, 3064, 3379]
 type: reference
 module: [llm4s-workspace-client, llm4s-workspace-shared]
 ---
@@ -965,7 +963,7 @@ gives up after three such connections in a row.
 ## Container egress
 
 With `networkAllowed = false` (the default, and every built-in profile's) the container has no network out
-([#870](https://github.com/llm4s/llm4s/issues/870)), not just its commands: nothing in it, the runner included, can
+(#870), not just its commands: nothing in it, the runner included, can
 open a connection to another host or container. `ContainerisedWorkspace` starts it with
 
 ```
@@ -1043,7 +1041,7 @@ Run the containerized runner with locked sandbox:
 - **Done** ([#1983](https://github.com/llm4s/llm4s/issues/1983)): on Linux the kernel confines every command, so
   `allowedPaths` and `readOnlyPaths` bind what a command and its children touch, whatever its arguments, and
   `networkAllowed = false` (the default) leaves commands no network. See [Command confinement](#command-confinement).
-- **Done** ([#870](https://github.com/llm4s/llm4s/issues/870)): with `networkAllowed = false` the container itself has
+- **Done** (#870): with `networkAllowed = false` the container itself has
   no egress ([Container egress](#container-egress)), and the path policy is one value, `WorkspacePathPolicy`, whose
   checks resolve every `..` and symbolic link before comparing a path with `allowedPaths` and `readOnlyPaths` and
   return a refusal naming the path, which the runner reports as `PATH_ESCAPE_ATTEMPT`, `PATH_NOT_ALLOWED` or

@@ -108,7 +108,7 @@ java {
     withSourcesJar()
 }
 
-val dokkaJavadocJar by tasks.registering(Jar::class) {
+val dokkaJavadocJar = tasks.register<Jar>("dokkaJavadocJar") {
     description = "A javadoc jar holding the Dokka HTML of the KDoc, as Maven Central requires"
     group = "documentation"
     archiveClassifier.set("javadoc")

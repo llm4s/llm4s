@@ -10,7 +10,7 @@ import java.util.concurrent.atomic.{ AtomicBoolean, AtomicLong, AtomicReference 
  * Every credential llm4s holds, so that diagnostic text can be scrubbed of it by exact match (layer A of
  * the layered redaction design, #1932). A `Secret` registers itself when it is created; a token source
  * registers each token it obtains and forgets the generation before the one it replaced. Scrubbing reads
- * one immutable snapshot, so it takes no lock and is linear in the text.
+ * one immutable snapshot, so it takes no lock once the matcher is built and is linear in the text.
  */
 private[llm4s] object KnownSecrets {
 
@@ -37,15 +37,32 @@ private[llm4s] object KnownSecrets {
   /** One registered value: its kind, and how many registrations hold it (`forget` releases one). */
   final private case class Entry(value: String, kind: Kind, holds: Int)
 
-  /** The matcher over the entries' forms, built on first scan so that a burst of registrations builds it once. */
+  final private case class Forms(matcher: Option[ExactMatcher], longest: Int)
+
+  /**
+   * The matcher over the entries' forms, built on first scan so that a burst of registrations builds it once. Under a
+   * monitor, not as a `lazy val`: a thread that finds another one evaluating that waits interruptibly, so a scan on an
+   * interrupted thread would throw an `InterruptedException`, out of the error it was to scrub.
+   */
   final private class Matcher(entries: Vector[Entry]) {
-    private lazy val forms: Seq[String] = entries.iterator
-      .map(_.value)
-      .flatMap(v => Iterator(v, URLEncoder.encode(v, StandardCharsets.UTF_8), ExactMatcher.jsonEscaped(v)))
-      .toSeq
-      .distinct
-    lazy val built: Option[ExactMatcher] = if (forms.isEmpty) None else Some(ExactMatcher(forms))
-    lazy val longest: Int                = forms.iterator.map(_.length).maxOption.getOrElse(0)
+    @volatile private var made: Option[Forms] = None
+
+    private def forms: Forms = made.getOrElse(synchronized {
+      made.getOrElse {
+        val all = entries.iterator
+          .map(_.value)
+          .flatMap(v => Iterator(v, URLEncoder.encode(v, StandardCharsets.UTF_8), ExactMatcher.jsonEscaped(v)))
+          .toSeq
+          .distinct
+        val built =
+          Forms(Option.when(all.nonEmpty)(ExactMatcher(all)), all.iterator.map(_.length).maxOption.getOrElse(0))
+        made = Some(built)
+        built
+      }
+    })
+
+    def built: Option[ExactMatcher] = forms.matcher
+    def longest: Int                = forms.longest
   }
 
   /**

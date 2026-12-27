@@ -84,14 +84,16 @@ object WriteFileTool {
     .withProperty(
       Schema.property(
         "append",
-        Schema.boolean("If true, append to existing file; if false, overwrite (default: false)")
+        Schema.boolean("If true, append to existing file; if false, overwrite (default: false)"),
+        required = false
       )
     )
     .withProperty(
       Schema.property(
         "encoding",
         Schema
-          .string("Character encoding, any Java charset name such as UTF-8, ISO-8859-1 or UTF-16 (default: UTF-8)")
+          .string("Character encoding, any Java charset name such as UTF-8, ISO-8859-1 or UTF-16 (default: UTF-8)"),
+        required = false
       )
     )
 

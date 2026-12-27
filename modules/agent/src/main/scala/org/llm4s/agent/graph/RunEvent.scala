@@ -393,7 +393,9 @@ enum StreamEvent:
   case Live(event: LiveEvent)
 
   /**
-   * `dropped` live events were discarded at this point because the subscriber's queue was full. Inside a
+   * `dropped` live events were discarded at this point: because the subscriber's queue was full, or, for a run on another
+   * runtime reached through a [[LiveRelay]], because they were lost on the way. A subscription that joins a relayed run
+   * mid-run gets one first, for the events it missed, where a late local subscription misses them silently. Inside a
    * [[Nested]], `0` means a delegated child's live events were sent where this subscription could not receive them -
    * by another runtime holding the child, or before a crash, for a child already settled (design 4.47) - so how
    * many is unknown; its durable events are kept, and `Agent.subscribeChild` replays them.
@@ -456,6 +458,9 @@ object LiveEvent:
   ): LiveEvent =
     new LiveEvent(threadId, runId, token, taskId, nodeId, name, version, payload)
 
+  /** For a [[LiveRelay]]'s frames, the only place a live event is written; never stored, so not a stable format. */
+  given ReadWriter[LiveEvent] = upickle.default.macroRW
+
 /** Why a subscription ended with [[StreamEvent.Disconnected]]. */
 @Experimental
 enum DisconnectReason:
@@ -498,8 +503,8 @@ enum DisconnectReason:
  *
  * It delivers the durable events of every commit on the thread, made through the [[GraphRuntime]]
  * it was made on or through any other runtime or process sharing the same [[Checkpointer]]: the
- * latter it reads from the store as they land ([[WatchPolicy]]). Live progress events reach it only
- * from runs of its own runtime, because they are never stored.
+ * latter it reads from the store as they land ([[WatchPolicy]]). Live progress events reach it from runs of its own
+ * runtime, and from other runtimes' only through a [[LiveRelay]], because they are never stored.
  */
 @Experimental
 trait Subscription:

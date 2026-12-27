@@ -507,6 +507,38 @@ class SummarizationMiddlewareSpec extends AnyFlatSpec with Matchers with EitherV
     client.calls(2)._1.messages.last.content should include("S1")
   }
 
+  it should "complete recovery and later turns when every model summary is cut off (#4056)" in {
+    given store: InMemoryCheckpointer = new InMemoryCheckpointer
+    given thread: ThreadId            = ThreadId("always-cut-off-summary")
+    val partial                       = "s" * 130
+    val reply                         = CompletionFixture.simple(partial).withFinishReason(FinishReason.Length)
+    val client                        = ScriptedLLMClient.of(reply, reply, reply)
+    val mw = new SummarizationMiddleware(
+      SummaryTrigger.Messages(2),
+      keepRecent = 1,
+      compressor = SummaryCompressor.model(client),
+      maxSummaryTokens = 32
+    )
+    val model = new Model({ case (2, _) => Left(ValidationError("model", "down")) })
+    val loop  = loopOf(model, Seq(mw))
+    val rt    = GraphRuntime(store)
+
+    rt.start(thread, loop.graph, AgentInput("u1")).awaited.value.answered
+    val (failed, _) = rt.start(thread, loop.graph, AgentInput("u2")).awaited.value.failed
+    failed.get(SummarizationMiddleware.key).value shouldBe None
+    model.seen.size shouldBe 2
+
+    val (recovered, _) = rt.recover(thread, loop.graph).awaited.value.answered
+    val summary        = recovered.get(SummarizationMiddleware.key).value.value
+    summary.text shouldBe "s" * 128
+    summaryOf(model.last).value shouldBe summary.text
+    client.calls(1)._1.messages.last.content shouldBe client.calls(0)._1.messages.last.content
+
+    val (next, _) = rt.start(thread, loop.graph, AgentInput("u3")).awaited.value.answered
+    next.get(SummarizationMiddleware.key).value.value.throughMessageId should not be summary.throughMessageId
+    client.callCount shouldBe 3
+  }
+
   it should "name media parts in the transcript by kind, never sending their bytes" in {
     val client = ScriptedLLMClient.of(CompletionFixture.simple("s"))
     val image =

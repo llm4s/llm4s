@@ -6,8 +6,6 @@ search_title: "Test LLM code in Scala with the LLM4S testkit"
 parent: Testing and Evaluation
 nav_order: 1
 grand_parent: User Guide
-cites_closed_issues: [1497]
-cites_issues: [459]
 redirect_from:
   - /getting-started/testing-guide
   - /getting-started/testing-guide.html
@@ -511,7 +509,7 @@ client.callCount shouldBe 2
 
 ## Streaming
 
-`streamComplete` replays the reply as chunks: the text in pieces of at most `chunkSize` characters (16 unless you change it), each tool call, then a last chunk that carries the finish reason (`stop`, or `tool_calls` when the reply calls tools).
+`streamComplete` replays the reply as chunks: the text in pieces of at most `chunkSize` characters (16 unless you change it; a piece is one character longer when a cut would split an emoji or another surrogate pair), each tool call, then a last chunk that carries the finish reason (`stop`, or `tool_calls` when the reply calls tools).
 
 ```scala
 import scala.collection.mutable.ArrayBuffer

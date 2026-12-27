@@ -239,14 +239,13 @@ object WhisperSpeechToText {
   ): ParsedOutput =
     Try(ujson.read(output)).toOption match {
       case Some(json) =>
-        val parsedWords   = extractWordTimestamps(json)
-        val filteredWords = applyConfidenceThreshold(parsedWords, options.confidenceThreshold)
-        // A threshold no word passes leaves nothing, not everything (#3146).
-        val filtering     = options.confidenceThreshold > 0.0 && parsedWords.nonEmpty
-        val retainedWords = filteredWords
-        val text =
-          if (filtering || filteredWords.nonEmpty) renderWords(filteredWords)
-          else stringField(json, "text").getOrElse(renderWords(parsedWords)).trim
+        val programText   = stringField(json, "text").map(_.trim).filter(_.nonEmpty)
+        val parsedWords   = extractWords(json, programText.getOrElse(""))
+        val retained      = parsedWords.filter(w => passes(w.timestamp, options.confidenceThreshold))
+        val retainedWords = retained.map(_.timestamp)
+        // With every word kept, the transcript is the program's own. Otherwise it is the words that passed: a threshold
+        // no word passes leaves nothing, not everything (#3146).
+        val text = programText.filter(_ => retained.size == parsedWords.size).getOrElse(joinWords(retained))
 
         ParsedOutput(
           text = text,
@@ -284,29 +283,50 @@ object WhisperSpeechToText {
     }
   }
 
-  private def extractWordTimestamps(json: Value): List[WordTimestamp] = {
+  /** A word of the output, and whether whitespace stands before it in the transcript. */
+  final private case class Word(timestamp: WordTimestamp, spaced: Boolean)
+
+  private def extractWords(json: Value, text: String): List[Word] = {
     val rootWords = arrayField(json, "words").flatMap(parseWord)
-    if (rootWords.nonEmpty) {
-      rootWords.toList
-    } else {
-      arrayField(json, "segments").flatMap(segment => arrayField(segment, "words").flatMap(parseWord)).toList
-    }
+    val words =
+      if (rootWords.nonEmpty) rootWords
+      else arrayField(json, "segments").flatMap(segment => arrayField(segment, "words").flatMap(parseWord))
+    withSpacing(words, text)
   }
 
-  private def parseWord(value: Value): Option[WordTimestamp] =
+  /**
+   * openai-whisper writes a word with the space before it (" well", "-known"), and gives Chinese, Japanese and Thai one
+   * character at a time with none, so words cannot all be joined by a space. For a word written without one, `text`
+   * tells whether whitespace stands before it; one that is not in `text` is taken to be a separate word.
+   */
+  private def withSpacing(words: Seq[(String, WordTimestamp)], text: String): List[Word] =
+    words
+      .foldLeft((0, List.empty[Word])) { case ((from, done), (raw, timestamp)) =>
+        val at     = text.indexOf(timestamp.word, from)
+        val spaced = raw.head.isWhitespace || at < 0 || (at > 0 && text.charAt(at - 1).isWhitespace)
+        (if (at < 0) from else at + timestamp.word.length, Word(timestamp, spaced) :: done)
+      }
+      ._2
+      .reverse
+
+  private def joinWords(words: List[Word]): String =
+    words.map(w => (if (w.spaced) " " else "") + w.timestamp.word).mkString.trim
+
+  /** The word as the program wrote it, surrounding whitespace included, and its timestamp. */
+  private def parseWord(value: Value): Option[(String, WordTimestamp)] =
     for {
-      word  <- stringField(value, "word").map(_.trim).filter(_.nonEmpty)
+      raw   <- stringField(value, "word").filter(_.trim.nonEmpty)
       start <- extractTimestamp(value, List("start", "start_sec", "from"))
       end   <- extractTimestamp(value, List("end", "end_sec", "to"))
       timestamp <- WordTimestamp
         .validate(
-          word = word,
+          word = raw.trim,
           startSec = start,
           endSec = end,
           confidence = extractConfidenceValue(value)
         )
         .toOption
-    } yield timestamp
+    } yield raw -> timestamp
 
   private def extractTimestamp(value: Value, keys: List[String]): Option[Double] =
     keys.iterator.map(doubleField(value, _)).collectFirst { case Some(v) => v }
@@ -328,10 +348,7 @@ object WhisperSpeechToText {
     }
   }
 
-  private def applyConfidenceThreshold(
-    words: Seq[WordTimestamp],
-    threshold: Double
-  ): List[WordTimestamp] =
-    if (threshold <= 0.0) words.toList else words.filter(_.meetsConfidence(threshold)).toList
+  private def passes(word: WordTimestamp, threshold: Double): Boolean =
+    threshold <= 0.0 || word.meetsConfidence(threshold)
 
 }

@@ -5,19 +5,27 @@ import org.llm4s.types.ProviderModelTypes.BaseUrl
 import org.llm4s.annotation.Stable
 import org.llm4s.config.OpenAIConfigKeys
 import org.llm4s.error.{ CancelledError, NetworkError, TimeoutError }
-import org.llm4s.http.{ HttpClientOptions, HttpHeaders, Llm4sHttpClient }
-import org.llm4s.llmconnect.auth.AccessTokenProvider
+import org.llm4s.http.{ HttpClientOptions, HttpHeaders, HttpResponse, Llm4sHttpClient }
+import org.llm4s.llmconnect.auth.{ AccessTokenProvider, CachingAccessTokenProvider }
 import org.llm4s.security.{ Secret, TokenGenerations }
 import org.llm4s.llmconnect.config.{ EmbeddingProviderConfig, ProviderConfig }
-import org.llm4s.llmconnect.spi.{ EmbeddingBuildContext, EmbeddingConfigSpec, EmbeddingProviderDescriptor }
+import org.llm4s.llmconnect.spi.{
+  EmbeddingBuildContext,
+  EmbeddingConfigContext,
+  EmbeddingConfigSpec,
+  EmbeddingProviderDescriptor,
+  EmbeddingProviderSection,
+  ProviderConfigKey
+}
 import org.llm4s.types.ProviderModelTypes.ProviderId
 import org.llm4s.types.Result
 import org.llm4s.llmconnect.model._
-import org.llm4s.error.{ EmbeddingError, RateLimitError }
+import org.llm4s.error.{ ConfigurationError, EmbeddingError, RateLimitError }
 import org.llm4s.util.Redaction
 import org.slf4j.LoggerFactory
 import ujson.{ Arr, Obj, read }
 
+import java.net.URI
 import scala.concurrent.duration.DurationInt
 import scala.util.Try
 
@@ -49,6 +57,9 @@ object OpenAIEmbeddingProvider extends EmbeddingProviderDescriptor {
 
   val id: ProviderId = ProviderId("openai")
 
+  /** The key for the path under `baseUrl` that embedding requests go to, when it is not OpenAI's (#4295). */
+  private val PathKey = "path"
+
   /**
    * The key is `llm4s.embeddings.openai.apiKey` when that is set, and otherwise OpenAI's
    * shared `llm4s.credentials.openai.apiKey`, which this module's `reference.conf` binds to
@@ -57,7 +68,10 @@ object OpenAIEmbeddingProvider extends EmbeddingProviderDescriptor {
   override val configSpec: EmbeddingConfigSpec = EmbeddingConfigSpec(
     requiresApiKey = true,
     defaultBaseUrl = Some(BaseUrl("https://api.openai.com/v1")),
-    apiKeyEnv = Seq(OpenAIConfigKeys.OPENAI_API_KEY)
+    apiKeyEnv = Seq(OpenAIConfigKeys.OPENAI_API_KEY),
+    extras = Seq(
+      ProviderConfigKey.optional(PathKey, "the path under baseUrl that embedding requests go to, e.g. /embeddings")
+    )
   )
 
   override val modelDimensions: Map[ModelName, Int] = Map(
@@ -72,16 +86,38 @@ object OpenAIEmbeddingProvider extends EmbeddingProviderDescriptor {
    * The default base URL, like the chat providers', is the versioned API root
    * (`https://api.openai.com/v1`), so a base URL ending in `/v1` gets `/embeddings`. One without it
    * (`https://api.openai.com`, a proxy root) gets `/v1/embeddings`, as before; appending that to the
-   * default produced `/v1/v1/embeddings`.
+   * default produced `/v1/v1/embeddings`. A configured `path` is used as it is, with no `/v1` added.
    */
-  private[provider] def embeddingsUrl(baseUrl: String): String = {
+  private[provider] def embeddingsUrl(baseUrl: String, path: Option[String] = None): String = {
     val root = baseUrl.trim.stripSuffix("/")
-    if (root.endsWith("/v1")) s"$root/embeddings" else s"$root/v1/embeddings"
+    path.map(_.trim).filter(_.nonEmpty) match {
+      case Some(own)                    => s"$root/${own.stripPrefix("/")}"
+      case None if root.endsWith("/v1") => s"$root/embeddings"
+      case None                         => s"$root/v1/embeddings"
+    }
   }
+
+  /** The default config, once the section's `path` is known to be one: a full URL or an invalid path is refused. */
+  override def buildConfig(
+    section: EmbeddingProviderSection,
+    context: EmbeddingConfigContext
+  ): Result[EmbeddingProviderConfig] =
+    if (
+      section
+        .extra(PathKey)
+        .forall(path => Try(new URI(path)).toOption.exists(uri => !uri.isAbsolute && uri.getRawFragment == null))
+    )
+      super.buildConfig(section, context)
+    else
+      Left(
+        ConfigurationError(
+          s"${EmbeddingConfigSpec.fieldPath(id, PathKey)} must be a valid path under baseUrl, e.g. /embeddings, not a full URL and without a #fragment"
+        )
+      )
 
   /** Builds the provider for the SPI; see [[fromConfig]] for the direct route. */
   def build(config: EmbeddingProviderConfig, context: EmbeddingBuildContext): Result[EmbeddingProvider] =
-    requireApiKey(config.apiKey).map(_ => provider(config, apiKeyOf(config), _ => (), context.httpClient))
+    requireApiKey(config.apiKey).map(_ => provider(config, apiKeyOf(config), None, context.httpClient))
 
   /** A blank `apiKey` would be sent as an empty bearer token: a `ConfigurationError` instead. */
   private def requireApiKey(key: Option[Secret]): Result[Secret] =
@@ -94,7 +130,7 @@ object OpenAIEmbeddingProvider extends EmbeddingProviderDescriptor {
    * @return configured EmbeddingProvider instance
    */
   def fromConfig(cfg: EmbeddingProviderConfig): EmbeddingProvider =
-    provider(cfg, apiKeyOf(cfg), _ => (), None)
+    provider(cfg, apiKeyOf(cfg), None, None)
 
   // Asked per request, so a key read from a rotated apiKeyFile is sent from the next call on (#2478).
   private def apiKeyOf(cfg: EmbeddingProviderConfig): () => Result[String] =
@@ -106,31 +142,39 @@ object OpenAIEmbeddingProvider extends EmbeddingProviderDescriptor {
    * `https://<resource>.openai.azure.com/openai/v1` - and whose model is the embedding deployment's name.
    * `cfg.apiKey` is not used. `AzureEntraId.defaultCredential()` in `llm4s-azure-identity` gives a
    * provider that caches the token and refreshes it before it expires; a token the service rejects with a
-   * 401 is reported to `tokenProvider`, so the next call fetches a new one.
+   * 401 is reported to `tokenProvider`, and the request is sent once more with a new one. A second 401 is
+   * reported too and returned as the error.
    */
   def fromConfig(cfg: EmbeddingProviderConfig, tokenProvider: AccessTokenProvider): EmbeddingProvider = {
-    // The provider may be the caller's own code: each token is registered here, before it is sent.
-    val generations = new TokenGenerations
-    provider(
-      cfg,
-      () =>
-        tokenProvider.current().map { token =>
-          generations.rotate(token.reveal)
-          token.reveal
-        },
-      rejected => tokenProvider.invalidate(Secret.unregistered(rejected)),
-      None
-    )
+    val tokens = new RefreshedTokens(tokenProvider)
+    provider(cfg, () => tokens.current(), Some(tokens), None)
+  }
+
+  /** The tokens of `source`, which may be the caller's own code: each is registered here, before it is sent. */
+  final private class RefreshedTokens(source: AccessTokenProvider) {
+    private val generations = new TokenGenerations
+
+    def current(): Result[String] =
+      CachingAccessTokenProvider.guarded(source.current()).map { token =>
+        generations.rotate(token.reveal)
+        token.reveal
+      }
+
+    /** Reports a token the service refused. */
+    def rejected(token: String): Unit = Try(source.invalidate(Secret.unregistered(token))): Unit
+
+    /** Keeps `token` registered while `use` runs, however many newer requests rotate past it meanwhile. */
+    def holding[A](token: String)(use: => A): A = generations.holding(token)(use)
   }
 
   /**
-   * The provider; `bearer` gives the token for each request, and `rejected` hears of one the service refused.
-   * Requests go through `supplied`, the caller's HTTP client, when there is one.
+   * The provider; `bearer` gives the token for each request, and `refreshed` is there when `bearer` can fetch a new
+   * one. Requests go through `supplied`, the caller's HTTP client, when there is one.
    */
   private def provider(
     cfg: EmbeddingProviderConfig,
     bearer: () => Result[String],
-    rejected: String => Unit,
+    refreshed: Option[RefreshedTokens],
     supplied: Option[Llm4sHttpClient]
   ): EmbeddingProvider = new EmbeddingProvider {
     private val httpClient = supplied.getOrElse(Llm4sHttpClient.create(HttpClientOptions(cfg.network)))
@@ -144,37 +188,33 @@ object OpenAIEmbeddingProvider extends EmbeddingProviderDescriptor {
         "model" -> model
       )
 
-      val url = embeddingsUrl(cfg.baseUrl.asUrl)
-      logger.debug(s"[OpenAIEmbeddingProvider] POST $url model=$model inputs=${input.size}")
+      val url = embeddingsUrl(cfg.baseUrl.asUrl, cfg.extra(PathKey))
+      logger.debug(s"[OpenAIEmbeddingProvider] POST ${Redaction.url(url)} model=$model inputs=${input.size}")
 
       // The client never throws: a timeout, I/O failure or interruption (flag restored) is a Left.
       // A cancellation (design section 4.4), a network failure and a timeout pass through as they are; any other
       // failure is an EmbeddingError.
-      // A blank key would be sent as `Authorization: Bearer `: refused before any request.
-      val token = bearer()
-      val respEither: Result[org.llm4s.http.HttpResponse] =
-        token.flatMap(value =>
-          httpClient
-            .post(
-              url,
-              Map("Authorization" -> s"Bearer $value", "Content-Type" -> "application/json"),
-              payload.render(),
-              timeout = cfg.timeouts.requestOr(2.minutes)
-            )
-            .left
-            .map {
-              // a provider that cannot be reached, or does not answer in time, keeps the client's typed error (#1781)
-              case typed @ (_: CancelledError | _: NetworkError | _: TimeoutError) => typed
-              case e =>
-                EmbeddingError(
-                  code = None,
-                  message = s"HTTP request failed: ${e.message}",
-                  provider = ProviderId("openai")
-                )
-            }
-        )
+      def send(token: String): Result[HttpResponse] =
+        httpClient
+          .post(
+            url,
+            Map("Authorization" -> s"Bearer $token", "Content-Type" -> "application/json"),
+            payload.render(),
+            timeout = cfg.timeouts.requestOr(2.minutes)
+          )
+          .left
+          .map {
+            // a provider that cannot be reached, or does not answer in time, keeps the client's typed error (#1781)
+            case typed @ (_: CancelledError | _: NetworkError | _: TimeoutError) => typed
+            case e =>
+              EmbeddingError(
+                code = None,
+                message = s"HTTP request failed: ${e.message}",
+                provider = ProviderId("openai")
+              )
+          }
 
-      respEither.flatMap { response =>
+      def reply(response: HttpResponse): Result[EmbeddingResponse] =
         response.statusCode match {
           case 200 =>
             Try {
@@ -206,12 +246,26 @@ object OpenAIEmbeddingProvider extends EmbeddingProviderDescriptor {
             val delay = HttpHeaders.retryAfter(response.headers, java.time.Clock.systemUTC())
             Left(delay.map(RateLimitError(id, _)).getOrElse(RateLimitError(id)))
           case status =>
-            if (status == 401) token.foreach(rejected)
             val body = Redaction.safeBody(response.body)
             logger.error(s"[OpenAIEmbeddingProvider] HTTP error: $body")
             Left(EmbeddingError(code = Some(status.toString), message = body, provider = ProviderId("openai")))
         }
-      }
+
+      // A blank key would be sent as `Authorization: Bearer `: `bearer` refuses it before any request. A token the
+      // service refused is reported each time, so that the next call does not send the second one again. A token is
+      // held until the reply, the one to the second request included, has been scrubbed and logged.
+      def attempt(retry: Boolean): Result[EmbeddingResponse] =
+        bearer().flatMap { token =>
+          def exchange(): Result[EmbeddingResponse] =
+            send(token).flatMap { response =>
+              val unauthorized = response.statusCode == 401
+              if (unauthorized) refreshed.foreach(_.rejected(token))
+              if (unauthorized && retry) attempt(retry = false) else reply(response)
+            }
+          refreshed.fold(exchange())(_.holding(token)(exchange()))
+        }
+
+      attempt(retry = refreshed.isDefined)
     }
   }
 }

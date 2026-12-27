@@ -9,8 +9,7 @@ grand_parent: User Guide
 type: guide
 module: llm4s-agent-agui
 since: 1.1.0
-cites_open_issues: [3457, 3458]
-cites_issues: [2451]
+cites_open_issues: [3458]
 ---
 
 # AG-UI front ends
@@ -163,28 +162,36 @@ val browserTools: AguiOptions =
 ```
 
 When the model calls one, the run ends `RUN_FINISHED` `success` with the call's id in `pendingToolCallIds`. The client
-runs the tool and sends its next input with a `tool` message for that id, and the agent goes on with the result.
+runs the tool and sends its next input with a `tool` message for that id, and the agent goes on with the result. The id is
+llm4s's own, one per call, because some providers repeat theirs; the model still sees the id it gave.
 
 {: .warning }
 > **What a client declares goes to your model.** Names, descriptions and schemas reach the prompt without passing your
-> input guardrails, on every model call. `withAllow` limits them to the tools your own pages ship, and
-> `ClientToolPolicy.strict` bounds how many and how large they are.
+> input guardrails, on every model call. `withAllow` checks names only: a client can still send any description and schema
+> under an allowed name. `ClientToolPolicy.strict` bounds how many and how large they are.
 
 - **The client gets a call only when the server is done with it.** A call that an approval holds is an interrupt with
   the tool and its arguments in `metadata.llm4s`, not a tool call. Approved, it is sent with the approved arguments;
   rejected, or refused by a middleware, it is never sent.
 - **Approvals beside it.** A run that waits on both ends with the `interrupt` outcome, and the calls' ids are in the
   event's `metadata.llm4s.pendingToolCallIds`. The client can send its results and its `resume` together or apart.
-- **A new message while calls wait.** By default the results that came with it are used, each missing call is answered
-  with an error, the model goes on, and the message is **not taken**: a `CUSTOM` `llm4s.message_not_taken` event says so, and the client must send it again.
-  A client that ignores it loses the message. `AguiOptions.withOnUnanswered(AguiUnanswered.Refuse)` refuses such input
-  instead, with `RUN_ERROR` `llm4s:client_result_missing`, or `llm4s:unsupported_input` when every result was there or a
-  `resume` came with some.
-  Beside a `resume` with no result, a trailing user message is read as the list as it was, and nothing is said of it.
-- **A result that is too large**, or holds content llm4s does not, reaches the model as an error.
+- **A new message while calls wait** runs after them, in the same request. The results that came with it are used, a
+  call without one is answered with an error, the agent takes those, and then your user's message is the next turn. Both
+  answers stream. A front end does this all the time: CopilotKit sends a tool's result with the next message when the
+  tool threw or is marked `followUp: false`.
+  `AguiOptions.withOnUnanswered(AguiUnanswered.Refuse)` refuses a message with a result missing instead, with `RUN_ERROR`
+  `llm4s:client_result_missing`.
+- **When the message was not taken**, a `CUSTOM` `llm4s.message_not_taken` event says so: the thread still waits after the
+  results, on an approval or on another call, or the run that took them failed, was blocked or was cancelled, or the
+  thread could not be read, or another run took it, before the message's turn. Send it again,
+  with the next answers if the thread waits. Beside a `resume` with no tool result, a trailing user message is read as the
+  list as it was.
+- **A result that is too large**, or holds content llm4s does not, reaches the model as an error. `maxResultBytes` is
+  checked once the request has been read and parsed, so give your route its own limit on the request body too.
 - **A reload** gets the waiting calls again, with nothing run.
-- **A result sent twice** is taken once, as long as your provider gives every call its own id. When nothing waits for it
-  any more, input that brings only that result is `RUN_ERROR` `llm4s:no_user_message`.
+- **A result sent twice** is taken once, also when the request is retried after the agent has gone on to another call. When
+  nothing waits for it any more, input that brings only that result is `RUN_ERROR` `llm4s:no_user_message`. A thread you
+  delete and make again under the same id starts its call ids over, so give it a new id.
 - **Names and schemas.** A tool named like one of the agent's own, or with a schema keyword llm4s cannot check (`oneOf`,
   `$ref`), is refused with `llm4s:invalid_client_tool`. `withLenientSchemas(true)` keeps such a keyword unchecked.
 - **Not for queued runs.** A queued run has no client to offer tools for, and neither has a subagent.
@@ -300,14 +307,62 @@ curl -N -X POST localhost:8080/agui/threads/t1 -H 'Content-Type: application/jso
 
 An `@ag-ui/client` `HttpAgent` pointed at `http://localhost:8080/agui/threads/<threadId>` works the same way.
 
+The route offers the tools a request declares, under `ClientToolPolicy.strict`. The demo model calls the first one with
+the least its schema takes. It fills in types, `enum` and `minimum` only: a schema that asks more of a required value (a
+union, a length, another bound) has its call refused, and the answer says why. Declare one, and the run ends with its call
+in `pendingToolCallIds`:
+
+```bash
+curl -N -X POST localhost:8080/agui/threads/t2 -H 'Content-Type: application/json' -d '{
+  "threadId": "t2", "runId": "r1",
+  "messages": [{"id": "m1", "role": "user", "content": "paint it"}],
+  "tools": [{"name": "pick_color", "description": "Lets the user pick a colour", "parameters": {
+    "type": "object", "properties": {"current": {"type": "string"}}, "required": ["current"]}}]}'
+```
+
+Then be the browser: send what the tool returned, for the id you got.
+
+```bash
+CALL=call_...    # the id in pendingToolCallIds
+curl -N -X POST localhost:8080/agui/threads/t2 -H 'Content-Type: application/json' -d '{
+  "threadId": "t2", "runId": "r2",
+  "messages": [{"id": "m2", "role": "tool", "toolCallId": "'$CALL'", "content": "blue"}]}'
+```
+
+The answer is `Echo: paint it (pick_color: blue)`. With `LLM4S_SERVICE_APPROVAL=true` the first request ends on an
+approval instead, and the call comes once you approve it.
+
+With CopilotKit, declare the tool as you always do. This is the whole client, checked with `@copilotkit/core` 1.93.1. It
+runs in Node. A web page needs a proxy on its own origin, such as a CopilotRuntime, as the service sends no CORS headers:
+
+```ts
+import { HttpAgent } from "@ag-ui/client";
+import { CopilotKitCore } from "@copilotkit/core";
+import { z } from "zod";
+
+const agent = new HttpAgent({ url: "http://localhost:8080/agui/threads/t3", threadId: "t3", agentId: "default" });
+const core = new CopilotKitCore({
+  agents__unsafe_dev_only: { default: agent }, // production goes through a CopilotRuntime
+  tools: [{
+    name: "pick_color",
+    description: "Lets the user pick a colour",
+    parameters: z.object({ current: z.string() }),
+    handler: async ({ current }) => "blue",
+  }],
+});
+agent.addMessage({ id: crypto.randomUUID(), role: "user", content: "paint it" });
+await core.runAgent({ agent }); // runs the handler, sends its result, and ends with the answer
+```
+
 ## Limits
 
 - **`context` and `forwardedProps`** are ignored and counted (`llm4s.agui.ignored`), and so is `tools` until you allow it
-  (above). The example service allows none yet ([#3457](https://github.com/llm4s/llm4s/issues/3457)).
-- **Browser tools need call ids that do not repeat.** A server behind the OpenAI-compatible client that sends no ids gets
-  `call_0` in every step. If a client then resends a result, llm4s can take it for the next call with that id. And a
-  client that trims its list and adds a text of its own behind a new result can have that result taken for an old one:
-  it is left out, and the call is sent again.
+  (above).
+- **A user message has no such id.** An input whose last message is the user's is a new turn, also when it is a retry of
+  one that got through, and browser calls that wait then are answered with an error, as above. Do not retry one blindly.
+- **A server tool's call id starts once per request.** With a provider that repeats ids, a server call in the message's
+  turn that has the id of one in the results' turn gets its `TOOL_CALL_RESULT` but no second `TOOL_CALL_START`, as two
+  such calls in one run do. The closing `MESSAGES_SNAPSHOT` lists both.
 - **A middleware question has no answer schema** in its interrupt; a tool question has the one its tool declares (above).
 - **No reconnect to a running turn**: AG-UI defines none. A reload during a suspension is covered (above); a reload
   while a turn runs gets `llm4s:thread_busy` until it ends, or `llm4s:incomplete_run` on another instance under

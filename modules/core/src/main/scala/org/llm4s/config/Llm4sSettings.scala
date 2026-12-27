@@ -19,6 +19,8 @@ import org.llm4s.types.ProviderModelTypes.*
 import org.llm4s.types.Result
 import pureconfig.ConfigSource
 
+import java.util.concurrent.atomic.AtomicReference
+
 /**
  * The llm4s settings of one configuration: the one implementation of every read.
  *
@@ -26,7 +28,9 @@ import pureconfig.ConfigSource
  * [[Llm4sConfig.from]] returns one for a `Config` the application supplied. So a method here and the method of
  * the same name on [[Llm4sConfig]] are the same code: the same keys, the same validation (only the section being
  * loaded), the same credential fallback to `llm4s.credentials.<providerId>.apiKey` and the same errors. Instances
- * are immutable and independent, so an application can hold one per tenant, or a test one per case, in the same JVM.
+ * are independent, so an application can hold one per tenant, or a test one per case, in the same JVM. An instance
+ * loads the model registry once, keeps it (about 5 MB for the bundled one) and shares it between its methods; see
+ * [[modelRegistryService]].
  *
  * == Which providers can be resolved ==
  * Every method that reads `llm4s.providers` or `llm4s.embeddings` takes an implicit
@@ -92,9 +96,35 @@ final class Llm4sSettings private[llm4s] (source: ConfigSource) {
       descend(root, segments)
     }
 
-  /** The model registry `llm4s.modelRegistry` selects. */
+  // The registry loaded last, with the config it was loaded from.
+  private val loadedRegistry = AtomicReference(Option.empty[(ModelRegistryConfig, ModelRegistryService)])
+
+  /**
+   * The model registry `llm4s.modelRegistry` selects.
+   *
+   * It is loaded on first use and then kept: [[provider(name)*]], [[providerConfigs]] and [[defaultProvider]] take
+   * context windows from the same registry this returns, so a client built from both sees one set of model data. It
+   * is loaded again only when [[modelRegistryConfig]] changes, or when the last load failed. To pick up a file or URL
+   * whose content has changed, take new settings from [[Llm4sConfig.from]], and the registry, the provider config and
+   * a new client from those. [[Llm4sConfig]]'s own methods share one instance, so they keep the first registry.
+   */
   def modelRegistryService(): Result[ModelRegistryService] =
-    modelRegistryConfig().flatMap(ModelRegistryService.fromConfig)
+    modelRegistryConfig().flatMap { config =>
+      loadedRegistry.get match
+        case Some((`config`, service)) => Right(service)
+        case _                         => ModelRegistryService.fromConfig(config).map(keepFirst(config, _))
+    }
+
+  /**
+   * Keeps `service` for `config`, unless an overlapping call has already kept one for it: every caller then gets that
+   * one. The load itself holds no lock, so a slow registry URL never makes one caller wait for another.
+   */
+  private def keepFirst(config: ModelRegistryConfig, service: ModelRegistryService): ModelRegistryService =
+    val kept = loadedRegistry.updateAndGet {
+      case current @ Some((`config`, _)) => current
+      case _                             => Some((config, service))
+    }
+    kept.fold(service)(_._2)
 
   /**
    * Loads a named provider from `llm4s.providers.<name>`.

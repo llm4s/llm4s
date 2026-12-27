@@ -59,10 +59,12 @@ keep the `openai-java` SDK's own timeouts, which bound the whole call, retries i
 | Key | Environment variable |
 |---|---|
 | `llm4s.embeddings.openai.baseUrl` | `OPENAI_EMBEDDING_BASE_URL` |
+| `llm4s.embeddings.openai.path` | `OPENAI_EMBEDDING_PATH` |
 
 The base URL defaults to `https://api.openai.com/v1`, the same root as the chat provider; requests go
 to `<baseUrl>/embeddings`, and a base URL without the `/v1` (a proxy root, say) gets
-`<baseUrl>/v1/embeddings`. The key is `llm4s.credentials.openai.apiKey` unless that block sets an
+`<baseUrl>/v1/embeddings`. Set `path` when a gateway serves embeddings elsewhere: requests then go to
+`<baseUrl><path>`. The key is `llm4s.credentials.openai.apiKey` unless that block sets an
 `apiKey` of its own; its `timeouts.request` defaults to 2 minutes. Select
 OpenAI with `llm4s.embeddings.model` (environment variable `EMBEDDING_MODEL`, in `provider/model`
 form, e.g. `openai/text-embedding-3-small`).

@@ -215,12 +215,50 @@ class DeterministicCompressorSpec extends AnyFlatSpec with Matchers {
     result.head.content shouldBe "The answer is 42 [×3]."
   }
 
-  it should "leave text without repeats unchanged apart from its trailing full stop" in {
-    val messages = Seq(AssistantMessage("First step. Second step. Third step"))
+  it should "leave text without repeats as it is" in
+    Seq(
+      "First step. Second step. Third step",
+      "It is done. Is it ok?",
+      "First step. Second step.\n",
+      "To install:\n1. Open the file.\n2. Save it.\n\nTo remove:\n1. Close the app.\n 2. Delete the file."
+    ).foreach { reply =>
+      val messages = Seq(AssistantMessage(reply))
+
+      CompressionRule.compressRepetitiveContent.transform(messages) shouldBe messages
+    }
+
+  it should "add no full stop to a last sentence without one, and keep the number of a list item with its text" in {
+    val messages = Seq(AssistantMessage("Save it.\n1. Open the file.\n2. Save it.\nSave it. Is it ok?"))
 
     val result = CompressionRule.compressRepetitiveContent.transform(messages)
 
-    result.head.content shouldBe "First step. Second step. Third step."
+    result.head.content shouldBe "Save it [×2].\n1. Open the file.\n2. Save it.\nIs it ok?"
+  }
+
+  it should "keep the line breaks between the sentences it keeps, and end with one full stop" in {
+    val messages = Seq(
+      AssistantMessage("Stop the server.\n\n- Copy the files.\n- Check the disk.\n\nStop the server. Start it again.")
+    )
+
+    val result = CompressionRule.compressRepetitiveContent.transform(messages)
+
+    result.head.content shouldBe
+      "Stop the server [×2].\n\n- Copy the files.\n- Check the disk.\n\nStart it again."
+  }
+
+  it should "still end a paragraph whose last sentence was a dropped copy" in {
+    val messages = Seq(AssistantMessage("Run the tests. Check the logs. Run the tests.\n\nThen deploy."))
+
+    val result = CompressionRule.compressRepetitiveContent.transform(messages)
+
+    result.head.content shouldBe "Run the tests [×2]. Check the logs.\n\nThen deploy."
+  }
+
+  it should "leave a reply with a code block as it is" in {
+    val reply    = "Run this.\n\n```bash\ncd app\nnpm start\n```\n\nRun this. Then open the page."
+    val messages = Seq(AssistantMessage(reply))
+
+    CompressionRule.compressRepetitiveContent.transform(messages) shouldBe messages
   }
 
   // ============ CompressionRule.truncateVerboseResponses ============
@@ -235,6 +273,62 @@ class DeterministicCompressorSpec extends AnyFlatSpec with Matchers {
     result.length shouldBe 1
     // Should be summarized/truncated
     result.head.content.length should be <= longContent.length
+  }
+
+  // #4076: a shortened reply comes back within the cap truncateAtWordBoundary applies (400 tokens at 4 characters each,
+  // plus the marker), a summary ends with a single full stop, and no cut falls inside an emoji.
+  private def truncateReply(content: String): String =
+    CompressionRule.truncateVerboseResponses.transform(Seq(AssistantMessage(content))).head.content
+
+  private def cappedMarker: String = "...[content capped for length]"
+
+  private def capChars: Int = 400 * 4 + cappedMarker.length
+
+  private def hasUnpairedSurrogate(s: String): Boolean =
+    s.indices.exists { i =>
+      val c = s.charAt(i)
+      (Character.isHighSurrogate(c) && (i + 1 >= s.length || !Character.isLowSurrogate(s.charAt(i + 1)))) ||
+      (Character.isLowSurrogate(c) && (i == 0 || !Character.isHighSurrogate(s.charAt(i - 1))))
+    }
+
+  it should "cap a reply of two or three long sentences (#4076)" in {
+    val sentence = ("word " * 600).trim // 2,999 characters
+    for (count <- 2 to 3) {
+      val content = Seq.fill(count)(sentence).mkString(". ") + "."
+
+      val result = truncateReply(content)
+
+      result.length should be <= capChars
+      result should endWith(cappedMarker)
+    }
+  }
+
+  it should "end a summary with a single full stop (#4076)" in {
+    val content = (1 to 100).map(i => s"Sentence number $i is about topic $i.").mkString(" ")
+
+    truncateReply(content) shouldBe
+      "Sentence number 1 is about topic 1. ...[summarized 98 sentences]... Sentence number 100 is about topic 100."
+  }
+
+  it should "cap a summary whose first and last sentences are long (#4076)" in {
+    val long    = ("word " * 600).trim
+    val content = (long +: (1 to 5).map(i => s"Short sentence $i") :+ long).mkString(". ") + "."
+
+    val result = truncateReply(content)
+
+    result.length should be <= capChars
+    result should startWith(long.take(100))
+    result should endWith(cappedMarker)
+  }
+
+  it should "never cut inside an emoji (#4076)" in {
+    // The 1,600-character cut falls between two pairs in the first reply and inside one in the second.
+    for (content <- Seq("😀" * 2000, "x" + "😀" * 2000)) {
+      val result = truncateReply(content)
+
+      result should endWith(cappedMarker)
+      hasUnpairedSurrogate(result) shouldBe false
+    }
   }
 
   it should "unseal a signed response it truncates, so the provider never sees a modified signed turn" in {

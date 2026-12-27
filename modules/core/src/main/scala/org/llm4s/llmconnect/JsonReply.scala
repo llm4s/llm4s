@@ -8,7 +8,9 @@ import org.llm4s.util.BoundedJson
 /**
  * The JSON in a model's reply, found the way llm4s itself finds it (#2952): `LLMClient.completeStructured`, an agent
  * built with `withOutput` and `AgentResult.decodeOutput` all read a reply through this, so an application that reads
- * one too - a middleware judging an answer before the agent accepts it, say - reads the same JSON they do.
+ * one too - a middleware judging an answer before the agent accepts it, say - reads the same JSON they do. One
+ * difference: the answer of `completeStructured` and of `withOutput` is always an object, so they also pass over an
+ * array in the prose before it, such as the citation `[1]`, which [[JsonReply.extract]] returns.
  *
  * A reply is read leniently, because models wrap JSON in prose and fences: a surrounding Markdown code fence is
  * stripped and, when what is left is not JSON itself, the first balanced `{...}` or `[...]` block that parses is taken
@@ -37,8 +39,13 @@ object JsonReply {
     problemOrJson(reply).left.map(problem => ValidationError("output", problem))
 
   /** [[parse]] with the problem as text: what an agent's output check reports. */
-  private[llm4s] def problemOrJson(reply: String): Either[String, ujson.Value] =
-    BoundedJson.read(extract(reply)) match {
+  private[llm4s] def problemOrJson(reply: String): Either[String, ujson.Value] = problemOrValue(extract(reply))
+
+  /** [[problemOrJson]] for an answer that is always an object, found as [[extractObject]] finds it. */
+  private[llm4s] def problemOrObject(reply: String): Either[String, ujson.Value] = problemOrValue(extractObject(reply))
+
+  private def problemOrValue(json: String): Either[String, ujson.Value] =
+    BoundedJson.read(json) match {
       case Left(e)           => Left(s"$$: the answer is not JSON: ${e.message}")
       case Right(ujson.Null) => Left("$: the answer is JSON null")
       case Right(json)       => Right(json)
@@ -53,6 +60,16 @@ object JsonReply {
   private[llm4s] def extractOf(reply: String, open: Char): String = {
     val text = unfenced(reply)
     if (isJson(text)) text else firstBlock(text, Set(open)).getOrElse(text)
+  }
+
+  /**
+   * The JSON in `reply` for a caller whose answer is always an object: as [[extract]], but an array in the prose before
+   * the object, such as the citation `[1]`, is passed over. It is passed over whole, so an object inside an array is
+   * never taken for the answer; when there is no other object, the result is [[extract]]'s.
+   */
+  private[llm4s] def extractObject(reply: String): String = {
+    val text = unfenced(reply)
+    if (isJson(text)) text else firstBlock(text, Set('{'), passOver = Set('[')).getOrElse(extract(reply))
   }
 
   private val FencePattern = """(?s)^```[A-Za-z0-9_-]*[ \t]*\r?\n?(.*?)\r?\n?```\s*$""".r
@@ -71,17 +88,21 @@ object JsonReply {
   // bounded, so a candidate too deep to be read is not "JSON" and is not parsed at all
   private def isJson(text: String): Boolean = BoundedJson.read(text).isRight
 
-  private def firstBlock(text: String, opens: Set[Char]): Option[String] = {
+  /** The first block that parses and starts with one of `opens`; whole blocks starting with `passOver` are skipped. */
+  private def firstBlock(text: String, opens: Set[Char], passOver: Set[Char] = Set.empty): Option[String] = {
+    val starts = opens ++ passOver
     @scala.annotation.tailrec
     def tryFrom(from: Int, attempts: Int): Option[String] =
       if (attempts >= MaxCandidateStarts) None
       else {
-        val start = text.indexWhere(opens.contains, from)
+        val start = text.indexWhere(starts.contains, from)
         if (start < 0) None
         else
           balancedFrom(text, start).filter(isJson) match {
-            case found @ Some(_) => found
-            case None            => tryFrom(start + 1, attempts + 1)
+            // blocks passed over do not overlap, so they cost no attempt and the search stays linear
+            case Some(block) if passOver.contains(block.head) => tryFrom(start + block.length, attempts)
+            case found @ Some(_)                              => found
+            case None                                         => tryFrom(start + 1, attempts + 1)
           }
       }
     tryFrom(0, 0)

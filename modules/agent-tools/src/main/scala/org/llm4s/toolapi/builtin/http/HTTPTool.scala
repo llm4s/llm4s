@@ -85,19 +85,22 @@ object HTTPTool {
         "method",
         Schema
           .string("HTTP method (default: GET)")
-          .withEnum(Seq("GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS"))
+          .withEnum(Seq("GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS")),
+        required = false
       )
     )
     .withProperty(
       Schema.property(
         "headers",
-        Schema.`object`[Map[String, String]]("Request headers as key-value pairs")
+        Schema.`object`[Map[String, String]]("Request headers as key-value pairs"),
+        required = false
       )
     )
     .withProperty(
       Schema.property(
         "body",
-        Schema.string("Request body (for POST, PUT or DELETE)")
+        Schema.string("Request body (for POST, PUT or DELETE)"),
+        required = false
       )
     )
     .withProperty(
@@ -105,7 +108,8 @@ object HTTPTool {
         "content_type",
         Schema
           .string("Content-Type header (default: application/json for POST, PUT or DELETE)")
-          .withEnum(Seq("application/json", "application/x-www-form-urlencoded", "text/plain", "application/xml"))
+          .withEnum(Seq("application/json", "application/x-www-form-urlencoded", "text/plain", "application/xml")),
+        required = false
       )
     )
 

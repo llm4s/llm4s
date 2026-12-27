@@ -120,8 +120,11 @@ message, timing, and all typed attributes.
 ```scala
 store.getSpans(traceId)
   .collect { case s if s.status.isInstanceOf[SpanStatus.Error] => s }
-  .map(s => s.attributes("error_type").asString)
+  .flatMap(_.attributes.get("error_type").flatMap(_.asString))
 ```
+
+Only an `error_occurred` span has an `error_type`. An agent run that failed, was cancelled or timed out, and a
+tool call that errored, are failed spans too.
 
 ### 8. Cache Hit Rate Measurement
 

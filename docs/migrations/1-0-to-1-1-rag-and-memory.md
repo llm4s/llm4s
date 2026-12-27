@@ -5,7 +5,6 @@ description: "What to change in RAG, vector stores, knowledge graphs and agent m
 search_title: "Upgrade LLM4S RAG and memory from 1.0 to 1.1"
 parent: Migrations
 nav_order: 2
-cites_issues: all
 type: upgrade
 since: 1.1.0
 ---

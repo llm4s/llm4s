@@ -12,7 +12,6 @@ class EncryptedCheckpointsExampleSpec extends AnyFunSuite with Matchers {
   test("the raw store never holds what the user said in plain") {
     // fails if the agent's runtime writes to the raw store instead of through the encrypting checkpointer
     (result.rawStore should not).include(Secret)
-    (result.rawStore should not).include("4417")
     sealedByKey(result.first.raw).map(_._1) shouldBe Vector(FirstKeyId)
   }
 

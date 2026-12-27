@@ -32,9 +32,9 @@ class CentralBundleSpec extends AnyFlatSpec with Matchers with org.scalatest.Opt
     p shouldBe Seq("org/llm4s/llm4s-core_3/1.0.0: no llm4s-core_3-1.0.0-javadoc.jar.asc")
   }
 
-  it should "refuse a bundle over Sonatype's monthly limit" in {
+  it should "refuse a bundle over the limit for one release" in {
     val many = (1 to MaxFiles / MaxFilesPerArtifact + 1).flatMap(i => module(s"llm4s-m${i}_3"))
-    problems(many).last should include(s"over Sonatype's monthly limit of $MaxFiles")
+    problems(many).last should include(s"over the limit of $MaxFiles for one release")
   }
 
   "releaseOverLimit" should "say when the bundle fits but the release with the Kotlin artifact does not" in {

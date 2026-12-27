@@ -16,7 +16,7 @@ enum Threshold {
   /** The current run's mean is at least `min`. */
   case MinMean(metric: String, min: Double)
 
-  /** The baseline's mean minus the current run's, over the cases both have, is at most `drop`. */
+  /** The baseline's mean minus the current run's, over the cases both have scored, is at most `drop`. */
   case MaxDrop(metric: String, drop: Double)
 
   /** The current run's pass rate is at least `min`; needs a pass/fail metric. */
@@ -156,6 +156,14 @@ object Regression {
     }
   }
 
+  /** A case's mean over its repeats on one metric; `None` with no output, or with an erring or missing score. */
+  private[eval] def caseMean(c: CaseResult, metric: String): Option[Double] =
+    if (status(c, metric) == Status.Bad) None
+    else {
+      val values = c.scores(metric).collect { case Right(s) => s.value }
+      Some(values.sum / values.size)
+    }
+
   /**
    * The one bad shape a baseline may hold: a case with an output on which a scorer that is not a judge erred, such as
    * `exactMatch` on a case with no reference. Everything else bad (no output, a judge's error) is a problem of the run.
@@ -230,11 +238,10 @@ object Regression {
     val comparable =
       currentScorers.keySet.intersect(baselineScorers.keySet).diff(incomparableNames).toVector.sorted
 
-    def sharedMean(byId: Map[ExampleId, CaseResult], metric: String): Option[Double] = {
-      val values = shared.map(byId).filter(_.outputs.nonEmpty).flatMap { c =>
-        c.scores.getOrElse(metric, Vector.empty).collect { case Right(s) => s.value }
-      }
-      if (values.isEmpty) None else Some(values.sum / values.size)
+    // the baseline's mean and the current run's, over the same cases: a case only one run scored is in neither mean
+    def sharedMeans(metric: String): Option[(Double, Double)] = {
+      val pairs = shared.flatMap(id => caseMean(baselineById(id), metric).zip(caseMean(currentById(id), metric)))
+      if (pairs.isEmpty) None else Some((pairs.map(_._1).sum / pairs.size, pairs.map(_._2).sum / pairs.size))
     }
     def graded(metric: String): Boolean = {
       val scores = (current.cases ++ baseline.cases).flatMap(_.scores.getOrElse(metric, Vector.empty)).collect {
@@ -308,11 +315,11 @@ object Regression {
               case _                                    => None
             }
           case Threshold.MaxDrop(_, drop) =>
-            (sharedMean(baselineById, m), sharedMean(currentById, m)) match {
-              case (Some(b), Some(c)) if b - c > drop + Tolerance =>
-                fail(t, s"${t.describe}: over the shared cases it fell from ${show(b)} to ${show(c)}")
-              case (Some(_), Some(_)) => None
-              case _ => fail(t, s"${t.describe}: there is no mean over the shared cases in both runs to compare")
+            sharedMeans(m) match {
+              case Some((b, c)) if b - c > drop + Tolerance =>
+                fail(t, s"${t.describe}: over the cases both runs scored it fell from ${show(b)} to ${show(c)}")
+              case Some(_) => None
+              case None    => fail(t, s"${t.describe}: no case has a score in both runs to compare")
             }
           case Threshold.NoNewFailures(_) =>
             if (graded(m)) fail(t, s"${t.describe}: $m is graded, with no pass/fail")

@@ -198,7 +198,16 @@ registry from it.
 
 From configuration, at the application edge, point `llm4s.modelRegistry` at a file, a URL or a classpath resource in
 LiteLLM's format (see [Configuration](#configuration)); `Llm4sConfig.modelRegistryService()` then loads it once at
-startup. The source replaces the bundled catalogue, so it must contain every model your providers use.
+startup, and the provider configs `Llm4sConfig` loads take their context windows from that same registry. The source
+replaces the bundled catalogue, so it must contain every model your providers use.
+
+The registry is kept until the process ends, so a file or URL whose content changes later is not read again by
+`Llm4sConfig`'s methods, or by the Java, cats-effect and ZIO factories that use them. To pick it up without a restart,
+build new settings from [your application's own config](../getting-started/configuration#using-a-config-your-application-already-has)
+with `Llm4sConfig.from(config)`, load the registry and the provider config from them, and build a new client with
+`LLMConnect.getClient`. The Java, cats-effect and ZIO factories take no settings, so an application whose clients
+come from them needs a restart, or can wrap that new client itself: `Llm4s.wrapClient(client)`,
+`LLMClientIO[IO](client)` or `LLMClientZ(client)`.
 
 In code:
 

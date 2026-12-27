@@ -15,10 +15,11 @@ class Arity11Spec extends AnyFlatSpec with Matchers {
     gained(maps, "org/llm4s/agent/Suspension", 5) shouldBe Some(2)
     gained(maps, "org/llm4s/agent/Suspension", 6) shouldBe Some(1)
     gained(maps, "org/llm4s/agent/Suspension", 7) shouldBe None
+    gained(maps, "org/llm4s/vectorstore/PgKeywordIndex.Config", 9) shouldBe Some(1)
   }
 
   it should "widen a pattern of a type 1.1.0 was the first to have" in {
-    gained(List(arity10, arity11), "org/llm4s/agent/agui/AguiInput", 8) shouldBe Some(3)
+    gained(List(arity10, arity11), "org/llm4s/agent/agui/AguiInput", 8) shouldBe Some(2)
     gained(List(arity10, arity11), "org/llm4s/agent/agui/AguiOptions", 10) shouldBe Some(2)
   }
 

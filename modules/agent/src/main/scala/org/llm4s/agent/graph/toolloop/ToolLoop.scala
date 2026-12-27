@@ -860,6 +860,9 @@ object ToolLoop:
   /** The tool a durable `ToolExecuted` names for a call to a tool the agent does not have. */
   val UnknownTool: String = "<unknown>"
 
+  /** The id of the message that model task `taskId` stores, which its calls name as their `assistantMessageId`. */
+  private[agent] def assistantMessageId(taskId: String): String = s"$taskId/assistant"
+
   /** A pending question, decoded as the asking tool's question type `Q`. */
   def question[Q: ReadWriter](request: ToolQuestionRequest): Result[Q] =
     Try(upickle.default.read[Q](request.question)).toResult
@@ -1852,7 +1855,7 @@ object ToolLoop:
     ): NodeResult =
       val assistant = completion.message
       val taskId    = context.position.taskId.value
-      val stored    = StoredMessage(s"$taskId/assistant", assistant)
+      val stored    = StoredMessage(ToolLoop.assistantMessageId(taskId), assistant)
       def appended(
         batch: Set[StateKey[?, ?]],
         hooked: Map[String, PriorValue] => Map[String, PriorValue] = identity
@@ -2858,11 +2861,13 @@ object ToolLoop:
             .fromThrowable(thrown, s"tool ${tool.spec.name}")
             .fold[Refusal](Refusal.Invalid(describe(thrown)))(Refusal.Cancelled(_))
         }
-      val schema = tool match
-        case client: ClientTool => client.checked
-        case _                  => tool.spec.argumentSchema
+      val validator = tools.validatorOf(tool.spec.name)
       for
-        violations <- code(tools.validatorOf(tool.spec.name).validate(schema, argumentsOf(tool, call)))
+        schema <- code(tool match
+          case client: ClientTool => client.checked(validator)
+          case _                  => tool.spec.argumentSchema
+        )
+        violations <- code(validator.validate(schema, argumentsOf(tool, call)))
         _          <- Either.cond(violations.isEmpty, (), Refusal.Invalid(violations.mkString("; ")))
         args       <- decode(tool, call).left.map(Refusal.Invalid(_))
         check      <- code(tool.spec.validateDecoded(args))

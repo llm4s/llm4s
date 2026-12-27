@@ -50,9 +50,12 @@ when several processes or hosts share the memory.
 This module ships no `reference.conf`: there are no `llm4s.memory.*` keys and nothing here reads the
 environment. Stores and managers are built in code, at the application edge:
 
-- `MemoryStoreConfig(maxMemories, defaultEmbeddingDimensions, enableAutoCleanup, cleanupThreshold)`
-  with `MemoryStoreConfig.default`, `.testing` (a 1,000-memory cap) and `.production(maxMemories)`
-  (cleanup on, threshold at 90% of the cap).
+- `MemoryStoreConfig(maxMemories = Some(n))` caps an `InMemoryStore`, or an `EmbeddingMemoryStore` over
+  one: storing past the cap evicts the oldest other memories. `MemoryStoreConfig.default` has no cap and
+  `.testing` caps at 1,000. The durable stores do not read it: bound them with `MemoryBounds` through
+  `TransactionalMemoryStore.applyAtomically`, as `SemanticMemoryMiddleware` does. No store reads
+  `defaultEmbeddingDimensions`, `enableAutoCleanup` or `cleanupThreshold`: they and `.production` are
+  deprecated since 1.1.0 ([#3038](https://github.com/llm4s/llm4s/issues/3038)).
 - `MemoryManagerConfig(autoExtractEntities = false, defaultImportance = 0.5, contextTokenBudget = 2000,
   consolidationConfig)` for the manager, changed with `with*` setters (no public constructor or
   `copy`). Every option is read: `defaultImportance` scores memories

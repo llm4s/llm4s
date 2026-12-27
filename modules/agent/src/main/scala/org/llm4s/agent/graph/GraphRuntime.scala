@@ -230,8 +230,10 @@ object GraphRuntime:
  * sharing the checkpointer, with the same durable guarantees (ascending `seq`, no gap or duplicate):
  * each live subscription watches the store ([[WatchPolicy]], [[Checkpointer.awaitEventsAfter]]), so
  * they arrive as soon as the store reports them - at once from a store that is told of commits,
- * within `pollInterval` from one that is polled. Live progress events are never stored, so another
- * runtime's do not arrive.
+ * within `pollInterval` from one that is polled. Live progress events are never stored, so another runtime's arrive only
+ * through a [[LiveRelay]]: give `relay` to every runtime that shares the store (it needs `watch` enabled). A relayed
+ * live event is delivered after the durable events committed before it was sent, but can come after one committed after
+ * it (RFC 0015); a run's terminal event waits for the run's last ones, at most [[RelaySettings.holdFor]].
  *
  * '''Ordering across runtimes.''' Concurrently active subscriptions to a thread that stay caught up see one
  * interleaving of durable and live events within one runtime: every event handed to several of them has the same
@@ -251,8 +253,18 @@ final class GraphRuntime(
   checkpointer: Checkpointer,
   clock: Clock = Clock.systemUTC(),
   claims: ClaimPolicy = ClaimPolicy.default,
-  watch: WatchPolicy = WatchPolicy.default
+  watch: WatchPolicy = WatchPolicy.default,
+  relay: LiveRelay = LiveRelay.none
 ):
+  require(
+    (relay eq LiveRelay.none) || watch.enabled,
+    "a relay needs the store watch: a relayed live event waits for the durable events before it, which only the watch " +
+      "brings from another runtime. Give the GraphRuntime a WatchPolicy that is enabled, or no LiveRelay"
+  )
+
+  /** Relays no live events: [[LiveRelay.none]]. For callers that cannot use default arguments (Java, Kotlin). */
+  def this(checkpointer: Checkpointer, clock: Clock, claims: ClaimPolicy, watch: WatchPolicy) =
+    this(checkpointer, clock, claims, watch, LiveRelay.none)
 
   /** For callers that cannot use default arguments (Java, Kotlin): [[WatchPolicy.default]]. */
   def this(checkpointer: Checkpointer, clock: Clock, claims: ClaimPolicy) =
@@ -273,7 +285,12 @@ final class GraphRuntime(
    * watches take it too; a commit hung in the store holds up only its own thread's commits.
    */
   private val commitLocks = ThreadLocks()
-  private val hub         = EventHub(checkpointer, commitLocks, watch)
+  private val hub = EventHub(
+    checkpointer,
+    commitLocks,
+    watch,
+    Option.when(relay ne LiveRelay.none)(new RelayLink(relay, RelayOrigin.random(), clock))
+  )
 
   /**
    * Threads with a run admitting or executing in this runtime, each with that run's tenant, so a
@@ -368,8 +385,10 @@ final class GraphRuntime(
    * live/durable interleaving holds while nothing outside the runtime commits to the thread; an external commit
    * allows it to differ rather than making it differ. Where one order across runtimes
    * matters, order only [[StreamEvent.Durable]] records by `seq`, ignoring [[StreamEvent.Live]] and
-   * [[StreamEvent.LiveGap]], and end at [[StreamEvent.Disconnected]] (#1920). Live progress of another runtime's runs is not delivered: it is
-   * never stored. With [[WatchPolicy.disabled]], another runtime's commits are seen only by
+   * [[StreamEvent.LiveGap]], and end at [[StreamEvent.Disconnected]] (#1920). Live progress of another runtime's runs is
+   * delivered only through the runtime's [[LiveRelay]], since it is never stored: each such event after the durable events
+   * committed before it was sent, the run's terminal event after the run's last, within [[RelaySettings.holdFor]], and
+   * events lost on the way, or sent before this subscription was made, as a [[StreamEvent.LiveGap]]. With [[WatchPolicy.disabled]], another runtime's commits are seen only by
    * subscribing again, which replays the log - all of it once no commit a run of this runtime gave up
    * on is still in the store on the thread; until then - for as long as the store's bound on a call
    * lets that write take ([[Checkpointer]]) - the replay stops at the first event above what this runtime has handed over. A failed read of the store ends the subscription,
@@ -2720,6 +2739,10 @@ final class GraphRuntime(
   /** Whether the event hub holds a hand-over mark for the thread; for tests. */
   private[graph] def handOverMarked(threadId: ThreadId): Boolean = hub.marked(threadId)
 
+  /** Whether this runtime's relay publisher has given the relay every frame closed so far; for tests. */
+  private[graph] def relayIdle: Boolean = hub.relayIdle
+  private[graph] def relayThreads: Int  = hub.relayThreads
+
   private def started(config: RunConfig): RunEvent =
     RunEvent.RunStarted(RunStartedDetails(config.tenantId.map(_.value), config.principal.map(_.value)))
 
@@ -4346,7 +4369,12 @@ final class GraphRuntime(
       // nothing more: a later run - of the same id, perhaps - may hold the thread. Checked under the hub's lock,
       // so never after a later run's claim (#1918, #1737)
       def progress(name: String, version: Int, payload: ujson.Value): Unit =
-        hub.live(threadId, liveEvent(name, version, payload), () => !claimWasLost && !claimReleased.get)
+        hub.live(
+          threadId,
+          liveEvent(name, version, payload),
+          () => !claimWasLost && !claimReleased.get,
+          config.tenantId
+        )
       // a child's start, remembered for a nested subscriber attaching mid-child (#2074): fenced as a nested event is,
       // so a child that outlives its parent's run never announces itself into a later run's subscriptions
       override def childStarted(child: ChildRef, name: String, version: Int, payload: ujson.Value): Unit =
@@ -4354,7 +4382,8 @@ final class GraphRuntime(
           threadId,
           child,
           liveEvent(name, version, payload),
-          () => !claimWasLost && !claimReleased.get
+          () => !claimWasLost && !claimReleased.get,
+          config.tenantId
         )
       private def liveEvent(name: String, version: Int, payload: ujson.Value): StreamEvent.Live =
         StreamEvent.Live(

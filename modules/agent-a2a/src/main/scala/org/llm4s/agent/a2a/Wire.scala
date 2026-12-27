@@ -16,6 +16,7 @@ private[a2a] object RpcError:
   def unsupported(message: String): RpcError               = RpcError(-32004, message)
   def contentType(message: String): RpcError               = RpcError(-32005, message)
   val noExtendedCard: RpcError                             = RpcError(-32007, "no extended agent card is configured")
+  def versionNotSupported(message: String): RpcError       = RpcError(-32009, message)
 
 /** A2A 1.0 task states, as ProtoJSON writes them. */
 private[a2a] enum TaskState(val wire: String, val terminal: Boolean):
@@ -52,8 +53,9 @@ private[a2a] object Wire:
       "parts"     -> ujson.Arr.from(parts)
     )
 
-  def status(state: TaskState, message: Option[ujson.Obj]): ujson.Obj =
-    val json = ujson.Obj("state" -> state.wire)
+  /** A status recorded `at`, which A2A writes in ISO 8601, in UTC. */
+  def status(state: TaskState, message: Option[ujson.Obj], at: java.time.Instant): ujson.Obj =
+    val json = ujson.Obj("state" -> state.wire, "timestamp" -> at.toString)
     message.foreach(m => json("message") = m)
     json
 

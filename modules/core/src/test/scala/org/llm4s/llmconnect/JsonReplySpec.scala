@@ -36,6 +36,23 @@ class JsonReplySpec extends AnyFlatSpec with Matchers {
       Some(Seq("$: the answer is JSON null"))
   }
 
+  "JsonReply.extractObject" should "pass over an array in the prose before the object" in {
+    val obj = """{"city":"Oslo"}"""
+    JsonReply.extractObject(s"According to source [1], the city is: $obj") shouldBe obj
+    JsonReply.extractObject(s"See [1][2]:\n```json\n$obj\n```\nas [3] says") shouldBe obj
+    JsonReply.extractObject((1 to 40).map(i => s"claim [$i]").mkString("", ", ", s": $obj")) shouldBe obj
+  }
+
+  it should "never take an object out of an array" in {
+    val cities = """[{"city":"Oslo"},{"city":"Rome"}]"""
+    JsonReply.extractObject(s"The cities: $cities") shouldBe cities
+    JsonReply.extractObject(s"""Not $cities but {"city":"Paris"}""") shouldBe """{"city":"Paris"}"""
+  }
+
+  it should "otherwise return what extract returns" in
+    Seq("{}", "[1]", "Sure {not json} {\"a\":[1]} more", "```\n{\"a\":1}\n```", "only [1] here", "no json", "")
+      .foreach(reply => JsonReply.extractObject(reply) shouldBe JsonReply.extract(reply))
+
   "JsonReply.extractOf" should "take only the kind asked for, skipping the other kind in the prose" in {
     JsonReply.extractOf("""Note {"a":1}. Scores: [0.5, 0.7]""", '[') shouldBe "[0.5, 0.7]"
     JsonReply.extractOf("""[1] then {"question":"q","answer":"a"}""", '{') shouldBe """{"question":"q","answer":"a"}"""

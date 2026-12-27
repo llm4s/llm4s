@@ -117,6 +117,22 @@ class AgentServiceConfigSpec extends AnyFlatSpec with Matchers {
     AgentServiceConfig.load(source("agui.keepAlive = 15 seconds\nevents.wait = 15 seconds")).isRight shouldBe true
   }
 
+  // ---- the A2A settings (#2450, slice A4) ----
+
+  it should "read the A2A endpoint's URL, and refuse one a client could not call" in {
+    AgentServiceConfig.load(source()).map(_.a2aUrl) shouldBe Right("http://localhost:8080/a2a")
+    AgentServiceConfig.load(source("""a2a.url = "https://agents.example.com/a2a"""")).map(_.a2aUrl) shouldBe
+      Right("https://agents.example.com/a2a")
+    Seq("/a2a", "agents.example.com/a2a", "ftp://agents.example.com/a2a", "").foreach { url =>
+      withClue(url) {
+        AgentServiceConfig.load(source(s"""a2a.url = "$url"""")).left.map(_.message) match {
+          case Left(message) => message should include("llm4s.deploy-service.a2a.url")
+          case Right(config) => fail(s"accepted $config")
+        }
+      }
+    }
+  }
+
   it should "refuse the same silences in a configuration built in code" in {
     an[IllegalArgumentException] should be thrownBy AgentServiceConfig.default.copy(eventsWait = 16.seconds)
     an[IllegalArgumentException] should be thrownBy AgentServiceConfig.default.copy(aguiKeepAlive = 29.seconds)

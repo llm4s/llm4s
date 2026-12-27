@@ -73,6 +73,18 @@ class StructuredOutputSpec extends AnyFlatSpec with Matchers {
     result shouldBe Right(Invoice("Acme", 3.0))
   }
 
+  it should "parse the object in a reply that cites a source before it" in {
+    val raw  = "According to source [1], the invoice is: {\"vendor\":\"Acme\",\"amount\":3.5}"
+    val stub = new StubClient(Right(makeCompletion(raw)))
+    stub.completeStructured[Invoice](conversation, invoiceSchema) shouldBe Right(Invoice("Acme", 3.5))
+  }
+
+  it should "not take the first object of a list for the answer" in {
+    val raw  = "Two invoices: [{\"vendor\":\"Acme\",\"amount\":1.0},{\"vendor\":\"Bolt\",\"amount\":2.0}]"
+    val stub = new StubClient(Right(makeCompletion(raw)))
+    stub.completeStructured[Invoice](conversation, invoiceSchema).isLeft shouldBe true
+  }
+
   it should "extract a balanced object when strings contain braces and escaped quotes" in {
     val raw    = "Result: {\"vendor\":\"Ac}me \\\"{Co}\\\"\",\"amount\":4.0} done {"
     val stub   = new StubClient(Right(makeCompletion(raw)))

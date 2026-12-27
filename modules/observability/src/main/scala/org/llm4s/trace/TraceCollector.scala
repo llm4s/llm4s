@@ -199,7 +199,7 @@ class TraceCollectorTracing[F[_]](
           kind = SpanKind.AgentCall,
           startTime = run.timestamp,
           endTime = Some(run.timestamp),
-          status = SpanStatus.Ok,
+          status = if (run.status.isError) SpanStatus.Error(s"Agent run ${run.status.name}") else SpanStatus.Ok,
           attributes = Map(
             "thread_id"     -> SpanValue.StringValue(run.threadId),
             "run_id"        -> SpanValue.StringValue(run.runId),
@@ -238,7 +238,9 @@ class TraceCollectorTracing[F[_]](
           kind = SpanKind.Internal,
           startTime = e.timestamp,
           endTime = Some(e.timestamp),
-          status = SpanStatus.Ok,
+          status = LangfuseTracing.erroredTool(e).fold[SpanStatus](SpanStatus.Ok) { tool =>
+            SpanStatus.Error(s"Tool $tool failed")
+          },
           attributes = attrs
         )
 

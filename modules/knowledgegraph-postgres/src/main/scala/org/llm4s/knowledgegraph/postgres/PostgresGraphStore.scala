@@ -23,11 +23,12 @@ import scala.util.{ Failure, Success, Try, Using }
  * properties as JSONB so every `ujson` value round-trips, with a GIN index for property filters. An edge is unique on
  * its `Edge.key`, `(source, target, relationship)`, and goes with either end node. `kg_node_sources` and
  * `kg_edge_sources` hold provenance (element to document source id, many to many); this version creates them but
- * does not write them. Ids, labels, relationship types and property keys are data, bound as parameters, never written
- * into SQL. The schema is versioned in `kg_schema_version` and created on first use, under an advisory lock, so any
- * number of instances may open it at once; it needs no extension, so it runs on any managed PostgreSQL. Only that
- * first open runs DDL: once the schema is at this build's version, a role with `USAGE` on the schema and `SELECT`,
- * `INSERT`, `UPDATE` and `DELETE` on its tables can open the store.
+ * does not write them. `kg_nodes.name_words` holds the words of each node's name, with a GIN index for
+ * [[findByName]]. Ids, labels, relationship types and property keys are data, bound as parameters, never written into
+ * SQL. The schema is versioned in `kg_schema_version` and created on first use, under an advisory lock, so any number
+ * of instances may open it at once; it needs no extension, so it runs on any managed PostgreSQL. Only that first open
+ * runs DDL: once the schema is at this build's version, a role with `USAGE` on the schema and `SELECT`, `INSERT`,
+ * `UPDATE` and `DELETE` on its tables can open the store.
  *
  * '''Order.''' The database sorts ids, labels and relationship types by code point (`COLLATE "C"`), a Scala `String`
  * by UTF-16 code unit. The two differ only between a supplementary character (U+10000 and above) and one in
@@ -36,7 +37,8 @@ import scala.util.{ Failure, Success, Try, Using }
  * page of [[queryPage]] (the pages still cover every node once), which `maxEntries` names [[schema]] lists of a longer
  * vocabulary, which node of a label [[schema]] samples for its property keys and which edge of a relationship type
  * for its pattern (the smallest id, as the database orders them), which of two equally connected nodes is [[stats]]'
- * `densestNodeId`, and the order of [[getNeighbors]]' pairs (by neighbour id).
+ * `densestNodeId`, which of the nodes with equally many words [[findByName]] leaves out when more than its limit
+ * match, and the order of [[getNeighbors]]' pairs (by neighbour id).
  *
  * '''Reads.''' [[getNeighbors]] is one query and [[traverse]] one recursive query with the depth cap, the direction
  * and the cycle guard in the database. [[query]], [[queryPage]], [[loadAll]], [[stats]] and [[schema]] read in one
@@ -127,6 +129,25 @@ final class PostgresGraphStore private (
   override def getNode(id: String): Result[Option[Node]] =
     read("get node", snapshot = false)(c => Right(select(c, sql.getNode, Seq(id))(readNode(_, 1)).headOption))
 
+  /** One query for all the names, over the index on the words of the nodes' names (#2985). */
+  override def findByName(lookup: NameLookup): Result[Seq[Seq[Node]]] =
+    NameSearch.start(lookup).flatMap { search =>
+      val asked = search.wanted.zipWithIndex.filter { case (words, _) => words.nonEmpty }
+      if (asked.isEmpty) Right(search.result)
+      else
+        read("find by name", snapshot = false) { c =>
+          val rows = Using.resource(c.prepareStatement(sql.findByName)) { st =>
+            st.setArray(1, textArray(c, asked.map { case (words, _) => words.mkString(" ") }))
+            st.setLong(2, lookup.limit.toLong)
+            Using.resource(st.executeQuery())(rs => collect(rs)(r => (r.getInt(1), r.getInt(2), readNode(r, 3))))
+          }
+          val found = rows.groupBy { case (ord, _, _) => asked(ord - 1)._2 }
+          Right(search.wanted.indices.map { i =>
+            found.getOrElse(i, Vector.empty).sortBy { case (_, size, node) => (size, node.id) }.map(_._3)
+          })
+        }
+    }
+
   override def getNeighbors(nodeId: String, direction: Direction = Direction.Both): Result[Seq[EdgeNodePair]] =
     read("get neighbors", snapshot = false) { c =>
       val params = Seq.fill(sql.neighborsParameters(direction))(nodeId)
@@ -162,7 +183,7 @@ final class PostgresGraphStore private (
           else {
             val (edgeSql, edgeParams) = sql.pageEdges(filter)
             Using.resource(c.prepareStatement(edgeSql)) { st =>
-              st.setArray(1, c.createArrayOf("text", kept.map(_.id).toArray[AnyRef]))
+              st.setArray(1, textArray(c, kept.map(_.id)))
               bindStrings(st, 2, edgeParams)
               Using.resource(st.executeQuery())(rs => collect(rs)(readEdge(_, 1)))
             }
@@ -284,7 +305,7 @@ final class PostgresGraphStore private (
     if (values.isEmpty) Vector.empty
     else
       Using.resource(c.prepareStatement(query)) { st =>
-        st.setArray(1, c.createArrayOf("text", values.toArray[AnyRef]))
+        st.setArray(1, textArray(c, values))
         Using.resource(st.executeQuery())(rs => collect(rs)(row))
       }
 }
@@ -292,7 +313,7 @@ final class PostgresGraphStore private (
 object PostgresGraphStore {
 
   /** The schema version this build writes; a newer one is refused, changing nothing. */
-  val SchemaVersion: Int = 1
+  val SchemaVersion: Int = 2
 
   /** The SQLSTATE of a foreign-key violation: an edge whose end is not a stored node. */
   private[postgres] val ForeignKeyViolation = "23503"
@@ -340,6 +361,12 @@ object PostgresGraphStore {
    * in one transaction under a transaction-scoped advisory lock; a schema already at [[SchemaVersion]] is only read,
    * so opening it needs no right to create anything. A database that cannot be reached, a missing schema the user
    * may not create, or a schema a newer build wrote is a `Left`, and an owned `dataSource` is then closed.
+   *
+   * '''Upgrade.''' Opening a schema at version 1 upgrades it, which only the owner of its tables may do. It takes two
+   * transactions: one adds the column for the words of the names, the next fills it, a page of nodes at a time, and
+   * creates its index. Instances of an older build can still read, but can no longer write nodes. If the upgrade
+   * fails, opening is a `Left` and the next open goes on with it. `callTimeout` bounds each statement of it, and the
+   * index is one statement, so a very large graph can need a higher `callTimeout` for this open.
    */
   def create(
     dataSource: DataSource,
@@ -352,14 +379,72 @@ object PostgresGraphStore {
   }
 
   /**
-   * Creates the schema at [[SchemaVersion]] when it has no version yet; refuses a newer one. The stored version is
-   * read first and DDL runs only when there is none, as `PostgresSchema.migrate` of `llm4s-agent-checkpoint-postgres`
-   * does: `CREATE SCHEMA IF NOT EXISTS` and `CREATE TABLE IF NOT EXISTS` check the right to create before they look
-   * for the object, so running them on every open would refuse a role that may only read and write the tables.
+   * Creates the schema at [[SchemaVersion]] when it has no version yet, and upgrades an older one; refuses a newer one.
+   * The stored version is read first and DDL runs only when it is not this build's, as `PostgresSchema.migrate` of
+   * `llm4s-agent-checkpoint-postgres` does: `CREATE SCHEMA IF NOT EXISTS` and `CREATE TABLE IF NOT EXISTS` check the
+   * right to create before they look for the object, so running them on every open would refuse a role that may only
+   * read and write the tables.
+   *
+   * Adding a column locks readers out until its transaction ends, so an upgrade commits the column before it fills it.
+   * Another instance may finish the upgrade in between, so the second transaction reads the version again.
    */
   private def migrate(dataSource: DataSource, config: PostgresGraphStoreConfig): Result[Unit] = {
     val sql = new PostgresGraphSql(config.schema)
-    transaction(dataSource, "create schema", begin(readOnly = false, config)) { c =>
+
+    def finish(c: Connection): Unit = {
+      execute(c, sql.lockNodes)
+      fillNameWords(c, sql)
+      execute(c, sql.indexNameWords)
+      Using.resource(c.prepareStatement(sql.writeVersion)) { st =>
+        st.setInt(1, SchemaVersion)
+        st.executeUpdate()
+      }: Unit
+    }
+
+    withVersion(dataSource, config, sql) {
+      case (_, Some(SchemaVersion)) => false
+      case (c, stored) =>
+        if (stored.isEmpty) {
+          if (!exists(c, sql.schemaExists, config.schema)) execute(c, sql.createSchema)
+          execute(c, sql.createVersionTable)
+          sql.createV1.foreach(execute(c, _))
+        }
+        if (!exists(c, sql.nameWordsExist, sql.nodes)) sql.addNameWords.foreach(execute(c, _))
+        if (stored.isEmpty) finish(c) // no other transaction can see the tables yet
+        stored.isDefined
+    }.flatMap { unfinished =>
+      if (unfinished)
+        withVersion(dataSource, config, sql)((c, stored) => if (!stored.contains(SchemaVersion)) finish(c))
+      else Right(())
+    }
+  }
+
+  /** Writes the words of every node's name, a page of nodes at a time. */
+  private def fillNameWords(c: Connection, sql: PostgresGraphSql): Unit = {
+    @scala.annotation.tailrec
+    def fill(after: Option[String]): Unit = {
+      val (page, _) = sql.pageNodes(GraphFilter(), after.isDefined)
+      val nodes = Using.resource(c.prepareStatement(page)) { st =>
+        st.setLong(bindStrings(st, 1, after.toSeq), BatchSize.toLong)
+        Using.resource(st.executeQuery())(rs => collect(rs)(readNode(_, 1)))
+      }
+      batch(c, sql.fillNameWords, nodes) { (st, node) =>
+        st.setArray(1, nameWords(st.getConnection, node))
+        st.setString(2, node.id)
+      }
+      if (nodes.size == BatchSize) fill(nodes.lastOption.map(_.id))
+    }
+    fill(None)
+  }
+
+  /**
+   * Runs `body` with the schema's stored version, if it has one, in one transaction under the schema's advisory lock.
+   * A version newer than this build's is a `Left`.
+   */
+  private def withVersion[A](dataSource: DataSource, config: PostgresGraphStoreConfig, sql: PostgresGraphSql)(
+    body: (Connection, Option[Int]) => A
+  ): Result[A] =
+    transaction(dataSource, "create or upgrade schema", begin(readOnly = false, config)) { c =>
       Using.resource(c.prepareStatement("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))")) { st =>
         st.setString(1, sql.lockKey)
         Using.resource(st.executeQuery())(_.next())
@@ -376,19 +461,9 @@ object PostgresGraphStore {
                 "upgrade llm4s-knowledgegraph-postgres"
             )
           )
-        case Some(_) => Right(())
-        case None =>
-          if (!exists(c, sql.schemaExists, config.schema)) execute(c, sql.createSchema)
-          execute(c, sql.createVersionTable)
-          sql.createV1.foreach(execute(c, _))
-          Using.resource(c.prepareStatement(sql.writeVersion)) { st =>
-            st.setInt(1, SchemaVersion)
-            st.executeUpdate()
-          }
-          Right(())
+        case _ => Right(body(c, stored))
       }
     }
-  }
 
   // ---- transactions ----
 
@@ -495,8 +570,15 @@ object PostgresGraphStore {
         }
       }
 
-  /** Rows sent to the server per JDBC batch in [[PostgresGraphStore.upsertAll]]. */
+  /** Rows sent to the server per JDBC batch in [[PostgresGraphStore.upsertAll]], and nodes per page of an upgrade. */
   private val BatchSize = 1000
+
+  private def textArray(c: Connection, values: Seq[String]): java.sql.Array =
+    c.createArrayOf("text", values.toArray[AnyRef])
+
+  /** The words [[PostgresGraphStore.findByName]] finds `node` by. */
+  private def nameWords(c: Connection, node: Node): java.sql.Array =
+    textArray(c, NameSearch.words(node).toVector.sorted)
 
   private[postgres] def renderProperties(properties: Map[String, ujson.Value]): String =
     ujson.Obj.from(properties).render()
@@ -511,6 +593,7 @@ object PostgresGraphStore {
     st.setString(1, node.id)
     st.setString(2, node.label)
     st.setString(3, renderProperties(node.properties))
+    st.setArray(4, nameWords(st.getConnection, node))
   }
 
   private def bindEdge(st: PreparedStatement, edge: Edge): Unit = {

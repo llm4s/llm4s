@@ -3,7 +3,7 @@ package org.llm4s.config
 import org.llm4s.types.ProviderModelTypes.BaseUrl
 import org.llm4s.types.ProviderModelTypes.{ ProviderId, ProviderName }
 import org.llm4s.error.ConfigurationError
-import org.llm4s.llmconnect.auth.{ AuthConfig, IdentitySource }
+import org.llm4s.llmconnect.auth.{ AuthConfig, IdentitySource, SpiffeSocket }
 import org.llm4s.llmconnect.config.ProviderConfig
 import org.llm4s.llmconnect.spi.{
   ProviderBuildContext,
@@ -208,6 +208,41 @@ class ProviderAuthConfigSpec extends AnyWordSpec with Matchers with EitherValues
       (config.toString should not).include("eyJ.secret")
       (config.toString should not).include("secret-host")
       config.toString should include("tokenUrl")
+    }
+  }
+
+  "a SPIFFE socket source" should {
+    "be read from the socket keys" in {
+      val config = load(
+        section(
+          """auth { identityTokenSocket = "unix:///s", identityTokenAudience = "a", identityTokenSpiffeId = "spiffe://x/y", tokenUrl = "https://t" }"""
+        )
+      ).value
+      config.auth.value.identityToken shouldBe IdentitySource.Socket(
+        SpiffeSocket("a", Some("unix:///s"), Some("spiffe://x/y"))
+      )
+      config.auth.value.identityToken.toString shouldBe "Socket(unix:///s, audience=a, spiffeId=spiffe://x/y)"
+    }
+
+    "need an audience, and no other source beside it" in {
+      load(section("""auth { identityTokenSocket = "unix:///s", tokenUrl = "https://t" }""")).left.value.message should
+        include("identityTokenAudience")
+      load(
+        section("""auth { identityTokenAudience = "a", identityToken = "x.y.z", tokenUrl = "https://t" }""")
+      ).left.value.message should include("only one source")
+    }
+
+    "refuse blank values" in {
+      def check(source: IdentitySource) = ProviderConfig.nonEmptyIdentity("p", "", source)
+      check(IdentitySource.Socket(SpiffeSocket("a", None))) shouldBe Right(())
+      check(IdentitySource.Socket(SpiffeSocket("a", Some(" ")))).isLeft shouldBe true
+      check(IdentitySource.Socket(SpiffeSocket(" ", None))).isLeft shouldBe true
+      check(IdentitySource.Socket(SpiffeSocket("a", None, Some(" ")))).isLeft shouldBe true
+    }
+
+    "say which module is missing when llm4s-spiffe is not on the classpath" in {
+      val source = org.llm4s.llmconnect.auth.IdentityTokenProvider.from(IdentitySource.Socket(SpiffeSocket("a", None)))
+      source.current().left.value.message should include("llm4s-spiffe")
     }
   }
 

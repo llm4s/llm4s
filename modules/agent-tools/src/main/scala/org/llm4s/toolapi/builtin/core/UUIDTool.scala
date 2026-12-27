@@ -42,7 +42,8 @@ object UUIDTool {
     .withProperty(
       Schema.property(
         "count",
-        Schema.integer("Number of UUIDs to generate (default: 1; values below 1 give 1, above 10 give 10)")
+        Schema.integer("Number of UUIDs to generate (default: 1; values below 1 give 1, above 10 give 10)"),
+        required = false
       )
     )
     .withProperty(
@@ -50,7 +51,8 @@ object UUIDTool {
         "format",
         Schema
           .string("Output format: 'standard' with dashes, 'compact' without dashes")
-          .withEnum(Seq("standard", "compact"))
+          .withEnum(Seq("standard", "compact")),
+        required = false
       )
     )
 
@@ -64,15 +66,14 @@ object UUIDTool {
   }
 
   /**
-   * The number of UUIDs asked for: 1 when `count` is absent, otherwise `count` clamped to 1..10. A `count` that is not a
-   * whole number in the `Int` range (`3.5`, `"5"`, `null`) is an error, not the default, so a caller asking for several
-   * UUIDs is never silently given one.
+   * The number of UUIDs asked for: 1 when `count` is absent or `null`, which is how a strict schema leaves it out,
+   * otherwise `count` clamped to 1..10. A `count` that is not a whole number in the `Int` range (`3.5`, `"5"`) is an
+   * error, not the default, so a caller asking for several UUIDs is never silently given one.
    */
   private def requestedCount(extractor: SafeParameterExtractor): Either[ToolHandlerError, Int] =
-    extractor.getInt("count") match {
-      case Right(count)                                 => Right(count.min(10).max(1))
-      case Left(_: ToolParameterError.MissingParameter) => Right(1)
-      case Left(error)                                  => Left(ToolHandlerError.failed(error.message))
+    extractor.getOptionalInt("count") match {
+      case Right(count) => Right(count.getOrElse(1).min(10).max(1))
+      case Left(error)  => Left(ToolHandlerError.failed(error.message))
     }
 
   /** The name of a `java.util.UUID#variant` value. */

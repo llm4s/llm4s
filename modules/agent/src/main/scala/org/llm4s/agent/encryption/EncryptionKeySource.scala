@@ -13,6 +13,9 @@ import org.llm4s.types.Result
  * [[current]] answering a key with a new [[KeyId]] while [[key]] still answers the old ones: every ciphertext names
  * the key that wrote it, new writes use the new key, and old rows stay readable until they are pruned.
  *
+ * An [[EncryptingLiveRelay]] calls them for every live frame it sends and receives, and [[key]] with the id a received
+ * frame names, which whoever can write to the relay's channel chose: answer an unknown id without a remote call each time.
+ *
  * Implementations must be safe to call from several threads, and must never put key material in an error.
  */
 @Experimental

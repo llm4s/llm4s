@@ -40,7 +40,7 @@
 - An `openai` client's API (Chat Completions or Responses) is chosen by `OpenAIApiRouting` from the model registry's `mode` and `supported_endpoints`; never a model list in `llm4s-openai`. A model-data refresh that moves a model fails `OpenAIApiRoutingGoldenSpec`; llm4s's own corrections go in `llm4s_model_overrides.json` as patch entries.
 - A field only some providers read is that provider's declared extra, never a field of `NamedProviderConfig`. `BuiltinKeys` is `provider`, `model`, `baseUrl`, `apiKey`, `apiKeyFile`, `headers`, `timeouts`, `auth` and `http`.
 - Core tests never use a real provider: use `org.llm4s.testutil.FixtureChatProvider` (id `fixturechat`) and `FixtureEmbeddingProvider` (id `fixtureembedding`), registered by core's **test** `META-INF/services` and visible to every module depending on `core % "test->test"`.
-- Test-only dependencies stay test-only: `rag` on `openai`, `image` on `observability-prometheus`.
+- Test-only dependencies stay test-only: `ragCore` on `openai`, `image` on `observability-prometheus`.
 
 **Tracing and metrics.** Core keeps only the contract (`Tracing`, `TraceEvent`, `TracingComposer`, `TracingMode` = `Console` | `NoOp` | `Named`, `TracingSettings(mode, extras)`, `MetricsCollector`) and registers no backend. A backend is an `org.llm4s.trace.spi.TracingBackend` (`class`, in `META-INF/services`) that parses its own `llm4s.tracing.<mode>` block from `TracingSettings.extras`. Its module ships that block, the services entry and a `<Name>TracingBackendSpec`. Never add a `TracingMode` case object, a backend field on `TracingSettings` or a backend's `reference.conf` block to core.
 
@@ -82,8 +82,13 @@ Each step below is easy to miss. CI checks steps 1, 3 and 5; a miss in the other
 llm4s/
 ├── modules/
 │   ├── core/                  # Core library (published)
-│   ├── rag/                   # RAG, vector stores, chunking, reranking, extraction (published)
+│   ├── rag/                   # llm4s-rag: no code, depends on rag-core and every module split out of it (published)
+│   ├── rag-core/              # llm4s-rag-core: RAG, vector stores, chunking, reranking, extraction (published)
+│   ├── rag-documents/         # llm4s-rag-documents: TikaDocumentExtractor, with Tika, POI and PDFBox (published)
+│   ├── rag-s3/                # llm4s-rag-s3: S3Loader and S3DocumentSource, with the AWS SDK (published)
 │   ├── eval/                  # llm4s-eval: evaluation over datasets; org.llm4s.eval.dataset (Beta), DatasetFile, DatasetVersion (published, experimental)
+│   ├── rag-loader-api/        # llm4s-rag-loader-api: SourceConnector, DocumentSource; core only, what a connector depends on (published, experimental)
+│   ├── rag-loader-testkit/    # SourceConnectorContract: the suite every connector must pass (published, experimental)
 │   ├── rag-testkit/           # VectorStoreContract, KeywordIndexContract: the suites every store must pass (published)
 │   ├── vectorstore-elasticsearch/ # ElasticsearchVectorStore and OpenSearchVectorStore over their REST APIs (published)
 │   ├── vectorstore-redis/     # RedisVectorStore over Redis Query Engine or valkey-search, via Jedis (published)
@@ -112,6 +117,7 @@ llm4s/
 │   │   └── azure-identity/    # llm4s-azure-identity: keyless Azure OpenAI via Microsoft Entra ID (azure-identity SDK; Experimental)
 │   ├── secrets-vault/         # VaultApiKeyProvider: an API key read from HashiCorp Vault's KV engine over HTTP, no SDK (published)
 │   ├── secrets-aws/           # AwsSecretsManagerApiKeyProvider: an API key read from AWS Secrets Manager, SigV4, no SDK (published)
+│   ├── spiffe/                # llm4s-spiffe: JWT-SVIDs from the SPIFFE Workload API for workload identity (published, experimental)
 │   ├── provider-testkit/      # Checks for a provider module's Llm4s<Name>ModuleSpec, for external authors too (published)
 │   ├── schema-derivation/     # SchemaOf: a JSON schema derived from a case class (`derives`), for completeStructured (published, experimental)
 │   ├── schema-iron/           # SchemaOf and ReadWriter for Iron refinement types: bounds in the derived schema (published, experimental)
@@ -188,7 +194,7 @@ sbt testIntegration    # modules/it @Docker tier (Postgres/pgvector, Qdrant, Neo
 sbt testWorkspace      # modules/it @Workspace tier (needs a built workspace-runner image)
 sbt testOllama         # modules/it @Ollama tier
 sbt testSmoke          # modules/it @Cloud tier (live API keys)
-sbt testPerformance    # tests tagged PerformanceTest (LinearTime scaling checks), in core and agent; sbt test and coverage leave them out
+sbt testPerformance    # tests tagged PerformanceTest (LinearTime scaling checks), in core, agent and rag-core; sbt test and coverage leave them out
 sbt testPlatform       # only the platform-sensitive tests (project/PlatformTests.scala): what CI's Windows job runs
 sbt it/itTierCheck     # every suite in modules/it must declare exactly one tier
 sbt stabilityTierCheck # every top-level public type of a frozen module is @Stable or @Experimental
@@ -212,7 +218,7 @@ Every token read stays in context for the rest of the session, so read narrowly.
   - gh: `gh pr view N --json title,state,mergeable,statusCheckRollup`, `gh run view ID --log-failed | tail -80`.
   - git: `git diff --stat` before any full diff, then diff file by file.
 - **Docs changes:** run `scripts/check-docs.sh` before pushing; it runs every doc check of Quick Checks that needs no sbt (`--model FILE` adds the build-model ones, `--online` the cited issues' states).
-  - Every page has a 50 to 170 character `description`. A page that links an llm4s issue declares it in front matter: `cites_open_issues`, `cites_closed_issues` or `cites_issues` (`all` for release posts, migration guides and RFCs).
+  - Every page has a 50 to 170 character `description`. A page that says something is not done yet links its issue and lists it in `cites_open_issues`; the PR that closes the issue updates every such page.
   - A spec that copies a page's code marks the copy `// guide-block` ... `// end-guide-block`; `GuideMirror` fails it when the page drifts. A `skip.txt` `with` entry may declare stand-ins (`val x: T = ???`).
   - `modules/samples/notebooks/*.ipynb` import the latest published release and stay on its API.
 - **A large output saved to a file:** `grep` or `tail` it. Never Read the whole file back.

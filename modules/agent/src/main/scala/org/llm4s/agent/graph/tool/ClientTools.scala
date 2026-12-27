@@ -69,11 +69,19 @@ object ClientToolResult:
  */
 final private[agent] class ClientTool private (
   tool: AgentToolSpec[ujson.Value],
-  /** The schema a call's arguments are checked against: the one the model is told, less what is let through unchecked. */
-  val checked: ujson.Value
+  parameters: ujson.Value,
+  /** Whether a schema keyword the checking validator does not support is let through, unchecked. */
+  lenient: Boolean
 ) extends AgentTool.Asking[ujson.Value, ujson.Value, ClientToolResult](tool):
 
   def execute(args: ujson.Value, context: ToolContext): ToolOutcome = ask(ClientTool.question(spec.name))
+
+  /**
+   * The schema a call's arguments are checked against by `validator`, the agent's: the one the model is told, less what
+   * `validator` cannot check when the schema is lenient.
+   */
+  def checked(validator: ToolArgumentValidator): ujson.Value =
+    if lenient then ClientTool.checkable(parameters, validator) else parameters
 
   def resume(args: ujson.Value, question: ujson.Value, answer: ClientToolResult, context: ToolContext): ToolOutcome =
     // JSON `null` decodes to `null`. As the answer or its content it would fail the run past here, and the stored answer
@@ -106,25 +114,23 @@ private[agent] object ClientTool:
   def of(spec: ClientToolSpec, lenient: Boolean = false): ClientTool =
     new ClientTool(
       AgentToolSpec[ujson.Value](spec.name, spec.description, Schema.raw(spec.parameters)),
-      if lenient then checkable(spec.parameters) else spec.parameters
+      spec.parameters,
+      lenient
     )
 
   /**
    * `schema` without each `pattern` Java cannot compile, as a JavaScript one may be, and each `type` that JSON Schema
    * does not have: a validator passes over the other keywords it does not support, but refuses every value for these,
-   * so the tool could never be called.
+   * so the tool could never be called. Which those are is `validator`'s to say.
    */
-  private def checkable(schema: ujson.Value): ujson.Value = schema match
+  private def checkable(schema: ujson.Value, validator: ToolArgumentValidator): ujson.Value = schema match
     case ujson.Obj(fields) =>
       ujson.Obj.from(fields.toVector.collect {
         case ("properties", ujson.Obj(props)) =>
-          "properties" -> ujson.Obj.from(props.toVector.map((name, sub) => name -> checkable(sub)))
-        case ("items", sub)                => "items" -> checkable(sub)
-        case ("anyOf", ujson.Arr(schemas)) => "anyOf" -> ujson.Arr.from(schemas.map(checkable))
-        case (key, value)
-            if !Set("pattern", "type")(key) || ToolArgumentValidator.default
-              .unsupported(ujson.Obj(key -> value))
-              .isEmpty =>
+          "properties" -> ujson.Obj.from(props.toVector.map((name, sub) => name -> checkable(sub, validator)))
+        case ("items", sub)                => "items" -> checkable(sub, validator)
+        case ("anyOf", ujson.Arr(schemas)) => "anyOf" -> ujson.Arr.from(schemas.map(checkable(_, validator)))
+        case (key, value) if !Set("pattern", "type")(key) || validator.unsupported(ujson.Obj(key -> value)).isEmpty =>
           key -> value
       })
     case other => other
@@ -132,7 +138,7 @@ private[agent] object ClientTool:
   /** The stand-in that takes the answer of a stored call to `name`, whatever the client declared. */
   def named(name: String): ClientTool =
     val schema = ujson.Obj("type" -> "object")
-    new ClientTool(AgentToolSpec[ujson.Value](name, "", Schema.raw(schema)), schema)
+    new ClientTool(AgentToolSpec[ujson.Value](name, "", Schema.raw(schema)), schema, lenient = false)
 
 /** The client tools of one run, as `RunContext` carries them to the loop's nodes: never stored. */
 final private[agent] class ClientTools(

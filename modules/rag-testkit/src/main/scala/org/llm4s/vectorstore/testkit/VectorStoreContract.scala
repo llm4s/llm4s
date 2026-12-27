@@ -50,6 +50,13 @@ trait VectorStoreContract extends StoreContractCases[VectorStore] {
   protected def supportsContains: Boolean = true
 
   /**
+   * Whether the backend compares numbers in `Gt`, `Gte`, `Lt` and `Lte`. When `false`, the contract checks that it
+   * refuses such a filter with a [[org.llm4s.error.ValidationError]] and does not run it without the condition. It is
+   * `false` unless a store says otherwise, so a store written before these filters existed is not broken by them.
+   */
+  protected def supportsRanges: Boolean = false
+
+  /**
    * The lowest score the backend gives a vector pointing away from the query: `0`, as `(1 + cos) / 2` gives, unless
    * its index quantises vectors in a way that loses negative similarity. Elasticsearch's default `int8_hnsw` index
    * scores every cosine below 0 as `0.5` (#3351), so its spec sets `0.5`; scores above the floor are still checked.
@@ -247,6 +254,35 @@ trait VectorStoreContract extends StoreContractCases[VectorStore] {
         ok(store.deleteByFilter(c.filter)) shouldBe c.expected.size.toLong
         ids(ok(store.getBatch(MetadataFilterMatrix.allIds.toSeq))) shouldBe MetadataFilterMatrix.allIds.diff(c.expected)
       }
+    }
+  }
+
+  contractCase("the range filters select by number, or are refused when the store cannot compare numbers") { store =>
+    ok(store.upsertBatch(matrixRecords))
+    if (supportsRanges) {
+      MetadataFilterMatrix.rangeCases.foreach { c =>
+        withClue(c.filter) {
+          ids(ok(store.list(limit = 100, filter = Some(c.filter)))) shouldBe c.expected
+          ok(store.count(Some(c.filter))) shouldBe c.expected.size.toLong
+          ok(store.search(Array(1f, 0f, 0f), 10, Some(c.filter))).map(_.record.id).toSet shouldBe c.expected
+          ok(store.deleteByFilter(c.filter)) shouldBe c.expected.size.toLong
+          ids(ok(store.getBatch(MetadataFilterMatrix.allIds.toSeq))) shouldBe
+            MetadataFilterMatrix.allIds.diff(c.expected)
+          ok(store.upsertBatch(matrixRecords))
+        }
+      }
+    } else {
+      val filter = Gt("rank", 9)
+      def refused[A](result: org.llm4s.types.Result[A]): Unit = result match {
+        case Left(_: org.llm4s.error.ValidationError) => ()
+        case other                                    => fail(s"expected a ValidationError, got $other")
+      }
+      refused(store.list(limit = 100, filter = Some(filter)))
+      refused(store.count(Some(filter)))
+      refused(store.search(Array(1f, 0f, 0f), 10, Some(filter)))
+      refused(store.deleteByFilter(filter))
+      refused(store.deleteByFilter(Not(filter)))
+      ids(ok(store.getBatch(MetadataFilterMatrix.allIds.toSeq))) shouldBe MetadataFilterMatrix.allIds
     }
   }
 

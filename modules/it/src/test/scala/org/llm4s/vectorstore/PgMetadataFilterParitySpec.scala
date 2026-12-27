@@ -14,7 +14,8 @@ import org.scalatest.wordspec.AnyWordSpec
 /**
  * `PgSearchIndex` selects the records [[MetadataFilterMatrix]] states for every filter (#2996), in `query` for an admin
  * and for an anonymous reader, and in `keywordQuery`: `HasKey` runs, `Not` keeps a record that lacks the key,
- * `Contains` is a literal substring test, and an empty `In` or `Not(All)` matches nothing. `PgVectorStore` and
+ * `Contains` is a literal substring test, and an empty `In` or `Not(All)` matches nothing. The range filters (`Gt`,
+ * `Gte`, `Lt`, `Lte`) select by number, and a value that is not a number is never selected. `PgVectorStore` and
  * `PgKeywordIndex` run the same matrix in their contract suites, [[PgVectorStoreContractSpec]] and
  * [[PgKeywordIndexContractSpec]].
  *
@@ -34,7 +35,8 @@ class PgMetadataFilterParitySpec extends AnyWordSpec with Matchers {
   private def requirePg(): Unit = Tier.require(testUrl.isDefined, "PGVECTOR_TEST_URL not set")
 
   private def checkAll(select: MetadataFilter => Result[Set[String]]): Unit =
-    MetadataFilterMatrix.cases.foreach(c => withClue(c.filter)(select(c.filter) shouldBe Right(c.expected)))
+    (MetadataFilterMatrix.cases ++ MetadataFilterMatrix.rangeCases)
+      .foreach(c => withClue(c.filter)(select(c.filter) shouldBe Right(c.expected)))
 
   "PgSearchIndex" should {
     "select the records the filter matrix states in query and keywordQuery" in {

@@ -23,12 +23,16 @@ object MetadataFilterMatrix {
     def usesContains: Boolean = MetadataFilterMatrix.usesContains(filter)
   }
 
-  /** The records the matrix is evaluated over, as `(id, metadata)`. */
+  /**
+   * The records the matrix is evaluated over, as `(id, metadata)`. `size` holds numbers of every length: `5`, 300
+   * nines (the longest text read as a number, about 1e300), and a 301-character and a 401-character text, which are
+   * not numbers: a very large and a very small value that no store may fail on.
+   */
   val records: Seq[(String, Map[String, String])] = Seq(
-    "r1" -> Map("lang" -> "en", "path" -> "a_b", "type" -> "doc"),
-    "r2" -> Map("lang" -> "fr", "path" -> "axb"),
-    "r3" -> Map("path" -> "A_B", "type" -> "code"),
-    "r4" -> Map("lang" -> "en", "tag" -> "50%"),
+    "r1" -> Map("lang" -> "en", "path" -> "a_b", "type" -> "doc", "rank" -> "10", "size" -> "5"),
+    "r2" -> Map("lang" -> "fr", "path" -> "axb", "rank" -> "9", "size" -> "9" * 301),
+    "r3" -> Map("path" -> "A_B", "type" -> "code", "rank" -> "-2.5", "size" -> ("0." + "0" * 398 + "1")),
+    "r4" -> Map("lang" -> "en", "tag" -> "50%", "rank" -> "abc", "size" -> "9" * 300),
     "r5" -> Map.empty
   )
 
@@ -58,6 +62,34 @@ object MetadataFilterMatrix {
     Case(And(HasKey("path"), Not(Contains("path", "x"))), Set("r1", "r3")),
     Case(Not(And(Equals("lang", "en"), HasKey("type"))), Set("r2", "r3", "r4", "r5")),
     Case(Or(And(Equals("lang", "en"), Contains("tag", "%")), Equals("type", "code")), Set("r3", "r4"))
+  )
+
+  /**
+   * The range filters (`Gt`, `Gte`, `Lt`, `Lte`) and the ids they select, over the `rank` of [[records]]: `10`,
+   * `9`, `-2.5`, `abc` and none. A store that compares numbers selects exactly these; one that does not refuses them
+   * (`VectorStoreContract.supportsRanges`). `10` is above `9` as a number but below it as text, `abc` and a missing
+   * key are never in range, and so `Not` keeps them.
+   */
+  val rangeCases: Seq[Case] = Seq(
+    Case(Gt("rank", 9), Set("r1")),
+    Case(Gte("rank", 9), Set("r1", "r2")),
+    Case(Lt("rank", 9), Set("r3")),
+    Case(Lte("rank", 9), Set("r2", "r3")),
+    Case(Gt("rank", -3), Set("r1", "r2", "r3")),
+    Case(Lt("rank", -2.5), Set.empty),
+    Case(Lte("rank", -2.5), Set("r3")),
+    Case(between("rank", -3, 9), Set("r2", "r3")),
+    Case(Gt("lang", 0), Set.empty),
+    Case(Lt("missing", 100), Set.empty),
+    Case(Gt("rank", Double.NaN), Set.empty),
+    Case(Not(Gt("rank", 9)), Set("r2", "r3", "r4", "r5")),
+    Case(Not(Gt("rank", Double.NaN)), allIds),
+    Case(And(Gte("rank", 9), Equals("lang", "fr")), Set("r2")),
+    Case(Or(Gt("rank", 9), Equals("type", "code")), Set("r1", "r3")),
+    Case(Gt("size", 1), Set("r1", "r4")),
+    Case(Gt("size", 1e299), Set("r4")),
+    Case(Lt("size", 1), Set.empty),
+    Case(Not(Gt("size", 1)), Set("r2", "r3", "r5"))
   )
 
   private def usesContains(filter: MetadataFilter): Boolean = filter match {
