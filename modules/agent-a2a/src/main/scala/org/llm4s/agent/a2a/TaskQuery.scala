@@ -31,10 +31,7 @@ private[a2a] object TaskQuery:
 
   /** `params` as a query. A filter that cannot be read is refused: ignored, it would list more than was asked for. */
   def of(params: ujson.Obj): Either[RpcError, TaskQuery] =
-    def field[A](name: String, form: String)(read: ujson.Value => Option[A]): Either[RpcError, Option[A]] =
-      params.value.get(name).filterNot(_.isNull) match
-        case None        => Right(None)
-        case Some(value) => read(value).map(Some(_)).toRight(RpcError.invalidParams(s"'$name' must be $form"))
+    def field[A](name: String, form: String)(read: ujson.Value => Option[A]) = Field(params, name, form)(read)
     for
       contextId <- field("contextId", "a string")(_.strOpt)
       status    <- field("status", "a task state")(_.strOpt.filter(s => States(s) || s == Unspecified))
@@ -44,6 +41,7 @@ private[a2a] object TaskQuery:
       )
       before    <- field("pageToken", "a nextPageToken of this agent")(_.strOpt.flatMap(cursor))
       artifacts <- field("includeArtifacts", "a boolean")(_.boolOpt)
+      _         <- Field.historyLength(params)
     yield TaskQuery(
       contextId.filter(_.nonEmpty),
       status.filter(_ != Unspecified),

@@ -77,10 +77,20 @@ private[a2a] object Request:
    * is one that is not set: both are plain strings in A2A's Protocol Buffer definition, where the two are the same.
    */
   def message(message: ujson.Obj): Either[RpcError, Message] =
-    val fields    = message.value
-    val parts     = fields.get("parts").flatMap(_.arrOpt).map(_.toVector).getOrElse(Vector.empty)
-    val contextId = fields.get("contextId").flatMap(_.strOpt).filter(_.nonEmpty)
-    val kinds     = parts.map(part => part.objOpt.map(_.keySet.intersect(PartKinds)).getOrElse(Set.empty[String]))
+    for
+      contextId <- Field(message, "contextId", "a string")(_.strOpt)
+      taskId    <- Field(message, "taskId", "a string")(_.strOpt)
+      checked   <- wellFormed(message, contextId.filter(_.nonEmpty), taskId.filter(_.nonEmpty))
+    yield checked
+
+  private def wellFormed(
+    message: ujson.Obj,
+    contextId: Option[String],
+    taskId: Option[String]
+  ): Either[RpcError, Message] =
+    val fields = message.value
+    val parts  = fields.get("parts").flatMap(_.arrOpt).map(_.toVector).getOrElse(Vector.empty)
+    val kinds  = parts.map(kindsOf)
     if !fields.get("role").flatMap(_.strOpt).contains("ROLE_USER") then
       Left(RpcError.invalidParams("the message's role must be ROLE_USER"))
     else if !fields.get("messageId").flatMap(_.strOpt).exists(_.nonEmpty) then
@@ -90,12 +100,18 @@ private[a2a] object Request:
       Left(RpcError.invalidParams("each part must have exactly one of text, raw, url and data"))
     else if kinds.exists(k => k.contains("raw") || k.contains("url")) then
       Left(RpcError.contentType("file parts (raw, url) are not supported: send text or data"))
+    else if parts.exists(part => kindsOf(part)("text") && part("text").strOpt.isEmpty) then
+      Left(RpcError.invalidParams("a part's text must be a string"))
     else if contextId.exists(c => !ContextId.matches(c)) then
       Left(RpcError.invalidParams("contextId must match [A-Za-z0-9._:-]{1,128}"))
     else
       val text = parts
         .flatMap(part => part.obj.get("text").flatMap(_.strOpt).orElse(part.obj.get("data").map(d => ujson.write(d))))
         .mkString("\n")
-      Right(Message(parts, text, contextId, fields.get("taskId").flatMap(_.strOpt).filter(_.nonEmpty)))
+      Right(Message(parts, text, contextId, taskId))
+
+  /** The kinds of content `part` has. Null is a kind that is not set, except for `data`, whose value may be null. */
+  private def kindsOf(part: ujson.Value): Set[String] =
+    part.objOpt.fold(Set.empty[String])(p => PartKinds.filter(k => p.get(k).exists(v => k == "data" || !v.isNull)))
 
   private val PartKinds = Set("text", "raw", "url", "data")
