@@ -571,7 +571,7 @@ class LiveRelaySpec extends AnyFlatSpec with TestTimeLimit with Matchers with Ei
       (System.nanoTime() - began).nanos should be < 10.seconds
       eventually(recorded.count(AgentMetrics.RelayDropped, "outbound_full") should be > 0.0)
       // the frames waiting behind the stuck one are seen while it is stuck
-      eventually(recorded.gauge(AgentMetrics.RelayOutbound) shouldBe Some(1.0))
+      eventually(recorded.gauge(AgentMetrics.RelayOutbound, "runtime") shouldBe Some(1.0))
     }
   }
 
@@ -599,7 +599,7 @@ class LiveRelaySpec extends AnyFlatSpec with TestTimeLimit with Matchers with Ei
     // once it returns, what was noted while it was stuck is recorded: 4 live events from each run, and the outbox, empty
     eventually {
       blocking.count(AgentMetrics.RelayPublished) shouldBe 8.0
-      blocking.gauge(AgentMetrics.RelayOutbound) shouldBe Some(0.0)
+      blocking.gauge(AgentMetrics.RelayOutbound, "runtime") shouldBe Some(0.0)
     }
   }
 

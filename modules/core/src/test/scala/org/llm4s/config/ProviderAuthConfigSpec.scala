@@ -54,6 +54,11 @@ class ProviderAuthConfigSpec extends AnyWordSpec with Matchers with EitherValues
   private def section(body: String) = s"llm4s.providers.main { provider = authfixture, model = m, $body }\n"
 
   "an auth block" should {
+    "name every identity source, the SPIFFE socket one included, when none is set" in {
+      val error = load(section("""auth { tokenUrl = "https://t" }""")).left.value
+      (error.message should include).regex("identityTokenFile.*identityToken.*identityTokenAudience")
+    }
+
     "parse the identity-token file and pass the other keys as auth extras, defaults applied" in {
       val config = load(section("""auth { identityTokenFile = "/var/run/svid", tokenUrl = "https://t" }""")).value
       config.apiKey shouldBe None

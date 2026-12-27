@@ -77,7 +77,8 @@ private[imageprocessing] object ExifOrientation {
       val (dw, dh)  = if (swapsSides(orientation)) (h, w) else (w, h)
       val imageType = if (image.getColorModel.hasAlpha) BufferedImage.TYPE_INT_ARGB else BufferedImage.TYPE_INT_RGB
       allocate(dw, dh, imageType).map { result =>
-        val source = image.getRGB(0, 0, w, h, null, 0, w)
+        // a greyscale JPEG keeps its grey values (#4368)
+        val source = Pixels.argb(image)
         val target = new Array[Int](source.length)
         (0 until h).foreach { y =>
           (0 until w).foreach { x =>

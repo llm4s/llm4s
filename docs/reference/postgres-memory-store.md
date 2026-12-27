@@ -118,7 +118,8 @@ def memories(pool: DataSource) =
 Store calls are blocking JDBC; from effectful code run them on the blocking pool (`IO.blocking`, `Sync[F].blocking`,
 `ZIO.attemptBlocking`). The vector-store guide's
 [Sharing your application's connection pool](../guide/vector-store-pgvector#sharing-your-applications-connection-pool)
-section has a complete doobie example inside a cats-effect `Resource`.
+section has a complete doobie example inside a cats-effect `Resource`. It also says why a pool of your own should set
+pgjdbc's `logServerErrorDetail=false`: without it, the pool's log can show the rows of a failed batch.
 
 ### Tenants
 

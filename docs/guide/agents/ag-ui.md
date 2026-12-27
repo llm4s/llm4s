@@ -9,7 +9,6 @@ grand_parent: User Guide
 type: guide
 module: llm4s-agent-agui
 since: 1.1.0
-cites_open_issues: [3458]
 ---
 
 # AG-UI front ends
@@ -53,7 +52,7 @@ There are two ways to serve a request:
 |---|---|---|
 | Where the run executes | in the process that holds the connection | wherever a queue worker takes it |
 | Input | the client's `RunAgentInput` | a queue entry you submitted |
-| Text and tool-call events | yes, as they happen | no: they are never stored |
+| Text and tool-call events | yes, as they happen | as they happen with a [live relay](#text-as-it-is-written), otherwise no: they are never stored |
 | Ends with | the closing snapshot and terminal event | the same, read from the stored run |
 
 ## Serve a turn in your process
@@ -247,9 +246,8 @@ def followQueued(
   AguiRun.follow(agent, submitter, entry, scope)(emit)
 ```
 
-It reads the stored events, so it has no text, reasoning or tool-call events (but for calls that wait on the client's
-own tools): `RUN_STARTED`, `CUSTOM` and state
-events, then the closing `MESSAGES_SNAPSHOT`, which has the answer, and the terminal event. The run belongs to the
+Without a relay it reads the stored events alone, so it has no text, reasoning or tool-call events (but for calls that
+wait on the client's own tools): `RUN_STARTED`, `CUSTOM` and state events, then the closing `MESSAGES_SNAPSHOT`, which has the answer, and the terminal event. The run belongs to the
 queue: a client that leaves stops the following, never the run. `runId` in its events is the entry id. `Left` means the
 entry is unknown or another tenant's, and nothing was written.
 
@@ -279,8 +277,30 @@ the rest are still pending. AG-UI's own resume refuses partial answers.
 Unlike `GET /runs/{entryId}/events`, `follow` takes no start position: it always starts at the thread's beginning or
 the floor, whichever is later.
 
-Streaming text across instances needs a relay of live events, which is
-[#3458](https://github.com/llm4s/llm4s/issues/3458).
+### Text as it is written
+
+Give the worker's runtime and the following agent's the same `LiveRelay`
+([live events across runtimes](streaming#live-events-across-runtimes)), and `follow` sends the run's text, reasoning and
+tool calls while it runs, wherever that is. Between machines that share a PostgreSQL store it is a
+[`PostgresLiveRelay`](streaming#a-relay-over-postgresql). There is nothing to change in the call to `follow`; the
+worker's agent must stream (`AgentBuilder.withStreaming`), as one that does not has no text to send before its answer.
+
+- **The closing is the same.** `MESSAGES_SNAPSHOT` has the whole answer and is read from the store, so a relay that is
+  down or loses events costs live detail, never the answer.
+- **What was missed is told**: a `CUSTOM` `llm4s.live_gap` with the number of events, for those a relay lost and those
+  another process sent before the client connected; what this process's own worker sent before is not counted. One with
+  `lagging: true` and no number says that the client fell too far behind, or that reading the run failed. Following
+  goes on from where it was, trying again `AguiOptions.maxResubscribes` times (3), and after that without live detail. A number that comes
+  after it can count events the client had already. It ends the message that is open, so the text after it comes as another message
+  until the closing snapshot. The next live event is what shows it: a client that connects so late that the run ends
+  before one arrives gets the closing alone.
+- **With a state view, one text can come as two messages.** Each commit closes the message that is open, and a relayed
+  event can arrive after a commit that was made after it. Its text then starts a second message, behind the state. No
+  text is lost, and the closing snapshot has it as one.
+- **A run done again starts its text again.** When a worker dies part-way, another goes on from the last checkpoint and
+  makes the unfinished model call once more. A `CUSTOM` `llm4s.attempt_discarded` names the message to drop
+  (`messageId`), as for a model call that is retried within a run.
+- **The end can wait** for the run's last events, `RelaySettings.holdFor` (2 seconds) at most when they do not come.
 
 ## Try it: the example service
 
@@ -290,6 +310,10 @@ Streaming text across instances needs a relay of live events, which is
   `Abandon`; `400` for a body that is not one, `413` for one longer than `maxBodyBytes` (10 MiB by default).
 - `GET /agui/runs/{entryId}`: a run queued through `POST /threads/{threadId}/runs`, followed; `404` for an id
   never issued, `410` for an entry reclaimed or another tenant's, as the run queue answers both.
+
+`LLM4S_SERVICE_RELAY` turns on the relay between its instances (`llm4s.deploy-service.relay.mode`), so the second route
+brings a queued run's text as it is written: `sealed`, with the same `LLM4S_SERVICE_RELAY_KEY` for every instance
+(`openssl rand -base64 32`), or `plaintext`. It needs the `postgres` store, or `memory` for a single instance.
 
 `X-Tenant-Id` names the tenant. It is **not authentication**, and the example checks no ownership within a tenant:
 it shows the wiring, not a production server. Every response sends a keep-alive comment (`agui.keepAlive`, 15

@@ -73,13 +73,12 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
           case "CancelTask"           => A2aReply.Single(reply(request.id, cancelTask(request.params, scope)))
           case "ListTasks" =>
             A2aReply.Single(reply(request.id, TaskQuery.of(request.params).map(tasks.list(_, scope))))
-          case "SubscribeToTask" =>
+          case "SubscribeToTask" | "GetExtendedAgentCard" =>
             A2aReply.Single(Wire.error(request.id, RpcError.unsupported(s"${request.method} is not supported")))
           case "CreateTaskPushNotificationConfig" | "GetTaskPushNotificationConfig" |
               "ListTaskPushNotificationConfigs" | "DeleteTaskPushNotificationConfig" =>
             A2aReply.Single(Wire.error(request.id, RpcError.pushNotSupported))
-          case "GetExtendedAgentCard" => A2aReply.Single(Wire.error(request.id, RpcError.noExtendedCard))
-          case other                  => A2aReply.Single(Wire.error(request.id, RpcError.methodNotFound(other)))
+          case other => A2aReply.Single(Wire.error(request.id, RpcError.methodNotFound(other)))
 
   private def reply(id: ujson.Value, result: Either[RpcError, ujson.Value]): String =
     result.fold(Wire.error(id, _), Wire.result(id, _))
@@ -133,17 +132,24 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
     yield started
 
   private def configuration(params: ujson.Obj): Either[RpcError, Unit] =
-    params.value.get("configuration").flatMap(_.objOpt) match
-      case None => Right(())
-      case Some(config) =>
-        val immediate = config.get("returnImmediately").flatMap(_.boolOpt).contains(true)
-        val modes =
-          config.get("acceptedOutputModes").flatMap(_.arrOpt).map(_.flatMap(_.strOpt).map(A2aServer.mediaType).toSet)
-        if immediate then
+    for
+      settings <- Field(params, "configuration", "an object") {
+        case settings: ujson.Obj => Some(settings)
+        case _                   => None
+      }
+      config = settings.getOrElse(ujson.Obj())
+      _         <- Field.historyLength(config)
+      immediate <- Field(config, "returnImmediately", "a boolean")(_.boolOpt)
+      modes <- Field(config, "acceptedOutputModes", "an array of strings")(
+        _.arrOpt.map(_.toVector.map(_.strOpt)).filter(_.forall(_.isDefined)).map(_.flatten.map(A2aServer.mediaType))
+      )
+      _ <-
+        if immediate.contains(true) then
           Left(RpcError.unsupported("returnImmediately is not supported: use SendStreamingMessage for an early reply"))
         else if modes.exists(m => m.nonEmpty && !m.exists(A2aServer.TextModes.contains)) then
           Left(RpcError.contentType("the agent answers in text/plain, which acceptedOutputModes leaves out"))
         else Right(())
+    yield ()
 
   private def start(
     message: Request.Message,
@@ -278,6 +284,7 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
   private def getTask(params: ujson.Obj, scope: A2aScope): Either[RpcError, ujson.Value] =
     for
       id   <- taskId(params)
+      _    <- Field.historyLength(params)
       task <- tasks.get(id, scope).toRight(RpcError.taskNotFound(id))
     yield tasks.json(task)
 

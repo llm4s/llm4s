@@ -2,8 +2,17 @@ package org.llm4s.deploy
 
 import io.undertow.Undertow
 import org.llm4s.agent.Agent
-import org.llm4s.agent.graph.GraphRuntime
+import org.llm4s.agent.graph.{
+  GraphRuntime,
+  InMemoryLiveRelay,
+  LiveRelay,
+  RelayFrame,
+  RelaySettings,
+  RelaySubscription,
+  ThreadId
+}
 import org.llm4s.testutil.TestTimeLimit
+import org.llm4s.types.Result
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.concurrent.Eventually
 import org.scalatest.flatspec.AnyFlatSpec
@@ -15,8 +24,10 @@ import java.net.{ InetSocketAddress, Socket, URI }
 import java.net.http.{ HttpClient, HttpRequest, HttpResponse }
 import java.nio.charset.StandardCharsets
 import java.time.Duration
+import java.util.concurrent.{ CountDownLatch, TimeUnit }
 import scala.collection.mutable
 import scala.concurrent.duration.*
+import scala.jdk.CollectionConverters.*
 
 /**
  * Slice U4 of #2451: the AG-UI routes behind a real server on an ephemeral port, over the in-memory store with the demo
@@ -51,7 +62,25 @@ class AguiRoutesHttpSpec extends AnyFlatSpec with TestTimeLimit with Matchers wi
   private val busy      = new ServiceFixture(toolDelay = 20.millis, aguiKeepAlive = 2.millis)
   private val MaxBody   = 512
   private val capped    = new ServiceFixture(toolDelay = 20.millis, maxBodyBytes = MaxBody)
-  private val fixtures  = Seq(plain, approving, dropping, busy, capped)
+
+  /** An in-memory relay that says when it is first subscribed to. */
+  final private class Watched extends LiveRelay {
+    private val under                    = new InMemoryLiveRelay()
+    val subscribed                       = new CountDownLatch(1)
+    def settings: RelaySettings          = under.settings
+    def publish(frame: RelayFrame): Unit = under.publish(frame)
+    def subscribe(threadId: ThreadId)(onFrame: RelayFrame => Unit): Result[RelaySubscription] = {
+      val made = under.subscribe(threadId)(onFrame)
+      subscribed.countDown()
+      made
+    }
+    def close(): Unit = under.close()
+  }
+
+  /** What the instances of `relayed` share beside its store; its worker starts once somebody listens. */
+  private val relay    = new Watched
+  private val relayed  = new ServiceFixture(toolDelay = 1.second, startWorker = false, relay = relay)
+  private val fixtures = Seq(plain, approving, dropping, busy, capped, relayed)
 
   private val plainAt     = instance(plain)
   private val approvingAt = instance(approving)
@@ -65,6 +94,15 @@ class AguiRoutesHttpSpec extends AnyFlatSpec with TestTimeLimit with Matchers wi
       .build(plain.config.agentId, new DemoModel(50.millis), new GraphRuntime(plain.store), plain.config)
       .fold(e => throw new IllegalStateException(e.message), identity)
     new Instance(plain, agent, new AgentService(plain.submitter, plain.store, plain.config.agentId, None))
+  }
+
+  /** Another instance over `relayed`'s store and relay, with no worker. */
+  private val relayedOtherAt = {
+    val runtime = new GraphRuntime(relayed.store, relay = relay)
+    val agent = ExampleAgent
+      .build(relayed.config.agentId, new DemoModel(50.millis), runtime, relayed.config)
+      .fold(e => throw new IllegalStateException(e.message), identity)
+    new Instance(relayed, agent, new AgentService(relayed.submitter, relayed.store, relayed.config.agentId, None))
   }
 
   private val repeating = new RepeatsIds(new DemoModel(50.millis))
@@ -82,12 +120,13 @@ class AguiRoutesHttpSpec extends AnyFlatSpec with TestTimeLimit with Matchers wi
     new Instance(plain, agent, new AgentService(plain.submitter, plain.store, plain.config.agentId, None))
   }
 
-  private val instances = Seq(plainAt, approvingAt, droppingAt, busyAt, cappedAt, otherAt, repeatingAt)
+  private val instances = Seq(plainAt, approvingAt, droppingAt, busyAt, cappedAt, otherAt, repeatingAt, relayedOtherAt)
 
   private val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()
 
   override def afterAll(): Unit = {
     fixtures.foreach(_.stop())
+    relay.close()
     instances.foreach(_.server.stop())
   }
 
@@ -413,6 +452,33 @@ class AguiRoutesHttpSpec extends AnyFlatSpec with TestTimeLimit with Matchers wi
       .get
       .attempts
       .map(_.holder) should contain only plain.worker.holder
+  }
+
+  it should "bring the text and tool calls of a run on another instance while it runs, with a relay" in {
+    val t      = thread()
+    val ticket = post(relayedOtherAt, s"/threads/$t/runs", """{"query": "relayed hello"}""")
+    withClue(ticket.body)(ticket.statusCode shouldBe 202)
+    val entry = ujson.read(ticket.body)("entryId").str
+    val response = client.send(
+      request(relayedOtherAt, s"/agui/runs/$entry", Nil).GET().build(),
+      HttpResponse.BodyHandlers.ofLines()
+    )
+    response.statusCode shouldBe 200
+    relay.subscribed.await(10, TimeUnit.SECONDS) shouldBe true
+    relayed.worker.start()
+
+    val lines = response.body.iterator.asScala.map { line =>
+      // the call takes a second: what is read by now was sent while the run was going
+      if line.contains("\"TOOL_CALL_START\"") then
+        ujson.read(get(relayedOtherAt, s"/runs/$entry").body)("state").str shouldBe "open"
+      line
+    }.toVector
+    val es = closed(events(lines.mkString("\n")))
+    es.filter(_("type").str == "TOOL_CALL_START").map(_("toolCallName").str) shouldBe Vector(ExampleAgent.PauseTool)
+    es.filter(_("type").str == "TEXT_MESSAGE_CONTENT").map(_("delta").str).mkString shouldBe "Echo: relayed hello"
+    types(es).init.last shouldBe "MESSAGES_SNAPSHOT"
+    snapshot(es).last shouldBe ("assistant" -> "Echo: relayed hello")
+    es.last("result").str shouldBe "Echo: relayed hello"
   }
 
   // ---- the sweep: tenants, malformed input

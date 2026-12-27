@@ -119,6 +119,9 @@ class MyVectorStoreContractSpec extends AnyFunSuite with VectorStoreContract {
 }
 ```
 
+A store refuses a filter that it cannot run with a `ValidationError` on the field `filter`, so that a
+[hybrid search](hybrid-search#when-one-leg-fails) returns the error and does not answer from its other leg.
+
 `newStore()` returns a fresh, empty store for each case and `releaseStore` disposes of it. Keep any state the two
 share in an `object`, not a field of the spec: the cases are registered while the suite is constructed.
 

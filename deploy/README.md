@@ -109,6 +109,8 @@ process as well as in the image:
 | `LLM4S_SERVICE_METRICS` | Serve `GET /metrics` | `true` |
 | `LLM4S_SERVICE_MAX_BODY_BYTES` | The longest body `POST /threads/{threadId}/runs`, `POST /agui/threads/{threadId}` and `POST /a2a` read; a longer one is answered `413` and is not parsed | `10 MiB` |
 | `LLM4S_SERVICE_A2A_URL` | The URL of `POST /a2a` as A2A clients reach it, which the agent card names ([guide](../docs/guide/agents/a2a.md#try-it-the-example-service)) | `http://localhost:<PORT>/a2a` |
+| `LLM4S_SERVICE_RELAY` | Whether `GET /agui/runs/{entryId}` brings the text of a run on another instance as it is written: `off`, `sealed` or `plaintext`; for the `postgres` store, or `memory` with a single instance ([guide](../docs/guide/agents/ag-ui.md#text-as-it-is-written)) | `off` |
+| `LLM4S_SERVICE_RELAY_KEY` | The key of `sealed`, the same for every instance: 32 random bytes in Base64 (`openssl rand -base64 32`) | - |
 | `LLM4S_SERVICE_WEBHOOK_URL` / `_SECRET` | The one webhook endpoint, named `default`, that a run may name; every instance's dispatcher POSTs a signed delivery there when such a run's entry closes ([guide](../docs/guide/agents/multiple-machines.md#webhooks-on-run-completion)) | none |
 | `LLM4S_SERVICE_WEBHOOK_ALLOW_PRIVATE` | Let the webhook URL be `http` on a private address | `false` |
 

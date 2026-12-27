@@ -6,7 +6,6 @@ search_title: "Stream agent events in Scala: tokens and tool calls"
 nav_order: 4
 parent: Agents
 grand_parent: User Guide
-cites_open_issues: [3458]
 type: guide
 module: llm4s-agent
 ---
@@ -352,7 +351,7 @@ val routes = GraphRuntime(store, relay = relay)
 A relay needs the store watch, which brings the other runtimes' durable events: a `GraphRuntime` given a relay and a
 `WatchPolicy` that is not enabled throws `IllegalArgumentException`, and `RuntimeConfigLoader.runtime(checkpointer, relay)`
 returns a `ConfigurationError` naming `llm4s.agent.runtime.watch.enabled`. Between processes the relay is a transport:
-`PostgresLiveRelay` is the next slice ([#3458](https://github.com/llm4s/llm4s/issues/3458)), and any other is a
+[`PostgresLiveRelay`](#a-relay-over-postgresql) needs only the database the processes share already, and any other is a
 `LiveRelay` of your own, checked with `LiveRelayContract` from `llm4s-agent-testkit`.
 
 A frame's envelope is plain JSON with the message content and the thread and tenant ids in it, so anyone who can read
@@ -375,16 +374,55 @@ What a subscription gets:
   event until the rest arrive, at most `RelaySettings.holdFor` (2 seconds). Nothing of a run is delivered after its
   terminal event: what comes later is dropped and counted. The answer is in the run's result and the thread either way.
 - **Lost events as a `LiveGap`** of their count: events dropped on the way, and those a subscription joined too late for.
-  A late local subscription misses earlier events without a word; a relayed run counts its events, so you are told.
+  A late local subscription misses earlier events without a word; a relayed run counts its events, so you are told, by
+  the first of them that arrives. If the run ends before one does, its terminal event comes with no gap.
 - **Only the thread's current run.** A frame from a run that lost the thread, of another tenant, sent twice, or sent
   more than `RelaySettings.maxAge` (30 seconds) away from the receiver's clock is refused. Hosts' clocks must agree
   within that. So is one whose durable event has not come within `maxAge`, not counting the time your listener takes.
 - **Nothing from its own runtime twice.** A runtime knows its own frames and drops them; its subscriptions have those
   events already.
 
-`Agent.stream*` and `AgentRun.subscribe` follow a run of their own runtime, so a relay changes nothing for them. The
-counts are in the relay's `MetricsCollector`: `llm4s.relay.published`, `llm4s.relay.received`, `llm4s.relay.dropped`
-and `llm4s.relay.rejected` by reason, and `llm4s.relay.outbound.frames`.
+`Agent.stream*` and `AgentRun.subscribe` follow a run of their own runtime, so a relay changes nothing for them.
+`AguiRun.follow` uses the relay of its agent's runtime ([AG-UI](ag-ui#text-as-it-is-written)). The counts are in the relay's `MetricsCollector`: `llm4s.relay.published`, `llm4s.relay.received`, `llm4s.relay.dropped`
+and `llm4s.relay.rejected` by reason, `llm4s.relay.outbound.frames` by queue, and `llm4s.relay.silent`.
+
+#### A relay over PostgreSQL
+
+`PostgresLiveRelay` (`llm4s-agent-checkpoint-postgres`, experimental) carries the frames over PostgreSQL's
+`LISTEN`/`NOTIFY`, so processes that share a [`PostgresCheckpointer`](postgres-checkpointer) need no other service:
+
+```scala
+import org.llm4s.agent.encryption.*
+import org.llm4s.agent.graph.*
+import org.llm4s.agent.graph.postgres.*
+
+val runtime = for {
+  store <- PostgresCheckpointer.open(jdbcUrl, user, password)
+  relay <- PostgresLiveRelay.open(jdbcUrl, user, password, RelayProtection.Sealed(keys))
+} yield GraphRuntime(EncryptingCheckpointer(store, keys), relay = relay)
+```
+
+For a store opened from the configuration, `PostgresLiveRelay.open(settings, protection, metrics)` takes the
+`CheckpointerSettings` of `CheckpointerConfigLoader.settings`, so the URL and the login are written once.
+
+- **Say how the frames are protected.** Every role that can connect to the database can listen on the channel and send
+  on it, whatever it may read of the store's tables. `RelayProtection.Sealed(keys)` encrypts each frame;
+  `RelayProtection.Plaintext` sends message content as it is. There is no default.
+- **Two connections a relay**, outside the store's pool: one listens, one sends. Count them for `max_connections`. Each
+  is opened on first use and again, after a backoff, when it is lost. A database that cannot be reached is no error:
+  frames are dropped and counted (`send_failed`) and a warning logged until it can be.
+- **Connect to the primary, and not through a transaction pooler.** A hot standby refuses both commands. Behind
+  PgBouncer's transaction mode `LISTEN` succeeds and nothing ever arrives; a relay that has sent for
+  `PostgresRelaySettings.silenceWarn` (1 minute) and heard none of its own frames logs a warning and counts
+  `llm4s.relay.silent`.
+- **The store comes first.** PostgreSQL has one notification queue for the whole server, and a commit of the store fails
+  if it is full. Above `PostgresRelaySettings.queueGuard` (a quarter full) the relay drops its frames (`queue_guard`)
+  until the queue has emptied. A session that listens and stays in a transaction is what fills it.
+- **What it was measured with.** At the frame rate of 200 runs streaming at once, beside 60 commits a second, every frame
+  arrived, and the median commit stayed within the range measured without the relay. That was on one machine, with PostgreSQL 17 and
+  commits made to take 9 and 15 ms to flush (`modules/it/POSTGRES-RELAY-BASELINE.md`). Beyond what your server takes, frames are dropped and counted
+  (`outbound_full`), and subscribers get a `LiveGap`; commits go on.
+- **Give each process one relay, and close it** with the store. The runtime does not close it.
 
 ### Ordering across runtimes
 
@@ -600,7 +638,7 @@ stable carried in the payload, such as the tool call's `IdempotencyKey`, never b
 - **Live events stay in their runtime without a relay.** A subscription receives another runtime's durable events, but
   its live ones only through a `LiveRelay` ([above](#live-events-across-runtimes)). With a polled store, such as SQLite,
   another runtime's commits arrive up to `WatchPolicy.pollInterval` after they land, and a relayed run's live events
-  wait for them. `InMemoryLiveRelay` connects runtimes of one process; between processes you need a transport.
+  wait for them. `InMemoryLiveRelay` connects runtimes of one process, and `PostgresLiveRelay` those that share a database.
 - **A relayed run's last events can be lost** without a gap when the frame that carries them never arrives: nothing
   comes after it to count them. (One that finds the queue of a slow subscription full, `inbox_full`, is counted: a
   `LiveGap` comes before the run's terminal event, unless another runtime has taken the run over since.) A subscription

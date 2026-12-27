@@ -553,8 +553,20 @@ auth {
 ```
 
 Each call to the agent has a 10 second deadline. To wait for the agent at startup, call
-`SpiffeWorkloadApi.await(socket, audience, limit)`. Unix sockets work on Linux and macOS. The Anthropic provider does
-not support the socket, because its SDK reads the token from a file.
+`SpiffeWorkloadApi.await(socket, audience, limit)`. The Anthropic provider does not support the socket, because its
+SDK reads the token from a file. A failed fetch reports the gRPC status code, such as `UNAVAILABLE` (no agent reached)
+or `PERMISSION_DENIED` (no identity for this workload).
+
+Unix sockets work on Linux out of the box. On macOS, also add one runtime dependency:
+
+```sbt
+// Apple silicon; on Intel use "grpc-netty-macos"
+libraryDependencies += "io.spiffe" % "grpc-netty-macos-aarch64" % "0.10.1" % Runtime
+```
+
+**Logging.** java-spiffe (`io.spiffe`) and gRPC (`io.grpc`) log through `java.util.logging`; to see them in an SLF4J
+backend, add `jul-to-slf4j`. gRPC's Netty transport uses SLF4J when it is on the classpath. Keep `io.grpc` above `DEBUG`
+in production: its frame logging can include the bytes of a response, and here the response holds the token.
 
 ## Corporate networks: a proxy and a custom CA
 

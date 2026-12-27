@@ -819,7 +819,7 @@ jobs:
       # Leg `core`
       - name: Upload core coverage to Codecov
         if: contains(matrix.reports, 'core')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-core/scoverage-report/scoverage.xml
@@ -830,7 +830,7 @@ jobs:
 
       - name: Upload memory coverage to Codecov
         if: contains(matrix.reports, 'memory')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-memory/scoverage-report/scoverage.xml
@@ -841,7 +841,7 @@ jobs:
 
       - name: Upload memory-postgres coverage to Codecov
         if: contains(matrix.reports, 'memoryPostgres')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-memory-postgres/scoverage-report/scoverage.xml
@@ -852,7 +852,7 @@ jobs:
 
       - name: Upload memory-testkit coverage to Codecov
         if: contains(matrix.reports, 'memoryTestkit')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-memory-testkit/scoverage-report/scoverage.xml
@@ -863,7 +863,7 @@ jobs:
 
       - name: Upload schema-derivation coverage to Codecov
         if: contains(matrix.reports, 'schemaDerivation')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-schema-derivation/scoverage-report/scoverage.xml
@@ -874,7 +874,7 @@ jobs:
 
       - name: Upload schema-iron coverage to Codecov
         if: contains(matrix.reports, 'schemaIron')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-schema-iron/scoverage-report/scoverage.xml
@@ -885,7 +885,7 @@ jobs:
 
       - name: Upload prompt coverage to Codecov
         if: contains(matrix.reports, 'prompt')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-prompt/scoverage-report/scoverage.xml
@@ -896,7 +896,7 @@ jobs:
 
       - name: Upload capabilities coverage to Codecov
         if: contains(matrix.reports, 'capabilities')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-capabilities/scoverage-report/scoverage.xml
@@ -907,7 +907,7 @@ jobs:
 
       - name: Upload testkit coverage to Codecov
         if: contains(matrix.reports, 'testkit')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-testkit/scoverage-report/scoverage.xml
@@ -918,7 +918,7 @@ jobs:
 
       - name: Upload doctor coverage to Codecov
         if: contains(matrix.reports, 'doctor')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-doctor/scoverage-report/scoverage.xml
@@ -929,7 +929,7 @@ jobs:
 
       - name: Upload repl coverage to Codecov
         if: contains(matrix.reports, 'repl')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-repl/scoverage-report/scoverage.xml
@@ -940,7 +940,7 @@ jobs:
 
       - name: Upload observability-micrometer coverage to Codecov
         if: contains(matrix.reports, 'observabilityMicrometer')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-observability-micrometer/scoverage-report/scoverage.xml
@@ -951,7 +951,7 @@ jobs:
 
       - name: Upload agent-tools coverage to Codecov
         if: contains(matrix.reports, 'agentTools')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-agent-tools/scoverage-report/scoverage.xml
@@ -962,7 +962,7 @@ jobs:
 
       - name: Upload tapir coverage to Codecov
         if: contains(matrix.reports, 'llm4sTapir')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-tapir/scoverage-report/scoverage.xml
@@ -973,7 +973,7 @@ jobs:
 
       - name: Upload sttp coverage to Codecov
         if: contains(matrix.reports, 'llm4sSttp')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-sttp/scoverage-report/scoverage.xml
@@ -984,7 +984,7 @@ jobs:
 
       - name: Upload trace-opentelemetry coverage to Codecov
         if: contains(matrix.reports, 'traceOpentelemetry')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-observability-otel/scoverage-report/scoverage.xml
@@ -995,7 +995,7 @@ jobs:
 
       - name: Upload gradle-demo coverage to Codecov
         if: contains(matrix.reports, 'gradleDemo')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/gradle-demo/scoverage-report/scoverage.xml
@@ -1007,7 +1007,7 @@ jobs:
       # Leg `rag`
       - name: Upload rag-core coverage to Codecov
         if: contains(matrix.reports, 'ragCore')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-rag-core/scoverage-report/scoverage.xml
@@ -1018,7 +1018,7 @@ jobs:
 
       - name: Upload eval coverage to Codecov
         if: contains(matrix.reports, 'llm4sEval')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-eval/scoverage-report/scoverage.xml
@@ -1029,7 +1029,7 @@ jobs:
 
       - name: Upload rag-loader-api coverage to Codecov
         if: contains(matrix.reports, 'ragLoaderApi')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-rag-loader-api/scoverage-report/scoverage.xml
@@ -1040,7 +1040,7 @@ jobs:
 
       - name: Upload rag-loader-testkit coverage to Codecov
         if: contains(matrix.reports, 'ragLoaderTestkit')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-rag-loader-testkit/scoverage-report/scoverage.xml
@@ -1051,7 +1051,7 @@ jobs:
 
       - name: Upload rag-documents coverage to Codecov
         if: contains(matrix.reports, 'ragDocuments')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-rag-documents/scoverage-report/scoverage.xml
@@ -1062,7 +1062,7 @@ jobs:
 
       - name: Upload rag-s3 coverage to Codecov
         if: contains(matrix.reports, 'ragS3')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-rag-s3/scoverage-report/scoverage.xml
@@ -1073,7 +1073,7 @@ jobs:
 
       - name: Upload rag-testkit coverage to Codecov
         if: contains(matrix.reports, 'ragTestkit')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-rag-testkit/scoverage-report/scoverage.xml
@@ -1084,7 +1084,7 @@ jobs:
 
       - name: Upload vectorstore-elasticsearch coverage to Codecov
         if: contains(matrix.reports, 'vectorstoreElasticsearch')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-vectorstore-elasticsearch/scoverage-report/scoverage.xml
@@ -1095,7 +1095,7 @@ jobs:
 
       - name: Upload vectorstore-redis coverage to Codecov
         if: contains(matrix.reports, 'vectorstoreRedis')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-vectorstore-redis/scoverage-report/scoverage.xml
@@ -1106,7 +1106,7 @@ jobs:
 
       - name: Upload knowledgegraph coverage to Codecov
         if: contains(matrix.reports, 'knowledgegraph')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-knowledgegraph/scoverage-report/scoverage.xml
@@ -1117,7 +1117,7 @@ jobs:
 
       - name: Upload knowledgegraph-postgres coverage to Codecov
         if: contains(matrix.reports, 'knowledgegraphPostgres')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-knowledgegraph-postgres/scoverage-report/scoverage.xml
@@ -1128,7 +1128,7 @@ jobs:
 
       - name: Upload mcp coverage to Codecov
         if: contains(matrix.reports, 'mcp')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-mcp/scoverage-report/scoverage.xml
@@ -1139,7 +1139,7 @@ jobs:
 
       - name: Upload media coverage to Codecov
         if: contains(matrix.reports, 'media')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-media/scoverage-report/scoverage.xml
@@ -1150,7 +1150,7 @@ jobs:
 
       - name: Upload image coverage to Codecov
         if: contains(matrix.reports, 'image')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-image/scoverage-report/scoverage.xml
@@ -1161,7 +1161,7 @@ jobs:
 
       - name: Upload speech coverage to Codecov
         if: contains(matrix.reports, 'speech')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-speech/scoverage-report/scoverage.xml
@@ -1172,7 +1172,7 @@ jobs:
 
       - name: Upload observability coverage to Codecov
         if: contains(matrix.reports, 'observability')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-observability/scoverage-report/scoverage.xml
@@ -1183,7 +1183,7 @@ jobs:
 
       - name: Upload observability-prometheus coverage to Codecov
         if: contains(matrix.reports, 'observabilityPrometheus')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-observability-prometheus/scoverage-report/scoverage.xml
@@ -1195,7 +1195,7 @@ jobs:
       # Leg `providers`
       - name: Upload ollama coverage to Codecov
         if: contains(matrix.reports, 'ollama')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-ollama/scoverage-report/scoverage.xml
@@ -1206,7 +1206,7 @@ jobs:
 
       - name: Upload gemini coverage to Codecov
         if: contains(matrix.reports, 'gemini')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-gemini/scoverage-report/scoverage.xml
@@ -1217,7 +1217,7 @@ jobs:
 
       - name: Upload anthropic coverage to Codecov
         if: contains(matrix.reports, 'anthropic')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-anthropic/scoverage-report/scoverage.xml
@@ -1228,7 +1228,7 @@ jobs:
 
       - name: Upload openai coverage to Codecov
         if: contains(matrix.reports, 'openai')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-openai/scoverage-report/scoverage.xml
@@ -1239,7 +1239,7 @@ jobs:
 
       - name: Upload openai-compatible coverage to Codecov
         if: contains(matrix.reports, 'openaiCompatible')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-openai-compatible/scoverage-report/scoverage.xml
@@ -1250,7 +1250,7 @@ jobs:
 
       - name: Upload voyage coverage to Codecov
         if: contains(matrix.reports, 'voyage')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-voyage/scoverage-report/scoverage.xml
@@ -1261,7 +1261,7 @@ jobs:
 
       - name: Upload bedrock coverage to Codecov
         if: contains(matrix.reports, 'bedrock')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-bedrock/scoverage-report/scoverage.xml
@@ -1272,7 +1272,7 @@ jobs:
 
       - name: Upload spiffe coverage to Codecov
         if: contains(matrix.reports, 'spiffe')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-spiffe/scoverage-report/scoverage.xml
@@ -1283,7 +1283,7 @@ jobs:
 
       - name: Upload azure-identity coverage to Codecov
         if: contains(matrix.reports, 'azureIdentity')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-azure-identity/scoverage-report/scoverage.xml
@@ -1294,7 +1294,7 @@ jobs:
 
       - name: Upload jina coverage to Codecov
         if: contains(matrix.reports, 'jina')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-jina/scoverage-report/scoverage.xml
@@ -1305,7 +1305,7 @@ jobs:
 
       - name: Upload jev coverage to Codecov
         if: contains(matrix.reports, 'jev')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-jev/scoverage-report/scoverage.xml
@@ -1316,7 +1316,7 @@ jobs:
 
       - name: Upload secrets-vault coverage to Codecov
         if: contains(matrix.reports, 'secretsVault')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-secrets-vault/scoverage-report/scoverage.xml
@@ -1327,7 +1327,7 @@ jobs:
 
       - name: Upload secrets-aws coverage to Codecov
         if: contains(matrix.reports, 'secretsAws')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-secrets-aws/scoverage-report/scoverage.xml
@@ -1338,7 +1338,7 @@ jobs:
 
       - name: Upload cohere coverage to Codecov
         if: contains(matrix.reports, 'cohere')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-cohere/scoverage-report/scoverage.xml
@@ -1349,7 +1349,7 @@ jobs:
 
       - name: Upload watsonx coverage to Codecov
         if: contains(matrix.reports, 'watsonx')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-watsonx/scoverage-report/scoverage.xml
@@ -1360,7 +1360,7 @@ jobs:
 
       - name: Upload perplexity coverage to Codecov
         if: contains(matrix.reports, 'perplexity')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-perplexity/scoverage-report/scoverage.xml
@@ -1371,7 +1371,7 @@ jobs:
 
       - name: Upload jlama coverage to Codecov
         if: contains(matrix.reports, 'jlama')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-jlama/scoverage-report/scoverage.xml
@@ -1382,7 +1382,7 @@ jobs:
 
       - name: Upload provider-testkit coverage to Codecov
         if: contains(matrix.reports, 'providerTestkit')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-provider-testkit/scoverage-report/scoverage.xml
@@ -1393,7 +1393,7 @@ jobs:
 
       - name: Upload java-api coverage to Codecov
         if: contains(matrix.reports, 'javaApi')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-java-api/scoverage-report/scoverage.xml
@@ -1404,7 +1404,7 @@ jobs:
 
       - name: Upload java-rag coverage to Codecov
         if: contains(matrix.reports, 'javaRag')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-java-rag/scoverage-report/scoverage.xml
@@ -1415,7 +1415,7 @@ jobs:
 
       - name: Upload reactor coverage to Codecov
         if: contains(matrix.reports, 'reactor')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-reactor/scoverage-report/scoverage.xml
@@ -1426,7 +1426,7 @@ jobs:
 
       - name: Upload spring-boot-starter coverage to Codecov
         if: contains(matrix.reports, 'springBootStarter')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-spring-boot-starter/scoverage-report/scoverage.xml
@@ -1437,7 +1437,7 @@ jobs:
 
       - name: Upload spring-ai coverage to Codecov
         if: contains(matrix.reports, 'springAi')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-spring-ai/scoverage-report/scoverage.xml
@@ -1448,7 +1448,7 @@ jobs:
 
       - name: Upload deploy-service coverage to Codecov
         if: contains(matrix.reports, 'deployService')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-deploy-service/scoverage-report/scoverage.xml
@@ -1459,7 +1459,7 @@ jobs:
 
       - name: Upload examples-http coverage to Codecov
         if: contains(matrix.reports, 'examplesHttp')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-examples-http/scoverage-report/scoverage.xml
@@ -1471,7 +1471,7 @@ jobs:
       # Leg `agent`
       - name: Upload agent coverage to Codecov
         if: contains(matrix.reports, 'agent')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-agent/scoverage-report/scoverage.xml
@@ -1482,7 +1482,7 @@ jobs:
 
       - name: Upload agent-testkit coverage to Codecov
         if: contains(matrix.reports, 'agentTestkit')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-agent-testkit/scoverage-report/scoverage.xml
@@ -1493,7 +1493,7 @@ jobs:
 
       - name: Upload agent-checkpoint-sqlite coverage to Codecov
         if: contains(matrix.reports, 'agentCheckpointSqlite')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-agent-checkpoint-sqlite/scoverage-report/scoverage.xml
@@ -1504,7 +1504,7 @@ jobs:
 
       - name: Upload agent-checkpoint-postgres coverage to Codecov
         if: contains(matrix.reports, 'agentCheckpointPostgres')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-agent-checkpoint-postgres/scoverage-report/scoverage.xml
@@ -1515,7 +1515,7 @@ jobs:
 
       - name: Upload agent-memory coverage to Codecov
         if: contains(matrix.reports, 'agentMemory')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-agent-memory/scoverage-report/scoverage.xml
@@ -1526,7 +1526,7 @@ jobs:
 
       - name: Upload agent-a2a coverage to Codecov
         if: contains(matrix.reports, 'agentA2a')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-agent-a2a/scoverage-report/scoverage.xml
@@ -1537,7 +1537,7 @@ jobs:
 
       - name: Upload agent-agui coverage to Codecov
         if: contains(matrix.reports, 'agentAgui')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-agent-agui/scoverage-report/scoverage.xml
@@ -1548,7 +1548,7 @@ jobs:
 
       - name: Upload llm4s-effect coverage to Codecov
         if: contains(matrix.reports, 'llm4sEffect')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-effect/scoverage-report/scoverage.xml
@@ -1559,7 +1559,7 @@ jobs:
 
       - name: Upload llm4s-zio coverage to Codecov
         if: contains(matrix.reports, 'llm4sZio')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-zio/scoverage-report/scoverage.xml
@@ -1570,7 +1570,7 @@ jobs:
 
       - name: Upload llm4s-pekko coverage to Codecov
         if: contains(matrix.reports, 'llm4sPekko')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-pekko/scoverage-report/scoverage.xml
@@ -1581,7 +1581,7 @@ jobs:
 
       - name: Upload llm4s-ox coverage to Codecov
         if: contains(matrix.reports, 'llm4sOx')
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-ox/scoverage-report/scoverage.xml
@@ -2064,6 +2064,24 @@ jobs:
           wait_for Vault http://localhost:8200/v1/sys/health
           wait_for moto http://localhost:5000/moto-api/
 
+      # The BM25 suites (#4292) need PostgreSQL 17 with pg_textsearch preloaded, which no published image we use has,
+      # so it is built here and runs beside the pg16 service, on port 5434.
+      - name: Start PostgreSQL 17 with pg_textsearch
+        run: |
+          # the build downloads from apt and GitHub, so a short outage is retried
+          for attempt in 1 2 3; do
+            docker build -t llm4s-pg-textsearch modules/it/src/test/resources/pg-textsearch && break
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            sleep 30
+          done
+          docker run -d --name pg-textsearch -e POSTGRES_PASSWORD=postgres -p 5434:5432 llm4s-pg-textsearch
+          for _ in $(seq 1 60); do
+            if docker exec pg-textsearch pg_isready -h 127.0.0.1; then exit 0; fi
+            sleep 2
+          done
+          docker logs pg-textsearch
+          exit 1
+
       # The suites run with coverage instrumentation on the modules whose code only they reach against real services
       # (#2349): the pgvector, Qdrant and permission-index stores in rag, the Elasticsearch/OpenSearch and
       # Redis/Valkey stores, memory-postgres, the Neo4j graph store, and the Postgres checkpointer and run queue.
@@ -2088,6 +2106,7 @@ jobs:
           PGVECTOR_PASSWORD: postgres
           PGVECTOR_TEST_USER: postgres
           PGVECTOR_TEST_PASSWORD: postgres
+          PGTEXTSEARCH_TEST_URL: jdbc:postgresql://localhost:5434/postgres
           POSTGRES_TEST_ENABLED: "true"
           POSTGRES_HOST: localhost
           POSTGRES_PORT: "5432"
@@ -2133,7 +2152,7 @@ jobs:
 
       # One upload per module in COVERAGE_MODULES, under the same flag as that module's coverage-leg upload.
       - name: Upload rag-core integration coverage to Codecov
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-rag-core/scoverage-report/scoverage.xml
@@ -2144,7 +2163,7 @@ jobs:
 
       - name: Upload vectorstore-elasticsearch integration coverage to Codecov
         if: ${{ needs.changes.outputs.integration_search != 'false' }}
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-vectorstore-elasticsearch/scoverage-report/scoverage.xml
@@ -2154,7 +2173,7 @@ jobs:
           verbose: true
 
       - name: Upload vectorstore-redis integration coverage to Codecov
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-vectorstore-redis/scoverage-report/scoverage.xml
@@ -2164,7 +2183,7 @@ jobs:
           verbose: true
 
       - name: Upload memory-postgres integration coverage to Codecov
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-memory-postgres/scoverage-report/scoverage.xml
@@ -2175,7 +2194,7 @@ jobs:
 
       # knowledgegraph-neo4j is in no coverage leg (scripts/check-coverage-legs.sh, EXEMPT), so this is its only upload.
       - name: Upload knowledgegraph-neo4j integration coverage to Codecov
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-knowledgegraph-neo4j/scoverage-report/scoverage.xml
@@ -2185,7 +2204,7 @@ jobs:
           verbose: true
 
       - name: Upload knowledgegraph-postgres integration coverage to Codecov
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-knowledgegraph-postgres/scoverage-report/scoverage.xml
@@ -2195,7 +2214,7 @@ jobs:
           verbose: true
 
       - name: Upload agent-checkpoint-postgres integration coverage to Codecov
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-agent-checkpoint-postgres/scoverage-report/scoverage.xml
@@ -2205,7 +2224,7 @@ jobs:
           verbose: true
 
       - name: Upload secrets-vault integration coverage to Codecov
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-secrets-vault/scoverage-report/scoverage.xml
@@ -2215,7 +2234,7 @@ jobs:
           verbose: true
 
       - name: Upload secrets-aws integration coverage to Codecov
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-secrets-aws/scoverage-report/scoverage.xml

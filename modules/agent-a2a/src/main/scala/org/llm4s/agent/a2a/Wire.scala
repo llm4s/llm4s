@@ -15,8 +15,22 @@ private[a2a] object RpcError:
   val pushNotSupported: RpcError                           = RpcError(-32003, "push notifications are not supported")
   def unsupported(message: String): RpcError               = RpcError(-32004, message)
   def contentType(message: String): RpcError               = RpcError(-32005, message)
-  val noExtendedCard: RpcError                             = RpcError(-32007, "no extended agent card is configured")
   def versionNotSupported(message: String): RpcError       = RpcError(-32009, message)
+
+/** Fields of a request, read as ProtoJSON does: null is a field that is not set. */
+private[a2a] object Field:
+
+  /** The field `name` of `obj`, as `read` takes it. One that cannot be read is refused, not taken as one not set. */
+  def apply[A](obj: ujson.Obj, name: String, form: String)(
+    read: ujson.Value => Option[A]
+  ): Either[RpcError, Option[A]] =
+    obj.value.get(name).filterNot(_.isNull) match
+      case None        => Right(None)
+      case Some(value) => read(value).map(Some(_)).toRight(RpcError.invalidParams(s"'$name' must be $form"))
+
+  /** Checks `historyLength`. Its value is not needed: a task here carries no history, which is within any limit. */
+  def historyLength(obj: ujson.Obj): Either[RpcError, Unit] =
+    Field(obj, "historyLength", "a whole number of 0 or more")(_.numOpt.filter(n => n.isWhole && n >= 0)).map(_ => ())
 
 /** A2A 1.0 task states, as ProtoJSON writes them. */
 private[a2a] enum TaskState(val wire: String, val terminal: Boolean):

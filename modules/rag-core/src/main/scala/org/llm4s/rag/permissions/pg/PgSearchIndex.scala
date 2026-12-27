@@ -1,7 +1,7 @@
 package org.llm4s.rag.permissions.pg
 
 import com.zaxxer.hikari.{ HikariConfig, HikariDataSource }
-import org.llm4s.error.ProcessingError
+import org.llm4s.error.{ LLMError, ProcessingError }
 import org.llm4s.rag.permissions._
 import org.llm4s.types.Result
 import org.llm4s.util.{ SqlIdentifier, Redaction }
@@ -10,6 +10,8 @@ import org.llm4s.vectorstore.{
   KeywordSearchResult,
   MetadataFilter,
   PgDataSources,
+  PgHnswIndex,
+  PgHnswSearch,
   PgIdentifiers,
   PgKeywordRanking,
   PgKeywordSearchOptions,
@@ -19,10 +21,12 @@ import org.llm4s.vectorstore.{
 import org.llm4s.util.RateLimitedLogger
 import org.llm4s.security.Secret
 import org.llm4s.vectorstore.JdbcUrlCredentials
-import org.llm4s.vectorstore.{ PgMetadataFilterSql, PgMetadataJson }
+import org.llm4s.vectorstore.{ PgErrors, PgMetadataFilterSql, PgMetadataJson }
 
 import org.slf4j.LoggerFactory
 
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 import java.sql.{ Array => SqlArray, Connection, PreparedStatement, ResultSet }
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.sql.DataSource
@@ -59,12 +63,35 @@ final class PgSearchIndex private (
   private val vectorTableName: String,
   private val _pgConfig: Option[SearchIndex.PgConfig],
   private val ownsDataSource: Boolean,
-  private val keywordSearch: PgKeywordSearchOptions
+  private val keywordSearch: PgKeywordSearchOptions,
+  private val keywordEngine: PgKeywordEngine = PgKeywordEngine.FullText
 ) extends SearchIndex {
 
-  private val logger                           = LoggerFactory.getLogger(getClass)
-  private val rateLimitedLogger                = RateLimitedLogger(logger, throttle = 60.seconds, throttleCount = 100)
-  private val keywordBackend: PgKeywordBackend = new FullTextBackend(keywordSearch, logger)
+  private val logger            = LoggerFactory.getLogger(getClass)
+  private val rateLimitedLogger = RateLimitedLogger(logger, throttle = 60.seconds, throttleCount = 100)
+  private val keywordBackend: PgKeywordBackend = keywordEngine match {
+    case PgKeywordEngine.FullText   => new FullTextBackend(keywordSearch, logger)
+    case bm25: PgKeywordEngine.Bm25 =>
+      // a query with nothing to rank by, such as only `-word`, is answered as the full-text backend answers it
+      new Bm25Backend(bm25.k1, bm25.b, new FullTextBackend(PgKeywordSearchOptions.default, logger))
+  }
+
+  /**
+   * This index with `engine` answering its keyword queries. The new index shares this one's connections, so use it in
+   * place of this one and close only one of them. Call `initializeSchema()` on it: that creates what the engine
+   * needs, and fails if the database cannot provide it. No other engine is used in its place.
+   *
+   * @return an error when `k1` or `b` is out of range
+   */
+  def withKeywordEngine(engine: PgKeywordEngine): Result[PgSearchIndex] = {
+    val valid = engine match {
+      case bm25: PgKeywordEngine.Bm25 => bm25.k1 >= 0.1 && bm25.k1 <= 10 && bm25.b >= 0 && bm25.b <= 1
+      case PgKeywordEngine.FullText   => true
+    }
+    if (valid)
+      Right(new PgSearchIndex(dataSource, vectorTableName, _pgConfig, ownsDataSource, keywordSearch, engine))
+    else Left(ProcessingError("pg-search-index-bm25", s"k1 must be 0.1 to 10 and b 0 to 1, got $engine"))
+  }
 
   /** Expose PostgreSQL configuration for automatic RAG integration */
   override def pgConfig: Option[SearchIndex.PgConfig] = _pgConfig
@@ -77,6 +104,9 @@ final class PgSearchIndex private (
 
   /**
    * Query for the most similar vectors matching the user's permissions.
+   *
+   * An approximate index can give up before it reaches `topK` rows the user may read. A search that finds fewer is
+   * repeated without the index, so it returns `topK` whenever there are that many (#4381).
    *
    * Note: if the database contains corrupt embeddings, those rows are silently skipped.
    * Because filtering happens after the SQL `LIMIT topK`, fewer than `topK` results may
@@ -104,22 +134,30 @@ final class PgSearchIndex private (
         }
     } yield results
 
+  /** Runs `f` with [[permissionFilter]], once `filter` is known to run on this server; if it cannot, it is refused. */
+  private def withPermissionFilter[A](auth: UserAuthorization, collectionIds: Seq[Int], filter: Option[MetadataFilter])(
+    f: (Connection, String, (Connection, PreparedStatement, Int) => Int) => A
+  ): Result[A] =
+    withConnection { conn =>
+      PgMetadataFilterSql.forServer(conn, filter).map { sql =>
+        val (whereClause, bind) = permissionFilter(auth, collectionIds, filter.map(_ => sql))
+        f(conn, whereClause, bind)
+      }
+    }
+
   /**
    * The permission filter both searches share: the accessible collections, `readable_by` unless `auth` is admin, and
-   * `additionalFilter`. Returns the `WHERE` condition and a binder that sets its parameters from a given index,
-   * returning the next free one.
+   * `additionalFilter`, given as SQL and its parameters. Returns the `WHERE` condition and a binder that sets its
+   * parameters from a given index, returning the next free one.
    */
   private def permissionFilter(
     auth: UserAuthorization,
     collectionIds: Seq[Int],
-    additionalFilter: Option[MetadataFilter]
+    additionalFilter: Option[(String, Seq[String])]
   ): (String, (Connection, PreparedStatement, Int) => Int) = {
     val collectionPlaceholders = collectionIds.map(_ => "?").mkString(",")
 
-    val (additionalWhereClause, additionalParams) = additionalFilter match {
-      case Some(filter) => PgMetadataFilterSql(filter)
-      case None         => ("", Seq.empty[String])
-    }
+    val (additionalWhereClause, additionalParams) = additionalFilter.getOrElse(("", Seq.empty[String]))
 
     val whereClause = if (auth.isAdmin) {
       s"collection_id IN ($collectionPlaceholders)" +
@@ -161,47 +199,55 @@ final class PgSearchIndex private (
     topK: Int,
     additionalFilter: Option[MetadataFilter]
   ): Result[Seq[ScoredRecord]] = Try {
-    withConnection { conn =>
-      val vectorStr           = embeddingToString(queryVector)
-      val (whereClause, bind) = permissionFilter(auth, collectionIds, additionalFilter)
+    withPermissionFilter(auth, collectionIds, additionalFilter) { (conn, whereClause, bind) =>
+      val vectorStr = embeddingToString(queryVector)
 
       // only rows of the query's dimension compare; the distance becomes (1 + cos) / 2, as in PgVectorStore (#3006)
       val dim = queryVector.length
-      val sql = s"""
+      def sql(ordered: String) = s"""
         SELECT id, embedding, embedding_dim, content, metadata,
                (embedding::vector($dim)) <=> ?::vector($dim) AS distance
         FROM $vectorTableName
         WHERE embedding_dim = $dim AND ($whereClause)
-        ORDER BY (embedding::vector($dim)) <=> ?::vector($dim)
+        ORDER BY (embedding::$ordered) <=> ?::$ordered
         LIMIT ?
       """
 
       // the same scan budget as PgVectorStore: a permission filter that admits few rows still gets topK (#3005)
-      org.llm4s.vectorstore.PgHnswSearch.prepare(conn, topK)
+      PgHnswSearch.prepare(conn, topK)
 
-      Using.resource(conn.prepareStatement(sql)) { stmt =>
-        // Query vector for similarity calculation
-        stmt.setString(1, vectorStr)
-        val next = bind(conn, stmt, 2)
-        // Query vector for ordering, then the limit
-        stmt.setString(next, vectorStr)
-        stmt.setInt(next + 1, topK)
+      def run(ordered: String): Seq[ScoredRecord] =
+        Using.resource(conn.prepareStatement(sql(ordered))) { stmt =>
+          // Query vector for similarity calculation
+          stmt.setString(1, vectorStr)
+          val next = bind(conn, stmt, 2)
+          // Query vector for ordering, then the limit
+          stmt.setString(next, vectorStr)
+          stmt.setInt(next + 1, topK)
 
-        Using.resource(stmt.executeQuery()) { rs =>
-          val buffer = ArrayBuffer[ScoredRecord]()
-          while (rs.next())
-            rowToRecord(rs).foreach { record =>
-              buffer += ScoredRecord(
-                record,
-                org.llm4s.vectorstore.VectorScores.fromCosineDistance(rs.getDouble("distance"))
-              )
-            }
-          // a relaxed-order iterative scan may return rows slightly out of order (PgHnswSearch)
-          buffer.toSeq.sortBy(r => (-r.score, r.record.id))
+          Using.resource(stmt.executeQuery()) { rs =>
+            val buffer = ArrayBuffer[ScoredRecord]()
+            while (rs.next())
+              rowToRecord(rs).foreach { record =>
+                buffer += ScoredRecord(
+                  record,
+                  org.llm4s.vectorstore.VectorScores.fromCosineDistance(rs.getDouble("distance"))
+                )
+              }
+            // a relaxed-order iterative scan may return rows slightly out of order (PgHnswSearch)
+            buffer.toSeq.sortBy(r => (-r.score, r.record.id))
+          }
         }
-      }
+
+      val found = run(PgHnswIndex.searchType(conn, vectorTableName, dim))
+      if (found.size < topK && PgHnswSearch.mayStopShort(conn, vectorTableName))
+        // at full precision, also where the index is on `halfvec`
+        PgHnswSearch.exact(conn)(run(s"vector($dim)"))
+      else found
     }
-  }.toEither.left.map(e => ProcessingError("pg-search-index-query", Redaction.scrubKnown(e.getMessage)))
+  }.toEither.left
+    .map[LLMError](e => ProcessingError("pg-search-index-query", Redaction.scrubKnown(e.getMessage)))
+    .flatMap(identity)
 
   /**
    * Full-text search over the vectors table's `content`, with the permission filter of [[query]].
@@ -211,6 +257,8 @@ final class PgSearchIndex private (
    * the words instead (#4291). `initializeSchema` creates the GIN index this search uses, and `ANALYZE` (autovacuum
    * runs it) the statistics on it that say which words are rare. PostgreSQL shows those to the owner of the table only:
    * for any other role, each search counts words in the first rows instead.
+   *
+   * [[withKeywordEngine]] can have BM25 answer these queries instead, matching as `KeywordMatch.AnyTerm` does.
    */
   override def keywordQuery(
     auth: UserAuthorization,
@@ -234,11 +282,12 @@ final class PgSearchIndex private (
     topK: Int,
     additionalFilter: Option[MetadataFilter]
   ): Result[Seq[KeywordSearchResult]] = Try {
-    withConnection { conn =>
-      val (whereClause, bind) = permissionFilter(auth, collectionIds, additionalFilter)
+    withPermissionFilter(auth, collectionIds, additionalFilter) { (conn, whereClause, bind) =>
       keywordBackend.search(conn, vectorTableName, whereClause, bind, queryText, topK)
     }
-  }.toEither.left.map(e => ProcessingError("pg-search-index-keyword-query", Redaction.scrubKnown(e.getMessage)))
+  }.toEither.left
+    .map[LLMError](e => ProcessingError("pg-search-index-keyword-query", Redaction.scrubKnown(e.getMessage)))
+    .flatMap(identity)
 
   /**
    * Replaces the document's chunks in `collectionPath` in one transaction: the chunks it had there before are deleted,
@@ -366,7 +415,7 @@ final class PgSearchIndex private (
         }.get
       }
     }
-  }.toEither.left.map(e => ProcessingError("pg-search-index-insert", Redaction.scrubKnown(e.getMessage)))
+  }.toEither.left.map(e => ProcessingError("pg-search-index-insert", PgErrors.message(e)))
 
   private def lockDocument(conn: Connection, documentId: String): Unit =
     Using.resource(conn.prepareStatement("SELECT pg_advisory_xact_lock(?, hashtext(?))")) { stmt =>
@@ -457,34 +506,51 @@ final class PgSearchIndex private (
    * index on `(embedding::vector(n))` for the rows of dimension `n`, the expression [[query]] orders by. The same
    * indexes `PgVectorStore.createHnswIndex` builds on a table the two share (#3351). Call it after bulk loading; a
    * dimension added later needs another call. An index is rebuilt under a new name before the old one is dropped, so a
-   * failed build leaves the old one in place.
+   * failed build leaves the old one in place. For 2,001 to 4,000 dimensions the index is on `(embedding::halfvec(n))`,
+   * which needs pgvector 0.7 or later (#4283).
    *
    * @param m maximum connections per layer (pgvector's default 16)
    * @param efConstruction size of the candidate list while building (pgvector's default 64)
+   * @param concurrently build without blocking writes to the table (`CREATE INDEX CONCURRENTLY`): slower, and for a
+   *                     table in use
    */
-  def createHnswIndex(m: Int = 16, efConstruction: Int = 64): Result[Unit] =
-    Try(
-      withConnection(conn => org.llm4s.vectorstore.PgHnswIndex.buildAll(conn, vectorTableName, m, efConstruction))
-    ).toEither.left
-      .map(e =>
-        ProcessingError("pg-search-index", s"Failed to create HNSW index: ${Redaction.scrubKnown(e.getMessage)}")
-      )
+  def createHnswIndex(m: Int = 16, efConstruction: Int = 64, concurrently: Boolean = false): Result[Unit] =
+    hnsw("create HNSW index") { conn =>
+      val options = PgHnswIndex.Build(m, efConstruction, concurrently)
+      PgHnswIndex.buildAll(conn, vectorTableName, options, "pg-search-index")
+    }
+
+  /** The method as 1.1.0 had it, for Java callers and for code compiled against that version. */
+  def createHnswIndex(m: Int, efConstruction: Int): Result[Unit] =
+    createHnswIndex(m, efConstruction, concurrently = false)
 
   /**
    * Creates the HNSW index for the rows of dimension `dimensions` (see the other overload), whether or not the table
-   * holds any yet: 1 to 2,000 dimensions, pgvector's limit.
+   * holds any yet: 1 to 4,000 dimensions, pgvector's limit.
    */
   def createHnswIndex(dimensions: Int, m: Int, efConstruction: Int): Result[Unit] =
-    org.llm4s.vectorstore.PgHnswIndex.checkDimensions(dimensions, "pg-search-index").flatMap { _ =>
-      Try(
-        withConnection(conn =>
-          org.llm4s.vectorstore.PgHnswIndex.build(conn, vectorTableName, dimensions, m, efConstruction)
-        )
-      ).toEither.left
-        .map(e =>
-          ProcessingError("pg-search-index", s"Failed to create HNSW index: ${Redaction.scrubKnown(e.getMessage)}")
-        )
+    createHnswIndex(dimensions, m, efConstruction, concurrently = false)
+
+  /** Creates the HNSW index for the rows of dimension `dimensions`, blocking no writes if `concurrently`. */
+  def createHnswIndex(dimensions: Int, m: Int, efConstruction: Int, concurrently: Boolean): Result[Unit] =
+    PgHnswIndex.checkDimensions(dimensions, "pg-search-index").flatMap { _ =>
+      hnsw("create HNSW index") { conn =>
+        val options = PgHnswIndex.Build(m, efConstruction, concurrently)
+        PgHnswIndex.build(conn, vectorTableName, dimensions, options, "pg-search-index")
+      }
     }
+
+  /**
+   * Whether the table has an HNSW index for the rows of dimension `dimensions` that searches can use, so that an
+   * application can create it only when it is missing: `createHnswIndex` builds it again each time.
+   */
+  def hasHnswIndex(dimensions: Int): Result[Boolean] =
+    hnsw("look up HNSW index")(conn => Right(PgHnswIndex.exists(conn, vectorTableName, dimensions)))
+
+  private def hnsw[A](action: String)(f: Connection => Result[A]): Result[A] =
+    Try(withConnection(f)).toEither.left
+      .map(e => ProcessingError("pg-search-index", s"Failed to $action: ${Redaction.scrubKnown(e.getMessage)}"))
+      .flatMap(identity)
 
   override def initializeSchema(): Result[Unit] =
     Try {
@@ -531,7 +597,7 @@ final class PgSearchIndex private (
         )
 
       case None =>
-        rateLimitedLogger.warn(s"Skipping corrupt vector record: id=$id, embedding_dim=$embeddingDim")
+        rateLimitedLogger.warn(PgSearchIndex.corruptRecordWarning(id, embeddingDim))
         None
     }
   }
@@ -588,6 +654,21 @@ object PgSearchIndex {
    * The id a chunk is stored under. It includes the collection id, so the same document id ingested into two
    * collections does not overwrite the other's chunks.
    */
+  /**
+   * The warning for a row whose embedding cannot be read. A record id holds the document id, which can be a URL with
+   * a secret, so the row is named by a digest of the id. To find it:
+   * `SELECT id FROM <table> WHERE left(encode(sha256(convert_to(id, 'UTF8')), 'hex'), 12) = '<digest>'`
+   */
+  private[pg] def corruptRecordWarning(id: String, embeddingDim: Int): String = {
+    val digest = MessageDigest
+      .getInstance("SHA-256")
+      .digest(id.getBytes(StandardCharsets.UTF_8))
+      .take(6)
+      .map(b => f"${b & 0xff}%02x")
+      .mkString
+    s"Skipping corrupt vector record: id_sha256=$digest, embedding_dim=$embeddingDim"
+  }
+
   private[pg] def chunkId(collectionId: Int, documentId: String, chunkIndex: Int): String =
     s"coll-$collectionId-$documentId-chunk-$chunkIndex"
 
@@ -611,6 +692,7 @@ object PgSearchIndex {
         hikariConfig.setConnectionTimeout(HikariDefaults.ConnectionTimeout.toMillis)
         hikariConfig.setIdleTimeout(HikariDefaults.IdleTimeout.toMillis)
         hikariConfig.setMaxLifetime(HikariDefaults.MaxLifetime.toMillis)
+        hikariConfig.addDataSourceProperty(PgErrors.DetailProperty, "false")
 
         val dataSource = new HikariDataSource(hikariConfig)
         new PgSearchIndex(dataSource, config.vectorTableName, Some(config), ownsDataSource = true, keywordSearch)

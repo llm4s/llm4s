@@ -51,7 +51,9 @@ yield store.close()
 ```
 
 `open` builds a HikariCP pool of its own; `PostgresCheckpointer.create(dataSource, ownsDataSource, config)` uses a
-`DataSource` the application already has, and closes it with the store only if `ownsDataSource`.
+`DataSource` the application already has, and closes it with the store only if `ownsDataSource`. Set pgjdbc's
+`logServerErrorDetail=false` on such a pool, as `open` does on its own, or its log can show the rows of a failed batch
+([details](../vector-store-pgvector#sharing-your-applications-connection-pool)).
 
 - **One schema, created and migrated on open.** The tables live in the configured schema (`llm4s` by default), so
   the store can share a database. Opening creates the schema if it is missing and brings it to the current version in

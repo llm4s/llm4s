@@ -430,4 +430,16 @@ class PostgresMemoryStoreSpec extends AnyFlatSpec with Matchers with BeforeAndAf
     store.get(MemoryId("batch-1")).map(_.map(_.content)) shouldBe Right(Some("batch note 1"))
     store.get(MemoryId("batch-2")).map(_.map(_.content)) shouldBe Right(Some("last"))
   }
+
+  it should "report a failed write without the id, content or metadata of its row (#4367)" in skipIfDisabled {
+    val good = Memory(MemoryId("IDSECRET"), "TEXTSECRET", MemoryType.Knowledge, Map("owner" -> "METASECRET"))
+    val bad  = good.copy(metadata = Map("owner" -> "METASECRET\u0000"))
+    store.store(good).isRight shouldBe true
+
+    Seq(store.storeAll(Seq(bad)), store.store(bad), store.update(good.id, _ => bad)).foreach { result =>
+      val error = result.fold(_.formatted, _ => fail("expected the write to fail"))
+      error should include("unsupported Unicode escape sequence")
+      Seq("IDSECRET", "TEXTSECRET", "METASECRET").foreach(secret => (error should not).include(secret))
+    }
+  }
 }

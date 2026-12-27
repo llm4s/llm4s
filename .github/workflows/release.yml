@@ -51,30 +51,8 @@ jobs:
         with:
           fetch-depth: 0  # Needed for sbt-dynver
       
-      - name: Setup JVM
-        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          java-version: "21"
-          distribution: "temurin"
-          problem-matcher: true
-
-      - name: Restore the sbt dependency cache
-        uses: ./.github/actions/restore-sbt-deps
-      
-      - name: Setup sbt
-        uses: sbt/setup-sbt@9491e4c02f17d1c7117b88ca1d882a6eb61c1895 # v1.6.1
-        with:
-          disk-cache: false  # setup-sbt would save one on every run; ci.yml keeps its own per job kind (#3176, #3191)
-
-      # sbt 2's launcher runs its native client, which joins separate command arguments into one command line; on
-      # Linux and macOS, `--server` in the machine sbtopts runs `sbt a b c` one command after another, as sbt 1 did
-      # (#3191). Not .sbtopts: the Windows launcher passes that file's lines to the JVM, and its steps pass one command.
-      - name: Run sbt in server mode
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          dir="${XDG_CONFIG_HOME:-$HOME/.config}/sbt"
-          mkdir -p "$dir" && echo --server >> "$dir/sbtopts"
+      - name: Set up the build
+        uses: ./.github/actions/setup-build
       
       - name: Import GPG key
         run: |
@@ -226,30 +204,8 @@ jobs:
         with:
           fetch-depth: 0  # Needed for sbt-dynver: the BOMs are named and versioned from the tag
 
-      - name: Setup JVM
-        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          java-version: "21"
-          distribution: "temurin"
-          problem-matcher: true
-
-      - name: Restore the sbt dependency cache
-        uses: ./.github/actions/restore-sbt-deps
-
-      - name: Setup sbt
-        uses: sbt/setup-sbt@9491e4c02f17d1c7117b88ca1d882a6eb61c1895 # v1.6.1
-        with:
-          disk-cache: false  # setup-sbt would save one on every run; ci.yml keeps its own per job kind (#3176, #3191)
-
-      # sbt 2's launcher runs its native client, which joins separate command arguments into one command line; on
-      # Linux and macOS, `--server` in the machine sbtopts runs `sbt a b c` one command after another, as sbt 1 did
-      # (#3191). Not .sbtopts: the Windows launcher passes that file's lines to the JVM, and its steps pass one command.
-      - name: Run sbt in server mode
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          dir="${XDG_CONFIG_HOME:-$HOME/.config}/sbt"
-          mkdir -p "$dir" && echo --server >> "$dir/sbtopts"
+      - name: Set up the build
+        uses: ./.github/actions/setup-build
 
       - name: Generate and check the SBOMs and licence reports
         run: |
@@ -326,30 +282,8 @@ jobs:
         with:
           fetch-depth: 0  # Needed for sbt-dynver
 
-      - name: Setup JVM
-        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          java-version: "21"
-          distribution: "temurin"
-          problem-matcher: true
-
-      - name: Restore the sbt dependency cache
-        uses: ./.github/actions/restore-sbt-deps
-
-      - name: Setup sbt
-        uses: sbt/setup-sbt@9491e4c02f17d1c7117b88ca1d882a6eb61c1895 # v1.6.1
-        with:
-          disk-cache: false  # setup-sbt would save one on every run; ci.yml keeps its own per job kind (#3176, #3191)
-
-      # sbt 2's launcher runs its native client, which joins separate command arguments into one command line; on
-      # Linux and macOS, `--server` in the machine sbtopts runs `sbt a b c` one command after another, as sbt 1 did
-      # (#3191). Not .sbtopts: the Windows launcher passes that file's lines to the JVM, and its steps pass one command.
-      - name: Run sbt in server mode
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          dir="${XDG_CONFIG_HOME:-$HOME/.config}/sbt"
-          mkdir -p "$dir" && echo --server >> "$dir/sbtopts"
+      - name: Set up the build
+        uses: ./.github/actions/setup-build
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0

@@ -4,7 +4,7 @@ import org.llm4s.util.Redaction
 import org.llm4s.error.{ ProcessingError, ValidationError }
 import org.llm4s.rag.permissions._
 import org.llm4s.types.Result
-import org.llm4s.vectorstore.{ PgMetadataJson, SqlLikePattern }
+import org.llm4s.vectorstore.{ PgErrors, PgMetadataJson, SqlLikePattern }
 
 import java.sql.{ Array => SqlArray, Connection, ResultSet }
 import scala.collection.mutable.ArrayBuffer
@@ -47,7 +47,7 @@ final class PgCollectionStore(
       } yield collection
     }
   }.toEither.left
-    .map(e => ProcessingError("pg-collection-create", Redaction.scrubKnown(e.getMessage)))
+    .map(e => ProcessingError("pg-collection-create", PgErrors.message(e)))
     .flatMap(identity)
 
   /** Locks `parent`, checks `config` may go under it, and makes it a non-leaf if it is an empty leaf. */
@@ -314,7 +314,7 @@ final class PgCollectionStore(
       }
     }
   }.toEither.left
-    .map(e => ProcessingError("pg-collection-update-metadata", Redaction.scrubKnown(e.getMessage)))
+    .map(e => ProcessingError("pg-collection-update-metadata", PgErrors.message(e)))
     .flatMap(identity)
 
   /**

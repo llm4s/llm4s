@@ -22,6 +22,8 @@ class PostgresMemoryStoreBatchFailureContextSpec extends AnyFlatSpec with Matche
       "('[NaN,0.25]')::vector) ON CONFLICT (id) DO UPDATE SET content = EXCLUDED.content " +
       "was aborted: ERROR: NaN not allowed in vector  Call getNextException to see other errors in the batch."
 
+  private var serverError = new SQLException("ERROR: NaN not allowed in vector")
+
   private val statement: PreparedStatement = Proxy
     .newProxyInstance(
       getClass.getClassLoader,
@@ -31,7 +33,7 @@ class PostgresMemoryStoreBatchFailureContextSpec extends AnyFlatSpec with Matche
           method.getName match {
             case "executeBatch" =>
               val failure = new BatchUpdateException(driverMessage, Array.empty[Int])
-              failure.setNextException(new SQLException("ERROR: NaN not allowed in vector"))
+              failure.setNextException(serverError)
               throw failure
             case _ => null // parameter setters, addBatch, close
           }
@@ -77,6 +79,20 @@ class PostgresMemoryStoreBatchFailureContextSpec extends AnyFlatSpec with Matche
     (error.message should not).include(privateContent)
     error.context.getOrElse("cause", "") should include("NaN not allowed in vector")
     (error.context.getOrElse("cause", "") should not).include(privateContent)
+    (error.formatted should not).include(privateContent)
+  }
+
+  it should "keep the row out when the server's own error quotes it (#4367)" in {
+    serverError = new SQLException(
+      "ERROR: null value in column \"memory_type\" of relation \"memories\" violates not-null constraint\n" +
+        s"  Detail: Failing row contains (n1, $privateContent, null, {}).",
+      "23502"
+    )
+    val store = new PostgresMemoryStore(dataSource, "memories", None)
+
+    val error = store.storeAll(Seq(Memory(MemoryId("n1"), privateContent, MemoryType.Knowledge))).left.toOption.get
+
+    error.message should endWith("violates not-null constraint")
     (error.formatted should not).include(privateContent)
   }
 }

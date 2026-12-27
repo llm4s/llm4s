@@ -330,7 +330,8 @@ final class VertexAIClient private[provider] (
         generationConfig("responseMimeType") = "application/json"
       case js: ResponseFormat.JsonSchema =>
         generationConfig("responseMimeType") = "application/json"
-        generationConfig("responseSchema") = js.schema
+        val (field, schema) = GeminiSchema.responseSchema(js.schema, GeminiSchema.Api.Vertex)
+        generationConfig(field) = schema
     }
 
     val request = ujson.Obj("contents" -> ujson.Arr.from(encoded.contents), "generationConfig" -> generationConfig)
@@ -348,13 +349,9 @@ final class VertexAIClient private[provider] (
     request
   }
 
-  private[provider] def convertToolToVertexFormat(tool: ToolFunction[_]): ujson.Value = {
-    val schema = ujson.read(tool.schema.toJsonSchema(false).render())
-    schema.obj.remove("strict")
-    schema.obj.remove("additionalProperties")
-    stripAdditionalProperties(schema)
-    ujson.Obj("name" -> tool.name, "description" -> tool.description, "parameters" -> schema)
-  }
+  /** `tool` as Vertex AI's function declaration (see [[GeminiSchema]]). */
+  private[provider] def convertToolToVertexFormat(tool: ToolFunction[_]): ujson.Value =
+    GeminiSchema.functionDeclaration(tool, GeminiSchema.Api.Vertex)
 
   private[provider] def stripAdditionalProperties(json: ujson.Value): Unit = GeminiReply.stripAdditionalProperties(json)
 

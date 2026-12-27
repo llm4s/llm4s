@@ -97,17 +97,15 @@ final class RedisVectorStore private (
     if (ids.isEmpty) Right(())
     else run("delete", command("DEL", ids.map(id => key(id): Arg)*)).map(_ => ())
 
-  /** Refuses a filter that compares numbers, which this store cannot do yet, so it never runs without the condition. */
-  private def refuseRanges(filter: Option[MetadataFilter]): Result[Unit] =
-    if (filter.exists(MetadataFilter.usesRange))
-      Left(ValidationError("filter", "Redis does not compare numbers in a filter yet: Gt, Gte, Lt and Lte are refused"))
-    else Right(())
+  /** Refuses a filter that compares numbers or times, which this store cannot do yet: it never runs without them. */
+  private def refuseComparisons(filter: Option[MetadataFilter]): Result[Unit] =
+    MetadataFilter.refuseComparisons("Redis", filter).toLeft(())
 
   override def deleteByPrefix(idPrefix: String): Result[Long] =
     scanAndDelete(s"${globLiteral(prefix + idPrefix)}*")
 
   override def deleteByFilter(filter: MetadataFilter): Result[Long] =
-    refuseRanges(Some(filter)).flatMap(_ =>
+    refuseComparisons(Some(filter)).flatMap(_ =>
       text(translate(filter)).fold[Result[Long]](Right(0L))(query => deleteMatching(query, 0L))
     )
 
@@ -130,7 +128,7 @@ final class RedisVectorStore private (
     topK: Int,
     filter: Option[MetadataFilter]
   ): Result[Seq[ScoredRecord]] =
-    refuseRanges(filter).flatMap(_ => searchUnchecked(queryVector, topK, filter))
+    refuseComparisons(filter).flatMap(_ => searchUnchecked(queryVector, topK, filter))
 
   private def searchUnchecked(
     queryVector: Array[Float],
@@ -178,10 +176,10 @@ final class RedisVectorStore private (
       }
 
   override def count(filter: Option[MetadataFilter]): Result[Long] =
-    refuseRanges(filter).flatMap(_ => text(translate(filter)).fold[Result[Long]](Right(0L))(countMatching))
+    refuseComparisons(filter).flatMap(_ => text(translate(filter)).fold[Result[Long]](Right(0L))(countMatching))
 
   override def list(limit: Int, offset: Int, filter: Option[MetadataFilter]): Result[Seq[VectorRecord]] =
-    refuseRanges(filter).flatMap(_ => listUnchecked(limit, offset, filter))
+    refuseComparisons(filter).flatMap(_ => listUnchecked(limit, offset, filter))
 
   private def listUnchecked(limit: Int, offset: Int, filter: Option[MetadataFilter]): Result[Seq[VectorRecord]] =
     if (offset < 0) Left(ValidationError("offset", s"must not be negative, got $offset"))

@@ -319,6 +319,12 @@ Presets: `CrawlerConfig.default`, `CrawlerConfig.polite` (depth 2, 100 pages, 1 
 unknown until it ends. A crawled page that fails is a `Failure` without a `documentId`, because the
 pages it links to were never seen, so a `sync` with a crawler skips its deletion pass for that run.
 
+Each page's metadata holds `source`, `url`, `title` and `crawl_depth`. It also holds `description`, `etag` and
+`lastModified` when the page has them; `lastModified` is in epoch milliseconds, as from the other loaders, and is
+left out when the page's date cannot be read. Pages crawled with 1.1 or earlier hold the HTTP date as text, which
+no range filter matches. `sync` leaves a page alone while its content is the same, so load those pages again with
+`ingest`, or rebuild the index with `refresh`.
+
 ### S3Loader
 
 Objects in a bucket, extracted like files. It is in `llm4s-rag-s3`, which

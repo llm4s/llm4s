@@ -42,6 +42,9 @@ final private[postgres] class PostgresGraphSql(schema: String) {
   /** Whether the schema `?` (bind the unquoted name) exists. */
   val schemaExists: String = "SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = ?)"
 
+  /** Whether this role may create an index or a table in the schema `?` (bind the unquoted name). */
+  val mayCreateInSchema: String = "SELECT has_schema_privilege(?, 'CREATE')"
+
   val readVersion: String = s"SELECT version FROM $version"
 
   val writeVersion: String =

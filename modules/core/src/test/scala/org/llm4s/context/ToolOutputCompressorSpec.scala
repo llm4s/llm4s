@@ -181,6 +181,49 @@ class ToolOutputCompressorSpec extends AnyFlatSpec with Matchers {
     compressed should (include("items").or(include("+")))
   }
 
+  /** `json` compressed inline: it is over 2KB, and there is no store. */
+  private def compressedJson(json: String): String =
+    ToolOutputCompressor
+      .compress(Seq(ToolMessage(json, ToolCallId("call_1"))), None)
+      .fold(e => fail(e.message), _.head.content)
+
+  it should "keep every number as it was written" in {
+    val padding = "x" * 2000
+    val numbers = Seq(
+      "1234567890123456781",   // an id over 2^53
+      "100000000000000000000", // over Long
+      "0.1234567890123456789",
+      "1.10",
+      "-0",
+      "1E400",
+      "42"
+    )
+    val fields = numbers.zipWithIndex.map((n, i) => s""""n$i":$n""").mkString(",")
+    val json   = s"""{$fields,"list":[${numbers.mkString(",")}],"gone":null,"padding":"$padding"}"""
+
+    compressedJson(json) shouldBe json.replace(""""gone":null,""", "")
+  }
+
+  it should "keep the fields in their order" in {
+    val fields = (1 to 30).map(i => s""""field$i":{"b":$i,"a":"${"x" * 60}"}""").mkString("{", ",", "}")
+
+    compressedJson(fields) shouldBe fields
+  }
+
+  it should "keep the text of strings, and the last occurrence of a repeated key" in {
+    val text = """a \"quote\" \\ \n 今日 """ + "x" * 2100
+
+    compressedJson(s"""{"k":1,"s":"$text","k":2}""") shouldBe s"""{"k":2,"s":"$text"}"""
+  }
+
+  it should "keep the ends of a long array, and compress what they hold" in {
+    val items = (1 to 50).map(i => s"""{"id":123456789012345678$i,"none":null,"pad":"${"x" * 40}"}""")
+    val kept  = items.map(_.replace(""""none":null,""", ""))
+
+    compressedJson(items.mkString("[", ",", "]")) shouldBe
+      ((kept.take(10) :+ "\"...[+30 items]...\"") ++ kept.takeRight(10)).mkString("[", ",", "]")
+  }
+
   // ============ Log Compression ============
 
   "ToolOutputCompressor log compression" should "keep short logs unchanged" in {
@@ -599,6 +642,32 @@ class ToolOutputCompressorSpec extends AnyFlatSpec with Matchers {
         }
       }
     }
+  }
+
+  // Objects nested to the limit, in a result over 2 KB so it is compressed inline: the renderer and the recursion
+  // use more stack per level than the depth check, so the limit is what keeps them on a 1 MB stack (#3065)
+  it should "compress objects nested to its depth limit as JSON on a small stack, and deeper ones as text" in {
+    def nested(depth: Int): String = {
+      val inner = "{\"k\":" * (depth - 2) + "{\"e\":null,\"v\":1}" + "}" * (depth - 2)
+      s"""{"p":"${"x" * 3000}","e":null,"a":$inner}"""
+    }
+    val limit = ToolOutputCompressor.MaxJsonDepth
+    org.llm4s.util.BoundedJson.exceedsDepth(nested(limit), limit) shouldBe false
+    org.llm4s.util.BoundedJson.exceedsDepth(nested(limit + 1), limit) shouldBe true
+
+    def compressed(content: String): String =
+      SmallStack.run(
+        ToolOutputCompressor
+          .compressToolOutputs(Seq(ToolMessage(content, ToolCallId("call_1"))), ArtifactStore.inMemory())
+      ) match {
+        case Right(Right(Seq(message))) => message.content
+        case other                      => fail(s"expected one message, got ${other.toString.take(200)}")
+      }
+
+    val atLimit = compressed(nested(limit))
+    atLimit should include("\"v\":1")
+    (atLimit should not).include("\"e\":null") // compressed as JSON: the empty fields are dropped
+    compressed(nested(limit + 1)) should not be empty
   }
 
   it should "bring many short text parts under the inline bound with one artifact, written once" in {

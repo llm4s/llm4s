@@ -35,8 +35,10 @@ class MarkdownChunker extends DocumentChunker {
   // A fenced code block as CommonMark has it (#3010): up to three spaces of indent, then three or more backticks or
   // tildes and an optional info string; it closes on a fence of the same character, at least as long, with nothing
   // after it but spaces. A backtick fence's info string holds no backtick (CommonMark 4.5), so a line such as
-  // "```npm install``` then run it." is a paragraph with inline code, not a fence (#3947).
-  private val codeBlockStart: Regex = """^ {0,3}(?:(`{3,})([^`]*)|(~{3,})(.*))$""".r
+  // "```npm install``` then run it." is a paragraph with inline code, not a fence (#3947). The tildes are possessive
+  // (`{3,}+`), so they end in one place only: `.*` takes a tilde too, and a line of them that is not a fence took
+  // quadratic time (#4302).
+  private val codeBlockStart: Regex = """^ {0,3}(?:(`{3,})([^`]*)|(~{3,}+)(.*))$""".r
 
   // the list markers a line opens with when a fence comes right after them (#4276): `- `, `1. `, or both as `- 1. `.
   // The `++` never gives a marker back: with `+`, a long line of `- - - ` overflowed the stack.

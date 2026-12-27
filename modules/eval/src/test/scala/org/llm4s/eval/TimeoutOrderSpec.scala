@@ -76,6 +76,7 @@ class TimeoutOrderSpec extends AnyFlatSpec with Matchers with EitherValues {
   }
 
   it should "record a scorer in flight at the deadline as timed out, even if it returns once interrupted" in {
+    // a 1 s timeout leaves echo time to finish on a slow runner; the gate returns on the interrupt
     val gate = new Gate
     val judge = new Scorer[String, String, String] {
       def name: String                                     = "judge"
@@ -87,10 +88,10 @@ class TimeoutOrderSpec extends AnyFlatSpec with Matchers with EitherValues {
         Left(ValidationError("judge", "interrupted"))
       }
     }
-    val run = Eval.run(dataset, echo, Seq(judge), EvalOptions().withCaseTimeout(100.millis)).value
+    val run = Eval.run(dataset, echo, Seq(judge), EvalOptions().withCaseTimeout(1.second)).value
     run.cases.head.outputs shouldBe Vector(ujson.Str("x"))
     run.cases.head.error shouldBe None
-    run.cases.head.scores shouldBe Map("judge" -> Vector(Left("timed out after 100 milliseconds")))
+    run.cases.head.scores shouldBe Map("judge" -> Vector(Left("timed out after 1 second")))
   }
 
   it should "not cache a score that a timed-out scorer returns late, so a later repeat never reads it" in {
@@ -130,6 +131,7 @@ class TimeoutOrderSpec extends AnyFlatSpec with Matchers with EitherValues {
   }
 
   "A timed-out case scorer" should "be recorded as timed out in every slot, even if it returns once interrupted" in {
+    // a 1 s timeout leaves echo time to finish on a slow runner; the gate returns on the interrupt
     val gate = new Gate
     val consistency = new CaseScorer[String, String, String] {
       def name: String                                         = "consistency"
@@ -142,9 +144,9 @@ class TimeoutOrderSpec extends AnyFlatSpec with Matchers with EitherValues {
       }
     }
     val run = Eval
-      .run(dataset, echo, Seq(consistency), EvalOptions().withRepeats(2).withCaseTimeout(100.millis))
+      .run(dataset, echo, Seq(consistency), EvalOptions().withRepeats(2).withCaseTimeout(1.second))
       .value
     run.cases.head.outputs.size shouldBe 2
-    run.cases.head.scores shouldBe Map("consistency" -> Vector.fill(2)(Left("timed out after 100 milliseconds")))
+    run.cases.head.scores shouldBe Map("consistency" -> Vector.fill(2)(Left("timed out after 1 second")))
   }
 }

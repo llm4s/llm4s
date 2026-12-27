@@ -308,7 +308,8 @@ final class GeminiClient private[provider] (
         generationConfig("responseMimeType") = "application/json"
       case js: ResponseFormat.JsonSchema =>
         generationConfig("responseMimeType") = "application/json"
-        generationConfig("responseSchema") = js.schema
+        val (field, schema) = GeminiSchema.responseSchema(js.schema, GeminiSchema.Api.Gemini)
+        generationConfig(field) = schema
     }
 
     // Build request
@@ -331,28 +332,9 @@ final class GeminiClient private[provider] (
     request
   }
 
-  /**
-   * Convert a tool to Gemini's function declaration format.
-   * Strips OpenAI-specific fields like 'strict' and 'additionalProperties' from the schema
-   * to maintain compatibility with the Gemini API.
-   */
-  private[provider] def convertToolToGeminiFormat(tool: ToolFunction[_]): ujson.Value = {
-    // Generate base JSON schema without strict mode
-    val schema = ujson.read(tool.schema.toJsonSchema(false).render())
-
-    // Fix: Explicitly remove OpenAI-only fields to meet Gemini's contract
-    schema.obj.remove("strict")
-    schema.obj.remove("additionalProperties")
-
-    // Recursively remove additionalProperties from all nested objects
-    stripAdditionalProperties(schema)
-
-    ujson.Obj(
-      "name"        -> tool.name,
-      "description" -> tool.description,
-      "parameters"  -> schema
-    )
-  }
+  /** `tool` as Gemini's function declaration (see [[GeminiSchema]]). */
+  private[provider] def convertToolToGeminiFormat(tool: ToolFunction[_]): ujson.Value =
+    GeminiSchema.functionDeclaration(tool, GeminiSchema.Api.Gemini)
 
   private[provider] def stripAdditionalProperties(json: ujson.Value): Unit = GeminiReply.stripAdditionalProperties(json)
 

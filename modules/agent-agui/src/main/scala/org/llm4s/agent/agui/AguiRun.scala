@@ -77,10 +77,12 @@ object AguiRun:
    * Follows queue entry `entryId`, a run a worker executes on this instance or another over the same store, calling
    * `emit` with its AG-UI events on the calling thread; returns once the terminal event has been emitted, the client
    * has gone, or the calling thread was interrupted (its flag set again). The queued-run follow mode (design, settled
-   * point 1 and decision 6): durable fidelity only, `RUN_STARTED`, `CUSTOM` and state events, then the closing
-   * `MESSAGES_SNAPSHOT` and terminal event from the entry's closing checkpoint; no text, reasoning or tool call events,
-   * which are never stored, but for the calls of an entry that ends waiting on the client's own tools (RFC 0017), read
-   * from its suspension. `runId` in `RUN_STARTED` and `RUN_FINISHED` is the entry id.
+   * point 1 and decision 6): `RUN_STARTED`, `CUSTOM` and state events, then the closing `MESSAGES_SNAPSHOT` and terminal
+   * event from the entry's closing checkpoint. Text, reasoning and tool call events are never stored: they come as the
+   * worker's run sends them when `agent`'s runtime and the worker's have a `LiveRelay` between them (RFC 0015) and the
+   * worker's agent streams, and otherwise not at all, but for the calls of an entry that ends waiting on the client's own
+   * tools (RFC 0017), read from its suspension. What a relay lost is a `CUSTOM` `llm4s.live_gap`, and the closing
+   * snapshot has the whole text. `runId` in `RUN_STARTED` and `RUN_FINISHED` is the entry id.
    *
    * The run belongs to the queue: a failing `emit` or an interrupt stops the following, never the run. `Left`, with
    * nothing emitted, when the entry cannot be read for `scope`'s tenant (unknown, reclaimed, or another tenant's).

@@ -306,11 +306,13 @@ final class OllamaClient private[provider] (
         var failure     = Option.empty[org.llm4s.error.LLMError]
         var sawCalls    = false
         var sawDone     = false // `done: true` ends the reply; a stream without it was cut off (RFC 0009, rule 1)
+        // an error or `done: true` ends the reply: nothing after it is read (#4389)
+        def replyUnfinished = failure.isEmpty && !sawDone
         val processResult = Using(new BufferedReader(new InputStreamReader(response.body, StandardCharsets.UTF_8))) {
           reader =>
-            // Check `failure` before reading: a downstream predicate runs only after the next
-            // `readLine()`, which would block on a server that holds the connection open.
-            Iterator.continually(if (failure.isEmpty) reader.readLine() else null).takeWhile(_ != null).foreach {
+            // Checked before reading: a downstream predicate runs only after the next `readLine()`,
+            // which would block on a server that holds the connection open.
+            Iterator.continually(if (replyUnfinished) reader.readLine() else null).takeWhile(_ != null).foreach {
               line =>
                 rawResponse.append(line).append('\n')
                 val trimmed = line.trim

@@ -21,7 +21,10 @@ import scala.util.Using
 @Docker
 class PgSearchIndexReingestSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll {
 
-  private val pgUrl      = sys.env.get("PGVECTOR_TEST_URL")
+  // The pool would hide the detail of a server error; with it, the test of the collection errors sees what the store hides
+  private val pgUrl = sys.env
+    .get("PGVECTOR_TEST_URL")
+    .map(url => s"$url${if (url.contains("?")) "&" else "?"}logServerErrorDetail=true")
   private val pgUser     = sys.env.getOrElse("PGVECTOR_USER", "postgres")
   private val pgPassword = Secret(sys.env.getOrElse("PGVECTOR_PASSWORD", "postgres"))
 
@@ -161,5 +164,43 @@ class PgSearchIndexReingestSpec extends AnyFlatSpec with Matchers with BeforeAnd
 
     rows("kept") shouldBe 2
     search(outsider, CollectionPattern.Exact(path)).sorted shouldBe Seq("kept 0", "kept 1")
+  }
+
+  "A failed ingest" should "report the server's error without the id, text or metadata of its row (#4367)" in {
+    val path = under("failed")
+    index.collections.create(CollectionConfig.publicLeaf(path)).isRight shouldBe true
+
+    def error(embedding: Array[Float] = vector, text: String = "CHUNKSECRET", owner: String = "METASECRET"): String =
+      index
+        .ingest(path, "IDSECRET", Seq(ChunkWithEmbedding(text, embedding, 0)), Map("owner" -> owner))
+        .fold(_.formatted, _ => fail("expected the ingest to fail"))
+
+    Seq(
+      "NaN not allowed in vector"           -> error(embedding = Array(0.1f, Float.NaN, 0.3f)),
+      "invalid byte sequence for encoding"  -> error(text = "CHUNKSECRET\u0000"),
+      "unsupported Unicode escape sequence" -> error(owner = "METASECRET\u0000")
+    ).foreach { case (serverError, message) =>
+      message should include(serverError)
+      Seq("IDSECRET", "CHUNKSECRET", "METASECRET").foreach(secret => (message should not).include(secret))
+    }
+  }
+
+  "A failed write of a collection" should "report the server's error without its metadata (#4367)" in {
+    val store = index.collections
+    val path  = under("failed-metadata")
+    store.create(CollectionConfig.publicLeaf(path)).isRight shouldBe true
+
+    def config(path: CollectionPath, owner: String): CollectionConfig =
+      CollectionConfig.publicLeaf(path).copy(metadata = Map("owner" -> owner))
+
+    Seq(
+      "unsupported Unicode escape sequence" -> store.create(config(under("failed-create"), "METASECRET\u0000")),
+      "violates check constraint"           -> store.create(config(CollectionPath.unsafe("not a path"), "METASECRET")),
+      "unsupported Unicode escape sequence" -> store.updateMetadata(path, Map("owner" -> "METASECRET\u0000"))
+    ).foreach { case (serverError, result) =>
+      val message = result.fold(_.formatted, _ => fail("expected the write to fail"))
+      message should include(serverError)
+      (message should not).include("METASECRET")
+    }
   }
 }

@@ -5,9 +5,10 @@ import org.llm4s.types.ProviderModelTypes.ModelName
 import org.llm4s.error.{ NetworkError, ProcessingError, RateLimitError, ServiceError, TimeoutError }
 import org.llm4s.http.{ HttpResponse, Llm4sHttpClient, StreamingHttpResponse, StubbedHttpCalls }
 import org.llm4s.llmconnect.{ ProviderExchange, ProviderExchangeLogging, ProviderExchangeSink }
-import org.llm4s.llmconnect.config.OllamaConfig
+import org.llm4s.llmconnect.config.{ OllamaConfig, ProviderTimeouts }
 import org.llm4s.llmconnect.model._
 import org.llm4s.metrics.MockMetricsCollector
+import org.llm4s.testkit.LocalProviderTestServer.{ streamThenHold, withServer }
 import org.scalamock.scalatest.MockFactory
 import org.scalatest.funsuite.AnyFunSuite
 
@@ -440,6 +441,35 @@ class OllamaClientHttpSpec extends AnyFunSuite with MockFactory {
       case other                 => fail(s"expected a NetworkError, got $other")
     }
     assert(chunks.flatMap(_.contentDelta).mkString == "Hel")
+  }
+
+  test("nothing after done: true is read: no chunk, no text, no usage and no error (#4389)") {
+    val last = "{\"message\":{\"content\":\"Hi\"},\"done\":true,\"prompt_eval_count\":2,\"eval_count\":1}\n"
+    val after = Seq(
+      "{\"message\":{\"content\":\" again\"},\"done\":false}\n",
+      "{\"message\":{\"content\":\"\"},\"done\":true,\"prompt_eval_count\":90,\"eval_count\":9}\n",
+      "{\"error\":\"too late\"}\n",
+      "not json\n"
+    )
+    after.foreach { extra =>
+      val chunks = ListBuffer.empty[StreamedChunk]
+      val result = streamLines(last + extra, chunks)
+      assert(result.map(c => (c.content, c.usage)) == Right(("Hi", Some(TokenUsage(2, 1, 3)))), extra)
+      assert(chunks.flatMap(_.contentDelta).toList == List("Hi"), extra)
+    }
+  }
+
+  test("streamComplete() returns at done: true, not waiting for a server that holds the stream open (#4389)") {
+    withServer("/api/chat") {
+      streamThenHold(_, """{"message":{"content":"Hi"},"done":true}""" + "\n", "application/x-ndjson")
+    } { baseUrl =>
+      val config = OllamaConfig(ModelName("llama3.1"), BaseUrl(baseUrl), contextWindow = 4096, reserveCompletion = 512)
+        .withTimeouts(ProviderTimeouts.default.withStream(1.second))
+      val result = scala.util.Using.resource(new OllamaClient(config))(
+        _.streamComplete(Conversation(Seq(UserMessage("Hello"))), CompletionOptions())(_ => ())
+      )
+      assert(result.map(_.content) == Right("Hi"))
+    }
   }
 
   test("an error line fails the stream with its message, unread past it (RFC 0009)") {

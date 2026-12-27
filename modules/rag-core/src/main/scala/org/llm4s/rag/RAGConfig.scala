@@ -122,7 +122,7 @@ final case class RAGConfig(
 
   /**
    * What a fused (RRF or weighted) search does when one leg fails: by default it answers from the other, with a
-   * WARN; `LegFailurePolicy.Fail` fails the query (#2995).
+   * WARN; `LegFailurePolicy.Fail` fails the query (#2995). A refused filter fails it either way (#4284).
    */
   def withLegFailurePolicy(policy: LegFailurePolicy): RAGConfig =
     copy(legFailurePolicy = policy)

@@ -1,14 +1,20 @@
 package org.llm4s.deploy
 
+import org.llm4s.agent.agui.{ AguiEvent, AguiRun, AguiScope }
 import org.llm4s.agent.graph.InMemoryCheckpointer
+import org.llm4s.agent.graph.postgres.RelayProtection
 import org.llm4s.agent.graph.spi.CheckpointStore
+import org.llm4s.agent.service.EntryId
+import org.llm4s.error.ConfigurationError
 import org.llm4s.testutil.TestTimeLimit
 import org.scalatest.concurrent.Eventually
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.time.{ Millis, Seconds, Span }
 
+import java.util.concurrent.ConcurrentLinkedQueue
 import scala.concurrent.duration.*
+import scala.jdk.CollectionConverters.*
 
 /**
  * [[ServiceRuntime]] opened from configuration alone - here `reference.conf`'s defaults: the `memory` store, the demo
@@ -117,6 +123,49 @@ class ServiceRuntimeSpec extends AnyFlatSpec with TestTimeLimit with Matchers wi
     runtime.service.submit(None, "plain", """{"query": "no hook", "webhook": "other"}""", None).status shouldBe 400
     runtime.close()
     receiver.stop()
+  }
+
+  // ---- the live relay (#3458, slice R4) ----
+
+  /** The text a client following a queued run is sent, with the service's relay as `relay` says. */
+  private def followed(relay: Option[RelayProtection]): String = {
+    val memory  = new InMemoryCheckpointer()
+    val store   = CheckpointStore.unmanaged("memory", memory).withRunQueue(memory.runQueue)
+    val config  = AgentServiceConfig.default.copy(toolDelay = 500.millis, relay = relay)
+    val runtime = ServiceRuntime.over(store, config).fold(e => fail(e.message), identity)
+    val entry   = runtime.service.submit(None, "followed", """{"query": "hello"}""", None).body("entryId").str
+    val sent    = new ConcurrentLinkedQueue[AguiEvent]()
+    // from before the worker starts: the text comes after the tool's delay, long after this has subscribed
+    val follower = Thread.ofVirtual().start { () =>
+      AguiRun.follow(
+        runtime.agent,
+        runtime.service.submitter,
+        EntryId.parse(entry).fold(e => fail(e.message), identity),
+        AguiScope.Unscoped
+      )(e => sent.add(e): Unit): Unit
+    }
+    eventually(sent.asScala.collect { case e: AguiEvent.RunStarted => e } should have size 1)
+    runtime.start()
+    follower.join(java.time.Duration.ofSeconds(20)) shouldBe true
+    runtime.close()
+    sent.asScala.toVector.last shouldBe a[AguiEvent.RunFinished]
+    sent.asScala.collect { case AguiEvent.TextMessageContent(_, delta) => delta }.mkString
+  }
+
+  "ServiceRuntime with a relay" should "bring a queued run's text to who follows it, and none without" in {
+    followed(Some(RelayProtection.Plaintext)) shouldBe "Echo: hello"
+    followed(None) shouldBe ""
+  }
+
+  it should "refuse a relay for a store whose instances cannot reach each other through it" in {
+    val memory = new InMemoryCheckpointer()
+    val store  = CheckpointStore.unmanaged("sqlite", memory).withRunQueue(memory.runQueue)
+    ServiceRuntime.over(store, AgentServiceConfig.default.copy(relay = Some(RelayProtection.Plaintext))) match {
+      case Left(e: ConfigurationError) =>
+        e.message should include("llm4s.deploy-service.relay.mode")
+        e.message should include("sqlite")
+      case other => fail(s"expected a ConfigurationError, got $other")
+    }
   }
 
   // ---- the scheduler (#2446, slice C5) ----

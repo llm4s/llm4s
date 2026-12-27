@@ -128,7 +128,7 @@ class A2aJsonRpcSpec extends AnyFlatSpec with Matchers:
       "ListTaskPushNotificationConfigs",
       "DeleteTaskPushNotificationConfig"
     ).foreach(m => errorCode(s.rpcCall(m, ujson.Obj())) shouldBe -32003)
-    errorCode(s.rpcCall("GetExtendedAgentCard", ujson.Obj())) shouldBe -32007
+    errorCode(s.rpcCall("GetExtendedAgentCard", ujson.Obj())) shouldBe -32004
   }
 
   it should "take no params as an empty object" in {
@@ -141,6 +141,16 @@ class A2aJsonRpcSpec extends AnyFlatSpec with Matchers:
     errorCode(s.rpcCall("CancelTask", ujson.Obj("id" -> ""))) shouldBe -32602
     errorCode(s.rpcCall("GetTask", ujson.Obj("id" -> "missing"))) shouldBe -32001
     errorCode(s.rpcCall("CancelTask", ujson.Obj("id" -> "missing"))) shouldBe -32001
+  }
+
+  "GetTask" should "refuse a historyLength that is not a whole number of 0 or more" in {
+    val s                               = fresh
+    val id                              = task(s.send(userMessage(Seq(text("hi")))))("id").str
+    def get(historyLength: ujson.Value) = s.rpcCall("GetTask", ujson.Obj("id" -> id, "historyLength" -> historyLength))
+    Seq[ujson.Value](-5, 1.5, "x").foreach(n => withClue(n)(errorCode(get(n)) shouldBe -32602))
+    Seq[ujson.Value](0, 10, ujson.Null).foreach(n =>
+      withClue(n)(state(get(n)("result")) shouldBe "TASK_STATE_COMPLETED")
+    )
   }
 
   "SendMessage" should "refuse a message that is not a user's well-formed message" in {
@@ -158,6 +168,44 @@ class A2aJsonRpcSpec extends AnyFlatSpec with Matchers:
     code(userMessage(Seq(ujson.Obj("raw" -> "AAAA")))) shouldBe -32005
     code(userMessage(Seq(text("hi")), contextId = Some("a/~task/b"))) shouldBe -32602
     code(userMessage(Seq(text("   ")))) shouldBe -32602
+  }
+
+  it should "refuse a field it cannot read, not take it as one that is not set" in {
+    val s = fresh
+    def refused(message: ujson.Obj) = {
+      val response = s.send(message)
+      withClue(response)(errorCode(response) shouldBe -32602)
+    }
+    refused(userMessage(Seq(text("hi"))).tap(_("contextId") = 5))
+    refused(userMessage(Seq(text("hi"))).tap(_("taskId") = 5))
+    refused(userMessage(Seq(text("hi"), ujson.Obj("text" -> 5))))
+    refused(userMessage(Seq(ujson.Obj("text" -> "hi", "data" -> ujson.Null))))
+
+    Seq[ujson.Value](
+      "x",
+      ujson.Obj("historyLength"       -> -5),
+      ujson.Obj("historyLength"       -> 1.5),
+      ujson.Obj("historyLength"       -> "x"),
+      ujson.Obj("returnImmediately"   -> "yes"),
+      ujson.Obj("acceptedOutputModes" -> "text/plain"),
+      ujson.Obj("acceptedOutputModes" -> ujson.Arr("text/plain", 5))
+    ).foreach { configuration =>
+      val params = ujson.Obj("message" -> userMessage(Seq(text("hi"))), "configuration" -> configuration)
+      withClue(configuration)(errorCode(s.rpcCall("SendMessage", params)) shouldBe -32602)
+    }
+  }
+
+  it should "take null as not set, except for a data part, whose value it is" in {
+    val names = Seq("historyLength", "returnImmediately", "acceptedOutputModes")
+    Seq[ujson.Value](ujson.Null, ujson.Obj.from(names.map(_ -> ujson.Null)), ujson.Obj("historyLength" -> 0)).foreach {
+      configuration =>
+        val part    = ujson.Obj("text" -> "hi", "url" -> ujson.Null, "raw" -> ujson.Null)
+        val message = userMessage(Seq(part)).tap(_("contextId") = ujson.Null).tap(_("taskId") = ujson.Null)
+        val sent    = fresh.rpcCall("SendMessage", ujson.Obj("message" -> message, "configuration" -> configuration))
+        withClue(sent)(state(task(sent)) shouldBe "TASK_STATE_COMPLETED")
+    }
+    state(task(fresh.send(userMessage(Seq(ujson.Obj("data" -> ujson.Null)))))) shouldBe "TASK_STATE_COMPLETED"
+    errorCode(fresh.send(userMessage(Seq(ujson.Obj("text" -> ujson.Null))))) shouldBe -32602
   }
 
   it should "refuse returnImmediately and output modes without text" in {

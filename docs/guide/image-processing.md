@@ -257,7 +257,10 @@ The cases of `ImageOperation`, as the local processor applies them:
 | `Grayscale` | Converts to an 8-bit greyscale image; an image with transparency stays ARGB, grey in each colour channel | Never |
 | `Normalize` | Stretches the contrast: the darkest colour channel value becomes 0 and the brightest 255, every channel scaled alike | Never |
 
-Every operation keeps transparency: an image with an alpha channel gives one.
+Every operation keeps transparency: an image with an alpha channel gives one. A greyscale image (8 or 16 bits, with
+or without alpha) is read with its grey values as the file stores them and a viewer shows them, so an operation that
+changes nothing, such as `Brightness(0)`, leaves it as it was. `convertFormat` to JPEG, BMP or GIF, which hold 8 bits
+a sample, brings a 16-bit image down to 8 first.
 
 ### Size limits
 

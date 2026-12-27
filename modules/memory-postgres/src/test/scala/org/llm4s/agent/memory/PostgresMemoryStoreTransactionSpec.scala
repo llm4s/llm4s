@@ -162,9 +162,9 @@ class PostgresMemoryStoreTransactionSpec extends AnyFlatSpec with Matchers {
     transaction(conn.calls) shouldBe Seq("setAutoCommit(false)", "rollback", "setAutoCommit(true)", "close")
   }
 
-  it should "report a batch failure's own message when it chains no server error" in {
+  it should "not report the statement of a failed batch that chains no server error" in {
     val (result, _) = runWith(Script(failBatch = Some(1), bareBatchFailure = true), memories(2))
-    result.left.toOption.get should include("was aborted")
+    result.left.toOption.get should (include("failed without an error from the server").and(not).include("INSERT"))
   }
 
   it should "leave autocommit off after a failed rollback, for the pool to reset" in {

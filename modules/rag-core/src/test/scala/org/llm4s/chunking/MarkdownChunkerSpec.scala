@@ -216,6 +216,20 @@ class MarkdownChunkerSpec extends AnyFlatSpec with Matchers {
     }
   }
 
+  // a bare carriage return, which `.` does not match, stops this line opening a fence
+  private def tildeLine(tildes: Int): String = "~" * tildes + "a\rb"
+
+  it should "read a line of tildes in time linear in its length (#4302)" taggedAs PerformanceTest in {
+    LinearTime.assertLinear("tildes that open no fence", tildeLine(2500), tildeLine(10000))(chunker.chunk(_))
+  }
+
+  // 100 KB, not the usual 1 MB: that takes hours, not minutes, if the time is quadratic again
+  it should "read a line of 100,000 tildes without hanging (#4302)" in {
+    LinearTime.timed("100,000 tildes that open no fence") {
+      chunker.chunk(tildeLine(100000)).filter(_.metadata.isCodeBlock) shouldBe empty
+    }
+  }
+
   it should "handle unclosed code blocks" in {
     val text = """```scala
                  |val x = 1

@@ -260,5 +260,5 @@ final private[graph] class RelayPublisher(relay: LiveRelay, origin: RelayOrigin,
       case Some((dropped, events, waiting)) =>
         dropped.foreach((reason, n) => metrics.dropped(reason, n))
         metrics.published(events)
-        metrics.outbound(waiting)
+        metrics.outbound("runtime", waiting)
         recorded()

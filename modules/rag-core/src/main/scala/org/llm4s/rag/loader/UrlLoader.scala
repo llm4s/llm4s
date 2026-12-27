@@ -78,7 +78,7 @@ final case class UrlLoader(
     contentType: String
   ): LoadResult = {
     val etag    = resp.header("ETag")
-    val lastMod = resp.header("Last-Modified").flatMap(parseHttpDate)
+    val lastMod = resp.header("Last-Modified").flatMap(UrlLoader.parseHttpDate)
 
     val version = DocumentVersion(
       contentHash = DocumentVersion.fromContent(content).contentHash,
@@ -106,13 +106,6 @@ final case class UrlLoader(
   private def requestHeaders: Seq[(String, String)] =
     if (headers.keys.exists(_.equalsIgnoreCase("User-Agent"))) headers.toSeq
     else ("User-Agent" -> "LLM4S-RAG/1.0") +: headers.toSeq
-
-  /** An HTTP-date (`Last-Modified`) as epoch milliseconds, as `HttpURLConnection.getLastModified` gave it. */
-  private def parseHttpDate(value: String): Option[Long] =
-    scala.util
-      .Try(ZonedDateTime.parse(value.trim, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant.toEpochMilli)
-      .toOption
-      .filter(_ > 0)
 
   private def detectHints(url: String, contentType: String): DocumentHints =
     if (contentType.contains("markdown") || url.endsWith(".md")) {
@@ -149,6 +142,13 @@ final case class UrlLoader(
 }
 
 object UrlLoader {
+
+  /** An HTTP-date (`Last-Modified`) as epoch milliseconds, as `HttpURLConnection.getLastModified` gave it. */
+  private[loader] def parseHttpDate(value: String): Option[Long] =
+    scala.util
+      .Try(ZonedDateTime.parse(value.trim, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant.toEpochMilli)
+      .toOption
+      .filter(_ > 0)
 
   /** The first retry's delay; each later one doubles it, up to [[MaxRetryDelay]]. */
   private[loader] val RetryDelay: FiniteDuration = 250.millis

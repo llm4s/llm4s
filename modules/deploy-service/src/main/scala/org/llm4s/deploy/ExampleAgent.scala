@@ -200,18 +200,20 @@ object ExampleAgent:
 
   /**
    * The worker's agent and the AG-UI route's, which streams ([[build]]), sharing one `pause` tool, so
-   * [[ActiveCalls]] counts the calls of both.
+   * [[ActiveCalls]] counts the calls of both. The worker's streams too with `relayed`: a relay has nothing to bring of a
+   * run whose model calls do not.
    */
   def queuedAndStreaming(
     id: AgentId,
     client: LLMClient,
     runtime: GraphRuntime,
     config: AgentServiceConfig,
-    metrics: MetricsCollector = MetricsCollector.noop
+    metrics: MetricsCollector = MetricsCollector.noop,
+    relayed: Boolean = false
   ): Result[(Agent, Agent)] =
     for
       tools     <- toolsOf(config, metrics)
-      queued    <- built(id, client, runtime, config, tools, streaming = false)
+      queued    <- built(id, client, runtime, config, tools, streaming = relayed)
       streaming <- built(id, client, runtime, config, tools, streaming = true)
     yield (queued, streaming)
 

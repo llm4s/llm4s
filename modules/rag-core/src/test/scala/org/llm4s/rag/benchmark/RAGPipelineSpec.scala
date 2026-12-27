@@ -1,7 +1,7 @@
 package org.llm4s.rag.benchmark
 
 import org.llm4s.types.ProviderModelTypes.ModelName
-import org.llm4s.chunking.ChunkerFactory
+import org.llm4s.chunking.{ ChunkerFactory, ChunkingConfig }
 import org.llm4s.llmconnect.{ EmbeddingClient, LLMClient }
 import org.llm4s.model.ModelRegistryService
 import org.llm4s.llmconnect.model._
@@ -69,6 +69,36 @@ class RAGPipelineSpec extends AnyFlatSpec with Matchers with BeforeAndAfterEach 
         )
       )
     }
+  }
+
+  /**
+   * Refuses a request of more than `limit` texts, as real providers do. `usage` gives the tokens a request reports,
+   * and `fail` a request to fail, both by the request's position, from 0.
+   */
+  private class LimitedEmbeddingProvider(
+    limit: Int = 64,
+    usage: Int => Option[Int] = _ => None,
+    fail: Int => Boolean = _ => false,
+    extra: Int => Int = _ => 0
+  ) extends EmbeddingProvider {
+    val requests: mutable.Buffer[Seq[String]] = mutable.Buffer.empty
+
+    override def embed(request: EmbeddingRequest): Result[EmbeddingResponse] = {
+      val position = requests.size
+      requests += request.input
+      if (request.input.size > limit || fail(position))
+        Left(EmbeddingError(None, s"request $position refused", ProviderId("limited")))
+      else {
+        val vectors = request.input.map(LimitedEmbeddingProvider.vector)
+        val sent    = (vectors ++ vectors.take(1)).take(vectors.size + extra(position))
+        Right(EmbeddingResponse(sent, usage = usage(position).map(n => EmbeddingUsage(n, n))))
+      }
+    }
+  }
+
+  private object LimitedEmbeddingProvider {
+    // the number each chunk of `longDocument` holds, so a vector stored for another chunk is noticed
+    def vector(text: String): Seq[Double] = Seq(text.filter(_.isDigit).take(6).toDouble, 1.0)
   }
 
   class MockLLMClient extends LLMClient {
@@ -325,6 +355,66 @@ class RAGPipelineSpec extends AnyFlatSpec with Matchers with BeforeAndAfterEach 
     val p = mkPipeline()
     p.indexDocument("doc1", contentWithText)
     p.getChunkCount should be > 0
+  }
+
+  // more chunks than two requests of 64 hold
+  private def smallChunks =
+    defaultConfig.copy(
+      chunkingStrategy = ChunkerFactory.Strategy.Simple,
+      chunkingConfig = ChunkingConfig(targetSize = 20, maxSize = 20, overlap = 0, minChunkSize = 1)
+    )
+  private def longDocument = (100000 until 100150).map(n => s"n $n is a number").mkString
+
+  it should "send a long document in requests a provider accepts, each chunk with its own vector" in {
+    val provider = new LimitedEmbeddingProvider()
+    val p        = mkPipeline(smallChunks, EmbeddingClient(provider))
+
+    p.indexDocument("doc1", longDocument) shouldBe Right(150)
+
+    provider.requests.map(_.size) shouldBe Seq(64, 64, 22)
+    provider.requests.flatten.mkString shouldBe longDocument
+    vectorStore.records should have size 150
+    keywordIndex.docs should have size 150
+    vectorStore.records.values.foreach { record =>
+      record.embedding.toSeq shouldBe LimitedEmbeddingProvider.vector(record.content.get).map(_.toFloat)
+    }
+  }
+
+  it should "store nothing when a later request fails" in {
+    val p = mkPipeline(smallChunks, EmbeddingClient(new LimitedEmbeddingProvider(fail = _ == 1)))
+
+    p.indexDocument("doc1", longDocument).left.map(_.message) shouldBe Left("request 1 refused")
+
+    vectorStore.records shouldBe empty
+    keywordIndex.docs shouldBe empty
+    (p.getDocumentCount, p.getChunkCount) shouldBe ((0, 0))
+  }
+
+  it should "refuse a request with a vector too many, even if the next has one too few" in {
+    val extra = Map(0 -> 1, 1 -> -1).withDefaultValue(0)
+    val p     = mkPipeline(smallChunks, EmbeddingClient(new LimitedEmbeddingProvider(extra = extra)))
+
+    p.indexDocument("doc1", longDocument).left.map(_.message) shouldBe
+      Left("the provider returned 65 embeddings for 64 of doc1's 150 chunks")
+    vectorStore.records shouldBe empty
+  }
+
+  private def tracedIndexTokens(usage: Int => Option[Int]): Seq[Option[Int]] = {
+    val events = mutable.Buffer.empty[org.llm4s.trace.TraceEvent]
+    val recording = new org.llm4s.trace.Tracing {
+      def traceEvent(event: org.llm4s.trace.TraceEvent): Result[Unit] = { events += event; Right(()) }
+    }
+    val client = EmbeddingClient(new LimitedEmbeddingProvider(usage = usage))
+    RAGPipeline
+      .withStores(smallChunks, llmClient, client, vectorStore, keywordIndex, Some(recording))
+      .indexDocument("doc1", longDocument) shouldBe Right(150)
+    events.collect { case e: org.llm4s.trace.TraceEvent.RAGOperationCompleted => e.embeddingTokens }.toSeq
+  }
+
+  it should "trace the tokens of all its requests, and none unless every request reports them" in {
+    tracedIndexTokens(position => Some(100 + position)) shouldBe Seq(Some(303))
+    tracedIndexTokens(_ => None) shouldBe Seq(None)
+    tracedIndexTokens(position => Option.when(position != 1)(100)) shouldBe Seq(None)
   }
 
   // =========================================================================

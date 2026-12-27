@@ -231,6 +231,18 @@ class PostgresCheckpointerUnitSpec extends AnyFlatSpec with Matchers with Either
     PostgresCheckpointer.timedOut(2.seconds) should include("2 seconds")
   }
 
+  it should "describe a failed batch with the server's error, without the events it was writing (#4367)" in {
+    val batch = new java.sql.BatchUpdateException(
+      "Batch entry 0 INSERT INTO events VALUES (('thread'), ('{\"text\":\"EVENTSECRET\"}')) was aborted: ERROR: canceling",
+      "57014",
+      Array.empty[Int]
+    )
+    batch.setNextException(new SQLException("ERROR: canceling statement due to statement timeout", "57014"))
+
+    PostgresCheckpointer.describe(batch) shouldBe
+      "the call reached its call timeout on the server: ERROR: canceling statement due to statement timeout"
+  }
+
   // ---- connections ----
 
   "Opening a store" should "be StoreUnavailable when no connection can be had, and close a pool it owns" in {

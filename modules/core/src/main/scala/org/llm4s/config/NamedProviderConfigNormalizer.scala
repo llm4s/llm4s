@@ -83,7 +83,8 @@ private[config] object NamedProviderConfigNormalizer:
               Left(
                 ConfigurationError(
                   s"$path needs ${AuthConfig.IdentityTokenFileKey} (a path to the identity token file, " +
-                    s"e.g. a SPIFFE JWT-SVID) or ${AuthConfig.IdentityTokenKey}"
+                    s"e.g. a SPIFFE JWT-SVID), ${AuthConfig.IdentityTokenKey} or " +
+                    s"${AuthConfig.IdentityTokenAudienceKey} (with a SPIFFE socket)"
                 )
               )
             case (Some(_), Some(_)) =>

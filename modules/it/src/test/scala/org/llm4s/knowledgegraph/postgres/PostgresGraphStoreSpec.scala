@@ -204,6 +204,33 @@ class PostgresGraphStoreSpec extends AnyFunSuite with Matchers with BeforeAndAft
     stores.foreach(_.close())
   }
 
+  test("several stores open a version 1 schema at once in a database whose transactions are repeatable read") {
+    val config = version1(Seq(named("a", "Acme")))
+    val key    = s"hashtextextended('${new PostgresGraphSql(config.schema).lockKey}', 0)"
+    val url    = PgCheckpointerDb.jdbcUrl + "?options=-c%20default_transaction_isolation=repeatable%5C%20read"
+    val opened = PgCheckpointerDb.withConnection { c =>
+      // all four wait for the lock of the upgrade before any of them reads the schema
+      c.setAutoCommit(false)
+      Using.resource(c.createStatement())(_.execute(s"SELECT pg_advisory_xact_lock($key)"))
+      val futures = (1 to 4).map { _ =>
+        scala.concurrent.Future(
+          PostgresGraphStore.open(url, PgCheckpointerDb.user, Secret(PgCheckpointerDb.password), config)
+        )(scala.concurrent.ExecutionContext.global)
+      }
+      val waiting = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted " +
+        s"AND ((classid::bigint << 32) | objid::bigint) = $key"
+      val deadline = 8.seconds.fromNow
+      while (count(waiting) < 4 && deadline.hasTimeLeft()) Thread.sleep(20)
+      count(waiting) shouldBe 4L
+      c.rollback()
+      futures
+    }
+    val stores = opened.map(f => scala.concurrent.Await.result(f, 60.seconds))
+    stores.flatMap(_.toOption).foreach(_.close())
+    stores.flatMap(_.left.toOption).map(_.message) shouldBe Nil
+    versionOf(config) shouldBe 2L
+  }
+
   test("findByName can use the index on the words") {
     withStore { (store, config) =>
       ok(store.upsertNode(named("a", "Acme Corp")))
@@ -244,13 +271,35 @@ class PostgresGraphStoreSpec extends AnyFunSuite with Matchers with BeforeAndAft
       ok(store.stats()).nodeCount shouldBe 1L
     }
     // an upgrade needs the owner of the tables, and the role can open the store after it
-    openAs(old).left.map(_.message).swap.toOption.get should include("must be owner")
+    openAs(old).left.map(_.message).swap.toOption.get should include("a role that owns its tables")
     versionOf(old) shouldBe 1L
     open(old).close()
     Using.resource(ok(openAs(old)))(s => ok(s.findByName(NameLookup(Seq("acme")))).map(_.size) shouldBe Seq(1))
     // the role really has no DDL rights: a schema that does not exist yet is refused, not created
     val refused = openAs(freshConfig())
     refused.left.map(_.message).swap.toOption.get should include("permission denied")
+  }
+
+  test("the owner of the tables that may not create in the schema is refused an upgrade, and nothing changes") {
+    val config   = version1(Seq(named("a", "Acme")))
+    val role     = s"llm4s_it_own_${java.util.UUID.randomUUID().toString.replace("-", "").take(16)}"
+    val password = "owner-only"
+    roles.add(role)
+    PgCheckpointerDb.execute(s"CREATE ROLE $role LOGIN PASSWORD '$password'")
+    PgCheckpointerDb.execute(s"GRANT USAGE ON SCHEMA ${config.schema} TO $role")
+    Seq("kg_nodes", "kg_edges", "kg_node_sources", "kg_edge_sources", "kg_schema_version").foreach { table =>
+      PgCheckpointerDb.execute(s"ALTER TABLE ${config.schema}.$table OWNER TO $role")
+    }
+    def openAsOwner() = PostgresGraphStore.open(PgCheckpointerDb.jdbcUrl, role, Secret(password), config)
+
+    openAsOwner().left.map(_.message).swap.toOption.get should include("CREATE on the schema")
+    (versionOf(config), nameWordColumns(config)) shouldBe ((1L, 0L))
+    PgCheckpointerDb.withConnection(writeAsVersion1(_, config, named("b", "Still writable")))
+
+    PgCheckpointerDb.execute(s"GRANT CREATE ON SCHEMA ${config.schema} TO $role")
+    Using.resource(ok(openAsOwner())) { store =>
+      ok(store.findByName(NameLookup(Seq("acme", "writable")))).map(_.map(_.id)) shouldBe Seq(Seq("a"), Seq("b"))
+    }
   }
 
   test("several stores opening one new schema at once all succeed") {
@@ -402,6 +451,18 @@ class PostgresGraphStoreSpec extends AnyFunSuite with Matchers with BeforeAndAft
       result.answer should include("Acme")
       result.queryResult.nodes.map(_.id) should contain(alice)
       qa.assertExhausted() shouldBe Right(())
+    }
+  }
+
+  test("a failed write is reported without the id or properties of its node (#4367)") {
+    withStore { (store, _) =>
+      val node = Node("IDSECRET", "P", Map("owner" -> ujson.Str("PROPSECRET\u0000")))
+
+      Seq(store.upsertAll(Graph(Map(node.id -> node), Nil)), store.upsertNode(node)).foreach { result =>
+        val error = result.fold(_.formatted, _ => fail("expected the write to fail"))
+        error should include("unsupported Unicode escape sequence")
+        Seq("IDSECRET", "PROPSECRET").foreach(secret => (error should not).include(secret))
+      }
     }
   }
 }

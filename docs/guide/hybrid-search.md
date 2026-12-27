@@ -130,9 +130,19 @@ val searcher = HybridSearcher.pgvectorShared(
 PostgreSQL keeps only the first 63 bytes of a name, so an index name such as `idx_<table>_metadata` that would be
 longer is shortened, with a hash of the table name in it: a table of any valid name keeps all of its indexes.
 
+### When one leg fails
+
 If one leg of an RRF or weighted search fails, the searcher answers from the other and logs a WARN.
 `HybridSearcher.withLegFailurePolicy(LegFailurePolicy.Fail)` (or `RAGConfig.withLegFailurePolicy`) fails the search
 instead.
+
+A filter that a store cannot run is not such a failure: under either policy the search returns the store's error, also
+when the other leg fails for another reason. Trying again does not help, and an answer from one leg would hide it. For
+example, a range filter with a Qdrant store and a SQLite keyword index returns Qdrant's `ValidationError`.
+
+A `VectorStore`, `KeywordIndex` or `SearchIndex` of your own gets the same behaviour when it refuses a filter with a
+`ValidationError` on the field `filter`: `Left(ValidationError("filter", "this store does not compare numbers"))`. Any
+other error, such as a `ValidationError` on another field, follows the policy.
 
 ### How WeightedScore combines the two channels
 
@@ -363,8 +373,9 @@ a large first load to have the statistics at once.
 
 PostgreSQL shows those statistics only to some roles. For `PgSearchIndex`, search as the role that owns the table, or as
 a member of it: any other role never sees them, even after `ANALYZE`, and each of its searches counts the first 1,000
-rows. The same happens to a role that row-level security applies to, with either index. A warning is logged, once per
-index, when the table has been analysed but its statistics cannot be read.
+rows. The same happens to a role that row-level security applies to. Under `FORCE ROW LEVEL SECURITY` that includes the
+owner for `PgKeywordIndex`, but not for `PgSearchIndex`, whose statistics belong to the index and not to the table. A
+warning is logged, once per index, when the table has been analysed but its statistics cannot be read.
 
 Measured on three public [BEIR](https://github.com/beir-cellar/beir) question sets, PostgreSQL 16, keyword search alone,
 recall@10 with the share of questions that found nothing in brackets:

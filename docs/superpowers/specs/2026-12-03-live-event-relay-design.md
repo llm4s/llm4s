@@ -3,8 +3,8 @@
 Issue #3458. Follows from the AG-UI design (`2026-12-01-agui-protocol-design.md`, settled point 1) and RFC 0012
 (`docs/rfcs/0012-agui-protocol.md`), which settled in-process runs only; the maintainer asked on #3449 for "a
 cross-instance relay of live events" to be its own issue. This document settles the issue's open points (ordering, the
-cost of a notify per delta, encryption on the wire) and slices the work. Slices R1 and R2 are built, and "As built"
-below says where they depart from this; R3 and R4 are not built yet.
+cost of a notify per delta, encryption on the wire) and slices the work. All its slices, R1 to R4, are built, and
+"As built" below says where they depart from this.
 
 ## Open questions for the maintainer
 
@@ -486,6 +486,52 @@ Where the code departs from the above or RFC 0015, or settles what they left ope
 - **`EncryptionSettings.plaintextReads` takes frames in plain too**, for a deployment that switches sealing on one
   instance at a time. Off by default. While it is on, whoever can write to the channel can forge a frame.
 
+## As built (slice R3)
+
+- **`PostgresLiveRelay.open(jdbcUrl, user, password, protection, config, settings, postgres, metrics)`** takes the
+  database as `PostgresCheckpointer.open` does; RFC 0015's sketch took a config alone, which holds no URL. The config
+  gives the schema, which names the channel, and the timeouts.
+- **It connects on first use, not in `open`**: a publish or a subscription starts the listener, a publish the sender. A
+  database that is down when a process starts costs live detail and not the start.
+- **`queueGuard` and `silenceWarn` are `PostgresRelaySettings`**, as the RFC decided.
+- **The listener is the store's**, moved out of `ChangeNotifier` as `ChannelListener`; the two have a connection each.
+  `RelaySubscriptions`, who is given which frame, moved out of `InMemoryLiveRelay` in the same way.
+- **Parts are ASCII**, every other character escaped, so 7000 characters are 7000 bytes whatever the database's encoding.
+- **What incomplete frames take is bounded**, as anyone may send parts: eight of the longest frame, the oldest let go
+  first.
+- **A `NOTIFY` that hangs is given up after `callTimeout`**: its connection is aborted, the frame counted as
+  `send_failed`, and another connection tried after a backoff from 100 ms.
+- **What waits is sent in one transaction**, of at most 256 parts, not each part in its own: a transaction that notifies
+  waits for the lock that a checkpoint's commit holds while it is flushed, so on a slow disk a part a transaction lost
+  frames (RFC 0015, section 8). A batch that fails is lost whole, and each of its frames counted.
+- **A frame that finds no connection is dropped at once** and not kept for the next one: a live event is worth little
+  late, and the queue would hold the newer ones back.
+- **`llm4s.relay.silent` counts each warning.** Its clock starts with the first frame sent while the relay listens, and
+  starts again with each of its own frames that comes back. Hearing others does not count: they may be on a path that
+  works.
+
+## As built (slice R4)
+
+- **No new entry point.** `AguiRun.follow` hears the relay of its agent's runtime, if it has one (RFC 0015, decision 7).
+  Without one it pages the queue as before.
+- **The queue still says when a run is over.** The subscription brings the thread's events, live ones in their place, and
+  `RunSubmitter.await` tells of the entry's close. The follow mode of AG-UI slice U4 then reads the closing, and takes
+  over from where a subscription failed, fell behind or went silent, so a broken relay ends a stream as no relay does.
+- **Only the entry's runs are shown.** A thread's subscription has every run's events; one of a run that is none of the
+  entry's attempts sends nothing.
+- **A late delta can split a message** when a state view is on, as RFC 0015 found: a second message, behind the state,
+  with no text lost. Documented, and tested with a relay that holds the frames back until after the commit.
+- **The next attempt of an entry voids what the last one wrote.** It is another run over the same checkpoint, so it does
+  the same task again: the mapper kept attempts by task alone, which would have joined the two texts into one message,
+  or dropped the second as an older attempt's. It now says `llm4s.attempt_discarded` and counts afresh.
+- **The example service** has `llm4s.deploy-service.relay`: `off` by default, `sealed` or `plaintext`. Its workers'
+  agents stream only with it on. A store that is neither `postgres` nor `memory` is refused with it, as its instances
+  would get nothing. `PostgresLiveRelay.open(settings, protection, metrics)` takes the store's own settings for it.
+- **`llm4s.relay.outbound.frames` has a `queue`** (review of R3): the runtime's outbox and the PostgreSQL relay's own
+  queue wrote one gauge between them, so it read 0 while frames waited behind a `NOTIFY` that hung.
+- **A PostgreSQL relay whose sending thread died starts another** (review of R3), which goes on with what waits: a fatal
+  error, from a frame too deep to be written for one, had ended the sending for good.
+
 ## Prior art
 
 - **LangGraph Platform** streams a background run's output to any server replica through Redis pub/sub, with the
@@ -504,4 +550,4 @@ None. `GraphRuntime` gains a last, defaulted constructor parameter and a Java-fr
 new `@Experimental` types in the frozen `llm4s-agent`, made under the RFC of open question 5. With `LiveRelay.none`,
 behaviour is unchanged. The documented meaning of `LiveGap` gains the relayed case (events missed on another runtime),
 and the guide states the weaker upper bound for relayed events. The PostgreSQL module is Beta and gains new types
-only; no schema step, no config key.
+only; no schema step, no config key. (The unpublished example service has one, `llm4s.deploy-service.relay`.)

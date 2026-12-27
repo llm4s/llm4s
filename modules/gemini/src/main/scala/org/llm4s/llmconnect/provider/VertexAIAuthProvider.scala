@@ -76,8 +76,9 @@ class VertexAIAuthProvider(
   // the `quota_project_id` of the `authorized_user` file the cached token came from
   @volatile private var quotaProjectId: Option[String] = None
   private val refreshLock                              = new Object
-  // Token lifetimes are measured on the monotonic clock, so a wall clock stepped back (NTP, a resumed VM) cannot keep a
-  // token past its life. A test replaces it; `System.nanoTime` has no origin, so only differences mean anything.
+  // Token lifetimes are measured on the monotonic clock, so a wall clock stepped back (NTP) cannot keep a token past
+  // its life. It generally stops while the machine is suspended; the client's retry after a 401 covers that case. A
+  // test replaces it; `System.nanoTime` has no origin, so only differences mean anything.
   @volatile private[provider] var nanoTime: () => Long = () => System.nanoTime()
   // Each access token and each signed JWT assertion is registered with KnownSecrets before it is sent, so an
   // error body echoing one is scrubbed; the generation before the previous one is released.
