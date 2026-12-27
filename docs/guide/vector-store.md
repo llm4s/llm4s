@@ -396,6 +396,42 @@ The SQLite stores and keyword indexes run list filters, and so do the PostgreSQL
 PostgreSQL 16 or later. An older PostgreSQL server, Qdrant, Elasticsearch, OpenSearch and Redis refuse them with a
 `ValidationError`. No index serves a list filter, so combine it with a selective one on a large store.
 
+### Declaring fields
+
+A filter on a misspelt key, or with the wrong operator, is not an error: it finds nothing. To catch such mistakes, for
+example in a filter from a user or a model, declare the fields and validate each filter before the search:
+
+```scala
+import org.llm4s.vectorstore.{ MetadataField, MetadataFilter, MetadataSchema }
+
+val schema = MetadataSchema(
+  MetadataField.time("lastModified", "When the source last changed"),
+  MetadataField.integer("priority"),
+  MetadataField.textList("tags", allowed = Set("scala", "python"))
+)
+
+val checked = schema.validate(MetadataFilter.Contains("tags", "java"))
+// Left: 'tags' holds a list of text, so Contains does not apply; use ContainsAny, ContainsAll or HasKey
+```
+
+A valid filter comes back unchanged. Otherwise the `ValidationError` lists every mistake with the valid choices: an
+unknown field, an operator that the field's type does not take, or a value that is not allowed.
+
+| Field | Operators, besides `HasKey` |
+|---|---|
+| `MetadataField.text` | `Equals`, `In`, `Contains` |
+| `MetadataField.number` | `Gt`, `Gte`, `Lt`, `Lte` |
+| `MetadataField.integer` | `CompareInteger` |
+| `MetadataField.time` | `CompareTime`, so `after` and `before` too |
+| `MetadataField.textList` | `ContainsAny`, `ContainsAll` |
+
+- **A number is not compared as text.** `Equals("priority", "7")` would miss a stored `007`, so an integer or number
+  field refuses `Equals`. For an exact match, join a `Gte` and an `Lte` comparison with `and`.
+- **`allowed`** limits the values of `Equals`, `In`, `ContainsAny` and `ContainsAll`. `Contains` takes any text.
+- **`withFilterable(false)`** declares a field that no filter may use.
+- **The schema is optional, and checks filters only.** No store reads it, and stored records are not checked. It says
+  nothing about what a store can run: Qdrant still refuses a valid `CompareInteger`.
+
 ### Using Filters
 
 With `byType` and `complex` from the filters above:
