@@ -58,6 +58,10 @@ object A2aProvider:
  * The card advertises one interface, `url` over the JSON-RPC binding at protocol version 1.0, streaming, and no push
  * notifications or extended card, because the adapter supports exactly that. Input modes are text and JSON (a data
  * part), output modes text and JSON (the data part of an input-required status).
+ *
+ * @param securitySchemes      the ways a client can authenticate, by the name [[securityRequirements]] uses.
+ * @param securityRequirements the alternatives a client has: it satisfies one of them. The card only tells the client:
+ *                             the server that receives the request enforces them, before [[A2aServer.handle]].
  */
 @Experimental
 final case class A2aAgentCard private (
@@ -68,7 +72,9 @@ final case class A2aAgentCard private (
   skills: Vector[A2aSkill],
   provider: Option[A2aProvider],
   documentationUrl: Option[String],
-  iconUrl: Option[String]
+  iconUrl: Option[String],
+  securitySchemes: Map[String, A2aSecurityScheme],
+  securityRequirements: Vector[A2aSecurityRequirement]
 ):
   def withName(value: String): A2aAgentCard                     = copy(name = value)
   def withDescription(value: String): A2aAgentCard              = copy(description = value)
@@ -81,6 +87,10 @@ final case class A2aAgentCard private (
   def withDocumentationUrl(value: Option[String]): A2aAgentCard = copy(documentationUrl = value)
   def withIconUrl(value: String): A2aAgentCard                  = copy(iconUrl = Some(value))
   def withIconUrl(value: Option[String]): A2aAgentCard          = copy(iconUrl = value)
+  def withSecuritySchemes(value: Map[String, A2aSecurityScheme]): A2aAgentCard =
+    copy(securitySchemes = value)
+  def withSecurityRequirements(value: Vector[A2aSecurityRequirement]): A2aAgentCard =
+    copy(securityRequirements = value)
 
   /** The card as A2A 1.0 JSON. */
   def toJson: ujson.Obj =
@@ -107,15 +117,22 @@ final case class A2aAgentCard private (
     provider.foreach(p => json("provider") = ujson.Obj("organization" -> p.organization, "url" -> p.url))
     documentationUrl.foreach(u => json("documentationUrl") = u)
     iconUrl.foreach(u => json("iconUrl") = u)
+    if securitySchemes.nonEmpty then
+      json("securitySchemes") = ujson.Obj.from(securitySchemes.toVector.sortBy(_._1).map((n, s) => n -> s.toJson))
+    if securityRequirements.nonEmpty then
+      json("securityRequirements") = ujson.Arr.from(securityRequirements.map(_.toJson))
     json
 
   /**
    * The card, or every problem that keeps it from being served: a blank field, a URL that is not absolute http or
-   * https, a skill id used twice.
+   * https, a skill id used twice, a security requirement for a scheme the card does not declare or for a scope the
+   * scheme's OAuth flow does not list.
    */
   def validated: Result[A2aAgentCard] =
     val urls = (Seq("url" -> url) ++ documentationUrl.map("documentationUrl" -> _) ++ iconUrl.map("iconUrl" -> _) ++
-      provider.map(p => "provider.url" -> p.url)).filterNot((_, u) => A2aAgentCard.isHttpUrl(u))
+      provider.map(p => "provider.url" -> p.url) ++
+      securitySchemes.toVector.flatMap((n, s) => s.urls.map((field, u) => s"securitySchemes.$n.$field" -> u)))
+      .filterNot((_, u) => A2aAgentCard.isHttpUrl(u))
     val problems = Vector(
       Option.when(name.trim.isEmpty)("name is blank"),
       Option.when(description.trim.isEmpty)("description is blank"),
@@ -125,8 +142,25 @@ final case class A2aAgentCard private (
       skills.groupBy(_.id).collect { case (id, s) if s.size > 1 => s"skill id '$id' is used ${s.size} times" } ++
       skills.collect {
         case s if s.id.trim.isEmpty || s.name.trim.isEmpty => s"a skill has a blank id or name"
-      }.distinct
+      }.distinct ++
+      securityProblems
     if problems.isEmpty then Right(this) else Left(ValidationError("a2a.agentCard", problems.mkString("; ")))
+
+  private def securityProblems: Vector[String] =
+    val blank = Option.when(securitySchemes.keys.exists(_.trim.isEmpty))("a security scheme has a blank name") ++
+      securitySchemes.toVector.flatMap((n, s) =>
+        s.texts.collect { case (field, text) if text.trim.isEmpty => s"securitySchemes.$n.$field is blank" }
+      )
+    val required = securityRequirements.flatMap(_.schemes.toVector).flatMap { (n, scopes) =>
+      securitySchemes.get(n) match
+        case None => Vector(s"a security requirement names scheme '$n', which securitySchemes does not have")
+        case Some(A2aSecurityScheme.OAuth2(flow, _, _)) =>
+          scopes
+            .filterNot(flow.scopes.contains)
+            .map(scope => s"a security requirement asks scheme '$n' for scope '$scope', which its flow does not list")
+        case Some(_) => Vector.empty
+    }
+    blank.toVector ++ required
 
 @Experimental
 object A2aAgentCard:
@@ -151,8 +185,21 @@ object A2aAgentCard:
     skills: Vector[A2aSkill] = Vector.empty,
     provider: Option[A2aProvider] = None,
     documentationUrl: Option[String] = None,
-    iconUrl: Option[String] = None
-  ): A2aAgentCard = new A2aAgentCard(name, description, url, version, skills, provider, documentationUrl, iconUrl)
+    iconUrl: Option[String] = None,
+    securitySchemes: Map[String, A2aSecurityScheme] = Map.empty,
+    securityRequirements: Vector[A2aSecurityRequirement] = Vector.empty
+  ): A2aAgentCard = new A2aAgentCard(
+    name,
+    description,
+    url,
+    version,
+    skills,
+    provider,
+    documentationUrl,
+    iconUrl,
+    securitySchemes,
+    securityRequirements
+  )
 
   /** The host is read with [[org.llm4s.http.UrlAuthority]]: `URI.getHost` is `null` for a name with an underscore. */
   private def isHttpUrl(value: String): Boolean =
