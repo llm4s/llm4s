@@ -88,7 +88,9 @@ final private[mcp] class RunningCalls(
         reply match {
           case Right(Success(response)) => Some(response)
           case Right(Failure(e))        => throw e
-          case Left(_) =>
+          case Left(_)                  =>
+            // the application interrupted this thread, not the client: the interrupt is its own to see
+            Thread.currentThread().interrupt()
             Some(
               JsonRpcResponse(
                 id = request.id,
