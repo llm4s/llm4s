@@ -31,7 +31,9 @@ class JavaInteropSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     classOf[JTool]              -> "function",
     classOf[JOutputGuardrail]   -> "output",
     classOf[JGuardrail]         -> "input",
-    classOf[JContextWindow]     -> "config"
+    classOf[JContextWindow]     -> "config",
+    classOf[JRetry]             -> "policy",
+    classOf[JCircuitBreaker]    -> "config"
   )
 
   private def isInternal(m: Method): Boolean = internalByDesign(m.getDeclaringClass -> m.getName)
@@ -214,7 +216,9 @@ class JavaInteropSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     classOf[JOutputGuardrail],
     classOf[JGuardrail],
     classOf[JContextWindow],
-    classOf[AiServiceBuilder[?]]
+    classOf[AiServiceBuilder[?]],
+    classOf[JRetry],
+    classOf[JCircuitBreaker]
   )
 
   "the public Java-visible surface" should "not expose scala.* types outside the allowlisted internals" in {
@@ -466,7 +470,9 @@ class JavaInteropSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
       "regex(String,String)",
       "json()"
     ),
-    classOf[JContextWindow] -> Set("lastMessages(int)")
+    classOf[JContextWindow]  -> Set("lastMessages(int)"),
+    classOf[JRetry]          -> Set("exponential(int)", "exponential(int,Duration,Duration)", "fixed(int,Duration)"),
+    classOf[JCircuitBreaker] -> Set("of(int,Duration)", "of(int,Duration,int)")
   )
 
   /** A method name the compiler made up - an expanded private name or a lambda - rather than one a caller is offered. */
@@ -550,7 +556,9 @@ class JavaInteropSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     classOf[JAgentBuilder],
     classOf[JOutputGuardrail],
     classOf[JGuardrail],
-    classOf[JContextWindow]
+    classOf[JContextWindow],
+    classOf[JRetry],
+    classOf[JCircuitBreaker]
   )
 
   "the facade's other classes" should "take a token only the package can name first in every public constructor" in {

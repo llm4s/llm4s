@@ -266,8 +266,9 @@ try {
 
 The kinds are `AUTHENTICATION`, `RATE_LIMIT`, `TIMEOUT`, `NETWORK`, `SERVICE`, `VALIDATION`, `CONFIGURATION`,
 `CANCELLED` and `OTHER`; `getRetryAfter()` and `getStatusCode()` carry what the provider said
-([Java: handling a failure](java#handling-a-failure)). The client does not retry for you, as Spring AI's retry
-template does.
+([Java: handling a failure](java#handling-a-failure)). Spring AI's retry template is a setting of the client here:
+`.retry(JRetry.exponential(4))` on a client builder, or `llm4s.reliability.retry.max-attempts=4` in Spring Boot. Without
+it a call is sent once ([Java: retrying a failed call](java#retrying-a-failed-call)).
 
 ## A Spring Boot controller
 
@@ -408,8 +409,6 @@ Plainly, as of this page's sources:
   of your own needs the Scala `Agent.builder` and `Llm4s.wrapAgent`.
 - **Other vector stores from Java.** `JRag` keeps its index in memory or in SQLite; the pgvector, Qdrant,
   Elasticsearch, OpenSearch and Redis stores of `llm4s-rag` are Scala APIs ([vector stores](vector-store)).
-- **Automatic retries.** Spring AI retries transient failures for you [S5]; an llm4s Java client reports them
-  (`isRetryable()`) and leaves the retry to you.
 - **Breadth.** LangChain4j and Spring AI list many more model providers, vector stores and document loaders than
   llm4s has modules for ([comparison](comparison)).
 - **Scala types in a few signatures.** `Conversation` and `ProviderConfig` are Scala classes

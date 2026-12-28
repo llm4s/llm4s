@@ -18,7 +18,7 @@ final class ClientSettings {
 
   static final ClientSettings EMPTY =
       new ClientSettings(null, null, null, null, null, null, null, null, null, null, Map.of(), null,
-          ClientNetwork.EMPTY, false, null, null, null, true, null);
+          ClientNetwork.EMPTY, false, null, null, null, true, null, ClientReliability.EMPTY);
 
   final String apiKey;
   final String model;
@@ -48,6 +48,8 @@ final class ClientSettings {
   final boolean keepReasoning;
   /** OpenAI: {@code auto}, {@code concise} or {@code detailed}; {@code null} requests no summary. */
   final String reasoningSummary;
+  /** The retries, circuit breaker and deadline; never {@code null}. */
+  final ClientReliability reliability;
 
   private ClientSettings(
       String apiKey,
@@ -68,7 +70,8 @@ final class ClientSettings {
       AccessTokenProvider tokenProvider,
       String api,
       boolean keepReasoning,
-      String reasoningSummary) {
+      String reasoningSummary,
+      ClientReliability reliability) {
     this.apiKey = apiKey;
     this.model = model;
     this.baseUrl = baseUrl;
@@ -88,107 +91,114 @@ final class ClientSettings {
     this.api = api;
     this.keepReasoning = keepReasoning;
     this.reasoningSummary = reasoningSummary;
+    this.reliability = reliability;
   }
 
   ClientSettings api(String value) {
     return new ClientSettings(apiKey, model, baseUrl, organization, endpoint, apiVersion, contextWindow,
         reserveCompletion, requestTimeout, streamTimeout, headers, metrics, network, entraId, entraIdClientId,
-        tokenProvider, value, keepReasoning, reasoningSummary);
+        tokenProvider, value, keepReasoning, reasoningSummary, reliability);
   }
 
   ClientSettings keepReasoning(boolean value) {
     return new ClientSettings(apiKey, model, baseUrl, organization, endpoint, apiVersion, contextWindow,
         reserveCompletion, requestTimeout, streamTimeout, headers, metrics, network, entraId, entraIdClientId,
-        tokenProvider, api, value, reasoningSummary);
+        tokenProvider, api, value, reasoningSummary, reliability);
   }
 
   ClientSettings reasoningSummary(String value) {
     return new ClientSettings(apiKey, model, baseUrl, organization, endpoint, apiVersion, contextWindow,
         reserveCompletion, requestTimeout, streamTimeout, headers, metrics, network, entraId, entraIdClientId,
-        tokenProvider, api, keepReasoning, value);
+        tokenProvider, api, keepReasoning, value, reliability);
   }
 
   ClientSettings apiKey(String value) {
     return new ClientSettings(value, model, baseUrl, organization, endpoint, apiVersion, contextWindow,
         reserveCompletion, requestTimeout, streamTimeout, headers, metrics, network, entraId, entraIdClientId,
         tokenProvider,
-        api, keepReasoning, reasoningSummary);
+        api, keepReasoning, reasoningSummary, reliability);
   }
 
   ClientSettings model(String value) {
     return new ClientSettings(apiKey, value, baseUrl, organization, endpoint, apiVersion, contextWindow,
         reserveCompletion, requestTimeout, streamTimeout, headers, metrics, network, entraId, entraIdClientId,
         tokenProvider,
-        api, keepReasoning, reasoningSummary);
+        api, keepReasoning, reasoningSummary, reliability);
   }
 
   ClientSettings baseUrl(String value) {
     return new ClientSettings(apiKey, model, value, organization, endpoint, apiVersion, contextWindow,
         reserveCompletion, requestTimeout, streamTimeout, headers, metrics, network, entraId, entraIdClientId,
         tokenProvider,
-        api, keepReasoning, reasoningSummary);
+        api, keepReasoning, reasoningSummary, reliability);
   }
 
   ClientSettings organization(String value) {
     return new ClientSettings(apiKey, model, baseUrl, value, endpoint, apiVersion, contextWindow,
         reserveCompletion, requestTimeout, streamTimeout, headers, metrics, network, entraId, entraIdClientId,
         tokenProvider,
-        api, keepReasoning, reasoningSummary);
+        api, keepReasoning, reasoningSummary, reliability);
   }
 
   ClientSettings endpoint(String value) {
     return new ClientSettings(apiKey, model, baseUrl, organization, value, apiVersion, contextWindow,
         reserveCompletion, requestTimeout, streamTimeout, headers, metrics, network, entraId, entraIdClientId,
         tokenProvider,
-        api, keepReasoning, reasoningSummary);
+        api, keepReasoning, reasoningSummary, reliability);
   }
 
   ClientSettings apiVersion(String value) {
     return new ClientSettings(apiKey, model, baseUrl, organization, endpoint, value, contextWindow,
         reserveCompletion, requestTimeout, streamTimeout, headers, metrics, network, entraId, entraIdClientId,
         tokenProvider,
-        api, keepReasoning, reasoningSummary);
+        api, keepReasoning, reasoningSummary, reliability);
   }
 
   ClientSettings contextWindow(int value) {
     return new ClientSettings(apiKey, model, baseUrl, organization, endpoint, apiVersion, value,
         reserveCompletion, requestTimeout, streamTimeout, headers, metrics, network, entraId, entraIdClientId,
         tokenProvider,
-        api, keepReasoning, reasoningSummary);
+        api, keepReasoning, reasoningSummary, reliability);
   }
 
   ClientSettings reserveCompletion(int value) {
     return new ClientSettings(apiKey, model, baseUrl, organization, endpoint, apiVersion, contextWindow, value,
         requestTimeout, streamTimeout, headers, metrics, network, entraId, entraIdClientId, tokenProvider,
-        api, keepReasoning, reasoningSummary);
+        api, keepReasoning, reasoningSummary, reliability);
   }
 
   ClientSettings requestTimeout(Duration value) {
     return new ClientSettings(apiKey, model, baseUrl, organization, endpoint, apiVersion, contextWindow,
         reserveCompletion, value, streamTimeout, headers, metrics, network, entraId, entraIdClientId,
         tokenProvider,
-        api, keepReasoning, reasoningSummary);
+        api, keepReasoning, reasoningSummary, reliability);
   }
 
   ClientSettings streamTimeout(Duration value) {
     return new ClientSettings(apiKey, model, baseUrl, organization, endpoint, apiVersion, contextWindow,
         reserveCompletion, requestTimeout, value, headers, metrics, network, entraId, entraIdClientId,
         tokenProvider,
-        api, keepReasoning, reasoningSummary);
+        api, keepReasoning, reasoningSummary, reliability);
   }
 
   ClientSettings metrics(MetricsCollector value) {
     return new ClientSettings(apiKey, model, baseUrl, organization, endpoint, apiVersion, contextWindow,
         reserveCompletion, requestTimeout, streamTimeout, headers, value, network, entraId, entraIdClientId,
         tokenProvider,
-        api, keepReasoning, reasoningSummary);
+        api, keepReasoning, reasoningSummary, reliability);
   }
 
   ClientSettings network(ClientNetwork value) {
     return new ClientSettings(apiKey, model, baseUrl, organization, endpoint, apiVersion, contextWindow,
         reserveCompletion, requestTimeout, streamTimeout, headers, metrics, value, entraId, entraIdClientId,
         tokenProvider,
-        api, keepReasoning, reasoningSummary);
+        api, keepReasoning, reasoningSummary, reliability);
+  }
+
+  ClientSettings reliability(ClientReliability value) {
+    return new ClientSettings(apiKey, model, baseUrl, organization, endpoint, apiVersion, contextWindow,
+        reserveCompletion, requestTimeout, streamTimeout, headers, metrics, network, entraId, entraIdClientId,
+        tokenProvider, api, keepReasoning, reasoningSummary, value);
   }
 
   /**
@@ -198,14 +208,14 @@ final class ClientSettings {
   ClientSettings entraId(String clientId) {
     return new ClientSettings(apiKey, model, baseUrl, organization, endpoint, apiVersion, contextWindow,
         reserveCompletion, requestTimeout, streamTimeout, headers, metrics, network, true, clientId, null,
-        api, keepReasoning, reasoningSummary);
+        api, keepReasoning, reasoningSummary, reliability);
   }
 
   /** Bearer tokens from {@code value}; clears {@link #entraId}. */
   ClientSettings tokenProvider(AccessTokenProvider value) {
     return new ClientSettings(apiKey, model, baseUrl, organization, endpoint, apiVersion, contextWindow,
         reserveCompletion, requestTimeout, streamTimeout, headers, metrics, network, false, null, value,
-        api, keepReasoning, reasoningSummary);
+        api, keepReasoning, reasoningSummary, reliability);
   }
 
   /** {@code name} set to {@code value}, or removed when {@code value} is {@code null}. */
@@ -219,7 +229,7 @@ final class ClientSettings {
     return new ClientSettings(apiKey, model, baseUrl, organization, endpoint, apiVersion, contextWindow,
         reserveCompletion, requestTimeout, streamTimeout, Collections.unmodifiableMap(next), metrics, network,
         entraId, entraIdClientId, tokenProvider,
-        api, keepReasoning, reasoningSummary);
+        api, keepReasoning, reasoningSummary, reliability);
   }
 
   /**
@@ -249,6 +259,7 @@ final class ClientSettings {
     }
     if (tokenProvider != null) fields.add("auth=token-provider");
     network.describe(fields);
+    reliability.describe(fields);
     return fields.toString();
   }
 }
