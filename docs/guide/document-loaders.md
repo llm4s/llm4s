@@ -185,7 +185,7 @@ libraryDependencies ++= Seq(
 read with the classpath you have. A document whose text runs past 50 million characters
 (`TikaDocumentExtractor.MaxExtractedChars`) fails with `extracted-text-too-long` rather than being
 cut short, a PDF's too: its text is checked as each page is written. A PDF page that draws more than
-100,000 characters (`TikaDocumentExtractor.MaxPdfGlyphsPerPage`) fails with `pdf-page-too-dense`,
+300,000 characters (`TikaDocumentExtractor.MaxPdfGlyphsPerPage`) fails with `pdf-page-too-dense`,
 because PDFBox holds an object for every character of a page while reading it, so a few kilobytes of
 file that draw a string again and again would take gigabytes of memory.
 

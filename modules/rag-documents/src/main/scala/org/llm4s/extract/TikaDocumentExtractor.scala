@@ -66,9 +66,10 @@ object TikaDocumentExtractor extends BytesDocumentExtractor {
    * The most characters one PDF page may draw (#4422). PDFBox holds an object for every character a page draws until
    * the page is written, so a page that draws one string again and again costs gigabytes of memory from a file of a
    * few kilobytes. A page that draws more is a `pdf-page-too-dense` error, never cut short. A dense printed page draws
-   * well under 20,000.
+   * well under 20,000; a long export on one page, such as a sheet of several thousand rows, can draw a few hundred
+   * thousand, which this reads in a heap of about 512 MB.
    */
-  val MaxPdfGlyphsPerPage: Int = 100 * 1000
+  val MaxPdfGlyphsPerPage: Int = 300 * 1000
 
   /** The largest file `extractFromPath` reads: 256 MiB. A larger one is refused before it is read (#3012). */
   val MaxFileBytes: Long = DocumentExtractor.MaxFileBytes
@@ -114,7 +115,8 @@ object TikaDocumentExtractor extends BytesDocumentExtractor {
   /**
    * A PDF's text, at most `maxChars` characters of it, from pages that draw at most `maxGlyphsPerPage` characters
    * each (#4422). The text is written into a bounded buffer as each page is read, and a page stops being read at the
-   * first character past its limit, so memory stays bounded whatever the file asks for.
+   * first character past either limit, its `/ActualText` replacements counted, so the text a PDF yields cannot take
+   * more memory than its limits allow. The streams PDFBox decodes to read it are not bounded here (#4422, part 2).
    */
   private[extract] def extractPDF(
     content: Array[Byte],
@@ -125,7 +127,7 @@ object TikaDocumentExtractor extends BytesDocumentExtractor {
     Try {
       Using.resource(Loader.loadPDF(content)) { doc =>
         val text = new BoundedText(maxChars)
-        new BoundedTextStripper(maxGlyphsPerPage).writeText(doc, text)
+        new BoundedTextStripper(maxGlyphsPerPage, maxChars).writeText(doc, text)
         text.toString
       }
     } match {
@@ -265,15 +267,19 @@ private[extract] object BoundedText {
 }
 
 /**
- * A `PDFTextStripper` that stops at the first character past `maxGlyphsPerPage` on a page (#4422). The stripper keeps
- * a `TextPosition` for every character of a page until the page is written, about a kilobyte each, so the count is
- * checked before a character is kept.
+ * A `PDFTextStripper` that stops a page at the first character past `maxGlyphsPerPage`, or once the text it keeps for
+ * the page passes `maxChars` (#4422). The stripper keeps a `TextPosition` for every character of a page until the page
+ * is written, about a kilobyte each, so the glyph count is checked before a character is kept. One glyph can carry any
+ * amount of text: inside marked content with an `/ActualText`, the stripper gives the glyph that whole string, decoded
+ * afresh each time. So the text is counted too, after the stripper has swapped it in.
  */
-final private[extract] class BoundedTextStripper(maxGlyphsPerPage: Int) extends PDFTextStripper {
+final private[extract] class BoundedTextStripper(maxGlyphsPerPage: Int, maxChars: Int) extends PDFTextStripper {
   private var glyphs = 0
+  private var chars  = 0L
 
   override def processPage(page: PDPage): Unit = {
     glyphs = 0
+    chars = 0L
     super.processPage(page)
   }
 
@@ -281,6 +287,8 @@ final private[extract] class BoundedTextStripper(maxGlyphsPerPage: Int) extends 
     glyphs += 1
     if (glyphs > maxGlyphsPerPage) throw new BoundedTextStripper.PageTooDense(getCurrentPageNo)
     super.processTextPosition(text)
+    chars += Option(text.getUnicode).fold(0)(_.length)
+    if (chars > maxChars) throw new BoundedText.Full
   }
 }
 
