@@ -93,7 +93,7 @@ the same request and hands each partial value to your function, typed: see
 | `Int`, `Long` | `integer` |
 | `Double`, `Float` | `number` |
 | `Boolean` | `boolean` |
-| `BigDecimal`, `BigInt` | `string` (uPickle writes and reads them as JSON strings) |
+| `BigDecimal`, `BigInt`, `java.util.UUID` | `string` (uPickle writes and reads them as JSON strings) |
 | `Option[A]` | the schema of `A`, also allowing `null`; the property is not `required` unless strict (below) |
 | `List[A]`, `Vector[A]`, `Seq[A]`, `Set[A]` | `array` of the schema of `A` |
 | a case class | `object` with one property per field, in declaration order, `additionalProperties: false` |
