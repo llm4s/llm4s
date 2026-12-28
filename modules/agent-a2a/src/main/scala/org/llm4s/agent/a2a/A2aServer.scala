@@ -9,7 +9,8 @@ import org.llm4s.syntax.toResult
 import org.llm4s.types.Result
 
 import java.util.concurrent.atomic.AtomicReference
-import scala.util.Try
+import scala.util.{ Failure, Try }
+import scala.util.control.Exception.allCatch
 
 /**
  * An llm4s [[org.llm4s.agent.Agent Agent]] as an A2A 1.0 agent over the JSON-RPC binding, with no transport: a server
@@ -21,7 +22,9 @@ import scala.util.Try
  *  - an A2A **context** is an llm4s thread (its `ThreadId` is [[A2aScope.threadId]] of the `contextId`, so it belongs
  *    to the scope that named it; a message without a `contextId` starts a new one), and an A2A **task** is one turn
  *    on it, from the user's message to its end: one run, or several when it waits for input and is resumed;
- *  - `SendMessage` runs the turn in this process and answers the task when it ends or waits for input;
+ *  - `SendMessage` runs the turn in this process and answers the task when it ends or waits for input; with
+ *    `configuration.returnImmediately` it answers the working task at once and the turn goes on, up to
+ *    [[A2aOptions.maxImmediateTasks]] at a time (`GetTask` and `CancelTask` follow it);
  *    `SendStreamingMessage` answers the task at once, then streams the answer's text as artifact updates and the
  *    final status;
  *  - a suspended turn (approvals, questions, breakpoints, a subagent's interrupts) is `TASK_STATE_INPUT_REQUIRED`,
@@ -42,6 +45,9 @@ import scala.util.Try
 final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2aOptions):
 
   private val tasks = new TaskStore(options.maxTasks, options.inputTimeout)
+
+  // one permit for each running task that was started with `returnImmediately`; it comes back when the task is settled
+  private val immediate = new java.util.concurrent.Semaphore(options.maxImmediateTasks)
 
   /**
    * The reply to one JSON-RPC request `body`, made in `scope` by a client that names `version`: the value of the
@@ -86,17 +92,41 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
   // ---- SendMessage and SendStreamingMessage ----
 
   private def send(request: Request, scope: A2aScope): String =
-    begin(request.params, scope, None) match
-      case Left(error) => Wire.error(request.id, error)
-      case Right((task, run)) =>
-        if returnsImmediately(request.params) then
-          // the task as it was started; a thread of its own settles it, and GetTask and CancelTask see it meanwhile
-          val started = Wire.result(request.id, ujson.Obj("task" -> tasks.json(task)))
-          val _       = Thread.ofVirtual().name(s"a2a-task-${task.id}").start(() => settle(task, run, outcome(run)))
-          started
-        else
+    if returnsImmediately(request.params) then sendImmediately(request, scope)
+    else
+      begin(request.params, scope, None) match
+        case Left(error) => Wire.error(request.id, error)
+        case Right((task, run)) =>
           settle(task, run, outcome(run))
           Wire.result(request.id, ujson.Obj("task" -> tasks.json(task)))
+
+  /**
+   * `SendMessage` with `returnImmediately`: the task as it starts, and a thread of its own settles it, so `GetTask` and
+   * `CancelTask` follow the run. Past [[A2aOptions.maxImmediateTasks]] it is refused before its run starts. Whatever
+   * ends the run, even a throw from the store, settles the task, and the permit comes back.
+   */
+  private def sendImmediately(request: Request, scope: A2aScope): String =
+    if !immediate.tryAcquire() then
+      Wire.error(
+        request.id,
+        RpcError.internal(
+          s"the server runs as many tasks with returnImmediately as it keeps (${options.maxImmediateTasks}); send the message again later"
+        )
+      )
+    else
+      begin(request.params, scope, None) match
+        case Left(error) =>
+          immediate.release()
+          Wire.error(request.id, error)
+        case Right((task, run)) =>
+          val started = Wire.result(request.id, ujson.Obj("task" -> tasks.json(task)))
+          val _ = Thread.ofVirtual().name(s"a2a-task-${task.id}").start { () =>
+            // allCatch, not Try: a LinkageError or a StackOverflowError would end this thread with the task working
+            val ended = allCatch.either(outcome(run)).fold(t => Failure(t).toResult, identity)
+            val _     = allCatch.either(settle(task, run, ended))
+            immediate.release()
+          }
+          started
 
   /**
    * Whether `configuration.returnImmediately` is true: `SendMessage` then answers the task as it starts and the run
@@ -400,5 +430,6 @@ object A2aServer:
       _     <- positive("maxTasks", options.maxTasks)
       _     <- positive("inputTimeout", options.inputTimeout.toNanos)
       _     <- positive("maxRequestChars", options.maxRequestChars)
+      _     <- positive("maxImmediateTasks", options.maxImmediateTasks)
       valid <- card.validated
     yield new A2aServer(agent, valid, options)

@@ -132,7 +132,7 @@ read it.
 |---|---|
 | context (`contextId`) | a thread, `scope.threadId(contextId)`: `a2a/<contextId>`, or `a2a/<digest of tenant and principal>/<contextId>`; a message without a `contextId`, or with an empty one, starts a new one |
 | task | one turn on the thread, from the user's message to its answer, across the runs that answer its interrupts |
-| `SendMessage` | runs the turn here and answers the task when it ends or needs input; with `returnImmediately: true` it answers the working task at once, the turn goes on in this process, and `GetTask` and `CancelTask` follow it |
+| `SendMessage` | runs the turn here and answers the task when it ends or needs input; with `returnImmediately: true` it answers the working task at once, the turn goes on in this process, and `GetTask` and `CancelTask` follow it; input guardrails run before that answer, so a slow one delays it |
 | `SendStreamingMessage` | the task, then the answer's text as artifact updates, then the final status; it ignores `returnImmediately`, as A2A 3.2.2 has it |
 | `TASK_STATE_INPUT_REQUIRED` | the turn is `Suspended`: approvals, questions, breakpoints, a subagent's interrupts |
 | a message with the task's `taskId` | `Agent.resume` with the answers it carries; an empty `taskId` counts as none, and starts a new task |
@@ -225,9 +225,14 @@ changed. A filter the server cannot read is refused with `InvalidParams`.
 
 ## What the server remembers
 
-Tasks are held in the `A2aServer`, up to `A2aOptions.maxTasks` (10,000): past that the oldest finished task is
-forgotten. A task working or waiting for input is never forgotten: when all 10,000 are, a message that would start
+Tasks are held in the `A2aServer`, up to `A2aOptions.maxTasks` (10,000): past that the task that finished longest ago
+is forgotten. A task working or waiting for input is never forgotten: when all 10,000 are, a message that would start
 another is refused (`InternalError`) until one finishes, is canceled or times out waiting for input.
+
+A message with `returnImmediately` holds no server thread while its run goes on, so the server also bounds those:
+`A2aOptions.maxImmediateTasks` (100) may run at once, and a message past that is refused (`InternalError`) before its
+run starts, until one of them ends. A task started that way lives in this process: stopping the server cuts it short,
+and a restart forgets it.
 
 A restart forgets the tasks; the threads, in the agent's checkpointer, remain. A context that was at rest takes its
 next message as before. One whose turn was waiting for input or cut short takes none: its task id answers
@@ -257,7 +262,7 @@ requests must reach the one that holds its task.
 ## Not yet supported
 
 This is the first slice of [#2450](https://github.com/llm4s/llm4s/issues/2450). `SubscribeToTask` answers
-`UnsupportedOperation`; a task started with `returnImmediately` lives in this process only, so a restart ends it; push notifications, the extended card, security requirements of a
+`UnsupportedOperation`; push notifications, the extended card, security requirements of a
 single skill, file parts and the REST and gRPC bindings are not supported; and calling a remote A2A agent from an llm4s
 agent is a later slice. The
 [design](https://github.com/llm4s/llm4s/blob/main/docs/superpowers/specs/2026-12-05-a2a-protocol-design.md) has the

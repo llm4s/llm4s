@@ -2,7 +2,10 @@ package org.llm4s.agent.a2a
 
 import org.llm4s.agent.{ Agent, AgentFixture, CompletionFixture, FailingLLMClient, ScriptedLLMClient, SpecTools }
 import org.llm4s.agent.SpecTools.{ call, calling }
+import org.llm4s.agent.graph.{ ForwardingCheckpointer, GraphRuntime, InMemoryCheckpointer, RunId, ThreadId }
+import org.llm4s.agent.graph.middleware.{ ApprovalMiddleware, GuardrailMiddleware }
 import org.llm4s.agent.graph.tool.{ ToolContent, ToolOutcome }
+import org.llm4s.agent.guardrails.builtin.LengthCheck
 import org.llm4s.error.ValidationError
 import org.llm4s.testutil.TestTimeLimit
 import org.scalatest.flatspec.AnyFlatSpec
@@ -103,6 +106,119 @@ class A2aReturnImmediatelySpec extends AnyFlatSpec with TestTimeLimit with Match
         ujson.Obj("message" -> userMessage(Seq(text("hi"))), "configuration" -> ujson.Obj("returnImmediately" -> "yes"))
       )
     ) shouldBe -32602
+  }
+
+  it should "settle a task as failed when the settling thread meets a throw, not leave it working" in {
+    // a guardrail block makes AgentRun.await read the store; a store that throws there would end the settling thread
+    val store = new ForwardingCheckpointer(new InMemoryCheckpointer):
+      override def latestOfRuns(threadId: ThreadId, runIds: Set[RunId]) = throw new LinkageError("the store is broken")
+    val agent = AgentFixture.built(
+      Agent
+        .builder("assistant", ScriptedLLMClient.of(CompletionFixture.simple("never")))
+        .withMiddleware(new GuardrailMiddleware(input = Seq(LengthCheck(1, 3)), output = Nil))
+        .withRuntime(new GraphRuntime(store))
+    )
+    val s       = server(agent)
+    val started = task(sendImmediately(s, userMessage(Seq(text("far too long")))))
+
+    state(settled(s, started("id"), "TASK_STATE_FAILED")) shouldBe "TASK_STATE_FAILED"
+  }
+
+  it should "refuse a message past maxImmediateTasks before its run starts, and take one again when a task ends" in {
+    val release = new CountDownLatch(1)
+    val entered = new CountDownLatch(1)
+    val slow = SpecTools.tool("slow") { (_, _) =>
+      entered.countDown()
+      release.await(60, TimeUnit.SECONDS)
+      ToolOutcome.success(ToolContent.Json(ujson.Str("done")))
+    }
+    val client = ScriptedLLMClient.of(
+      calling(call("c1", "slow")),
+      CompletionFixture.simple("blocking"),
+      CompletionFixture.simple("first"),
+      CompletionFixture.simple("again")
+    )
+    val s = server(
+      AgentFixture.built(Agent.builder("assistant", client).withToolSet(SpecTools.set(slow))),
+      A2aOptions.default.withMaxImmediateTasks(1)
+    )
+
+    val first = task(sendImmediately(s, userMessage(Seq(text("one")), Some("a"))))
+    entered.await(10, TimeUnit.SECONDS) shouldBe true
+    val refused = sendImmediately(s, userMessage(Seq(text("two")), Some("b")))
+    errorCode(refused) shouldBe -32603
+    refused("error")("message").str should include("send the message again later")
+    client.sent.size shouldBe 1 // the refused message started no run
+    // a blocking message is not counted
+    state(task(s.send(userMessage(Seq(text("three")), Some("c"))))) shouldBe "TASK_STATE_COMPLETED"
+
+    release.countDown()
+    state(settled(s, first("id"), "TASK_STATE_COMPLETED")) shouldBe "TASK_STATE_COMPLETED"
+    val deadline = System.nanoTime() + 10_000_000_000L
+    @scala.annotation.tailrec
+    def again(): ujson.Value =
+      val r = sendImmediately(s, userMessage(Seq(text("four")), Some("d")))
+      if r.obj.contains("error") && System.nanoTime() < deadline then
+        Thread.sleep(10)
+        again()
+      else r
+    state(task(again())) shouldBe "TASK_STATE_WORKING" // the permit came back after the first task was settled
+  }
+
+  it should "keep the task that finished last when the store is full, whatever the order they were created in" in {
+    val release = new CountDownLatch(1)
+    val entered = new CountDownLatch(1)
+    val slow = SpecTools.tool("slow") { (_, _) =>
+      entered.countDown()
+      release.await(60, TimeUnit.SECONDS)
+      ToolOutcome.success(ToolContent.Json(ujson.Str("done")))
+    }
+    // a: the long task, started first; b finishes before it; c needs room
+    val client = ScriptedLLMClient.of(
+      calling(call("c1", "slow")),
+      CompletionFixture.simple("b"),
+      CompletionFixture.simple("a"),
+      CompletionFixture.simple("c")
+    )
+    val s = server(
+      AgentFixture.built(Agent.builder("assistant", client).withToolSet(SpecTools.set(slow))),
+      A2aOptions.default.withMaxTasks(2)
+    )
+
+    val a = task(sendImmediately(s, userMessage(Seq(text("a")), Some("a"))))
+    entered.await(10, TimeUnit.SECONDS) shouldBe true
+    val b = task(s.send(userMessage(Seq(text("b")), Some("b"))))
+    release.countDown()
+    state(settled(s, a("id"), "TASK_STATE_COMPLETED")) shouldBe "TASK_STATE_COMPLETED"
+
+    state(task(s.send(userMessage(Seq(text("c")), Some("c"))))) shouldBe "TASK_STATE_COMPLETED"
+    state(s.rpcCall("GetTask", ujson.Obj("id" -> a("id")))("result")) shouldBe "TASK_STATE_COMPLETED"
+    errorCode(s.rpcCall("GetTask", ujson.Obj("id" -> b("id")))) shouldBe -32001 // the one that finished first
+  }
+
+  it should "park a task for input and finish it when the answer also says returnImmediately" in {
+    val deploy =
+      SpecTools.tool("deploy")((a, _) => ToolOutcome.success(ToolContent.Json(ujson.Str(s"deployed ${a.text}"))))
+    val client = ScriptedLLMClient.of(calling(call("c1", "deploy", "prod")), CompletionFixture.simple("shipped"))
+    val s = server(
+      AgentFixture.built(
+        Agent
+          .builder("assistant", client)
+          .withToolSet(SpecTools.set(deploy))
+          .withMiddleware(new ApprovalMiddleware(request => Some(s"review ${request.call.id}")))
+      )
+    )
+
+    val started = task(sendImmediately(s, userMessage(Seq(text("deploy")), Some("c"))))
+    val parked  = settled(s, started("id"), "TASK_STATE_INPUT_REQUIRED")
+    state(parked) shouldBe "TASK_STATE_INPUT_REQUIRED"
+
+    val answer  = answers(interrupts(parked).head("id").str -> ujson.Obj("decision" -> "approve"))
+    val resumed = task(sendImmediately(s, userMessage(Seq(answer), Some("c"), Some(parked("id").str))))
+    resumed("id") shouldBe parked("id")
+    val done = settled(s, parked("id"), "TASK_STATE_COMPLETED")
+    state(done) shouldBe "TASK_STATE_COMPLETED"
+    answerText(done) shouldBe "shipped"
   }
 
   "SendStreamingMessage with returnImmediately" should "ignore it and stream the task to its end" in {

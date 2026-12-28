@@ -47,10 +47,12 @@ final private[a2a] class TaskStore(maxTasks: Int, inputTimeout: FiniteDuration):
   /** Keeps a new task, not yet started; `false`, keeping nothing, when every task remembered is still in progress. */
   def reserve(task: TaskRecord): Boolean = synchronized {
     tasks.valuesIterator.foreach(expire)
-    val room = tasks.size < maxTasks || tasks.valuesIterator.find(_.state.terminal).exists { oldest =>
-      tasks.remove(oldest.id)
-      true
-    }
+    // the task that finished longest ago: by creation order, a long task would be the first forgotten once it ends
+    val room =
+      tasks.size < maxTasks || tasks.valuesIterator.filter(_.state.terminal).minByOption(_.updated).exists { oldest =>
+        tasks.remove(oldest.id)
+        true
+      }
     if room then tasks.update(task.id, task)
     room
   }
