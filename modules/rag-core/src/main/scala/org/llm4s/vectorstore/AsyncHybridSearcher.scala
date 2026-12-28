@@ -1,6 +1,6 @@
 package org.llm4s.vectorstore
 
-import org.llm4s.error.ProcessingError
+import org.llm4s.error.{ CancelledError, ProcessingError }
 import org.llm4s.reranker.{ RerankRequest, Reranker }
 import org.llm4s.types.AsyncResult
 
@@ -72,7 +72,11 @@ final class AsyncHybridSearcher private (
               // but if it is synchronous Result, wrap it:
               Future(r.rerank(request))
                 .recover { case ex: Throwable =>
-                  Left(ProcessingError("reranking", s"Reranking failed: ${ex.getMessage}"))
+                  Left(
+                    CancelledError
+                      .fromThrowable(ex, "reranking")
+                      .getOrElse(ProcessingError("reranking", s"Reranking failed: ${ex.getMessage}"))
+                  )
                 }
                 .map {
                   case Left(err)       => Left(err)

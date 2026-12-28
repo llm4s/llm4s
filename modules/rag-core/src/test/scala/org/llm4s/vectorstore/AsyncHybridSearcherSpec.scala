@@ -47,6 +47,18 @@ class AsyncHybridSearcherSpec extends AnyWordSpec with Matchers with BeforeAndAf
   private def await[A](f: Future[A]): A = Await.result(f, 10.seconds)
 
   "AsyncHybridSearcher" should {
+    "report a cancelled rerank as cancelled" in {
+      val cancelled = new Reranker {
+        def rerank(request: RerankRequest): Result[RerankResponse] =
+          throw new InterruptedException("cancelled")
+      }
+
+      val result = await(
+        searcher.searchWithReranking(Array(0.85f, 0.15f, 0.0f), "Scala", reranker = Some(cancelled))
+      )
+
+      result.left.toOption.get shouldBe a[org.llm4s.error.CancelledError]
+    }
 
     "perform VectorOnly search" in {
       val queryEmbedding = Array(0.85f, 0.15f, 0.0f)
