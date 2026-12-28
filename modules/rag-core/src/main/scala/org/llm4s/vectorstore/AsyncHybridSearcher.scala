@@ -73,7 +73,11 @@ final class AsyncHybridSearcher private (
               // but if it is synchronous Result, wrap it:
               Future(r.rerank(request))
                 .recover { case ex: Throwable =>
-                  Left(ProcessingError("reranking", s"Reranking failed: ${ex.getMessage}"))
+                  Left(
+                    CancelledError
+                      .fromThrowable(ex, "reranking")
+                      .getOrElse(ProcessingError("reranking", s"Reranking failed: ${ex.getMessage}"))
+                  )
                 }
                 .map {
                   case Left(err)       => Left(err)
