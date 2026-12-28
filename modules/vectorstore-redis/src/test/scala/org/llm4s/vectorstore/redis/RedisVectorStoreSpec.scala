@@ -657,6 +657,8 @@ class RedisVectorStoreSpec extends AnyFlatSpec with Matchers with EitherValues {
     searches.foreach { c =>
       c.slice(3, 6) shouldBe Seq("SORTBY", "seq", "ASC")
       c(c.indexOf("LIMIT") + 1) shouldBe "0"
+      // no time limit: a query the server cuts short would answer like the last page, with no error
+      c(c.indexOf("TIMEOUT") + 1) shouldBe "0"
       c.drop(c.indexOf("RETURN")).takeWhile(_ != "LIMIT") should contain("seq")
     }
   }

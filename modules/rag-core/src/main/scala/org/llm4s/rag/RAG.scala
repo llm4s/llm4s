@@ -2154,7 +2154,7 @@ final class RAG private (
    *  - Each chunk replaces its own entry; one whose entry is already identical is left alone, so running it again is
    *    quick. An entry for a chunk the vector store no longer holds stays in the keyword index.
    *  - The vector store is read with `VectorStore.foreachPage`: by cursor on the stores in llm4s, so it reads all of a
-   *    large store, each page costing the same. Another store is read by `list` offset, which a store that caps how
+   *    large store, no page costing more than the one before. Another store is read by `list` offset, which a store that caps how
    *    far `list` reads cannot finish; such a pipeline needs a keyword index kept beside the vectors instead
    *    (`withKeywordIndex`, `keywordIndexPath`).
    *  - A failure stops it, with the pages before it indexed, and is returned as a `ProcessingError` that says how far
