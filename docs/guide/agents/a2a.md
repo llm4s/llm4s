@@ -183,6 +183,8 @@ A suspended turn's task is input-required. Its status message has a data part li
 A tool's question has an `answerSchema`, the JSON Schema of its answer, when the tool
 [declares one](agent-tools#give-the-answer-a-schema). Declare it where a client you do not write has to answer.
 
+The message's text part repeats a question that is a text or has a text `prompt`, for a client that shows only text.
+
 Answer with a message on the task (its `taskId`) carrying a data part:
 
 ```json

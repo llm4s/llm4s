@@ -258,6 +258,7 @@ class A2aTaskSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
     val Vector(q) = interrupts(p)
     q("kind").str shouldBe "question"
     q("question") shouldBe ujson.Obj("prompt" -> "really go?")
+    p("status")("message")("parts")(0)("text").str should endWith("\nreally go?")
     val done =
       task(s.send(userMessage(Seq(answers(q("id").str -> ujson.Obj("ok" -> true))), taskId = Some(p("id").str))))
     answerText(done) shouldBe "confirmed"
