@@ -65,4 +65,27 @@ class TextDocumentExtractorSpec extends AnyFlatSpec with Matchers {
     extractor.detectMimeType(file.toFile) shouldBe "application/pdf"
     extractor.detectMimeType(file.resolveSibling("no-such-file").toFile) shouldBe "application/octet-stream"
   }
+
+  it should "read a MIME type that has parameters or capital letters" in {
+    Seq(
+      "application/json; charset=utf-8",
+      "Application/JSON",
+      "application/xml;charset=UTF-8",
+      "Text/HTML",
+      "application/xhtml+xml"
+    ).foreach { t =>
+      withClue(t) {
+        extractor.canExtract(t) shouldBe true
+        extractor.extract("<p>x</p>".getBytes(UTF_8), "a", Some(t)).isRight shouldBe true
+      }
+    }
+    val html = extractor.extract("<p>x</p>".getBytes(UTF_8), "a", Some("Text/HTML; charset=utf-8")).value
+    html.text shouldBe "x"
+    html.format shouldBe DocumentFormat.HTML
+    // the charset of the type as it came still decodes the bytes
+    extractor
+      .extract("\u00e9".getBytes(ISO_8859_1), "a", Some("Text/Plain; charset=ISO-8859-1"))
+      .value
+      .text shouldBe "\u00e9"
+  }
 }
