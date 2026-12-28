@@ -115,7 +115,10 @@ index is created without `SORTABLE`, which it refuses), while `count` and `stats
 
 Limits to know: `Contains` needs the Redis Query Engine 2.6 or later. A wildcard expands to at most
 `search-max-prefix-expansions` distinct values (200 by default), so `Contains` over a key with more distinct values than that may miss records. A search reply holds at most
-`search-max-search-results` records (10,000 by default), which bounds `topK` and `list`'s `offset + limit`. The store
+`search-max-search-results` records (10,000 by default), which bounds `topK` and `list`'s `offset + limit`. `count`,
+`list` and `deleteByFilter` lift the server's query time limit (`search-timeout`, 500 ms by default) for their queries,
+since past it Redis answers with what it found so far and no error; they stay bounded by the store's `timeout`.
+`search` keeps the limit, so on a slow server a search may return fewer matches than `topK`. The store
 connects to one standalone server, not a cluster, and the Redis Query Engine indexes only database 0 on most
 deployments. `deleteByPrefix` and `clear()` scan the keyspace. Without `tls` the password crosses the network in clear
 text: keep that to a trusted network. `RedisVectorStoreSpec` and `ValkeyVectorStoreSpec` in `modules/it` (`@Docker`

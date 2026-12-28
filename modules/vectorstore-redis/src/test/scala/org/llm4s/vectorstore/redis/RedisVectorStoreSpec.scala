@@ -323,6 +323,8 @@ class RedisVectorStoreSpec extends AnyFlatSpec with Matchers with EitherValues {
       "LIMIT",
       "0",
       "1000",
+      "TIMEOUT",
+      "0",
       "DIALECT",
       "2"
     )
@@ -546,14 +548,27 @@ class RedisVectorStoreSpec extends AnyFlatSpec with Matchers with EitherValues {
   // Count, list, stats
   // ============================================================
 
+  // A count, list page or delete page must be complete: past the server's query time limit, its default
+  // ON_TIMEOUT return answers with what it found so far and no error, so each is sent with TIMEOUT 0 (#4444).
   it should "count with a filter query" in {
     val fake  = new FakeRedis().enqueue("FT.SEARCH", keys(7), keys(2))
     val store = storeWith(fake)
     store.count() shouldBe Right(7L)
     store.count(Some(MetadataFilter.Equals("lang", "en"))) shouldBe Right(2L)
     fake.named("FT.SEARCH") shouldBe Seq(
-      Seq("FT.SEARCH", "llm4s-vectors", "*", "LIMIT", "0", "0", "DIALECT", "2"),
-      Seq("FT.SEARCH", "llm4s-vectors", s"@meta_tags:{${entryTag("lang", "en")}}", "LIMIT", "0", "0", "DIALECT", "2")
+      Seq("FT.SEARCH", "llm4s-vectors", "*", "LIMIT", "0", "0", "TIMEOUT", "0", "DIALECT", "2"),
+      Seq(
+        "FT.SEARCH",
+        "llm4s-vectors",
+        s"@meta_tags:{${entryTag("lang", "en")}}",
+        "LIMIT",
+        "0",
+        "0",
+        "TIMEOUT",
+        "0",
+        "DIALECT",
+        "2"
+      )
     )
   }
 
@@ -595,6 +610,8 @@ class RedisVectorStoreSpec extends AnyFlatSpec with Matchers with EitherValues {
       "LIMIT",
       "2",
       "1",
+      "TIMEOUT",
+      "0",
       "DIALECT",
       "2"
     )
