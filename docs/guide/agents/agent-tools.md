@@ -170,7 +170,8 @@ final class DeployTool
 
 `ToolQuestionRequest.answerSchema` is that schema as JSON, stored with the question, so a client that reloads, or one
 answering a subagent's question, sees it too. The [AG-UI adapter](ag-ui#approvals-and-questions) sends it as the
-interrupt's `responseSchema`. It describes the answer and does not check it: the answer is still decoded as `Ans`, so
+interrupt's `responseSchema`, and the [A2A adapter](a2a#answering-approvals-and-questions) lists it with the question
+as `answerSchema`. It describes the answer and does not check it: the answer is still decoded as `Ans`, so
 keep the two in step, or derive the schema from `Ans` with `llm4s-schema-derivation` (`SchemaOf[Pick].definition`).
 
 ### Let the caller run a tool
