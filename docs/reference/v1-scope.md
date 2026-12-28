@@ -81,7 +81,7 @@ Every top-level package of the published modules, the module that ships it, and 
 | `llmconnect/provider` — Anthropic — **carved** | `llm4s-anthropic` | Frozen at 1.0 |
 | `llmconnect/provider` — Gemini (and Vertex AI) — **carved** | `llm4s-gemini` | Frozen at 1.0 |
 | `llmconnect/provider` — Ollama — **carved** | `llm4s-ollama` | Frozen at 1.0 |
-| `llmconnect/provider` — Mistral and Cohere, as dialects on `OpenAICompatibleClient` — **carved** | `llm4s-openai-compatible` | Beta |
+| `llmconnect/provider` — Mistral and Cohere, as dialects on `OpenAICompatibleClient`, and Mistral embeddings — **carved** | `llm4s-openai-compatible` | Beta |
 | `llmconnect/provider` — xAI (Grok), as a dialect on `OpenAICompatibleClient` ([#1023](https://github.com/llm4s/llm4s/issues/1023)) — **new** | `llm4s-openai-compatible` | Beta |
 | `llmconnect/provider` — Voyage AI embeddings — **carved** | `llm4s-voyage` (`modules/providers/voyage`) | Beta |
 | `llmconnect/provider` — AWS Bedrock (Converse, ConverseStream; Titan and Cohere embeddings) — **new** | `llm4s-bedrock` (`modules/providers/bedrock`) | Beta |

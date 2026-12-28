@@ -531,7 +531,7 @@ Use these loaders to convert flat keys and HOCON paths into typed, validated set
 
 - Embeddings: provider configuration
   - Key: `EMBEDDING_MODEL` / `llm4s.embeddings.model` as `provider/model`
-  - Supported providers: `openai` (`llm4s-openai`), `voyage` (`llm4s-voyage`), `jina` (`llm4s-jina`), `cohere` (`llm4s-cohere`), `bedrock` (`llm4s-bedrock`), `ollama` (`llm4s-ollama`); each registered by its module
+  - Supported providers: `openai` (`llm4s-openai`), `voyage` (`llm4s-voyage`), `jina` (`llm4s-jina`), `cohere` (`llm4s-cohere`), `bedrock` (`llm4s-bedrock`), `mistral` (`llm4s-openai-compatible`), `ollama` (`llm4s-ollama`); each registered by its module
   - Type: `(String, EmbeddingProviderConfig)`
   - Loader: `Llm4sConfig.embeddings()`
   - Provider-specific keys:
@@ -540,6 +540,7 @@ Use these loaders to convert flat keys and HOCON paths into typed, validated set
     - **Voyage**: `VOYAGE_EMBEDDING_BASE_URL`, `VOYAGE_API_KEY`
     - **Jina**: `JINA_EMBEDDING_BASE_URL`, `JINA_API_KEY`
     - **Cohere**: `COHERE_EMBEDDING_BASE_URL`, `COHERE_API_KEY`
+    - **Mistral**: `MISTRAL_EMBEDDING_BASE_URL`, `MISTRAL_API_KEY`
     - **Ollama** (local): `OLLAMA_EMBEDDING_BASE_URL` (default: `http://localhost:11434`)
 
 - Provider API keys and endpoints

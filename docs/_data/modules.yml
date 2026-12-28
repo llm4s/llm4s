@@ -133,7 +133,7 @@ areas:
         tier: "Frozen"
         other_tiers: ["Beta"]
         usage: "library"
-        purpose: "Chat client for OpenAI-compatible APIs in LLM4S: DeepSeek, Z.ai, OpenRouter, Mistral, Cohere and any generic endpoint."
+        purpose: "Chat client for OpenAI-compatible APIs in LLM4S: DeepSeek, Z.ai, OpenRouter, Mistral, Cohere and any generic endpoint; also Mistral embeddings."
         depends_on: ["llm4s-core"]
         optional: []
         since: "0.5.0"

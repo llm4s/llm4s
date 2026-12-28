@@ -250,7 +250,7 @@ llm4s {
 }
 ```
 
-The embedding providers (`openai`, `voyage`, `jina`, `cohere`, `ollama`) and the Cohere reranker
+The embedding providers (`openai`, `voyage`, `jina`, `cohere`, `mistral`, `ollama`) and the Cohere reranker
 re-read the file per request, as the chat clients above do; a chat section that falls back to a
 shared `apiKeyFile` is treated as if it set that file itself. A block or credentials entry that sets
 both `apiKey` and `apiKeyFile` is refused - a provider module's `reference.conf` binds
@@ -470,7 +470,7 @@ The usual precedence applies: `-D` system properties, then `application.conf`, t
 | `openai`, `azure`, `requesty`, `anthropic` | the SDK's own default | the SDK's own default | the one request, including a streamed body |
 | `bedrock` | the AWS SDK's own default | no limit | the one request, including a streamed body |
 | Embeddings: `openai`, `ollama` | 2 minutes | n/a | the wait for the response to begin |
-| Embeddings: `voyage`, `jina`, `cohere` | 2 minutes | n/a | the wait for the response to begin |
+| Embeddings: `voyage`, `jina`, `cohere`, `mistral` | 2 minutes | n/a | the wait for the response to begin |
 | Embeddings: `bedrock` | 2 minutes | n/a | each call to the service; Titan takes one text per call |
 
 Five things to know:
@@ -846,6 +846,10 @@ COHERE_API_KEY=...
 EMBEDDING_MODEL=bedrock/amazon.titan-embed-text-v2:0
 AWS_REGION=eu-west-1
 
+# Mistral embeddings
+EMBEDDING_MODEL=mistral/mistral-embed
+MISTRAL_API_KEY=...
+
 # Ollama embeddings (local, no API key needed)
 EMBEDDING_MODEL=ollama/nomic-embed-text
 ```
@@ -860,7 +864,7 @@ llm4s.embeddings.openai.apiKey = ${?OPENAI_EMBEDDINGS_API_KEY}
 ```
 
 Each embedding provider comes from its module: `openai` from `llm4s-openai`, `voyage` from
-`llm4s-voyage`, `jina` from `llm4s-jina`, `cohere` from `llm4s-cohere`, `bedrock` from `llm4s-bedrock` and `ollama` from `llm4s-ollama`. Without the module, the provider id fails with an error naming the
+`llm4s-voyage`, `jina` from `llm4s-jina`, `cohere` from `llm4s-cohere`, `bedrock` from `llm4s-bedrock`, `mistral` from `llm4s-openai-compatible` and `ollama` from `llm4s-ollama`. Without the module, the provider id fails with an error naming the
 registered embedding providers.
 
 Default base URLs are used automatically:
@@ -869,6 +873,7 @@ Default base URLs are used automatically:
 - Jina: `https://api.jina.ai/v1`
 - Cohere: `https://api.cohere.com` (the API root; the provider posts to `/v2/embed`)
 - Bedrock: the runtime endpoint of `region`
+- Mistral: `https://api.mistral.ai` (the API root; the provider posts to `/v1/embeddings`)
 - Ollama: `http://localhost:11434`
 
 Override base URLs if needed - each module's `reference.conf` binds a variable for it:
@@ -877,6 +882,7 @@ OPENAI_EMBEDDING_BASE_URL=https://custom.openai.com/v1   # llm4s-openai
 VOYAGE_EMBEDDING_BASE_URL=https://custom.voyage.ai/v1    # llm4s-voyage
 JINA_EMBEDDING_BASE_URL=https://custom.jina.ai/v1        # llm4s-jina
 COHERE_EMBEDDING_BASE_URL=https://custom.cohere.com      # llm4s-cohere
+MISTRAL_EMBEDDING_BASE_URL=https://custom.mistral.ai     # llm4s-openai-compatible
 OLLAMA_EMBEDDING_BASE_URL=http://embeddings-host:11434   # llm4s-ollama
 ```
 
@@ -947,6 +953,10 @@ Vertex AI embeds queries and documents differently via `task_type` (`RETRIEVAL_D
 [Queries and documents](#queries-and-documents) below). The block `llm4s.embeddings.vertexai` takes `project`,
 `location` and optional `outputDimensionality`, and authenticates with OAuth2 / Application Default Credentials: see
 [Vertex AI embeddings](../reference/providers/gemini#vertex-ai-embeddings).
+
+**Mistral:**
+- `mistral-embed` - Text (1024 dimensions)
+- `codestral-embed` - Code (1536 dimensions)
 
 **Ollama (local):**
 - `nomic-embed-text` - General purpose (768 dimensions)
@@ -1023,7 +1033,7 @@ Each provider maps the purpose onto its own parameter:
 | Jina | `task` `retrieval.passage` | `task` `retrieval.query` |
 | Cohere, Cohere on Bedrock | `input_type` `search_document` | `input_type` `search_query` |
 | Vertex AI | `task_type` `RETRIEVAL_DOCUMENT` | `task_type` `RETRIEVAL_QUERY` |
-| OpenAI, Ollama, Titan on Bedrock | nothing sent: these models embed both alike | nothing sent |
+| OpenAI, Ollama, Mistral, Titan on Bedrock | nothing sent: these models embed both alike | nothing sent |
 
 `RAG` and the benchmark `RAGPipeline` already do this: what they ingest is embedded as documents and the
 question they answer as a query. Code that does not say keeps embedding documents.
@@ -1361,6 +1371,7 @@ generated from the `reference.conf` files, so it is never out of date.
 | `JINA_EMBEDDING_BASE_URL` | `llm4s.embeddings.jina.baseUrl` | `llm4s-jina` |
 | `COHERE_EMBEDDING_BASE_URL` | `llm4s.embeddings.cohere.baseUrl` | `llm4s-cohere` |
 | `AWS_REGION` | `llm4s.embeddings.bedrock.region` (a chat section binds it itself) | `llm4s-bedrock` |
+| `MISTRAL_EMBEDDING_BASE_URL` | `llm4s.embeddings.mistral.baseUrl` | `llm4s-openai-compatible` |
 | `OLLAMA_EMBEDDING_BASE_URL` | `llm4s.embeddings.ollama.baseUrl` | `llm4s-ollama` |
 | `RERANK_PROVIDER`, `COHERE_RERANK_BASE_URL`, `COHERE_RERANK_MODEL` | `llm4s.rerank.*`, read by `RerankerConfigLoader` | `llm4s-rag` |
 | `LLM4S_CHECKPOINTER` | `llm4s.agent.checkpointer.kind` (`memory` - the default, built in - `sqlite`, `postgres`, or the kind of any other `CheckpointerBackend` on the classpath) | `llm4s-agent` |

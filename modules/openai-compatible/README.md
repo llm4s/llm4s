@@ -32,6 +32,9 @@ role names, reasoning and tool-call decoding).
 | `cohere` (Beta) | `https://api.cohere.ai/compatibility/v1` | `COHERE_API_KEY` |
 | `xai` (Beta) | `https://api.x.ai/v1` | `XAI_API_KEY` |
 
+`mistral` is an embedding provider too (Beta): `EMBEDDING_MODEL=mistral/mistral-embed`, with the same key. See the
+[Mistral reference](../../docs/reference/providers/mistral.md#embeddings).
+
 ## Configuration
 
 A vendor section needs only `provider` and `model` when its variable is set. The key is the
