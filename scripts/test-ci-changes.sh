@@ -164,7 +164,7 @@ expect 'rag: no consumer builds on it here' 'code integration'           "touchp
 expect 'a provider the Docker tier does not reach' 'code'                "touchp modules/providers/voyage/src/main/scala/V.scala"
 expect 'the it module'         'code integration other'                  "touchp modules/it/src/test/scala/org/llm4s/it/PgSpec.scala"
 expect 'deploy/'               'code integration other'                  "touchp deploy/overlays/enterprise/application.conf"
-expect 'java-api'              'code consumers'                          "touchp modules/java-api/src/main/scala/J.scala"
+expect 'java-api'              'code integration consumers'              "touchp modules/java-api/src/main/scala/J.scala"
 expect 'the Spring starter'    'code consumers spring other'             "touchp modules/spring-boot-starter/src/main/scala/S.scala"
 expect 'boot4: Spring and other, not the consumers job' 'code spring other' \
   "touchp modules/spring-boot-starter/boot4/src/main/scala/B.scala"
