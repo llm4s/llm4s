@@ -231,7 +231,7 @@ final case class RAGConfig(
    *
    * The keyword index is [[withKeywordIndex]]'s, else a SQLite index at `keywordIndexPath`, else one in memory. One in
    * memory starts empty in every process, so beside a store that outlives the process the pipeline logs a warning
-   * (#4419): give it a keyword index of its own, or refill it with `RAG.rebuildKeywordIndex()` after a restart.
+   * (#4419): give it a keyword index of its own.
    *
    * '''Ownership.''' The caller owns the store: `RAG.close()` does not close it, so close it yourself after the
    * pipeline, and the same store can back several pipelines. A store the pipeline built from its settings is the
@@ -279,7 +279,7 @@ final case class RAGConfig(
    *
    * The keyword index stays in memory unless `keywordIndexPath` names a SQLite file or [[withPgHybrid]] keeps it in
    * PostgreSQL: one in memory starts empty in every process, so hybrid search finds no keywords for documents indexed
-   * before a restart. The pipeline logs a warning then (#4419), and `RAG.rebuildKeywordIndex()` refills it.
+   * before a restart. The pipeline logs a warning then (#4419).
    */
   def withPgVector(): RAGConfig =
     withPgVector("jdbc:postgresql://localhost:5432/postgres", "postgres", Secret(""), "vectors")
@@ -299,7 +299,7 @@ final case class RAGConfig(
    *
    * The keyword index stays in memory unless `keywordIndexPath` names a SQLite file or [[withPgHybrid]] keeps it in
    * PostgreSQL: one in memory starts empty in every process, so hybrid search finds no keywords for documents indexed
-   * before a restart. The pipeline logs a warning then (#4419), and `RAG.rebuildKeywordIndex()` refills it.
+   * before a restart. The pipeline logs a warning then (#4419).
    *
    * @param connectionString JDBC connection string (e.g., "jdbc:postgresql://host:port/database")
    * @param user Database user
