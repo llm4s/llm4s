@@ -101,7 +101,7 @@
     "testkit": {"base":"modules/testkit","deps":[["core","compile->compile"],["openaiCompatible","test"]],"borrowed":[],"fp":{"compile":"83bb933c6315d524","test":"502bba0e13aa545d"}},
     "traceOpentelemetry": {"base":"modules/trace-opentelemetry","deps":[["core","compile->compile;test->test"]],"borrowed":[],"fp":{"compile":"351d426ef4bc2bf6","test":"e7bc1996628d0910"}},
     "vectorstoreElasticsearch": {"base":"modules/vectorstore-elasticsearch","deps":[["core","test->test"],["ragCore","compile->compile"]],"borrowed":[],"fp":{"compile":"0b8985f9c293594e","test":"378c4760778f6ce2"}},
-    "vectorstoreRedis": {"base":"modules/vectorstore-redis","deps":[["ragCore","compile->compile"]],"borrowed":[],"fp":{"compile":"3bb5c9fc7bd05eb8","test":"69ba7f701ef9abf0"}},
+    "vectorstoreRedis": {"base":"modules/vectorstore-redis","deps":[["core","test->test"],["ragCore","compile->compile"]],"borrowed":[],"fp":{"compile":"3bb5c9fc7bd05eb8","test":"69ba7f701ef9abf0"}},
     "voyage": {"base":"modules/providers/voyage","deps":[["core","compile->compile;test->test"],["providerTestkit","test"]],"borrowed":[],"fp":{"compile":"279b3e9aafb350f6","test":"b763cb43bb3e6144"}},
     "watsonx": {"base":"modules/providers/watsonx","deps":[["core","compile->compile;test->test"],["providerTestkit","test"]],"borrowed":[],"fp":{"compile":"4c71a6fb056e1283","test":"f50882e65313fb93"}},
     "workspaceClient": {"base":"modules/workspace/workspaceClient","deps":[["agent","compile->compile"],["agentTestkit","test"],["core","compile->compile"],["workspaceShared","compile->compile"]],"borrowed":[],"fp":{"compile":"e147af52342fa139","test":"e287e64f972926f7"}},
