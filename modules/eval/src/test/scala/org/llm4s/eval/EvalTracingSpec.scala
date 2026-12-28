@@ -13,7 +13,7 @@ import org.scalatest.matchers.should.Matchers
 
 import java.time.Instant
 import java.util.concurrent.{ ConcurrentLinkedQueue, CountDownLatch, TimeUnit }
-import java.util.concurrent.atomic.{ AtomicBoolean, AtomicInteger, AtomicReference }
+import java.util.concurrent.atomic.{ AtomicBoolean, AtomicInteger }
 import scala.jdk.CollectionConverters._
 
 /**
@@ -141,7 +141,6 @@ class EvalTracingSpec extends AnyFlatSpec with Matchers with EitherValues {
   it should "start the next cases while a slow tracing takes an event, and still send the run's event last" in {
     val started      = new CountDownLatch(1)
     val unblocked    = new AtomicBoolean(false)
-    val taken        = new AtomicReference[Option[Instant]](None)
     val runSent      = new CountDownLatch(1)
     val runSentFirst = new AtomicBoolean(false)
     val tracing      = new Recording
@@ -150,10 +149,6 @@ class EvalTracingSpec extends AnyFlatSpec with Matchers with EitherValues {
         event match {
           case e: TraceEvent.CustomEvent if e.name == "llm4s.eval.case" && e.data("exampleId").str == "a" =>
             unblocked.set(started.await(10, TimeUnit.SECONDS))
-            // the reading sits 20 ms from c's start and from b's send, so a small step of the clock does not cross it
-            Thread.sleep(20)
-            taken.set(Some(Instant.now()))
-            Thread.sleep(20)
           // held until the run's event arrives, which a run that waits for its cases' events sends only after this one, so
           // such a run waits the second out; one that does not wait sends its own first, or ends with this one unsent
           case e: TraceEvent.CustomEvent if e.name == "llm4s.eval.case" && e.data("exampleId").str == "c" =>
@@ -169,7 +164,12 @@ class EvalTracingSpec extends AnyFlatSpec with Matchers with EitherValues {
       Right(s)
     }
     val cases = dataset(("a", "x", None), ("b", "y", None), ("c", "z", None))
-    Eval.run(cases, signalling, Seq(Scorers.exactMatch[String]), EvalOptions().withConcurrency(1), slow).value
+    // Advance the event clock when c starts. Case b must have been timestamped before then, even though its
+    // event cannot be sent until the slow tracing of a finishes.
+    val caseTimestamp = () => if (started.getCount == 0) Instant.EPOCH.plusSeconds(1) else Instant.EPOCH
+    Runner
+      .run(cases, signalling, Seq(Scorers.exactMatch[String]), EvalOptions().withConcurrency(1), slow, caseTimestamp)
+      .value
     unblocked.get shouldBe true
     runSentFirst.get shouldBe false
     tracing.custom.map(e => e.name -> e.data.obj.get("exampleId").map(_.str)) shouldBe Vector(
@@ -178,9 +178,8 @@ class EvalTracingSpec extends AnyFlatSpec with Matchers with EitherValues {
       "llm4s.eval.case" -> Some("c"),
       "llm4s.eval.run"  -> None
     )
-    // b had finished before c started, so its event, sent after a's, still carries the earlier time. The event's
-    // timestamp is what is under test, so this compares two wall-clock readings, not a counter or nanoTime
-    tracing.custom(1).timestamp.isAfter(taken.get.get) shouldBe false
+    tracing.custom(1).timestamp shouldBe Instant.EPOCH
+    tracing.custom(2).timestamp shouldBe Instant.EPOCH.plusSeconds(1)
   }
 
   // "Tracing": a fatal error, such as a backend's missing class, is not caught. The run is then a `Left`, so no case
