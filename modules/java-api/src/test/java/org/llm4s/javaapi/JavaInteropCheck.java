@@ -64,6 +64,8 @@ public final class JavaInteropCheck {
       r.ifSuccess(s -> log.add("ok:" + s)).ifFailure(e -> log.add("err:" + e.getMessage()));
       log.add("get:" + r.get());
       log.add("len:" + r.map(String::length).get());
+      log.add("flatMap:" + r.flatMap(s -> LlmResult.success(s + "!")).get());
+      log.add("orElse:" + r.orElse("fallback"));
       Optional<String> opt = r.toOptional();
       log.add("opt:" + opt.orElse("none"));
       CompletableFuture<String> f = r.toCompletableFuture();
