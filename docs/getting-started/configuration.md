@@ -471,6 +471,7 @@ The usual precedence applies: `-D` system properties, then `application.conf`, t
 | `bedrock` | the AWS SDK's own default | no limit | the one request, including a streamed body |
 | Embeddings: `openai`, `ollama` | 2 minutes | n/a | the wait for the response to begin |
 | Embeddings: `voyage`, `jina`, `cohere` | 2 minutes | n/a | the wait for the response to begin |
+| Embeddings: `bedrock` | 2 minutes | n/a | each call to the service; Titan takes one text per call |
 
 Five things to know:
 
@@ -841,6 +842,10 @@ JINA_API_KEY=jina_...
 EMBEDDING_MODEL=cohere/embed-english-v3.0
 COHERE_API_KEY=...
 
+# Amazon Bedrock embeddings (AWS credentials, no API key)
+EMBEDDING_MODEL=bedrock/amazon.titan-embed-text-v2:0
+AWS_REGION=eu-west-1
+
 # Ollama embeddings (local, no API key needed)
 EMBEDDING_MODEL=ollama/nomic-embed-text
 ```
@@ -855,7 +860,7 @@ llm4s.embeddings.openai.apiKey = ${?OPENAI_EMBEDDINGS_API_KEY}
 ```
 
 Each embedding provider comes from its module: `openai` from `llm4s-openai`, `voyage` from
-`llm4s-voyage`, `jina` from `llm4s-jina`, `cohere` from `llm4s-cohere` and `ollama` from `llm4s-ollama`. Without the module, the provider id fails with an error naming the
+`llm4s-voyage`, `jina` from `llm4s-jina`, `cohere` from `llm4s-cohere`, `bedrock` from `llm4s-bedrock` and `ollama` from `llm4s-ollama`. Without the module, the provider id fails with an error naming the
 registered embedding providers.
 
 Default base URLs are used automatically:
@@ -863,6 +868,7 @@ Default base URLs are used automatically:
 - Voyage: `https://api.voyageai.com/v1`
 - Jina: `https://api.jina.ai/v1`
 - Cohere: `https://api.cohere.com` (the API root; the provider posts to `/v2/embed`)
+- Bedrock: the runtime endpoint of `region`
 - Ollama: `http://localhost:11434`
 
 Override base URLs if needed - each module's `reference.conf` binds a variable for it:
@@ -923,6 +929,14 @@ says, for example `classification`, build the provider with the typed `CohereInp
 `CohereEmbeddingProvider.fromConfig(config, CohereInputType.Classification)`. An explicit input type wins over
 the purpose. Texts are sent in requests of at most 96, Cohere's limit, and the vectors keep the model's default
 size.
+
+**Amazon Bedrock:**
+- `amazon.titan-embed-text-v2:0` - (1024 dimensions, or 256 or 512)
+- `cohere.embed-english-v3`, `cohere.embed-multilingual-v3` - (1024 dimensions)
+- `cohere.embed-v4:0` - (1536 dimensions, or 256, 512 or 1024)
+
+The block `llm4s.embeddings.bedrock` takes the `region`, the AWS credentials, `dimensions` and `normalize`: see
+[Bedrock embeddings](../reference/providers/bedrock#embeddings).
 
 **Ollama (local):**
 - `nomic-embed-text` - General purpose (768 dimensions)
@@ -997,8 +1011,8 @@ Each provider maps the purpose onto its own parameter:
 |---|---|---|
 | Voyage | `input_type` `document` | `input_type` `query` |
 | Jina | `task` `retrieval.passage` | `task` `retrieval.query` |
-| Cohere | `input_type` `search_document` | `input_type` `search_query` |
-| OpenAI, Ollama | nothing sent: these models embed both alike | nothing sent |
+| Cohere, Cohere on Bedrock | `input_type` `search_document` | `input_type` `search_query` |
+| OpenAI, Ollama, Titan on Bedrock | nothing sent: these models embed both alike | nothing sent |
 
 `RAG` and the benchmark `RAGPipeline` already do this: what they ingest is embedded as documents and the
 question they answer as a query. Code that does not say keeps embedding documents.
@@ -1324,6 +1338,7 @@ generated from the `reference.conf` files, so it is never out of date.
 | `VOYAGE_EMBEDDING_BASE_URL` | `llm4s.embeddings.voyage.baseUrl` | `llm4s-voyage` |
 | `JINA_EMBEDDING_BASE_URL` | `llm4s.embeddings.jina.baseUrl` | `llm4s-jina` |
 | `COHERE_EMBEDDING_BASE_URL` | `llm4s.embeddings.cohere.baseUrl` | `llm4s-cohere` |
+| `AWS_REGION` | `llm4s.embeddings.bedrock.region` (a chat section binds it itself) | `llm4s-bedrock` |
 | `OLLAMA_EMBEDDING_BASE_URL` | `llm4s.embeddings.ollama.baseUrl` | `llm4s-ollama` |
 | `RERANK_PROVIDER`, `COHERE_RERANK_BASE_URL`, `COHERE_RERANK_MODEL` | `llm4s.rerank.*`, read by `RerankerConfigLoader` | `llm4s-rag` |
 | `LLM4S_CHECKPOINTER` | `llm4s.agent.checkpointer.kind` (`memory` - the default, built in - `sqlite`, `postgres`, or the kind of any other `CheckpointerBackend` on the classpath) | `llm4s-agent` |

@@ -84,7 +84,7 @@ Every top-level package of the published modules, the module that ships it, and 
 | `llmconnect/provider` — Mistral and Cohere, as dialects on `OpenAICompatibleClient` — **carved** | `llm4s-openai-compatible` | Beta |
 | `llmconnect/provider` — xAI (Grok), as a dialect on `OpenAICompatibleClient` ([#1023](https://github.com/llm4s/llm4s/issues/1023)) — **new** | `llm4s-openai-compatible` | Beta |
 | `llmconnect/provider` — Voyage AI embeddings — **carved** | `llm4s-voyage` (`modules/providers/voyage`) | Beta |
-| `llmconnect/provider` — AWS Bedrock (Converse, ConverseStream) — **new** | `llm4s-bedrock` (`modules/providers/bedrock`) | Beta |
+| `llmconnect/provider` — AWS Bedrock (Converse, ConverseStream; Titan and Cohere embeddings) — **new** | `llm4s-bedrock` (`modules/providers/bedrock`) | Beta |
 | `llmconnect/provider` — Jina AI embeddings — **new** | `llm4s-jina` (`modules/providers/jina`) | Beta |
 | `llmconnect/provider` — Cohere embeddings, on Cohere's native `/v2/embed` (Cohere chat is a dialect in `llm4s-openai-compatible`) — **new** | `llm4s-cohere` (`modules/providers/cohere`) | Beta |
 | `llmconnect/provider` — IBM watsonx.ai, on the chat endpoints (never run against the live service) — **new** | `llm4s-watsonx` (`modules/providers/watsonx`) | Beta |

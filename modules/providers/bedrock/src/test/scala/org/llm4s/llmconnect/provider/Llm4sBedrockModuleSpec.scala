@@ -4,7 +4,7 @@ import org.llm4s.security.Secret
 import org.llm4s.config.BedrockConfigKeys.*
 import org.llm4s.config.NamedProviderConfig
 import org.llm4s.llmconnect.LLMClient
-import org.llm4s.llmconnect.config.{ BedrockConfig, BedrockCredentials }
+import org.llm4s.llmconnect.config.{ BedrockConfig, BedrockCredentials, ModelDimensionRegistry }
 import org.llm4s.llmconnect.provider.BedrockTestSupport.*
 import org.llm4s.llmconnect.spi.ProviderRegistry
 import org.llm4s.testkit.LocalProviderTestServer.{ holdOpen, sendJsonResponse, withServer }
@@ -46,9 +46,80 @@ class Llm4sBedrockModuleSpec extends AnyWordSpec with Matchers with ProviderModu
       assertModule(new Llm4sBedrockModule)
     }
 
-    "contribute no embedding provider" in {
-      new Llm4sBedrockModule().embeddingProviders shouldBe empty
-      ProviderRegistry.default.findEmbedding(ProviderId("bedrock")) shouldBe None
+    "contribute the chat provider and the embedding provider under one id" in {
+      ProviderRegistry.default.find(ProviderId("bedrock")).value shouldBe BedrockProvider
+      ProviderRegistry.default.findEmbedding(ProviderId("bedrock")).value shouldBe BedrockEmbeddingProvider
+    }
+  }
+
+  "the bedrock embeddings block" should {
+
+    given ProviderRegistry = ProviderRegistry.default
+
+    val titan = """llm4s.embeddings.model = "bedrock/amazon.titan-embed-text-v2:0""""
+
+    def load(hocon: String, env: Map[String, String] = Map.empty) = ProviderTestConfig.loadEmbeddings(hocon, env)
+
+    "need only the model and AWS_REGION, and build the provider" in {
+      val config = load(titan, Map(AWS_REGION -> "eu-west-1")).toOption.value
+      config.providerId shouldBe ProviderId("bedrock")
+      config.model.asString shouldBe "amazon.titan-embed-text-v2:0"
+      config.baseUrl.asUrl shouldBe "https://bedrock-runtime.eu-west-1.amazonaws.com"
+      config.apiKey shouldBe None
+      assertBuildsEmbeddingProvider(BedrockEmbeddingProvider, config)
+    }
+
+    "carry every key of the block" in {
+      val config = load(
+        s"""$titan
+           |llm4s.embeddings.bedrock {
+           |  region = "us-east-1", baseUrl = "https://vpce.example.com", dimensions = 512, normalize = false
+           |  accessKeyId = "AKIDEXAMPLE", secretAccessKey = "hidden-value", sessionToken = "tok", timeouts.request = 30s
+           |}""".stripMargin,
+        Map(AWS_REGION -> "eu-west-1")
+      ).toOption.value
+      config.extras shouldBe Map(
+        REGION_KEY            -> "us-east-1",
+        DIMENSIONS_KEY        -> "512",
+        NORMALIZE_KEY         -> "false",
+        ACCESS_KEY_ID_KEY     -> "AKIDEXAMPLE",
+        SECRET_ACCESS_KEY_KEY -> "hidden-value",
+        SESSION_TOKEN_KEY     -> "tok"
+      )
+      config.baseUrl.asUrl shouldBe "https://vpce.example.com"
+      config.timeouts.request.map(_.toSeconds) shouldBe Some(30L)
+      (config.toString should not).include("hidden-value")
+      assertBuildsEmbeddingProvider(BedrockEmbeddingProvider, config)
+    }
+
+    "fail to load without a region, naming the key and the variable" in {
+      val message = load(titan).left.toOption.value.message
+      message should include("llm4s.embeddings.bedrock.region")
+      message should include(AWS_REGION)
+    }
+
+    "fail to load, not at the first call, on a setting the model does not take" in {
+      val message = load(
+        s"$titan\nllm4s.embeddings.bedrock.dimensions = 300",
+        Map(AWS_REGION -> "eu-west-1")
+      ).left.toOption.value.message
+      message should include("llm4s.embeddings.bedrock.dimensions")
+    }
+
+    "bind no vendor API key" in {
+      BedrockEmbeddingProvider.configSpec.apiKeyEnv shouldBe empty
+      BedrockEmbeddingProvider.configSpec.requiresApiKey shouldBe false
+    }
+
+    "answer the size of its models through ModelDimensionRegistry, behind an inference profile or an ARN too" in {
+      def size(model: String) = ModelDimensionRegistry.dimension(ProviderId("bedrock"), ModelName(model)).toOption
+      size("amazon.titan-embed-text-v2:0") shouldBe Some(1024)
+      size("cohere.embed-english-v3") shouldBe Some(1024)
+      size("cohere.embed-multilingual-v3") shouldBe Some(1024)
+      size("cohere.embed-v4:0") shouldBe Some(1536)
+      size("eu.cohere.embed-v4:0") shouldBe Some(1536)
+      size("arn:aws:bedrock:eu-west-1::foundation-model/amazon.titan-embed-text-v2:0") shouldBe Some(1024)
+      size("cohere.command-r-v1:0") shouldBe None
     }
   }
 

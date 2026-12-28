@@ -41,8 +41,11 @@ providers:
     tool_calling: true
     chat_api_key: "not required"
     chat_workload_identity: false
-    embeddings: false
-    cloud_smoke: ["BedrockSmokeSpec"]
+    embeddings: true
+    embedding_artifact: "llm4s-bedrock"
+    embedding_module: "org.llm4s.llmconnect.provider.Llm4sBedrockModule"
+    embedding_api_key: "not required"
+    cloud_smoke: ["BedrockEmbeddingsSmokeSpec", "BedrockSmokeSpec"]
     structured_output: "not declared"
     vision_input: "not declared"
     reasoning_effort: "not declared"

@@ -1,7 +1,7 @@
 ---
 layout: page
 title: Amazon Bedrock
-description: "Configure the Amazon Bedrock provider in LLM4S: the Converse API, region and AWS credentials chain, IAM roles, thinking and model rules."
+description: "Configure the Amazon Bedrock provider in LLM4S: the Converse API, Titan and Cohere embeddings, region and AWS credentials chain, IAM roles, thinking and model rules."
 search_title: "Amazon Bedrock provider reference (LLM4S)"
 parent: Providers
 grand_parent: Reference
@@ -19,8 +19,8 @@ How named sections, credentials and the default provider work is in the [Provide
 
 Models hosted on AWS (Anthropic Claude, Meta Llama, Mistral, Amazon Nova and Titan, and others), through
 Bedrock's Converse and ConverseStream APIs. It lives in its own module, `llm4s-bedrock`, built on the AWS SDK for
-Java v2 `bedrockruntime` artifact; adding the dependency registers the `bedrock` provider. It is a chat provider
-only: the module has no embedding provider.
+Java v2 `bedrockruntime` artifact; adding the dependency registers the `bedrock` provider, for chat and for
+[embeddings](#embeddings).
 
 ```sbt
 libraryDependencies += "org.llm4s" %% "llm4s-bedrock" % llm4sVersion
@@ -54,8 +54,8 @@ them the SDK skips those sources silently.
 | `baseUrl` | no | An endpoint override: a VPC endpoint, or a test server |
 | `timeouts` | no | `timeouts { request = 3m, stream = 15m }`. `request` is the SDK's API-call timeout for `Converse`; `stream` is a deadline on the whole `ConverseStream` call. Without the block the SDK keeps its default for requests and a stream has no limit. Either expiry is a `TimeoutError` ([Timeouts](../../getting-started/configuration#timeouts)) |
 
-No environment variable is read by the module itself: the `AWS_*` names above are the conventional ones, bound in
-the section with `${?...}`, or found by the AWS SDK's default chain.
+For chat, no environment variable is read by the module itself: the `AWS_*` names above are the conventional ones,
+bound in the section with `${?...}`, or found by the AWS SDK's default chain.
 
 **Model ids** are Bedrock's, not the vendor's: `anthropic.claude-sonnet-5-5`, or its US inference profile
 `us.anthropic.claude-sonnet-5-5`, not the Anthropic API's `claude-sonnet-5-5`. Which Regions serve a model, and
@@ -94,8 +94,51 @@ Behaviour to know about:
   that is not retried, `ResourceNotFoundException` and an invalid model id a `ModelNotFoundError`,
   `ValidationException` a `ValidationError`, `AccessDeniedException` (and any 401 or 403) an
   `AuthenticationError`, a timeout (`ModelTimeoutException` included) a `TimeoutError`. Each carries the request id.
-- **Tests.** `sbt bedrock/test` runs the unit tests with no AWS account. The `@Cloud` suite `BedrockSmokeSpec`
-  runs the client against the service and needs AWS credentials.
+- **Tests.** `sbt bedrock/test` runs the unit tests with no AWS account. The `@Cloud` suites `BedrockSmokeSpec` and
+  `BedrockEmbeddingsSmokeSpec` run against the service and need AWS credentials.
+
+## Embeddings
+
+The same module embeds text with Amazon Titan Text Embeddings V2 and Cohere Embed, through Bedrock's `InvokeModel`.
+An application that already calls Bedrock for chat needs no other vendor's key for RAG:
+
+```hocon
+llm4s.embeddings {
+  model = "bedrock/amazon.titan-embed-text-v2:0"   # or EMBEDDING_MODEL
+  bedrock {
+    region     = "eu-west-1"                       # or AWS_REGION
+    dimensions = 512                               # optional
+  }
+}
+```
+
+| Model | Vector size | Texts per call |
+|---|---|---|
+| `amazon.titan-embed-text-v2:0` | 1024, or 256 or 512 | 1 |
+| `cohere.embed-english-v3`, `cohere.embed-multilingual-v3` | 1024 | 96 |
+| `cohere.embed-v4:0` | 1536, or 256, 512 or 1024 | 96 |
+
+An inference profile of one of them (`eu.cohere.embed-v4:0`) works too. Another model is refused when the
+configuration is loaded.
+
+The block takes the keys of a chat section with the same meaning: `region`, `profile`, `accessKeyId`,
+`secretAccessKey`, `sessionToken`, `baseUrl` and `timeouts.request` (2 minutes without it). It has two more:
+
+| Key | Models | Meaning |
+|---|---|---|
+| `dimensions` | Titan V2, Cohere v4 | The size of the vectors, one of those in the table above. Without it the model uses its own size |
+| `normalize` | Titan V2 | Whether the vectors have length 1. Without it the model does so |
+
+- **A size of your own.** `ModelDimensionRegistry` and `Llm4sConfig.textEmbeddingModel()` answer the model's own size,
+  whatever `dimensions` says. When you set `dimensions`, give your vector store the same number, and `RAG` too, with
+  `RAGConfig.withEmbeddingDimensions`.
+- **Many texts.** Titan takes one text per call, so a request of 100 texts is 100 calls, one after the other. Cohere
+  takes 96 texts per call. The first call that fails fails the request.
+- **Queries.** Cohere embeds a query and a document differently, and the request's `purpose` decides which
+  ([Queries and documents](../../getting-started/configuration#queries-and-documents)). Titan embeds both alike.
+- **Usage.** Titan reports its tokens in the answer. For Cohere they come from a response header of Bedrock; without
+  it `usage` is `None`.
+- **Errors** are those of the chat client, above. A call is sent once: the AWS SDK's own retries are off.
 
 ## AWS Bedrock with IAM roles
 
