@@ -64,6 +64,7 @@ object MCPStdioServer {
    * @param annotations   the MCP tool annotations to list, by tool name
    * @param outputSchemas the `outputSchema` to list, by tool name (#3406)
    * @param drain         the longest to wait, once the input ends, for cancelled calls to finish
+   * @param instructions  how to use the server as a whole, for the client's model: sent in the `initialize` result
    */
   def apply(
     name: String,
@@ -71,9 +72,13 @@ object MCPStdioServer {
     tools: Seq[ToolFunction[_]],
     annotations: Map[String, MCPToolAnnotations] = Map.empty,
     outputSchemas: Map[String, ujson.Value] = Map.empty,
-    drain: FiniteDuration = 5.seconds
+    drain: FiniteDuration = 5.seconds,
+    instructions: Option[String] = None
   ): MCPStdioServer =
-    new MCPStdioServer(() => new MCPServer(options(name, version), tools, annotations, outputSchemas), drain)
+    new MCPStdioServer(
+      () => new MCPServer(options(name, version, instructions), tools, annotations, outputSchemas),
+      drain
+    )
 
   /**
    * A stdio server for `registry`'s tools, annotated from the `ToolHints` it reports, as [[MCPServer.fromRegistry]].
@@ -84,13 +89,15 @@ object MCPStdioServer {
     registry: ToolRegistry,
     annotations: Map[String, MCPToolAnnotations] = Map.empty,
     outputSchemas: Map[String, ujson.Value] = Map.empty,
-    drain: FiniteDuration = 5.seconds
+    drain: FiniteDuration = 5.seconds,
+    instructions: Option[String] = None
   ): MCPStdioServer =
     new MCPStdioServer(
-      () => MCPServer.fromRegistry(options(name, version), registry, annotations, outputSchemas),
+      () => MCPServer.fromRegistry(options(name, version, instructions), registry, annotations, outputSchemas),
       drain
     )
 
   // A server that is never started: only its dispatch is used, so the HTTP options are placeholders
-  private def options(name: String, version: String) = MCPServerOptions(0, "/mcp", name, version)
+  private def options(name: String, version: String, instructions: Option[String]) =
+    MCPServerOptions(0, "/mcp", name, version, instructions = instructions)
 }

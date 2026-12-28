@@ -255,4 +255,21 @@ class SimpleChunkerSpec extends AnyFlatSpec with Matchers {
     tagged.map(_.content) shouldBe plain.map(_.content)
     tagged.map(_.index) shouldBe plain.map(_.index)
   }
+
+  it should "keep a document shorter than the target size as one chunk, with the default overlap (#4414)" in {
+    val text   = "word " * 150 // 750 characters, under the default 800
+    val chunks = chunker.chunk(text, ChunkingConfig.default)
+
+    chunks.map(_.content) shouldBe Seq(text)
+  }
+
+  it should "never add a last chunk that the chunk before it already holds (#4414)" in {
+    val text   = "abcdefghij" * 105 // 1050 characters
+    val config = ChunkingConfig(targetSize = 300, overlap = 100)
+    val chunks = chunker.chunk(text, config)
+
+    // 0-300, 200-500, 400-700, 600-900, 800-1050: the last reaches the end, and no 1000-1050 follows
+    chunks.map(c => (c.metadata.startOffset, c.metadata.endOffset)) shouldBe
+      Seq(0 -> 300, 200 -> 500, 400 -> 700, 600 -> 900, 800 -> 1050).map { case (s, e) => (Some(s), Some(e)) }
+  }
 }

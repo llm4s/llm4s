@@ -56,6 +56,12 @@ trait KeywordIndexContract extends StoreContractCases[KeywordIndex] {
    */
   protected def supportsIntegers: Boolean = false
 
+  /**
+   * Whether the index reads a JSON array as a list in `ContainsAny` and `ContainsAll`. When `false`, the contract
+   * checks that it refuses such a filter, as for [[supportsRanges]].
+   */
+  protected def supportsLists: Boolean = false
+
   private def doc(id: String, content: String, meta: (String, String)*): KeywordDocument =
     KeywordDocument(id, content, meta.toMap)
 
@@ -272,6 +278,10 @@ trait KeywordIndexContract extends StoreContractCases[KeywordIndex] {
   contractCase("the integer filters compare exactly, or are refused when the index cannot compare integers") { index =>
     val filter = CompareInteger("count", Comparison.Gt, 0)
     checkComparisons(index, supportsIntegers, MetadataFilterMatrix.integerCases, filter)
+  }
+
+  contractCase("the list filters select by element, or are refused when the index cannot read lists") { index =>
+    checkComparisons(index, supportsLists, MetadataFilterMatrix.listCases, ContainsAny("tags", Set("scala")))
   }
 
   /** The index selects what `cases` state in both searches, or refuses `filter` in both. */

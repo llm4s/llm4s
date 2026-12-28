@@ -200,6 +200,12 @@ class RequestAdjustmentSpec extends AnyFunSuite with Matchers with EitherValues 
     UnmappedOptions.reasoning("m", CompletionOptions()) shouldBe empty
   }
 
+  test("an unsupported Fast tier is reported as a service tier adjustment") {
+    UnmappedOptions.fastTier("example") shouldBe List(
+      Dropped(RequestOption.ServiceTier, "example has no Fast tier")
+    )
+  }
+
   test("each adjustment names its option and round-trips through JSON") {
     val all = List(
       Dropped(RequestOption.Tools, "function calling not supported"),

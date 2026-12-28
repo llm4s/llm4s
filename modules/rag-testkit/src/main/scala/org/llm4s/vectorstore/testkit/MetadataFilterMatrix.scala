@@ -67,6 +67,24 @@ object MetadataFilterMatrix {
 
   private val notIntegerKeys: Seq[String] = notIntegers.indices.map(i => s"notInteger$i")
 
+  /** Text that is not a JSON array, beside [[notTimes]], or one that is nested too deeply to read. */
+  private val notLists: Seq[String] = Seq(
+    "\"scala\"",
+    "5",
+    "null",
+    "{\"scala\":1}",
+    "[\"scala\"",
+    "\"scala\"]",
+    "[\"scala\"] x",
+    "['scala']",
+    "[\"scala\",]",
+    "[scala]",
+    "scala,python",
+    "[" * 501 + "]" * 501
+  )
+
+  private val notListKeys: Seq[String] = notLists.indices.map(i => s"notList$i")
+
   /**
    * The records the matrix is evaluated over, as `(id, metadata)`. `size` holds numbers of every length: `5`, 300
    * nines (the longest text read as a number, about 1e300), and a 301-character and a 401-character text, which are
@@ -75,49 +93,60 @@ object MetadataFilterMatrix {
    * number one past the largest `Long`. `r4` also holds one key for each other text that is not a time.
    * `count` and `limit` hold integers: two neighbours above 2^53 that are one double, both ends of a `Long`, zeros in
    * front, and in `r4` the numbers just past those ends, beside a key for each other text that is not an integer.
+   * `tags` and `labels` hold lists, as JSON arrays: an empty one, one with a repeated string, one with escapes, quotes
+   * and spaces, and one whose other elements are a number, a list, an object and `null`. In `r4` `tags` is plain text,
+   * beside a key for each other text that is not a list.
    */
   val records: Seq[(String, Map[String, String])] = Seq(
     "r1" -> Map(
-      "lang"  -> "en",
-      "path"  -> "a_b",
-      "type"  -> "doc",
-      "rank"  -> "10",
-      "size"  -> "5",
-      "at"    -> "1767225600000",
-      "edge"  -> "1969-12-31T23:59:59.999999Z",
-      "count" -> "9007199254740993",
-      "limit" -> "9223372036854775807"
+      "lang"   -> "en",
+      "path"   -> "a_b",
+      "type"   -> "doc",
+      "rank"   -> "10",
+      "size"   -> "5",
+      "at"     -> "1767225600000",
+      "edge"   -> "1969-12-31T23:59:59.999999Z",
+      "count"  -> "9007199254740993",
+      "limit"  -> "9223372036854775807",
+      "tags"   -> "[\"scala\",\"python\"]",
+      "labels" -> "[\"a\",\"a\"]"
     ),
     "r2" -> Map(
-      "lang"  -> "fr",
-      "path"  -> "axb",
-      "rank"  -> "9",
-      "size"  -> "9" * 301,
-      "at"    -> "2026-01-01T00:00:00.000999Z",
-      "edge"  -> "2026-01-01T00:00:00+00:00",
-      "count" -> "9007199254740992",
-      "limit" -> "-9223372036854775808"
+      "lang"   -> "fr",
+      "path"   -> "axb",
+      "rank"   -> "9",
+      "size"   -> "9" * 301,
+      "at"     -> "2026-01-01T00:00:00.000999Z",
+      "edge"   -> "2026-01-01T00:00:00+00:00",
+      "count"  -> "9007199254740992",
+      "limit"  -> "-9223372036854775808",
+      "tags"   -> "[\"Scala\",\"java\"]",
+      "labels" -> "[1,\"1\",[\"scala\"],{\"scala\":true},null,true]"
     ),
     "r3" -> Map(
-      "path"  -> "A_B",
-      "type"  -> "code",
-      "rank"  -> "-2.5",
-      "size"  -> ("0." + "0" * 398 + "1"),
-      "at"    -> "-1",
-      "edge"  -> "9999-12-31T23:59:59.999999999Z",
-      "count" -> "-0007",
-      "limit" -> ("0" * 400 + "7")
+      "path"   -> "A_B",
+      "type"   -> "code",
+      "rank"   -> "-2.5",
+      "size"   -> ("0." + "0" * 398 + "1"),
+      "at"     -> "-1",
+      "edge"   -> "9999-12-31T23:59:59.999999999Z",
+      "count"  -> "-0007",
+      "limit"  -> ("0" * 400 + "7"),
+      "tags"   -> "[]",
+      "labels" -> "[\"sc\\u0061la\",\"it's\",\"a\\\"b\",\"\u65e5\u672c\",\"50%\",\"\"]"
     ),
     "r4" -> (Map(
-      "lang"  -> "en",
-      "tag"   -> "50%",
-      "rank"  -> "abc",
-      "size"  -> "9" * 300,
-      "at"    -> "2026-02-30T00:00:00Z",
-      "edge"  -> "9223372036854775808",
-      "count" -> "9223372036854775808",
-      "limit" -> "-9223372036854775809"
-    ) ++ notTimeKeys.zip(notTimes) ++ notIntegerKeys.zip(notIntegers)),
+      "lang"   -> "en",
+      "tag"    -> "50%",
+      "rank"   -> "abc",
+      "size"   -> "9" * 300,
+      "at"     -> "2026-02-30T00:00:00Z",
+      "edge"   -> "9223372036854775808",
+      "count"  -> "9223372036854775808",
+      "limit"  -> "-9223372036854775809",
+      "tags"   -> "scala",
+      "labels" -> " [ \"a\" ,\n \"b\" ] "
+    ) ++ notTimeKeys.zip(notTimes) ++ notIntegerKeys.zip(notIntegers) ++ notListKeys.zip(notLists)),
     "r5" -> Map.empty
   )
 
@@ -265,6 +294,46 @@ object MetadataFilterMatrix {
     Case(Not(And(Not(integer("count", Comparison.Lt, 0)), Or(HasKey("tag"), HasKey("lang")))), Set("r3", "r5")),
     Case(Not((notIntegerKeys ++ notTimeKeys).map(anyInteger).reduce(Or(_, _))), allIds)
   ) ++ (notIntegerKeys ++ notTimeKeys).map(key => Case(anyInteger(key), Set.empty))
+
+  /** Holds for every value read as a list, whatever is in it. */
+  private def anyList(key: String): MetadataFilter = ContainsAll(key, Set.empty)
+
+  /**
+   * The list filters (`ContainsAny`, `ContainsAll`) and the ids they select, over `tags` and `labels` of [[records]].
+   * A store that reads lists selects exactly these; one that does not refuses them
+   * (`VectorStoreContract.supportsLists`). A value is a list when it is a JSON array, and only its strings are
+   * elements. Any other text is like a missing key, so `Not` keeps it.
+   */
+  val listCases: Seq[Case] = Seq(
+    Case(ContainsAny("tags", Set("scala")), Set("r1")),
+    Case(ContainsAny("tags", Set("scala", "java")), Set("r1", "r2")),
+    Case(ContainsAny("tags", Set("scal", "SCALA", "scala,python")), Set.empty),
+    Case(ContainsAny("tags", Set.empty), Set.empty),
+    Case(ContainsAll("tags", Set("python", "scala")), Set("r1")),
+    Case(ContainsAll("tags", Set("scala", "java")), Set.empty),
+    Case(ContainsAll("tags", Set("python")), Set("r1")),
+    Case(anyList("tags"), Set("r1", "r2", "r3")),
+    Case(anyList("labels"), Set("r1", "r2", "r3", "r4")),
+    Case(ContainsAny("labels", Set("a")), Set("r1", "r4")),
+    Case(ContainsAll("labels", Set("a", "b")), Set("r4")),
+    Case(ContainsAny("labels", Set("1")), Set("r2")),
+    Case(ContainsAny("labels", Set("true", "null")), Set.empty),
+    Case(ContainsAny("labels", Set("scala")), Set("r3")),
+    Case(ContainsAll("labels", Set("scala", "it's", "a\"b", "\u65e5\u672c", "50%", "")), Set("r3")),
+    Case(ContainsAny("labels", Set("5_%", "%", "sc\\u0061la")), Set.empty),
+    Case(ContainsAny("missing", Set("scala")), Set.empty),
+    Case(anyList("missing"), Set.empty),
+    Case(Not(ContainsAny("tags", Set("scala"))), Set("r2", "r3", "r4", "r5")),
+    Case(Not(ContainsAll("tags", Set("scala", "java"))), allIds),
+    Case(Not(ContainsAny("tags", Set.empty)), allIds),
+    Case(Not(anyList("tags")), Set("r4", "r5")),
+    Case(And(anyList("tags"), Equals("lang", "fr")), Set("r2")),
+    Case(And(ContainsAny("tags", Set("scala", "java")), Gt("rank", 9)), Set("r1")),
+    Case(Or(ContainsAny("tags", Set("java")), Equals("type", "doc")), Set("r1", "r2")),
+    Case(And(Not(ContainsAny("tags", Set("scala"))), HasKey("tags")), Set("r2", "r3", "r4")),
+    Case(Not(And(Not(ContainsAny("tags", Set("java"))), Or(HasKey("tag"), HasKey("lang")))), Set("r2", "r3", "r5")),
+    Case(Not((notListKeys ++ notTimeKeys).map(anyList).reduce(Or(_, _))), allIds)
+  ) ++ notListKeys.map(key => Case(Or(anyList(key), ContainsAny(key, Set("scala"))), Set.empty))
 
   private def usesContains(filter: MetadataFilter): Boolean = filter match {
     case _: Contains => true

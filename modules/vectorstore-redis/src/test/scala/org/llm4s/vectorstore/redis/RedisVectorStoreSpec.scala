@@ -60,7 +60,7 @@ class RedisVectorStoreSpec extends AnyFlatSpec with Matchers with EitherValues {
   // Upsert
   // ============================================================
 
-  it should "refuse a range, time or integer filter, without a command, rather than run it without the condition" in {
+  it should "refuse a range, time, integer or list filter, without a command, rather than run it without the condition" in {
     val (fake, store) = withIndex()
     val before        = fake.names.size
     val filter        = MetadataFilter.Gte("rank", 9)
@@ -72,7 +72,9 @@ class RedisVectorStoreSpec extends AnyFlatSpec with Matchers with EitherValues {
 
     Seq[MetadataFilter](
       MetadataFilter.after("at", java.time.Instant.EPOCH),
-      MetadataFilter.CompareInteger("rank", MetadataFilter.Comparison.Gt, 9)
+      MetadataFilter.CompareInteger("rank", MetadataFilter.Comparison.Gt, 9),
+      MetadataFilter.ContainsAny("tags", Set("scala")),
+      MetadataFilter.ContainsAll("tags", Set.empty)
     ).foreach { typed =>
       store.count(Some(typed)).left.value shouldBe a[org.llm4s.error.ValidationError]
       store.list(10, 0, Some(typed)).isLeft shouldBe true

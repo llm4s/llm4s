@@ -5,6 +5,7 @@ import com.typesafe.config.{ Config, ConfigFactory, ConfigResolveOptions }
 // scalafix:on DisableSyntax.NoConfigFactory
 import org.llm4s.config.MCPServersConfigLoader
 import org.llm4s.testutil.GuideMirror
+import org.llm4s.toolapi.{ Schema, ToolBuilder, ToolFunction }
 import org.llm4s.types.ProviderModelTypes.asKey
 import org.scalatest.EitherValues
 import org.scalatest.flatspec.AnyFlatSpec
@@ -16,7 +17,8 @@ import scala.concurrent.duration._
 
 /**
  * `docs/guide/mcp.md`'s "Declaring servers in application.conf": the page's HOCON block loads into the configs the
- * code factories build, and its Scala block runs as written. Change the guide and this spec together.
+ * code factories build, and its Scala block runs as written, as does the one in "Inside an HTTP server you already
+ * have". Change the guide and this spec together.
  */
 @org.llm4s.tags.DocsSpec
 class MCPServersGuideSpec extends AnyFlatSpec with Matchers with EitherValues {
@@ -96,6 +98,68 @@ class MCPServersGuideSpec extends AnyFlatSpec with Matchers with EitherValues {
     servers.value.map(_.name) shouldBe Seq("github", "playwright", "search")
     search.value.name shouldBe "search"
     registry.value.close()
+  }
+
+  "the guide's block on a route of another HTTP server" should "run as written" in {
+    // guide-block
+    final case class Project(id: String)
+
+    // Your own code: which project a token belongs to, and the tools for one project
+    trait Projects {
+      def byToken(token: String): Option[Project]
+      def tools(project: Project): Seq[ToolFunction[?]]
+    }
+
+    class ProjectAccess(projects: Projects) extends MCPAccess[Project] {
+      // Asked on every request, so a withdrawn token stops working at once. None is answered 401
+      def authenticate(request: MCPHttpRequest): Option[Project] =
+        request.bearerToken.flatMap(token => projects.byToken(token))
+
+      // Built for the caller, so its tools can only reach its own project
+      def tools(project: Project): Seq[MCPServedTool] =
+        projects.tools(project).map(tool => MCPServedTool(tool))
+
+      override def instructions(project: Project): Option[String] =
+        Some("Call list_tasks first. Every tool works on one project.")
+    }
+
+    def mcpHandler(projects: Projects): MCPHttpHandler[Project] = {
+      // The host names you serve. Without them the handler does not check Host
+      val options = MCPHandlerOptions(name = "projects", version = "1.0.0").withAllowedHosts(Set("api.example.com"))
+      new MCPHttpHandler(options, new ProjectAccess(projects))
+    }
+
+    // In the route for POST, GET and DELETE on /mcp, with what your HTTP server read. Send the answer back as it is
+    def answer(
+      handler: MCPHttpHandler[Project],
+      method: String,
+      path: String,
+      headers: Map[String, String],
+      body: Array[Byte]
+    ): MCPHttpResponse =
+      handler.handle(MCPHttpRequest(method, path, headers, body))
+    // end-guide-block
+
+    val handler = mcpHandler(new Projects {
+      def byToken(token: String): Option[Project] = Option.when(token == "project-7-token")(Project("7"))
+      def tools(project: Project): Seq[ToolFunction[?]] = Seq(
+        ToolBuilder[String]("list_tasks", "Lists the tasks", Schema.`object`[Map[String, Any]]("No parameters"))
+          .withHandler(_ => Right(s"tasks of project ${project.id}"))
+          .build()
+          .fold(e => fail(e.formatted), identity)
+      )
+    })
+    val call = """{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_tasks","arguments":{}}}"""
+    def send(token: String, host: String = "api.example.com") = answer(
+      handler,
+      "POST",
+      "/mcp",
+      Map("Host" -> host, "Authorization" -> s"Bearer $token", "Content-Type" -> "application/json"),
+      call.getBytes(StandardCharsets.UTF_8)
+    )
+    new String(send("project-7-token").body, StandardCharsets.UTF_8) should include("tasks of project 7")
+    send("another-token").status shouldBe 401
+    send("project-7-token", host = "evil.example").status shouldBe 403
   }
 
   "this spec" should "copy the guide's code as the page shows it" in {

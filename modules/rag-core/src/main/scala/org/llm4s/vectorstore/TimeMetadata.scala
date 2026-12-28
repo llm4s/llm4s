@@ -56,9 +56,6 @@ private[llm4s] object TimeMetadata {
       s"ELSE ($iso) END ${op.sql} CAST(? AS INTEGER)"
   }
 
-  /** The first PostgreSQL version with `pg_input_is_valid`, without which a cast can fail the whole query. */
-  val MinPostgresVersion: Int = 16
-
   /**
    * PostgreSQL: the text forms of `metadata->>key`, as regular expressions. No `?` or backslash, which pgjdbc and
    * `standard_conforming_strings` could each read in their own way.

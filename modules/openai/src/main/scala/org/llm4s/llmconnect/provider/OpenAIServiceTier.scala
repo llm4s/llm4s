@@ -29,7 +29,11 @@ private[provider] object OpenAIServiceTier {
       case None => (None, Nil)
       case Some(ServiceTier.Flex) if provider == "azure" =>
         (None, List(RequestAdjustment.Dropped(RequestOption.ServiceTier, "Azure OpenAI has no flex tier")))
-      case Some(tier) if provider == "openai" || provider == "azure" => (Some(value(tier)), Nil)
+      case Some(tier) if provider == "openai" || provider == "azure" =>
+        value(tier) match {
+          case Some(wireTier) => (Some(wireTier), Nil)
+          case None           => (None, UnmappedOptions.fastTier(displayName))
+        }
       case Some(_) => (None, UnmappedOptions.serviceTier(displayName, options))
     }
 
@@ -37,12 +41,13 @@ private[provider] object OpenAIServiceTier {
   def onResponses(tier: Option[ChatCompletionCreateParams.ServiceTier]): Option[ResponseCreateParams.ServiceTier] =
     tier.map(t => ResponseCreateParams.ServiceTier.of(t.asString()))
 
-  private def value(tier: ServiceTier): ChatCompletionCreateParams.ServiceTier = tier match {
-    case ServiceTier.Auto       => ChatCompletionCreateParams.ServiceTier.AUTO
-    case ServiceTier.Default    => ChatCompletionCreateParams.ServiceTier.DEFAULT
-    case ServiceTier.Flex       => ChatCompletionCreateParams.ServiceTier.FLEX
-    case ServiceTier.Priority   => ChatCompletionCreateParams.ServiceTier.PRIORITY
-    case ServiceTier.Other(raw) => ChatCompletionCreateParams.ServiceTier.of(raw)
+  private def value(tier: ServiceTier): Option[ChatCompletionCreateParams.ServiceTier] = tier match {
+    case ServiceTier.Auto       => Some(ChatCompletionCreateParams.ServiceTier.AUTO)
+    case ServiceTier.Default    => Some(ChatCompletionCreateParams.ServiceTier.DEFAULT)
+    case ServiceTier.Flex       => Some(ChatCompletionCreateParams.ServiceTier.FLEX)
+    case ServiceTier.Priority   => Some(ChatCompletionCreateParams.ServiceTier.PRIORITY)
+    case ServiceTier.Other(raw) => Some(ChatCompletionCreateParams.ServiceTier.of(raw))
+    case ServiceTier.Fast       => None
   }
 
   /** The tier a reply's `service_tier` names, `None` when it is empty. */

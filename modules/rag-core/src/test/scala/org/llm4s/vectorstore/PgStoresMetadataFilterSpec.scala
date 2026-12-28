@@ -146,6 +146,40 @@ class PgStoresMetadataFilterSpec extends AnyWordSpec with Matchers {
     }
   }
 
+  "A list filter" should {
+    val lists = Seq[MetadataFilter](ContainsAny("tags", Set("scala")), ContainsAll("tags", Set("scala")))
+
+    "be refused on PostgreSQL 15 by every method with the version it needs, and never sent" in {
+      filtered(15).foreach { case (method, db, run) =>
+        lists.flatMap(f => Seq(f, Not(f), And(Equals("lang", "en"), Or(All, f)))).foreach { f =>
+          withClue(s"$method $f") {
+            run(f) match {
+              case Left(e: ValidationError) =>
+                e.field shouldBe "filter"
+                e.message should include("ContainsAny")
+                e.message should include("PostgreSQL 16")
+                e.message should include("15.4")
+              case other => fail(s"expected a ValidationError, got $other")
+            }
+          }
+        }
+        withClue(method)(db.statements.filter(_.contains("metadata->>")) shouldBe empty)
+      }
+    }
+
+    "be sent by every method on PostgreSQL 16 or later" in {
+      for {
+        version           <- Seq(16, 18)
+        f                 <- lists
+        (method, db, run) <- filtered(version).init
+      } withClue(s"$method on $version, $f") {
+        run(f).isRight shouldBe true
+        db.statements.exists(_.contains("jsonb_exists_a")) shouldBe true
+        db.writes.exists(_._2.values.exists(_ == "scala")) shouldBe true
+      }
+    }
+  }
+
   "An integer filter" should {
     "be sent by every method, on any version" in {
       Seq(13, 15, 16, 18).foreach { version =>

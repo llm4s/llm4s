@@ -56,7 +56,7 @@ jobs:
           java-version: 21
           problem-matcher: true
 
-      - uses: VirtusLab/scala-cli-setup@9d61091a7d9d19f69faa59b31cdbc6ef2537eccc # v1.19.0
+      - uses: VirtusLab/scala-cli-setup@0b57d2d7e6e84c3210bdd617e0b4267a67b6c8a5 # v1.20.0
 
       - name: Check the script's version against Maven Central, and compile it
         run: scripts/check-scala-cli-quickstart.sh --central --compile
