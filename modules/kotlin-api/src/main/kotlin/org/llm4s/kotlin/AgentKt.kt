@@ -91,7 +91,7 @@ class AgentKt internal constructor(private val underlying: JAgent) {
     suspend fun run(query: String): JAgentResult {
         val threadId = UUID.randomUUID().toString()
         try {
-            return runTurn(threadId, query)
+            return run(threadId, query)
         } catch (failure: Throwable) {
             forgetFailed(threadId, failure)
             throw failure
@@ -115,10 +115,17 @@ class AgentKt internal constructor(private val underlying: JAgent) {
      * [recover]. The turn runs as [stream] does, its events discarded.
      */
     suspend fun continueConversation(previous: JAgentResult, query: String): JAgentResult =
-        runTurn(previous.threadId(), query)
+        run(previous.threadId(), query)
 
-    /** [query] as one turn on [threadId], as [stream] runs it; a failure's fallback message is `run`'s. */
-    private suspend fun runTurn(threadId: String, query: String): JAgentResult =
+    /**
+     * Suspends until the agent completes [query] as the next turn of the conversation [threadId], or as the first turn
+     * of a new one with that id (#4499), as Java's `JAgent.run(threadId, query)` does. With a durable
+     * [AgentSpec.checkpointer] the id is all a new process needs to continue. Throws [LLMException] on failure.
+     *
+     * Cancelling the caller cancels the turn and returns once it has ended, leaving the thread for [recover]. The turn
+     * runs as [stream] does, its events discarded.
+     */
+    suspend fun run(threadId: String, query: String): JAgentResult =
         resultOf(streaming("Agent run failed") { underlying.stream(threadId, query, it) })
 
     /** Removes [previous]'s conversation from the agent's runtime. Throws [LLMException] on failure. */

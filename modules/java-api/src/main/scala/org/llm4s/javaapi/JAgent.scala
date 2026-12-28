@@ -19,7 +19,8 @@ import java.util.concurrent.{ CompletableFuture, Executor }
  * [[LlmResult]]`[`[[JAgentResult]]`]` so Java callers do not need to deal with
  * Scala's `Either` or `Result` types directly, nor read a Scala value: a [[JAgentResult]]'s accessors
  * return `String`s, JDK types and this package's own types. A conversation is a thread of the
- * agent's in-memory runtime, kept until [[forget]] removes it.
+ * agent's runtime, kept until [[forget]] removes it: in memory, or in the store of [[JAgentBuilder.checkpointer]], where
+ * it outlives the process and `run(threadId, query)` continues it by its id (#4499).
  *
  * `run`, `continueConversation`, `resume` and `recover` block the calling thread and never throw.
  * Interrupting that thread cancels the turn: the call returns a failed result whose error is a
@@ -109,6 +110,21 @@ final class JAgent private[javaapi] (
     if (previous == null) LlmResult.failure(ValidationError.required("previous"))
     else if (query == null) LlmResult.failure(ValidationError.required("query"))
     else turn("JAgent.continueConversation")(_.run(ThreadId(previous.threadId), query, config(), Nil))
+
+  /**
+   * Runs `query` as the next turn of the conversation `threadId`, or as the first turn of a new one with that id
+   * (#4499). The id is yours to choose, such as a customer's or a chat's; with a durable
+   * [[JAgentBuilder.checkpointer]] it is all a new process needs to continue. A `null` argument yields a failed result.
+   *
+   * One turn runs on a conversation at a time: a second is refused with `GraphError.ThreadBusy`. A turn that failed, or
+   * that a stopped process left unfinished, is continued with [[recover]] or closed with [[abandon]] first; until then
+   * the thread refuses a new turn with `GraphError.IncompleteRun`. Blocks and handles an interrupt as
+   * [[continueConversation]] does.
+   */
+  def run(threadId: String, query: String): LlmResult[JAgentResult] =
+    if (threadId == null) LlmResult.failure(ValidationError.required("threadId"))
+    else if (query == null) LlmResult.failure(ValidationError.required("query"))
+    else turn("JAgent.run")(_.run(ThreadId(threadId), query, config(), Nil))
 
   /**
    * Runs `query` as a turn on `threadId`, first importing `history` - a saved conversation, built with `JMessage.user`
@@ -267,6 +283,10 @@ final class JAgent private[javaapi] (
    */
   def runAsync(query: String): CompletableFuture[JAgentResult] =
     FacadeAsync.run(asyncExecutor, "JAgent.runAsync")(run(query))
+
+  /** `run(threadId, query)` on another thread, as `runAsync(query)`; a failed turn's conversation is kept. */
+  def runAsync(threadId: String, query: String): CompletableFuture[JAgentResult] =
+    FacadeAsync.run(asyncExecutor, "JAgent.runAsync")(run(threadId, query))
 
   /** `continueConversation(previous, query)` on another thread, as [[runAsync]]. */
   def continueConversationAsync(previous: JAgentResult, query: String): CompletableFuture[JAgentResult] =
