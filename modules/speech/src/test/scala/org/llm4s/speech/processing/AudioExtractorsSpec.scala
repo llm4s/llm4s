@@ -1,13 +1,39 @@
 package org.llm4s.speech.processing
 
+import ch.qos.logback.classic.Level
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.read.ListAppender
+import org.scalatest.BeforeAndAfterEach
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import org.llm4s.speech.{ AudioInput, AudioMeta }
+import org.slf4j.LoggerFactory
 
 import java.io.ByteArrayInputStream
 import java.nio.file.{ Files, Path }
+import scala.jdk.CollectionConverters.*
 
-class AudioExtractorsSpec extends AnyFlatSpec with Matchers {
+class AudioExtractorsSpec extends AnyFlatSpec with Matchers with BeforeAndAfterEach {
+
+  private var appender: ListAppender[ILoggingEvent]                = _
+  private var previousLevel: Level                                 = _
+  private var loggingConsumerLogger: ch.qos.logback.classic.Logger = _
+
+  override def beforeEach(): Unit = {
+    loggingConsumerLogger =
+      LoggerFactory.getLogger(AudioConsumers.LoggingConsumer.getClass).asInstanceOf[ch.qos.logback.classic.Logger]
+    appender = new ListAppender[ILoggingEvent]()
+    appender.start()
+    previousLevel = loggingConsumerLogger.getLevel
+    loggingConsumerLogger.setLevel(Level.INFO)
+    loggingConsumerLogger.addAppender(appender)
+  }
+
+  override def afterEach(): Unit = {
+    loggingConsumerLogger.detachAppender(appender)
+    loggingConsumerLogger.setLevel(previousLevel)
+    appender.stop()
+  }
 
   // ========== BytesExtractor ==========
 
@@ -155,19 +181,31 @@ class AudioExtractorsSpec extends AnyFlatSpec with Matchers {
     AudioConsumers.NoOpConsumer.name shouldBe "noop-consumer"
   }
 
-  "LoggingConsumer" should "handle tuple input without error" in {
+  "LoggingConsumer" should "log tuple input at INFO and succeed" in {
     val meta  = AudioMeta(16000, 1, 16)
     val input = (Array[Byte](1, 2), meta)
     AudioConsumers.LoggingConsumer.consume(input) shouldBe Right(())
+    val events = appender.list.asScala.toList
+    events should have size 1
+    events.head.getLevel shouldBe Level.INFO
+    events.head.getFormattedMessage shouldBe "Audio: 2 bytes, 16000Hz, 1ch, 16bit"
   }
 
-  it should "handle AudioMeta input" in {
+  it should "log AudioMeta input at INFO and succeed" in {
     AudioConsumers.LoggingConsumer.consume(AudioMeta(44100, 2, 16)) shouldBe Right(())
+    val events = appender.list.asScala.toList
+    events should have size 1
+    events.head.getLevel shouldBe Level.INFO
+    events.head.getFormattedMessage shouldBe "AudioMeta: 44100Hz, 2ch, 16bit"
   }
 
-  it should "handle other input types" in {
+  it should "log other input types at INFO and succeed" in {
     AudioConsumers.LoggingConsumer.consume("some string") shouldBe Right(())
     AudioConsumers.LoggingConsumer.name shouldBe "logging-consumer"
+    val events = appender.list.asScala.toList
+    events should have size 1
+    events.head.getLevel shouldBe Level.INFO
+    events.head.getFormattedMessage shouldBe "Audio data: String"
   }
 
   "ValidationConsumer" should "succeed when validation passes" in {
