@@ -28,7 +28,7 @@ class MCPToolRegistryResourcesSpec
     with Eventually {
   implicit override val patienceConfig: PatienceConfig = PatienceConfig(timeout = Span(10, Seconds))
 
-  private val row = MCPResource("db://rows/1", "row 1", None, None, None, None)
+  private val row = MCPResource("db://rows/1", "row 1")
 
   /** Connects when it is asked anything, a closed one again too, as `MCPClientImpl` does. */
   private class Stub(whileReading: () => Unit = () => (), whileListing: () => Unit = () => ()) extends MCPClient {
@@ -46,12 +46,12 @@ class MCPToolRegistryResourcesSpec
     override def readResource(uri: String): Result[Seq[MCPResourceContents]] = {
       whileReading()
       ask(s"read $uri")
-      Right(Seq(MCPResourceContents.Text(uri, None, "one")))
+      Right(Seq(MCPResourceContents.Text(uri, "one")))
     }
     override def listPrompts(): Result[Seq[MCPPrompt]] = { ask("prompts"); Right(Seq.empty) }
     override def getPrompt(name: String, arguments: Map[String, String]): Result[MCPPromptResult] = {
       ask(s"prompt $name $arguments")
-      Right(MCPPromptResult(None, Seq.empty))
+      Right(MCPPromptResult(Seq.empty))
     }
     def close(): Unit = open.set(false)
   }
@@ -76,7 +76,7 @@ class MCPToolRegistryResourcesSpec
     registry.listResources("rows").value shouldBe Seq(row)
     registry.listResourceTemplates("rows").value shouldBe Seq.empty
     registry.readResource("rows", "db://rows/1").value shouldBe Seq(
-      MCPResourceContents.Text("db://rows/1", None, "one")
+      MCPResourceContents.Text("db://rows/1", "one")
     )
     registry.listPrompts("rows").value shouldBe Seq.empty
     registry.getPrompt("rows", "review", Map("code" -> "x")).value.messages shouldBe Seq.empty

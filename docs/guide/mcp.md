@@ -318,7 +318,7 @@ def uris(registry: MCPToolRegistry): Result[Seq[String]] = registry.listResource
 def review(registry: MCPToolRegistry, uri: String): Result[Conversation] =
   for {
     contents <- registry.readResource("docs", uri)
-    code = contents.collect { case MCPResourceContents.Text(_, _, text) => text }.mkString("\n")
+    code = contents.collect { case t: MCPResourceContents.Text => t.text }.mkString("\n")
     prompt <- registry.getPrompt("docs", "code_review", Map("code" -> code))
   } yield Conversation(prompt.messages)
 ```

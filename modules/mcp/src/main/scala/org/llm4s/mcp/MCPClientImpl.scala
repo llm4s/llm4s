@@ -588,12 +588,12 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
    */
   private def listed[A](capability: String, method: String, key: String)(read: Value => Option[A]): Result[Seq[A]] =
     offered(capability).flatMap(listAll(_, method, key, Some(capability))).flatMap { entries =>
-      val got = entries.zipWithIndex.flatMap { case (entry, index) =>
-        val one = read(entry)
-        if (one.isEmpty)
-          logger.warn(s"MCP server ${config.name}: skipped $method entry ${index + 1}: it cannot be read")
-        one
-      }
+      val got     = entries.flatMap(read(_))
+      val skipped = entries.size - got.size
+      // one line however many there are, so a server cannot fill the log with them
+      if (skipped > 0)
+        logger
+          .warn(s"MCP server ${config.name}: skipped $skipped of ${entries.size} $method entries: they cannot be read")
       Either.cond(
         entries.isEmpty || got.nonEmpty,
         got,
@@ -620,14 +620,16 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
     listed("resources", "resources/templates/list", "resourceTemplates")(MCPResources.template)
 
   override def readResource(uri: String): Result[Seq[MCPResourceContents]] =
-    requested("resources", "resources/read", ujson.Obj("uri" -> uri), uri).flatMap(MCPResources.contents(_, uri))
+    requested("resources", "resources/read", ujson.Obj("uri" -> uri), MCPResources.shown(uri))
+      .flatMap(MCPResources.contents(_, uri))
 
   override def listPrompts(): Result[Seq[MCPPrompt]] =
     listed("prompts", "prompts/list", "prompts")(MCPResources.prompt)
 
   override def getPrompt(name: String, arguments: Map[String, String]): Result[MCPPromptResult] = {
     val params = ujson.Obj("name" -> name, "arguments" -> ujson.Obj.from(arguments.map((k, v) => k -> ujson.Str(v))))
-    requested("prompts", "prompts/get", params, s"prompt $name").flatMap(MCPResources.promptResult(_, name))
+    requested("prompts", "prompts/get", params, s"prompt ${MCPResources.shown(name)}")
+      .flatMap(MCPResources.promptResult(_, name))
   }
 
   private[mcp] def transport: Option[MCPTransportImpl]               = transportRef.get()

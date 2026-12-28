@@ -455,6 +455,8 @@ class MCPToolRegistry(
    * Once this returns, the clients are closed, by another thread that was at it too, and the caller may close an HTTP
    * client it supplied, which the end of a session is sent with. Two ends of a session can still be on their way: one a
    * server takes over a second to answer, and that of a session which a tool call was just opening, having lost its own.
+   * A resource or prompt call that had its client before this began may also connect that client again; it closes it
+   * when it ends.
    *
    * On a thread that is or gets interrupted, the clients are closed without waiting for the refresh locks (#3992). This
    * still waits for those closes, and for whoever holds a lock, but 3 seconds at most. It then interrupts the closes, so
