@@ -498,6 +498,17 @@ class MCPResourcesAndPromptsSpec extends AnyFlatSpec with Matchers with EitherVa
     clientOver(transport).getPrompt("bare", Map.empty).left.value.message should include("no content")
   }
 
+  it should "refuse a text block without its text, rather than give an empty message" in {
+    for {
+      role <- Seq("user", "assistant")
+      text <- Seq(ujson.Obj("type" -> "text"), ujson.Obj("type" -> "text", "text" -> 1))
+    } withClue(s"$role $text: ") {
+      val messages  = ujson.Obj("messages" -> ujson.Arr(ujson.Obj("role" -> role, "content" -> text)))
+      val transport = new Scripted(both, answer(_, messages))
+      clientOver(transport).getPrompt("bare", Map.empty).left.value.message should include("message 1 has a text block")
+    }
+  }
+
   it should "refuse a message whose role is neither user nor assistant" in {
     val transport = new Scripted(
       both,

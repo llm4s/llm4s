@@ -76,8 +76,8 @@ trait MCPClient {
   def ping(): Result[Unit] = initialize().flatMap(_ => getTools().map(_ => ()))
 
   /**
-   * The resources the server lists (`resources/list`, #3082), page after page: at most 100, and
-   * none after a cursor the server repeats. An entry that cannot be read is left out; both are logged. A server whose reply to `initialize`
+   * The resources the server lists (`resources/list`, #3082), page after page: at most 100, and none after a cursor the
+   * server repeats. An entry that cannot be read is left out; both are logged. A server whose reply to `initialize`
    * declared no `resources` capability is a `Left`, and is not asked. The default, for a client that does not read
    * resources, is a `Left`; [[MCPClientImpl]] reads them.
    */
@@ -95,7 +95,10 @@ trait MCPClient {
     MCPClient.unsupported("resources/read")
   )
 
-  /** The prompts the server lists (`prompts/list`), as [[listResources]] lists resources; a `Left` for a server without `prompts`. */
+  /**
+   * The prompts the server lists (`prompts/list`), as [[listResources]] lists resources; a `Left` for a server without
+   * `prompts`.
+   */
   def listPrompts(): Result[Seq[MCPPrompt]] = Left(MCPClient.unsupported("prompts/list"))
 
   /**
