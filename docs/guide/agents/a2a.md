@@ -175,9 +175,13 @@ A suspended turn's task is input-required. Its status message has a data part li
 ```json
 {"interrupts": [
   {"id": "...", "kind": "approval", "toolCallId": "c1", "tool": "refund", "arguments": {"order": "42"}, "reason": "..."},
-  {"id": "...", "kind": "question", "toolCallId": "c2", "tool": "confirm", "question": {"prompt": "Which card?"}}
+  {"id": "...", "kind": "question", "toolCallId": "c2", "tool": "confirm", "question": {"prompt": "Which card?"},
+   "answerSchema": {"type": "object", "properties": {"card": {"type": "string"}}, "required": ["card"]}}
 ]}
 ```
+
+A tool's question has an `answerSchema`, the JSON Schema of its answer, when the tool
+[declares one](agent-tools#give-the-answer-a-schema). Declare it where a client you do not write has to answer.
 
 Answer with a message on the task (its `taskId`) carrying a data part:
 
@@ -199,8 +203,9 @@ A subagent's interrupt names the subagent and what it waits on, described as tha
 `{"id": "...", "kind": "delegated", "agent": "researcher", "request": {"kind": "approval", "tool": "refund", ...}}`.
 
 A task that waits on a single question also takes a plain text reply as its answer. Answering some interrupts leaves
-the rest pending, and the task input-required again. A bad answer is refused (`InvalidParams`) before anything runs,
-and the task keeps waiting. See [Human Review](human-review) for where interrupts come from.
+the rest pending, and the task input-required again. An unknown id or a bad decision is refused (`InvalidParams`)
+before anything runs, and the task keeps waiting. An answer to a tool's question that the tool cannot read is taken,
+and the model sees the error as the call's result. See [Human Review](human-review) for where interrupts come from.
 
 `CancelTask` on a task waiting for input cancels the task, and so does waiting longer than
 `A2aOptions.inputTimeout` (a day). Either way the thread stays suspended, because only an answer continues a suspended
