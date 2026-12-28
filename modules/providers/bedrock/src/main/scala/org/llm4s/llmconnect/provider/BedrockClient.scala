@@ -1034,6 +1034,7 @@ object BedrockClient {
       case Some(ServiceTier.Priority) => (tier(ServiceTierType.PRIORITY), Nil)
       case Some(ServiceTier.Other(raw)) =>
         (Some(software.amazon.awssdk.services.bedrockruntime.model.ServiceTier.builder().`type`(raw).build()), Nil)
+      case Some(ServiceTier.Fast) => (None, UnmappedOptions.fastTier("Bedrock"))
       case Some(ServiceTier.Auto) =>
         (
           None,

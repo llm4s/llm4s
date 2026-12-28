@@ -1,6 +1,6 @@
 package org.llm4s.trace
 
-import org.llm4s.llmconnect.model.{ TokenUsage, UserMessage }
+import org.llm4s.llmconnect.model.{ ServiceTier, TokenUsage, UserMessage }
 import org.llm4s.types.ProviderModelTypes.{ ModelName, ProviderId }
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -53,6 +53,10 @@ class TraceEventWireFormatSpec extends AnyFlatSpec with Matchers {
 
   "TraceEvent.CompletionReceived" should "write the JSON it wrote in 1.0" in {
     completion.toJson.render() shouldBe completionJson + "}"
+  }
+
+  it should "write fast when a completion reports the Fast tier" in {
+    completion.withServedTier(ServiceTier.Fast).toJson("served_tier").str shouldBe "fast"
   }
 
   it should "add only its placement when placed" in {

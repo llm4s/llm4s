@@ -222,7 +222,8 @@ class SurrogatePairChunkingSpec extends AnyFlatSpec with Matchers {
 
 object SurrogatePairChunkingSpec {
 
-  // ---- the implementation on main before #1711, kept verbatim as the oracle for the differential test
+  // ---- the implementation on main before #1711, the oracle for the differential test; it stops at the first chunk
+  // that reaches the end of the text, as chunkText has since #4414
 
   def mainChunkText(text: String, size: Int, overlap: Int): Seq[String] = {
     require(size > 0, "Chunk size must be greater than 0")
@@ -234,7 +235,7 @@ object SurrogatePairChunkingSpec {
     while (start < text.length) {
       val end = math.min(start + size, text.length)
       chunks += text.substring(start, end)
-      start = start + size - overlap
+      start = if (end == text.length) text.length else start + size - overlap
     }
 
     chunks.toSeq

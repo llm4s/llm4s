@@ -82,8 +82,8 @@ class ElasticsearchVectorStoreHttpSpec extends AnyFlatSpec with Matchers with Ei
     mapping("properties")("content")("type").str shouldBe "text"
     mapping("properties")("seq")("type").str shouldBe "long"
     mapping("properties")("metadata") shouldBe ujson.Obj("type" -> "object", "enabled" -> false)
-    mapping("properties")("metadata_entries")("type").str shouldBe "keyword"
-    mapping("properties")("metadata_keys")("type").str shouldBe "keyword"
+    mapping("properties")("metadata_entries") shouldBe ujson.Obj("type" -> "keyword")
+    mapping("properties")("metadata_keys") shouldBe ujson.Obj("type" -> "keyword")
     mapping.obj.contains("dynamic_templates") shouldBe false
 
     val bulk = fake.sent("POST", s"$IndexUrl/_bulk?refresh=wait_for").head
@@ -101,7 +101,7 @@ class ElasticsearchVectorStoreHttpSpec extends AnyFlatSpec with Matchers with Ei
     lines(1)("seq").num should be > 0.0
   }
 
-  it should "refuse a range, time or integer filter, without a request, rather than run it without the condition" in {
+  it should "refuse a range, time, integer or list filter, without a request, rather than run it without the condition" in {
     val (es, fake) = store(PartialFunction.empty)
     val filter     = MetadataFilter.Gt("rank", 9)
 
@@ -112,7 +112,9 @@ class ElasticsearchVectorStoreHttpSpec extends AnyFlatSpec with Matchers with Ei
 
     Seq[MetadataFilter](
       MetadataFilter.after("at", java.time.Instant.EPOCH),
-      MetadataFilter.CompareInteger("rank", MetadataFilter.Comparison.Gt, 9)
+      MetadataFilter.CompareInteger("rank", MetadataFilter.Comparison.Gt, 9),
+      MetadataFilter.ContainsAny("tags", Set("scala")),
+      MetadataFilter.ContainsAll("tags", Set.empty)
     ).foreach { typed =>
       es.count(Some(typed)).left.value shouldBe a[org.llm4s.error.ValidationError]
       es.list(10, 0, Some(typed)).isLeft shouldBe true
@@ -477,6 +479,44 @@ class ElasticsearchVectorStoreHttpSpec extends AnyFlatSpec with Matchers with Ei
   it should "translate HasKey to a term query on the keys" in {
     ElasticsearchQueries.filterQuery(MetadataFilter.HasKey("author")) shouldBe
       ujson.Obj("term" -> ujson.Obj("metadata_keys" -> "author"))
+  }
+
+  it should "index and look up an entry over Lucene's term limit as its digest" in {
+    val limit = ElasticsearchQueries.MaxTermBytes - "4:lang".length
+    val long  = "x" * (limit + 1)
+    // sha256 of "4:lang" and 32,761 x's: pinned, as indexes hold it
+    val digest = "#7a04e3e53247a881d9b5884d37acd2f566e48dcddaee2646d542ef72315baa19"
+
+    ElasticsearchQueries.document("d", Array(1f), None, Map("lang" -> long), 1L)("metadata_entries") shouldBe
+      ujson.Arr(digest)
+    ElasticsearchQueries.filterQuery(MetadataFilter.Equals("lang", long)) shouldBe
+      ujson.Obj("term" -> ujson.Obj("metadata_entries" -> digest))
+    ElasticsearchQueries.filterQuery(MetadataFilter.In("lang", Set("en", long))) shouldBe
+      ujson.Obj("terms" -> ujson.Obj("metadata_entries" -> ujson.Arr(digest, "4:langen")))
+
+    // the longest entry Lucene indexes is written as it is, and the limit is in bytes, not characters
+    ElasticsearchQueries.indexedEntry("lang", "x" * limit) shouldBe s"4:lang${"x" * limit}"
+    ElasticsearchQueries.indexedEntry("lang", "é" * (limit / 2)) shouldBe s"4:lang${"é" * (limit / 2)}"
+    ElasticsearchQueries.indexedEntry("lang", "é" * (limit / 2 + 1)) should startWith("#")
+  }
+
+  it should "leave a key over Lucene's term limit out of metadata_keys" in {
+    val longest = "k" * ElasticsearchQueries.MaxTermBytes
+    val doc     = ElasticsearchQueries.document("d", Array(1f), None, Map(longest -> "a", s"${longest}k" -> "b"), 1L)
+    doc("metadata_keys") shouldBe ujson.Arr(longest)
+    doc("metadata").obj.keySet shouldBe Set(longest, s"${longest}k")
+  }
+
+  it should "send a Contains or HasKey as written up to Lucene's term limit, and match_none over it" in {
+    val fits = "x" * 9000
+    ElasticsearchQueries.filterQuery(MetadataFilter.Contains("summary", fits)) shouldBe
+      ujson.Obj("wildcard" -> ujson.Obj("metadata_entries" -> ujson.Obj("value" -> s"7:summary*$fits*")))
+    ElasticsearchQueries.filterQuery(MetadataFilter.HasKey(fits)) shouldBe
+      ujson.Obj("term" -> ujson.Obj("metadata_keys" -> fits))
+
+    val long = "x" * 40000
+    ElasticsearchQueries.filterQuery(MetadataFilter.Contains("summary", long)) shouldBe ElasticsearchQueries.MatchNone
+    ElasticsearchQueries.filterQuery(MetadataFilter.HasKey(long)) shouldBe ElasticsearchQueries.MatchNone
   }
 
   it should "translate In to a terms query, and an empty In to match_none" in {

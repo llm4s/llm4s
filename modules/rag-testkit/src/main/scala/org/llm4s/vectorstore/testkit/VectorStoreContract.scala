@@ -70,6 +70,12 @@ trait VectorStoreContract extends StoreContractCases[VectorStore] {
   protected def supportsIntegers: Boolean = false
 
   /**
+   * Whether the store reads a JSON array as a list in `ContainsAny` and `ContainsAll`. When `false`, the contract
+   * checks that it refuses such a filter, as for [[supportsRanges]].
+   */
+  protected def supportsLists: Boolean = false
+
+  /**
    * The lowest score the backend gives a vector pointing away from the query: `0`, as `(1 + cos) / 2` gives, unless
    * its index quantises vectors in a way that loses negative similarity. Elasticsearch's default `int8_hnsw` index
    * scores every cosine below 0 as `0.5` (#3351), so its spec sets `0.5`; scores above the floor are still checked.
@@ -281,6 +287,10 @@ trait VectorStoreContract extends StoreContractCases[VectorStore] {
   contractCase("the integer filters compare exactly, or are refused when the store cannot compare integers") { store =>
     val filter = CompareInteger("count", Comparison.Gt, 0)
     checkComparisons(store, supportsIntegers, MetadataFilterMatrix.integerCases, filter)
+  }
+
+  contractCase("the list filters select by element, or are refused when the store cannot read lists") { store =>
+    checkComparisons(store, supportsLists, MetadataFilterMatrix.listCases, ContainsAny("tags", Set("scala")))
   }
 
   /** The store selects what `cases` state in every method that takes a filter, or refuses `filter` in every one. */

@@ -2473,7 +2473,7 @@ jobs:
       # It downloads coursier, a JVM index and Scala CLI; on 2026-11-27 a 504 on the JVM index failed a merge-queue run
       # (#3225), so a failed attempt is tried once more after a pause.
       - id: scala-cli
-        uses: VirtusLab/scala-cli-setup@9d61091a7d9d19f69faa59b31cdbc6ef2537eccc # v1.19.0
+        uses: VirtusLab/scala-cli-setup@0b57d2d7e6e84c3210bdd617e0b4267a67b6c8a5 # v1.20.0
         if: ${{ !cancelled() && steps.publish.outcome == 'success' }}
         continue-on-error: true
 
@@ -2482,7 +2482,7 @@ jobs:
         run: sleep 30
 
       - name: Set up Scala CLI (second attempt)
-        uses: VirtusLab/scala-cli-setup@9d61091a7d9d19f69faa59b31cdbc6ef2537eccc # v1.19.0
+        uses: VirtusLab/scala-cli-setup@0b57d2d7e6e84c3210bdd617e0b4267a67b6c8a5 # v1.20.0
         if: ${{ !cancelled() && steps.scala-cli.outcome == 'failure' }}
 
       # examples/repl's Scala CLI script and Metals worksheet, run with `scala-cli run` against the llm4s-repl just

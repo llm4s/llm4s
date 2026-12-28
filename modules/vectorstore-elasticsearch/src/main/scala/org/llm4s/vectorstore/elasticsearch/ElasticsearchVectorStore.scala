@@ -20,6 +20,10 @@ import scala.concurrent.duration.FiniteDuration
  * and `Not` a `bool` query. An index created before #3167 indexed keys as field paths; the store refuses it with a
  * [[org.llm4s.error.ConfigurationError]] on a write or a filtered read, and it must be reindexed.
  *
+ * Lucene indexes no term over 32,766 bytes. A metadata value longer than that (counting its key) is still written, and
+ * `Equals` and `In` match it, but `Contains` never does, so `Not(Contains(...))` always does, in `deleteByFilter` too.
+ * `HasKey` and `Not(HasKey(...))` behave the same for a key that long.
+ *
  * A batch goes in chunks: 500 records per `_bulk` upsert, 1,000 ids per `_mget` or `_bulk` delete. A failed chunk
  * fails the call, leaving the chunks before it written. Whether the index exists is asked on every write, so a store
  * whose index another process deleted creates it again rather than letting `_bulk` create one without a vector field.

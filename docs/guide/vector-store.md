@@ -367,6 +367,31 @@ PostgreSQL 16 or later. An older PostgreSQL server, Qdrant, Elasticsearch, OpenS
 `ValidationError`. No index serves a time filter: every record the rest of the query leaves is read, so on a large
 store combine it with a selective filter.
 
+### Lists
+
+Metadata values are text, so a list is stored as a JSON array: `"tags" -> """["scala","python"]"""`. `ContainsAny` finds
+the records whose list holds at least one of the values, and `ContainsAll` those whose list holds every one:
+
+```scala
+import org.llm4s.vectorstore.MetadataFilter._
+
+val jvm  = ContainsAny("tags", Set("scala", "java"))
+val both = ContainsAll("tags", Set("scala", "python"))
+```
+
+- **Elements are compared whole, and case-sensitively.** `Contains("tags", "java")` looks for text, so it also finds
+  `["javascript"]`; `ContainsAny("tags", Set("java"))` does not.
+- **Only strings count.** A number, `true`, `null`, an object or a list inside the array is not an element.
+- **An empty `ContainsAny` selects nothing.** An empty `ContainsAll` selects every record whose value is a list.
+- **Any other value is treated like a missing key:** text such as `scala,python`, broken JSON, or an array with more than
+  500 `[` and `{` in it. No list filter selects it, and `!ContainsAny("tags", Set("scala"))` keeps it.
+- PostgreSQL's `jsonb` cannot hold `\u0000`, half of a surrogate pair or a number like `1e999999`. An array with one of
+  those is not a list there, but it is on SQLite.
+
+The SQLite stores and keyword indexes run list filters, and so do the PostgreSQL ones and `PgSearchIndex` on
+PostgreSQL 16 or later. An older PostgreSQL server, Qdrant, Elasticsearch, OpenSearch and Redis refuse them with a
+`ValidationError`. No index serves a list filter, so combine it with a selective one on a large store.
+
 ### Using Filters
 
 With `byType` and `complex` from the filters above:

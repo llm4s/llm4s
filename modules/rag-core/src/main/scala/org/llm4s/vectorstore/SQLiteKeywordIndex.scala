@@ -371,6 +371,11 @@ final class SQLiteKeywordIndex private (
       (metadataEntry(TimeMetadata.sqlite(operator)), Seq(key, millis.toString))
     case MetadataFilter.CompareInteger(key, op, value) =>
       (metadataEntry(IntegerMetadata.sqlite(op)), Seq(key, value.toString))
+    case MetadataFilter.ContainsAny(_, values) if values.isEmpty => ("1=0", Seq.empty)
+    case MetadataFilter.ContainsAny(key, values) =>
+      (metadataEntry(ListMetadata.sqliteAny(values.size)), Seq(key) ++ values.toSeq)
+    case MetadataFilter.ContainsAll(key, values) =>
+      (metadataEntry(ListMetadata.sqliteAll(values.size)), Seq(key) ++ values.toSeq)
     case MetadataFilter.And(left, right) =>
       val (l, lp) = filterToSql(left)
       val (r, rp) = filterToSql(right)

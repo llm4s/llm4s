@@ -22,17 +22,22 @@ import java.time.Instant
  */
 private[llm4s] object PgMetadataFilterSql {
 
+  /** The first PostgreSQL version with `pg_input_is_valid`, without which a cast can fail the whole query. */
+  private val InputIsValidVersion: Int = 16
+
   /**
    * The condition for an optional filter, `TRUE` without one, on the server `conn` is connected to. A filter that
-   * server cannot run is refused before any SQL is sent: a [[MetadataFilter.CompareTime]] needs PostgreSQL 16.
+   * server cannot run is refused before any SQL is sent: a [[MetadataFilter.CompareTime]],
+   * [[MetadataFilter.ContainsAny]] or [[MetadataFilter.ContainsAll]] needs PostgreSQL 16.
    */
   def forServer(conn: Connection, filter: Option[MetadataFilter]): Result[(String, Seq[String])] = {
     lazy val server = conn.getMetaData
-    if (filter.exists(MetadataFilter.usesTime) && server.getDatabaseMajorVersion < TimeMetadata.MinPostgresVersion)
+    val castsText   = filter.exists(f => MetadataFilter.usesTime(f) || MetadataFilter.usesList(f))
+    if (castsText && server.getDatabaseMajorVersion < InputIsValidVersion)
       Left(
         ValidationError(
           "filter",
-          s"CompareTime needs PostgreSQL ${TimeMetadata.MinPostgresVersion} or later, " +
+          s"CompareTime, ContainsAny and ContainsAll need PostgreSQL $InputIsValidVersion or later, " +
             s"and this server is ${server.getDatabaseProductVersion}"
         )
       )
@@ -65,6 +70,10 @@ private[llm4s] object PgMetadataFilterSql {
 
     case MetadataFilter.CompareTime(key, op, value)    => time(key, op, value)
     case MetadataFilter.CompareInteger(key, op, value) => integer(key, op, value)
+
+    case MetadataFilter.ContainsAny(_, values) if values.isEmpty => ("FALSE", Seq.empty)
+    case MetadataFilter.ContainsAny(key, values)                 => list(key, "jsonb_exists_any", values.toSeq)
+    case MetadataFilter.ContainsAll(key, values)                 => list(key, "jsonb_exists_all", values.toSeq)
 
     case MetadataFilter.And(left, right) =>
       val (leftSql, leftParams)   = apply(left)
@@ -108,6 +117,23 @@ private[llm4s] object PgMetadataFilterSql {
         s"THEN CAST(metadata->>? AS bigint) ${op.sql} CAST(? AS bigint) END END, FALSE)",
       Seq(key, key, key, value.toString)
     )
+
+  /**
+   * A list filter: the text is read as JSON only where it has few enough brackets ([[ListMetadata.MaxBrackets]]) and
+   * the server says that it is `jsonb`. `jsonb_exists_any` and `jsonb_exists_all` look at an array's strings only; they
+   * are the `?|` and `?&` operators, which pgjdbc would read as placeholders.
+   */
+  private def list(key: String, function: String, values: Seq[String]): (String, Seq[String]) = {
+    val holds =
+      if (values.isEmpty) "TRUE"
+      else s"$function(CAST(metadata->>? AS jsonb), CAST(ARRAY[${values.map(_ => "?").mkString(",")}] AS text[]))"
+    (
+      "COALESCE(CASE WHEN length(metadata->>?) - length(translate(metadata->>?, '[{', '')) " +
+        s"<= ${ListMetadata.MaxBrackets} THEN CASE WHEN pg_input_is_valid(metadata->>?, 'jsonb') THEN " +
+        s"CASE WHEN jsonb_typeof(CAST(metadata->>? AS jsonb)) = 'array' THEN $holds END END END, FALSE)",
+      Seq.fill(if (values.isEmpty) 4 else 5)(key) ++ values
+    )
+  }
 
   /**
    * A time filter: the value becomes epoch milliseconds, and each cast is reached only where the server says that it
