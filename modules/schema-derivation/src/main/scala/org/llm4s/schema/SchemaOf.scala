@@ -31,7 +31,7 @@ import scala.deriving.Mirror
  * or `null`, an enum as its case name, a `BigDecimal` as a string), so a reply that matches the schema reads back
  * into `A`. The module's tests check that round trip for every supported shape.
  *
- * Supported: `String`, `Int`, `Long`, `Double`, `Float`, `Boolean`, `BigDecimal`, `BigInt`; `Option`; `List`,
+ * Supported: `String`, `Int`, `Long`, `Double`, `Float`, `Boolean`, `BigDecimal`, `BigInt`, `java.util.UUID`; `Option`; `List`,
  * `Seq`, `Vector` and `Set` of a supported type; case classes whose fields are supported; enums and sealed
  * hierarchies of singletons (as a string with the case names, or a case's `@upickle.implicits.key`); and sum types,
  * enums and sealed traits whose cases have fields (as a JSON Schema `anyOf` of one object per case, each with the
@@ -62,7 +62,7 @@ import scala.deriving.Mirror
  */
 @Experimental
 @implicitNotFound(
-  "Cannot derive a JSON schema for ${A}. Supported: String, Int, Long, Double, Float, Boolean, BigDecimal, BigInt, " +
+  "Cannot derive a JSON schema for ${A}. Supported: String, Int, Long, Double, Float, Boolean, BigDecimal, BigInt, java.util.UUID, " +
     "Option, List/Seq/Vector/Set of a supported type, case classes of supported fields (add `derives SchemaOf`), " +
     "enums or sealed traits, with or without fields, and named tuples of supported types. A Map cannot be described, because llm4s-core's ObjectSchema has a " +
     "fixed set of properties and no way to describe map values. An Option directly inside an Option cannot be " +
@@ -163,9 +163,10 @@ object SchemaOf {
   given SchemaOf[Double]  = leaf("number")(Schema.number(_))
   given SchemaOf[Float]   = leaf("number")(Schema.number(_))
   given SchemaOf[Boolean] = leaf("boolean")(Schema.boolean(_))
-  // uPickle writes a BigDecimal and a BigInt as JSON strings and reads only strings back
-  given SchemaOf[BigDecimal] = leaf("decimal number, as a string")(Schema.string(_))
-  given SchemaOf[BigInt]     = leaf("integer, as a string")(Schema.string(_))
+  // uPickle writes these values as JSON strings and reads only strings back
+  given SchemaOf[BigDecimal]     = leaf("decimal number, as a string")(Schema.string(_))
+  given SchemaOf[BigInt]         = leaf("integer, as a string")(Schema.string(_))
+  given SchemaOf[java.util.UUID] = leaf("UUID, as a string")(Schema.string(_))
 
   // uPickle writes an `Option` directly inside an `Option` as an array (`[]`, `[null]`, `[1]`), not as the value
   // or `null`, so the nullable schema would be wrong for it: it has no instance, and the message says why.
