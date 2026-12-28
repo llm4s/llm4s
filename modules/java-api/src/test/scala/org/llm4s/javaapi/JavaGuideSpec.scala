@@ -267,9 +267,9 @@ class JavaGuideSpec extends AnyWordSpec with TestTimeLimit with Matchers {
 
   "The reading-a-result block" should {
 
-    "give the same value through get, getOrNull, toOptional, map and toCompletableFuture" in {
+    "give the same value through get, getOrNull, toOptional, map, flatMap, orElse and toCompletableFuture" in {
       GuideSnippets.readingAResult(client(new SimpleMock("4"))).asScala.toList shouldBe
-        List("4", "4", "4", "1", "4")
+        List("4", "4", "4", "1", "4!", "4", "4")
     }
 
     "throw LlmException from get when the call failed" in {
