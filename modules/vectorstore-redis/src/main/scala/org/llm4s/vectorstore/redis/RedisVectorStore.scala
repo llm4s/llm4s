@@ -83,8 +83,9 @@ final class RedisVectorStore private (
             KeysField,
             r.metadata.keys.toSeq.sorted.map(keyTag).mkString(Separator)
           ) ++ r.content.toSeq.flatMap(c => Seq[Arg](ContentField, c))
-          // DEL first, so a field the new record lacks (its content) does not survive from the old one.
-          Seq(command("DEL", key(r.id)), command("HSET", (key(r.id) +: fields)*))
+          // DEL first, so a field the new record lacks (its content) does not survive from the old one. In a
+          // transaction, so nobody finds the key deleted, and a write that is cut off leaves the old record (#4437)
+          Seq(command("MULTI"), command("DEL", key(r.id)), command("HSET", (key(r.id) +: fields)*), command("EXEC"))
         }
       } yield ()
 
@@ -343,8 +344,14 @@ final class RedisVectorStore private (
     loop("0", 0L)
   }
 
+  /** The first error reply, also one inside the reply to an `EXEC`, which holds a reply for each of its commands. */
   private def firstError(operation: String, replies: Seq[RedisReply]): Option[LLMError] =
-    replies.collectFirst { case RedisReply.Error(message) => refused(operation, message) }
+    replies.iterator
+      .flatMap {
+        case RedisReply.Arr(items) => items
+        case reply                 => Seq(reply)
+      }
+      .collectFirst { case RedisReply.Error(message) => refused(operation, message) }
 
   private def integer(operation: String, reply: RedisReply): Result[Long] = reply match {
     case RedisReply.Integer(n) => Right(n)

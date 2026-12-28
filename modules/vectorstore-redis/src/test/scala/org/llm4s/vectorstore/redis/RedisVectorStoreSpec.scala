@@ -143,12 +143,13 @@ class RedisVectorStoreSpec extends AnyFlatSpec with Matchers with EitherValues {
     fake.named("HSET").head(1) shouldBe "v:a"
   }
 
-  it should "write each record as a DEL and an HSET of every field, in one pipeline" in {
+  it should "write each record as a transaction of a DEL and an HSET of every field, in one pipeline" in {
     val (fake, store) = fresh()
     store.upsertBatch(Seq(rec1, rec2)) shouldBe Right(())
 
     fake.pipelines shouldBe 1
-    fake.names.drop(2) shouldBe Seq("DEL", "HSET", "DEL", "HSET")
+    // without the transaction a reader can find the key deleted, and a lost connection can leave it so (#4437)
+    fake.names.drop(2) shouldBe Seq("MULTI", "DEL", "HSET", "EXEC", "MULTI", "DEL", "HSET", "EXEC")
     fake.named("DEL").map(_.tail) shouldBe Seq(Seq("llm4s-vectors:doc-1"), Seq("llm4s-vectors:doc-2"))
 
     val hset   = fake.named("HSET").head
@@ -175,9 +176,9 @@ class RedisVectorStoreSpec extends AnyFlatSpec with Matchers with EitherValues {
     val (fake, store) = fresh()
     val ids           = (1 to 1001).map(i => s"doc-$i")
     store.upsertBatch(ids.map(id => rec1.copy(id = id))) shouldBe Right(())
-    fake.pipelineSizes shouldBe Seq(1000, 1000, 2)
+    fake.pipelineSizes shouldBe Seq(2000, 2000, 4)
     fake.named("HSET").map(_(1)) shouldBe ids.map(id => s"llm4s-vectors:$id")
-    fake.names.drop(2).grouped(2).toSet shouldBe Set(Seq("DEL", "HSET"))
+    fake.names.drop(2).grouped(4).toSet shouldBe Set(Seq("MULTI", "DEL", "HSET", "EXEC"))
   }
 
   it should "send no more of a large batch after a pipeline that fails (#4425)" in {
@@ -185,7 +186,7 @@ class RedisVectorStoreSpec extends AnyFlatSpec with Matchers with EitherValues {
     val (fake, store) = fresh()
     fake.respond { case Seq("HSET", "llm4s-vectors:doc-501", _*) => refused }
     store.upsertBatch((1 to 1001).map(i => rec1.copy(id = s"doc-$i"))).left.value.message should include("OOM")
-    fake.pipelineSizes shouldBe Seq(1000, 1000)
+    fake.pipelineSizes shouldBe Seq(2000, 2000)
   }
 
   it should "ask for the index on every write, and create it again once another process has dropped it (#3025)" in {
@@ -266,6 +267,20 @@ class RedisVectorStoreSpec extends AnyFlatSpec with Matchers with EitherValues {
 
     val fake2 = new FakeRedis().enqueueResult("HSET", Left(NetworkError("down", None, "localhost:6379")))
     storeWith(fake2).upsert(rec1).left.value shouldBe a[NetworkError]
+  }
+
+  it should "report a command that fails when its transaction runs, and why a transaction was given up (#4437)" in {
+    // EXEC answers with one reply for each command, and an error among them is not an error of EXEC itself
+    val failed = RedisReply.Arr(Seq(RedisReply.Integer(1L), RedisReply.Error("ERR no such luck")))
+    processingMessage(storeWith(new FakeRedis().enqueue("EXEC", failed)).upsert(rec1)) should include("no such luck")
+
+    val refused = new FakeRedis()
+      .enqueue("HSET", RedisReply.Error("NOPERM User app has no permissions to run the 'hset' command"))
+      .enqueue("EXEC", RedisReply.Error("EXECABORT Transaction discarded because of previous errors."))
+    storeWith(refused).upsert(rec1).left.value match {
+      case e: AuthenticationError => e.message should include("hset")
+      case other                  => fail(s"expected the reason, got $other")
+    }
   }
 
   it should "report refused credentials as an authentication error" in {

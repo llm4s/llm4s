@@ -1,13 +1,16 @@
 package org.llm4s.vectorstore.redis
 
+import org.llm4s.error.AuthenticationError
 import org.llm4s.it.Tier
 import org.llm4s.it.tags.Docker
+import org.llm4s.security.Secret
 import org.llm4s.vectorstore.{ MetadataFilter, VectorRecord }
 import org.scalatest.BeforeAndAfterEach
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
 import java.net.URI
+import java.util.concurrent.{ CompletableFuture, TimeUnit }
 
 /**
  * [[RedisVectorStore]] against a real server (#1470): the same behaviour, run against Redis by
@@ -26,11 +29,12 @@ abstract class RedisVectorStoreBehaviour(envVar: String, filterQueries: Boolean)
   private val testUrl = sys.env.get(envVar).filter(_.nonEmpty)
 
   private var store: RedisVectorStore = scala.compiletime.uninitialized
+  private var index: String           = ""
 
   override def beforeEach(): Unit =
     testUrl.foreach { url =>
-      val uri    = new URI(url)
-      val index  = s"llm4s-it-${System.nanoTime()}"
+      val uri = new URI(url)
+      index = s"llm4s-it-${System.nanoTime()}"
       val config = RedisConfig(host = uri.getHost, port = if (uri.getPort > 0) uri.getPort else 6379, index = index)
       store = RedisVectorStore(config).fold(e => fail(s"Failed to create store: ${e.formatted}"), identity)
     }
@@ -137,6 +141,55 @@ abstract class RedisVectorStoreBehaviour(envVar: String, filterQueries: Boolean)
       if (filterQueries) {
         store.count() shouldBe Right(1L)
         store.count(Some(MetadataFilter.Equals("lang", "en"))) shouldBe Right(0L)
+      }
+    }
+
+    "show only whole records while two writers replace one (#4437)" in withServer {
+      val one = records.head
+      val two = VectorRecord(one.id, Array(0f, 1f, 0f), None, Map("lang" -> "fr"))
+      store.upsert(one) shouldBe Right(())
+
+      // batches that are too large for one read of the server, which serves other clients between its reads
+      val writers = Seq(one, two).map { record =>
+        CompletableFuture.supplyAsync(() =>
+          (1 to 20).map(_ => store.upsertBatch(Seq.fill(500)(record))).filter(_.isLeft)
+        )
+      }
+      val found = Iterator.continually(store.get(one.id)).takeWhile(_ => !writers.forall(_.isDone)).toList
+
+      writers.foreach(_.get(1, TimeUnit.MINUTES) shouldBe empty)
+      found should not be empty
+      found.filterNot(Set(Right(Some(one)), Right(Some(two)))).distinct shouldBe empty
+      Set(Right(Some(one)), Right(Some(two))) should contain(store.get(one.id))
+    }
+
+    "keep the old record when the new one is refused (#4437)" in withServer {
+      val uri      = new URI(testUrl.get)
+      val config   = RedisConfig(host = uri.getHost, port = if (uri.getPort > 0) uri.getPort else 6379)
+      val user     = s"llm4s-it-${System.nanoTime()}"
+      val password = "llm4s-it-password"
+      val admin    = JedisConnection(config).fold(e => fail(e.formatted), identity)
+      try {
+        // may do anything but write a hash: the DEL would be allowed, the HSET is not
+        admin
+          .execute(
+            RedisVectorStore.command("ACL", "SETUSER", user, "on", s">$password", "~*", "&*", "+@all", "-hset")
+          )
+          .map(_.text) shouldBe Right(Some("OK"))
+        store.upsert(records.head) shouldBe Right(())
+
+        val limited =
+          RedisVectorStore(config.withIndex(index).withUsername(user).withPassword(Secret(password)))
+            .fold(e => fail(e.formatted), identity)
+        try
+          limited.upsert(records.head.copy(content = Some("new"))).left.map(_.getClass) shouldBe
+            Left(classOf[AuthenticationError])
+        finally limited.close()
+
+        store.get("doc-1") shouldBe Right(Some(records.head))
+      } finally {
+        admin.execute(RedisVectorStore.command("ACL", "DELUSER", user)): Unit
+        admin.close()
       }
     }
 
