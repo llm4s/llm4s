@@ -115,10 +115,10 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
         out.started(run, Wire.result(request.id, ujson.Obj("task" -> tasks.json(task))))
         settle(task, run, outcome(run))
         val (answer, status) = tasks.read(task)(t => (t.answer, Wire.status(t.state, t.message, t.updated)))
-        answer.foreach(text =>
-          out.emit(Wire.result(request.id, Wire.artifactUpdate(task.id, task.contextId, text, false, true)))
+        out.finish(
+          answer.map(text => Wire.result(request.id, Wire.artifactUpdate(task.id, task.contextId, text, false, true))),
+          Wire.result(request.id, Wire.statusUpdate(task.id, task.contextId, status))
         )
-        out.emit(Wire.result(request.id, Wire.statusUpdate(task.id, task.contextId, status)))
 
   /** The task a message starts or resumes, and its run, started; `out` hears the run's text, when streaming. */
   private def begin(params: ujson.Obj, scope: A2aScope, out: Option[Out]): Either[RpcError, (TaskRecord, AgentRun)] =
@@ -308,6 +308,7 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
   final private class Out(write: String => Unit, id: ujson.Value):
     private var opened  = false
     private var gone    = false
+    private var over    = false
     private var held    = Vector.empty[String]
     private var fresh   = true
     private var attempt = -1
@@ -315,7 +316,15 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
 
     def direct(json: String): Unit = synchronized(send(json))
 
-    def emit(json: String): Unit = synchronized(send(json))
+    /**
+     * The whole answer, if there is one, and the final status. Text still to be written is dropped: a run waits only so
+     * long for a slow client (`AgentRun.await`), and after the whole answer it would be added to it again.
+     */
+    def finish(answer: Option[String], status: String): Unit = synchronized {
+      over = true
+      answer.foreach(send)
+      send(status)
+    }
 
     def started(run: AgentRun, task: String): Unit = synchronized {
       runRef.set(run)
@@ -342,7 +351,8 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
               id,
               Wire.artifactUpdate(task.id, task.contextId, delta.text, append = !replace, last = false)
             )
-            if opened then send(json) else held = held :+ json
+            if !opened then held = held :+ json
+            else if !over then send(json)
           }
         }
       case _ => ()
