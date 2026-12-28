@@ -198,7 +198,7 @@ object NetworkSecurity {
 
   /**
    * Check if a hostname is one of the blocked ones (`localhost` and the cloud metadata names) or a subdomain of one
-   * (case-insensitive).
+   * (case-insensitive). Trailing dots and surrounding spaces are ignored.
    *
    * @param hostname The hostname to check
    * @return true if the hostname should be blocked
@@ -206,18 +206,24 @@ object NetworkSecurity {
   def isBlockedHostname(hostname: String): Boolean = isBlockedHostname(hostname, Set.empty)
 
   /**
-   * Check if a hostname should be blocked (case-insensitive).
+   * Check if a hostname should be blocked (case-insensitive). Trailing dots and surrounding spaces are ignored
+   * for the hostname and for every blocked entry.
    *
    * @param hostname The hostname to check
    * @param additionalBlocked Hostnames to block, with their subdomains, on top of the built-in ones
    * @return true if the hostname should be blocked
    */
   def isBlockedHostname(hostname: String, additionalBlocked: Set[String]): Boolean = {
-    val normalizedHostname = hostname.toLowerCase(Locale.ROOT).trim
-    val allBlocked         = DefaultBlockedHostnames ++ additionalBlocked.map(_.toLowerCase(Locale.ROOT))
+    val normalizedHostname = normalizeHostname(hostname)
+    val allBlocked =
+      (DefaultBlockedHostnames ++ additionalBlocked).map(normalizeHostname).filter(_.nonEmpty)
 
     allBlocked.exists(blocked => normalizedHostname == blocked || normalizedHostname.endsWith(s".$blocked"))
   }
+
+  /** The one normal form hostnames and blocked entries are compared in. */
+  private def normalizeHostname(hostname: String): String =
+    hostname.trim.toLowerCase(Locale.ROOT).replaceAll("\\.+$", "")
 
   /** The URL protocols [[validateUrl(urlString:String)*]] allows. */
   private val DefaultAllowedProtocols: Set[String] = Set("http", "https")

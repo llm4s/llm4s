@@ -98,6 +98,16 @@ class NetworkSecuritySpec extends AnyFlatSpec with Matchers {
     NetworkSecurity.isBlockedHostname("api.github.com") shouldBe false
   }
 
+  it should "ignore trailing dots and surrounding spaces" in {
+    NetworkSecurity.isBlockedHostname("localhost.") shouldBe true
+    NetworkSecurity.isBlockedHostname("LOCALHOST.") shouldBe true
+    NetworkSecurity.isBlockedHostname("sub.metadata.google.internal.") shouldBe true
+    NetworkSecurity.isBlockedHostname("api.internal.example.", Set("internal.example")) shouldBe true
+    NetworkSecurity.isBlockedHostname("internal.example", Set(" internal.example. ")) shouldBe true
+    NetworkSecurity.isBlockedHostname("example.com", Set(".")) shouldBe false
+    NetworkSecurity.isBlockedHostname("example.com.") shouldBe false
+  }
+
   it should "support additional blocked hostnames" in {
     val additional = Set("evil.com", "malware.net")
     NetworkSecurity.isBlockedHostname("evil.com", additional) shouldBe true
@@ -110,6 +120,17 @@ class NetworkSecuritySpec extends AnyFlatSpec with Matchers {
     NetworkSecurity.validateUrl("http://localhost:8080/api") match {
       case Left(error) => error.message should include("localhost")
       case Right(_)    => fail("Expected localhost URL to be rejected")
+    }
+  }
+
+  it should "reject a trailing dot host blocked by name before any DNS lookup" in {
+    NetworkSecurity.validateUrl(
+      "https://internal.example.invalid./",
+      Set("internal.example.invalid"),
+      Set("https")
+    ) match {
+      case Left(error: org.llm4s.error.ValidationError) => error.message should include("blocked")
+      case other                                        => fail(s"expected a ValidationError, got $other")
     }
   }
 
