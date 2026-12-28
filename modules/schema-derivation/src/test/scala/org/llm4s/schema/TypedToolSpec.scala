@@ -357,7 +357,7 @@ class TypedToolSpec extends AnyFlatSpec with Matchers {
 
   it should "decode UUID arguments from strings and report invalid UUID text at its field" in {
     val tool = built(Tool.of[UuidTicket, String]("uuid", "A ticket identifier")(ticket => Right(ticket.id.toString)))
-    val id = java.util.UUID.fromString("123e4567-e89b-12d3-a456-426614174000")
+    val id   = java.util.UUID.fromString("123e4567-e89b-12d3-a456-426614174000")
     tool.execute(ujson.Obj("id" -> id.toString)) shouldBe Right(ujson.Str(id.toString))
     tool.execute(ujson.Obj("id" -> "not-a-uuid")) match {
       case Left(ToolCallError.InvalidArguments("uuid", List(TypeMismatch("id", "string", received)))) =>
