@@ -424,6 +424,21 @@ final class QdrantVectorStore private (
       .map(e => ProcessingError("qdrant-store", s"Failed to list: ${Redaction.scrubKnown(e.getMessage)}"))
       .flatMap(identity)
 
+  /**
+   * Every record, in point-id order (#4419): each page continues from the scroll's `next_page_offset`, so the walk is
+   * linear, where `list` by offset scrolls from the first point for every page. A collection that does not exist yet
+   * has no records.
+   */
+  override private[llm4s] def foreachPage(pageSize: Int)(visit: Seq[VectorRecord] => Result[Unit]): Result[Long] =
+    VectorStore.Cursor.checked(pageSize)(VectorStore.Cursor.walk[ujson.Value](None) { next =>
+      Try(scrollPage(next, pageSize, ujson.True, withVector = true, None).map {
+        case None                      => (Seq.empty, None)
+        case Some((points, following)) => (points.map(pointToRecord), following)
+      }).toEither.left
+        .map(e => ProcessingError("qdrant-store", s"Failed to list: ${Redaction.scrubKnown(e.getMessage)}"))
+        .flatMap(identity)
+    }(visit))
+
   override def clear(): Result[Unit] =
     // Delete collection - it will be recreated on next upsert; one that does not exist is already clear
     httpClient

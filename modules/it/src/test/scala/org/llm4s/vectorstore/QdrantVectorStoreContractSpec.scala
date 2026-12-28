@@ -21,6 +21,7 @@ import scala.util.Try
  */
 @Docker
 class QdrantVectorStoreContractSpec extends AnyFunSuite with VectorStoreContract {
+  override protected def foreachPageByCursor: Boolean = true
 
   protected def newStore(): VectorStore = {
     val url = sys.env.get("QDRANT_TEST_URL").filter(_.nonEmpty)

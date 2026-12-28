@@ -61,6 +61,9 @@ final class ElasticsearchVectorStore private (
   override def list(limit: Int, offset: Int, filter: Option[MetadataFilter]): Result[Seq[VectorRecord]] =
     store.list(limit, offset, filter)
 
+  override private[llm4s] def foreachPage(pageSize: Int)(visit: Seq[VectorRecord] => Result[Unit]): Result[Long] =
+    store.foreachPage(pageSize)(visit)
+
   /** Closes the HTTP client when this store created it; a client passed in belongs to the caller. */
   override def close(): Unit = store.close()
 }

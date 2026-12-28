@@ -1,6 +1,6 @@
 package org.llm4s.vectorstore
 
-import org.llm4s.error.ValidationError
+import org.llm4s.error.{ ProcessingError, ValidationError }
 import org.llm4s.types.Result
 
 import java.time.Instant
@@ -147,6 +147,95 @@ trait VectorStore {
    * Close the store and release resources.
    */
   def close(): Unit
+
+  /**
+   * Visit every record of the store, `pageSize` at a time, and return how many were visited (#4419). It stops at the
+   * first error the store or `visit` returns, with the pages before it visited. `RAG.rebuildKeywordIndex` reads the
+   * store this way.
+   *
+   * This default reads [[list]] page after page by offset. That costs a store whose `list` reads from its first record
+   * on every page more for each page, and fails on a store that caps how far `list` reads; and a record deleted while
+   * it runs shifts the pages after it, so a record can be missed. The stores in llm4s override it with a cursor that
+   * continues after the last record read: the SQLite and PostgreSQL stores by id, Elasticsearch and OpenSearch with
+   * `search_after`, Qdrant with its scroll offset and Redis by write sequence. Through a cursor, a record that exists
+   * from the start to the end of the walk is visited exactly once; one written or deleted while it runs may or may not
+   * be.
+   */
+  private[llm4s] def foreachPage(pageSize: Int)(visit: Seq[VectorRecord] => Result[Unit]): Result[Long] =
+    VectorStore.pagesByOffset(this, pageSize)(visit)
+}
+
+private[llm4s] object VectorStore {
+
+  /** [[VectorStore.foreachPage]] by `list` offset: the default, for a store without a cursor. */
+  def pagesByOffset(store: VectorStore, pageSize: Int)(visit: Seq[VectorRecord] => Result[Unit]): Result[Long] = {
+    @scala.annotation.tailrec
+    def fromPage(offset: Int, visited: Long): Result[Long] =
+      store.list(pageSize, offset) match {
+        case Left(error) => Left(error)
+        case Right(records) =>
+          val after = if (records.isEmpty) Right(()) else visit(records)
+          after match {
+            case Left(error) => Left(error)
+            case Right(_) =>
+              val total = visited + records.size
+              if (records.size < pageSize) Right(total)
+              else if (offset.toLong + records.size > Int.MaxValue)
+                Left(
+                  ProcessingError(
+                    "vector-store-pages",
+                    s"the store holds more than ${Int.MaxValue} records, past what list can page through; " +
+                      s"$total were visited"
+                  )
+                )
+              else fromPage(offset + records.size, total)
+          }
+      }
+    Cursor.checked(pageSize)(fromPage(0, 0L))
+  }
+
+  /**
+   * A cursor walk's shared rules: `pageSize` must be positive, and a page that comes back with fewer records than asked
+   * for is the last.
+   */
+  object Cursor {
+
+    def checked(pageSize: Int)(walk: => Result[Long]): Result[Long] =
+      if (pageSize <= 0) Left(ValidationError("pageSize", s"must be positive, got $pageSize")) else walk
+
+    /**
+     * Walk `next` from `start`: each call returns a page and the cursor after it, `None` once the store has no more.
+     * `visit` sees every non-empty page; the walk stops at the first error. A cursor that comes back unchanged would
+     * read the same page forever, so it is refused.
+     */
+    def walk[C](start: Option[C])(next: Option[C] => Result[(Seq[VectorRecord], Option[C])])(
+      visit: Seq[VectorRecord] => Result[Unit]
+    ): Result[Long] = {
+      @scala.annotation.tailrec
+      def loop(at: Option[C], visited: Long, first: Boolean): Result[Long] =
+        if (!first && at.isEmpty) Right(visited)
+        else
+          next(at) match {
+            case Left(error) => Left(error)
+            case Right((records, following)) =>
+              (if (records.isEmpty) Right(()) else visit(records)) match {
+                case Left(error) => Left(error)
+                case Right(_) =>
+                  val total = visited + records.size
+                  if (following.isEmpty) Right(total)
+                  else if (following == at)
+                    Left(
+                      ProcessingError(
+                        "vector-store-pages",
+                        s"the store's cursor did not move past ${following.get}; $total records were visited"
+                      )
+                    )
+                  else loop(following, total, first = false)
+              }
+          }
+      loop(start, 0L, first = true)
+    }
+  }
 }
 
 /**

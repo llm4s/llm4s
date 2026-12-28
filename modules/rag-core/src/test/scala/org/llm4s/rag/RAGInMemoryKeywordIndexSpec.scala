@@ -3,10 +3,12 @@ package org.llm4s.rag
 import ch.qos.logback.classic.spi.ILoggingEvent
 import ch.qos.logback.classic.{ Level, Logger => LogbackLogger }
 import ch.qos.logback.core.read.ListAppender
+import org.llm4s.error.{ ConfigurationError, ProcessingError }
 import org.llm4s.llmconnect.EmbeddingClient
 import org.llm4s.llmconnect.model.{ EmbeddingRequest, EmbeddingResponse }
 import org.llm4s.llmconnect.provider.EmbeddingProvider
 import org.llm4s.model.ModelRegistryService
+import org.llm4s.rag.loader.{ Document, DocumentLoaders }
 import org.llm4s.rag.permissions._
 import org.llm4s.types.Result
 import org.llm4s.vectorstore._
@@ -19,7 +21,7 @@ import scala.jdk.CollectionConverters._
 
 /**
  * A keyword index kept in memory beside a vector store that outlives the process (#4419): the build warns, naming the
- * store and the ways to keep the keyword index.
+ * store and the ways to keep the keyword index, and `rebuildKeywordIndex` refills it from the vector store.
  */
 class RAGInMemoryKeywordIndexSpec extends AnyFlatSpec with Matchers {
 
@@ -143,6 +145,7 @@ class RAGInMemoryKeywordIndexSpec extends AnyFlatSpec with Matchers {
       val logged = keywordWarnings(warnings(build(RAGConfig.default.withVectorStore(store)).close()))
       logged should have size 1
       logged.head should include(classOf[SQLiteVectorStore].getName)
+      logged.head should include("rag.rebuildKeywordIndex()")
       // withSQLite keeps the keyword index in a file beside the vectors
       keywordWarnings(
         warnings(build(RAGConfig.default.withSQLite(tempDir().resolve("rag.db").toString)).close())
@@ -180,5 +183,127 @@ class RAGInMemoryKeywordIndexSpec extends AnyFlatSpec with Matchers {
         RAG.inMemoryKeywordIndexWarning(RAGConfig.default.withVectorStore(anonymous), searcher(anonymous, keywords))
       warning.get should include(s"beside ${anonymous.getClass.getName}, which")
     } finally { keywords.close(); store.close() }
+  }
+
+  // ---- rebuildKeywordIndex
+
+  /** `inner`, counting the documents each `indexBatch` writes. */
+  final private class CountingKeywords(inner: KeywordIndex) extends KeywordIndex {
+    var written: Int                                         = 0
+    def index(doc: KeywordDocument): Result[Unit]            = inner.index(doc)
+    def indexBatch(docs: Seq[KeywordDocument]): Result[Unit] = { written += docs.size; inner.indexBatch(docs) }
+    def search(query: String, topK: Int, filter: Option[MetadataFilter]): Result[Seq[KeywordSearchResult]] =
+      inner.search(query, topK, filter)
+    def searchWithHighlights(
+      query: String,
+      topK: Int,
+      snippetLength: Int,
+      filter: Option[MetadataFilter]
+    ): Result[Seq[KeywordSearchResult]] = inner.searchWithHighlights(query, topK, snippetLength, filter)
+    def get(id: String): Result[Option[KeywordDocument]] = inner.get(id)
+    def delete(id: String): Result[Unit]                 = inner.delete(id)
+    def deleteBatch(ids: Seq[String]): Result[Unit]      = inner.deleteBatch(ids)
+    def deleteByPrefix(prefix: String): Result[Long]     = inner.deleteByPrefix(prefix)
+    def count(): Result[Long]                            = inner.count()
+    def clear(): Result[Unit]                            = inner.clear()
+    def close(): Unit                                    = inner.close()
+    def stats(): Result[KeywordIndexStats]               = inner.stats()
+  }
+
+  "rebuildKeywordIndex" should "give a restarted pipeline its keywords back from the vector store (#4419)" in {
+    val store = durableStore()
+    try {
+      val docs  = Seq(Document("cats", "The cat sat on the mat."), Document("dogs", "The dog chewed a bone."))
+      val first = build(RAGConfig.default.withVectorStore(store))
+      try ok(first.sync(DocumentLoaders.fromDocuments(docs))).added shouldBe 2
+      finally first.close()
+
+      // a new process over the same vector store: its keyword index starts empty
+      val restarted = build(RAGConfig.default.withVectorStore(store).keywordOnly)
+      try {
+        ok(restarted.query("cat mat")) shouldBe empty
+
+        restarted.rebuildKeywordIndex() shouldBe Right(2L)
+
+        ok(restarted.query("cat mat")).map(_.metadata("docId")) shouldBe Seq("cats")
+        // the metadata came along, so a filtered keyword search still works
+        ok(restarted.query("bone", RAGQueryOptions.default.withFilter(MetadataFilter.Equals("docId", "dogs"))))
+          .map(_.metadata("docId")) shouldBe Seq("dogs")
+        // running it again replaces nothing and adds nothing
+        restarted.rebuildKeywordIndex() shouldBe Right(2L)
+        restarted.hybridSearcher.keywordIndex.count() shouldBe Right(2L)
+      } finally restarted.close()
+    } finally store.close()
+  }
+
+  it should "page through the vector store, skip records without content, and write only entries that differ (#4419)" in {
+    val vectors  = ok(VectorStoreFactory.inMemory())
+    val keywords = new CountingKeywords(ok(KeywordIndex.inMemory()))
+    try {
+      val withText = (1 to 5).map(i => VectorRecord(s"r$i", Array(1f, 0f), Some(s"text number $i"), Map("n" -> s"$i")))
+      ok(vectors.upsertBatch(withText :+ VectorRecord("blank", Array(0f, 1f), None, Map.empty)))
+
+      RAG.copyToKeywordIndex(vectors, keywords, pageSize = 2) shouldBe Right(5L)
+      keywords.written shouldBe 5
+      keywords.count() shouldBe Right(5L)
+      keywords.get("blank") shouldBe Right(None)
+      keywords.get("r5") shouldBe Right(Some(KeywordDocument("r5", "text number 5", Map("n" -> "5"))))
+
+      // a second run finds every entry identical and writes none (a replace scans SQLite's whole FTS table)
+      RAG.copyToKeywordIndex(vectors, keywords, pageSize = 6) shouldBe Right(5L)
+      keywords.written shouldBe 5
+
+      // a chunk whose text or metadata changed is written again, and only that one
+      ok(vectors.upsert(VectorRecord("r2", Array(1f, 0f), Some("new words"), Map("n" -> "2"))))
+      ok(vectors.upsert(VectorRecord("r3", Array(1f, 0f), Some("text number 3"), Map("n" -> "three"))))
+      RAG.copyToKeywordIndex(vectors, keywords, pageSize = 100) shouldBe Right(5L)
+      keywords.written shouldBe 7
+      keywords.get("r2").map(_.map(_.content)) shouldBe Right(Some("new words"))
+
+      // an entry for a chunk the vector store no longer holds stays, as the guide says
+      ok(vectors.delete("r4"))
+      RAG.copyToKeywordIndex(vectors, keywords, pageSize = 100) shouldBe Right(4L)
+      keywords.get("r4").map(_.isDefined) shouldBe Right(true)
+    } finally { keywords.close(); vectors.close() }
+  }
+
+  it should "say how far it got and point to a durable keyword index when the store cannot list that far (#4419)" in {
+    val vectors  = new OffsetOnlyVectorStore(ok(VectorStoreFactory.inMemory()), cap = 25)
+    val keywords = ok(KeywordIndex.inMemory())
+    try {
+      ok(vectors.upsertBatch((1 to 40).map(i => VectorRecord(f"r$i%02d", Array(1f, 0f), Some(s"text $i")))))
+      RAG.copyToKeywordIndex(vectors, keywords, pageSize = 10) match {
+        case Left(error: ProcessingError) =>
+          error.message should include("stopped after indexing 20 chunks")
+          error.message should include("Result window is too large")
+          error.message should include("withKeywordIndex")
+          error.message should include("keywordIndexPath")
+        case other => fail(s"expected a ProcessingError, got $other")
+      }
+      keywords.count() shouldBe Right(20L)
+    } finally { keywords.close(); vectors.close() }
+  }
+
+  it should "return the error of a keyword index or a vector store that fails (#4419)" in {
+    val vectors  = ok(VectorStoreFactory.inMemory())
+    val keywords = ok(KeywordIndex.inMemory())
+    ok(vectors.upsert(VectorRecord("r1", Array(1f), Some("text"), Map.empty)))
+    keywords.close()
+    RAG.copyToKeywordIndex(vectors, keywords, pageSize = 10).isLeft shouldBe true
+
+    val freshKeywords = ok(KeywordIndex.inMemory())
+    vectors.close()
+    try RAG.copyToKeywordIndex(vectors, freshKeywords, pageSize = 10).isLeft shouldBe true
+    finally freshKeywords.close()
+  }
+
+  it should "be refused on a permission-aware pipeline (#4419)" in {
+    val rag = build(RAGConfig.default.withSearchIndex(NoIndex).vectorOnly)
+    try
+      rag.rebuildKeywordIndex() match {
+        case Left(error: ConfigurationError) => error.message should include("withSearchIndex")
+        case other                           => fail(s"expected a ConfigurationError, got $other")
+      }
+    finally rag.close()
   }
 }

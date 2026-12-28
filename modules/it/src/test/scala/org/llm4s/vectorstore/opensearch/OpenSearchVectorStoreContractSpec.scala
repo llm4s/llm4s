@@ -22,6 +22,7 @@ import scala.util.Try
 @Docker
 @SearchEngines
 class OpenSearchVectorStoreContractSpec extends AnyFunSuite with VectorStoreContract {
+  override protected def foreachPageByCursor: Boolean = true
 
   protected def newStore(): VectorStore = {
     val url = sys.env.get("OPENSEARCH_TEST_URL").filter(_.nonEmpty)

@@ -58,6 +58,14 @@ def qdrantPipeline(build: RAGConfig => Result[RAG]): Result[Unit] =
   it builds such a keyword index itself; one you pass, as in the example above, is yours to keep in step, and gets no
   warning. Give the keyword leg a store that outlives the process too (`withKeywordIndex` with a durable index,
   `keywordIndexPath` or `withPgHybrid`), or search with `vectorOnly`.
+- **Rebuilding the keyword index.** `rag.rebuildKeywordIndex()` indexes every chunk the vector store holds into the
+  keyword index, from its stored content and metadata, and returns how many it indexed. Run it before the pipeline
+  serves or ingests, with no other process writing to the store: a chunk deleted or re-ingested while it runs can
+  have its old text put back, and nothing removes it later. It skips a chunk whose entry is already identical, so a
+  second run is quick, and it never removes an entry for a chunk the vector store no longer holds, which matters for
+  a durable keyword index. The stores in llm4s are read by cursor, all of them however large; a store of your own is
+  read by `list` offset, which fails on one that caps how far `list` reads (as Elasticsearch, OpenSearch and Redis do
+  past 10,000 records): give such a pipeline a durable keyword index instead.
 - **Precedence.** `withVectorStore` replaces `withSQLite`, `withPgVector` and `withPgHybrid`, and each of those, set
   later, replaces it; `withPgHybrid`'s Postgres keyword index is built only beside its own pgvector store, so to use
   `PgKeywordIndex` with another vector store, pass it to `withKeywordIndex`.

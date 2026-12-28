@@ -206,6 +206,22 @@ final private[vectorstore] class SearchIndexStore(
           case Some(json) => parse("list")(hits(json).map(toRecord))
         }
 
+  /**
+   * Every record, in `list`'s order (#4419): each page asks for the records after the last one's sort values
+   * (`search_after`), so the walk reads past `max_result_window` (10,000 by default), where `list` by offset stops.
+   */
+  override private[llm4s] def foreachPage(pageSize: Int)(visit: Seq[VectorRecord] => Result[Unit]): Result[Long] =
+    VectorStore.Cursor.checked(pageSize)(VectorStore.Cursor.walk[ujson.Value](None) { after =>
+      postOptional("list", s"$indexUrl/_search", ElasticsearchQueries.pageAfter(pageSize, after)).flatMap {
+        case None => Right((Seq.empty, None))
+        case Some(json) =>
+          parse("list") {
+            val page = hits(json)
+            (page.map(toRecord), if (page.size < pageSize) None else page.lastOption.map(_("sort")))
+          }
+      }
+    }(visit))
+
   override def stats(): Result[VectorStoreStats] =
     indexExists().flatMap {
       case false => Right(VectorStoreStats(totalRecords = 0L))

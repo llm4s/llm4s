@@ -958,3 +958,71 @@ class QdrantVectorStoreHttpSpec extends AnyFlatSpec with Matchers with MockFacto
     (mockClient.onPut _).verify(*, *, *, *).never()
   }
 }
+
+class QdrantVectorStoreForeachPageSpec extends AnyFlatSpec with Matchers with MockFactory {
+
+  private val collectionsUrl = "http://localhost:6333/collections/test_collection"
+  private val pointsUrl      = s"$collectionsUrl/points"
+
+  private def response(body: String) = Right(HttpResponse(200, body, Map.empty))
+
+  private def point(id: String, uuid: String) =
+    s"""{ "id": "$uuid", "vector": [1.0, 0.5], "payload": { "llm4s_id": "$id", "content": "text of $id" } }"""
+
+  "foreachPage" should "follow the scroll's next_page_offset, every point once, never scrolling from the start again (#4419)" in {
+    val http = stub[StubbedHttpCalls]
+    (http.onGet _).when(collectionsUrl, *, *, *).returns(Right(HttpResponse(404, "Not found", Map.empty)))
+    val store = QdrantVectorStore(QdrantVectorStore.Config("localhost", 6333, "test_collection"), http)
+      .fold(e => fail(e.formatted), identity)
+
+    val second = "00000000-0000-0000-0000-000000000003"
+    (http.onPost _)
+      .when(where { (url: String, _: Map[String, String], body: String, _: scala.concurrent.duration.FiniteDuration) =>
+        url == s"$pointsUrl/scroll" && !ujson.read(body).obj.contains("offset")
+      })
+      .returns(
+        response(
+          s"""{ "result": { "points": [${point("a", "00000000-0000-0000-0000-000000000001")}, ${point(
+              "b",
+              "00000000-0000-0000-0000-000000000002"
+            )}], "next_page_offset": "$second" } }"""
+        )
+      )
+    (http.onPost _)
+      .when(where { (url: String, _: Map[String, String], body: String, _: scala.concurrent.duration.FiniteDuration) =>
+        url == s"$pointsUrl/scroll" && ujson.read(body).obj.get("offset").contains(ujson.Str(second))
+      })
+      .returns(response(s"""{ "result": { "points": [${point("c", second)}], "next_page_offset": null } }"""))
+
+    val seen = scala.collection.mutable.ArrayBuffer.empty[VectorRecord]
+    store.foreachPage(2) { page =>
+      seen ++= page
+      Right(())
+    } shouldBe Right(3L)
+    seen.map(r => (r.id, r.content)).toSeq shouldBe Seq("a", "b", "c").map(id => (id, Some(s"text of $id")))
+
+    (http.onPost _)
+      .verify(where {
+        (url: String, _: Map[String, String], body: String, _: scala.concurrent.duration.FiniteDuration) =>
+          val json = ujson.read(body)
+          url == s"$pointsUrl/scroll" && json("limit").num == 2 && json("with_vector").bool && !json.obj
+            .contains("offset")
+      })
+      .once()
+    (http.onPost _)
+      .verify(where {
+        (url: String, _: Map[String, String], body: String, _: scala.concurrent.duration.FiniteDuration) =>
+          url == s"$pointsUrl/scroll" && ujson.read(body).obj.get("offset").contains(ujson.Str(second))
+      })
+      .once()
+  }
+
+  it should "visit nothing when the collection does not exist yet (#4419)" in {
+    val http = stub[StubbedHttpCalls]
+    (http.onGet _).when(collectionsUrl, *, *, *).returns(Right(HttpResponse(404, "Not found", Map.empty)))
+    (http.onPost _).when(s"$pointsUrl/scroll", *, *, *).returns(Right(HttpResponse(404, "Not found", Map.empty)))
+    val store = QdrantVectorStore(QdrantVectorStore.Config("localhost", 6333, "test_collection"), http)
+      .fold(e => fail(e.formatted), identity)
+    store.foreachPage(10)(_ => fail("no page")) shouldBe Right(0L)
+  }
+}

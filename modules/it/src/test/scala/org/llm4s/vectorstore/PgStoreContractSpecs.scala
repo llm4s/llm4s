@@ -51,10 +51,11 @@ private object PgContractTables {
 /** `PgVectorStore` against pgvector passes [[VectorStoreContract]] (#3000). */
 @Docker
 class PgVectorStoreContractSpec extends AnyFunSuite with VectorStoreContract {
-  override protected def supportsRanges: Boolean   = true
-  override protected def supportsTimes: Boolean    = true
-  override protected def supportsIntegers: Boolean = true
-  override protected def supportsLists: Boolean    = true
+  override protected def foreachPageByCursor: Boolean = true
+  override protected def supportsRanges: Boolean      = true
+  override protected def supportsTimes: Boolean       = true
+  override protected def supportsIntegers: Boolean    = true
+  override protected def supportsLists: Boolean       = true
 
   protected def newStore(): VectorStore =
     PgContractTables.open("v", base => Seq(base)) { (url, table) =>

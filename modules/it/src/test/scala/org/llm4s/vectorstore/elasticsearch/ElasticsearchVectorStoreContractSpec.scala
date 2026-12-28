@@ -22,6 +22,7 @@ import scala.util.Try
 @Docker
 @SearchEngines
 class ElasticsearchVectorStoreContractSpec extends AnyFunSuite with VectorStoreContract {
+  override protected def foreachPageByCursor: Boolean = true
 
   protected def newStore(): VectorStore = {
     val url = sys.env.get("ELASTICSEARCH_TEST_URL").filter(_.nonEmpty)
