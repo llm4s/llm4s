@@ -192,28 +192,27 @@ final case class WebCrawlerLoader(
               return LoadResult.skipped(fetchUrl, s"Redirected outside the crawl, to $finalNormalized")
             if (visitedTargets.contains(finalNormalized) || (visited.contains(finalNormalized) && depth > 0))
               return LoadResult.skipped(fetchUrl, s"Redirected to $finalNormalized, already crawled")
-            val checkTargetRobots =
-              config.respectRobotsTxt &&
-                UrlNormalizer.extractDomain(finalNormalized) != UrlNormalizer.extractDomain(fetchUrl)
-            if (checkTargetRobots)
-              RobotsTxtParser.rulesFor(finalUrl, config.userAgent, config.timeout, config.urlPolicy) match {
-                case Right(rules) if !rules.isAllowed(WebCrawlerLoader.robotsPath(finalUrl)) =>
-                  return LoadResult.skipped(fetchUrl, s"Redirect target $finalNormalized blocked by robots.txt")
-                case Right(_)     => ()
-                case Left(reason) =>
-                  // unreachable is not a disallow: an unnamed failure, as for the page's own robots.txt, so the
-                  // crawl counts as incomplete and RAG.sync deletes nothing on a transient outage
-                  return LoadResult.failure(
-                    fetchUrl,
-                    NetworkError(
-                      s"robots.txt of redirect target $finalNormalized unreachable: $reason",
-                      None,
-                      "robots.txt"
-                    )
-                  )
-              }
-            visited += finalNormalized
           }
+          // on any redirect (#4431): one to the same host can lead to a disallowed path, and so can one that only adds
+          // a slash or a query, which the normalized URLs do not show
+          if (config.respectRobotsTxt && finalUrl != fetchUrl)
+            RobotsTxtParser.rulesFor(finalUrl, config.userAgent, config.timeout, config.urlPolicy) match {
+              case Right(rules) if !rules.isAllowed(WebCrawlerLoader.robotsPath(finalUrl)) =>
+                return LoadResult.skipped(fetchUrl, s"Redirect target $finalNormalized blocked by robots.txt")
+              case Right(_)     => ()
+              case Left(reason) =>
+                // unreachable is not a disallow: an unnamed failure, as for the page's own robots.txt, so the
+                // crawl counts as incomplete and RAG.sync deletes nothing on a transient outage
+                return LoadResult.failure(
+                  fetchUrl,
+                  NetworkError(
+                    s"robots.txt of redirect target $finalNormalized unreachable: $reason",
+                    None,
+                    "robots.txt"
+                  )
+                )
+            }
+          visited += finalNormalized
           visitedTargets += finalNormalized
 
           // Extract content and links, relative to the page the server answered with

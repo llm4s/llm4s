@@ -405,6 +405,53 @@ class WebCrawlerLoaderSpec extends AnyFlatSpec with Matchers with BeforeAndAfter
     }
   }
 
+  /** Crawls a page linking to `link` on a site that disallows `/private/` and every query. */
+  private def crawlLinkTo(link: String, config: CrawlerConfig = noDelay)(routes: (String, Reply)*): Seq[LoadResult] =
+    withServer(
+      Seq(
+        "/robots.txt" -> Reply(200, "User-agent: *\nDisallow: /private/\nDisallow: /*?\n"),
+        "/"           -> html(s"<html><body><p>home</p><a href='$link'>link</a></body></html>")
+      ) ++ routes*
+    )(site => WebCrawlerLoader(Seq(s"${site.baseUrl}/"), config.withUrlPolicy(loopbackPolicy)).load().toList)
+
+  private def contents(results: Seq[LoadResult]): String =
+    results.collect { case LoadResult.Success(doc) => doc.content }.mkString(" ")
+
+  it should "skip a same-host redirect to a disallowed page, and not follow its links (#4431)" in {
+    val results = crawlLinkTo("/go")(
+      "/go"           -> redirect("/private/page"),
+      "/private/page" -> html("<html><body><p>secret</p><a href='/below'>below</a></body></html>"),
+      "/below"        -> html("<html><body><p>linked from secret</p></body></html>")
+    )
+    (contents(results) should not).include("secret")
+    results.collect { case s: LoadResult.Skipped => s.reason }.mkString should include("blocked by robots.txt")
+  }
+
+  it should "skip a trailing-slash redirect into a disallowed directory (#4431)" in {
+    val results = crawlLinkTo("/private")(
+      "/private"  -> redirect("/private/", status = 301),
+      "/private/" -> html("<html><body><p>secret</p></body></html>")
+    )
+    (contents(results) should not).include("secret")
+    results.collect { case s: LoadResult.Skipped => s.reason }.mkString should include("blocked by robots.txt")
+  }
+
+  it should "match a redirect target's query against the rules (#4431)" in {
+    val results = crawlLinkTo("/page")(
+      "/page"  -> redirect("/other?session=1"),
+      "/other" -> html("<html><body><p>secret</p></body></html>")
+    )
+    (contents(results) should not).include("secret")
+  }
+
+  it should "load a same-host redirect to an allowed page, or to any page with robots.txt off (#4431)" in {
+    val page = html("<html><body><p>target page</p></body></html>")
+    contents(crawlLinkTo("/go")("/go" -> redirect("/open"), "/open" -> page)) should include("target page")
+    contents(
+      crawlLinkTo("/go", noDelay.withRobotsTxt(false))("/go" -> redirect("/private/page"), "/private/page" -> page)
+    ) should include("target page")
+  }
+
   "delayBeforeFetch" should "cap a robots.txt crawl-delay at the configured maximum" in {
     WebCrawlerLoader.delayBeforeFetch(
       configDelay = 500.millis,
