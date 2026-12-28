@@ -87,8 +87,8 @@ class MCPToolRegistry(
   private val mcpClients: ConcurrentHashMap[String, MCPClient]  = new ConcurrentHashMap()
   private val toolCache: ConcurrentHashMap[String, CachedTools] = new ConcurrentHashMap()
   // A server's last failures: how many in a row, and when it may be dialled again (#3080)
-  private val failures: ConcurrentHashMap[String, FailedRefresh]     = new ConcurrentHashMap()
-  private val refreshLocks: ConcurrentHashMap[String, ReentrantLock] = new ConcurrentHashMap()
+  private val failures: ConcurrentHashMap[String, FailedRefresh]          = new ConcurrentHashMap()
+  private[mcp] val refreshLocks: ConcurrentHashMap[String, ReentrantLock] = new ConcurrentHashMap()
   // held while a server's client is closed, by `closeMCPClients`: it does not always hold the server's refresh lock too
   private val closeLocks: ConcurrentHashMap[String, ReentrantLock] = new ConcurrentHashMap()
   // each server's pinned tool definitions (#3405), kept when its client is replaced or closed

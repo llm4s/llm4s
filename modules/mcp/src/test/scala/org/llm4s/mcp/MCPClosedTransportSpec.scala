@@ -341,11 +341,15 @@ class MCPClosedTransportSpec extends AnyFlatSpec with TestTimeLimit with Matcher
   private def greet(transport: StreamableHTTPTransportImpl): Unit =
     transport.sendRequest(JsonRpcRequest("2.0", "h", "initialize", Some(ujson.Obj()))).isRight shouldBe true
 
-  /**
-   * A transport with two sessions to end: the key could not be read when `s2` had replaced `s1`. `keys` is what its
-   * provider answers from now on.
-   */
   private def withTwoSessions(
+    body: (SessionServer, StreamableHTTPTransportImpl, AtomicReference[() => ApiKey]) => Unit
+  ): Unit = withSessions(2)(body)
+
+  /**
+   * A transport with `count` sessions to end, `s1` and on: the key could not be read whenever a new one had replaced
+   * another. `keys` is what its provider answers from now on.
+   */
+  private def withSessions(count: Int)(
     body: (SessionServer, StreamableHTTPTransportImpl, AtomicReference[() => ApiKey]) => Unit
   ): Unit = withSessionServer { (server, url) =>
     val keys      = new AtomicReference[() => ApiKey](() => ApiKey("k"))
@@ -354,12 +358,14 @@ class MCPClosedTransportSpec extends AnyFlatSpec with TestTimeLimit with Matcher
     val transport = new StreamableHTTPTransportImpl(url, "two", 10.seconds, http)
     Using.resource(new AutoCloseable { def close(): Unit = transport.close() }) { _ =>
       greet(transport)
-      // read once for the handshake itself, and then for the end of the session it replaced
-      val reads = new AtomicInteger()
-      keys.set(() => if (reads.incrementAndGet() == 2) throw new IllegalStateException("no key now") else ApiKey("k"))
-      greet(transport)
+      (2 to count).foreach { _ =>
+        // read once for the handshake itself, and then for the end of each session replaced so far
+        val reads = new AtomicInteger()
+        keys.set(() => if (reads.incrementAndGet() >= 2) throw new IllegalStateException("no key now") else ApiKey("k"))
+        greet(transport)
+      }
       keys.set(() => ApiKey("k"))
-      server.opened.get shouldBe 2
+      server.opened.get shouldBe count
       server.ended.asScala shouldBe empty
       body(server, transport, keys)
     }
@@ -371,15 +377,16 @@ class MCPClosedTransportSpec extends AnyFlatSpec with TestTimeLimit with Matcher
       eventually(server.ended.asScala.toSeq shouldBe Seq("s1"))
     }
 
-  "Closing a transport that has several sessions to end" should "wait for them together, a second at most" in
-    withTwoSessions { (server, transport, _) =>
+  "Closing a transport that has several sessions to end" should "wait for them together, not for one after the other" in
+    withSessions(8) { (server, transport, _) =>
       val answer = new CountDownLatch(1)
-      server.beforeEnd = () => answer.await(8, TimeUnit.SECONDS): Unit
+      server.beforeEnd = () => answer.await(20, TimeUnit.SECONDS): Unit
       Using.resource(new AutoCloseable { def close(): Unit = answer.countDown() }) { _ =>
         val began = System.nanoTime()
         transport.close()
-        (System.nanoTime() - began).nanos should be < 1900.millis // one after the other they would take two seconds
-        eventually(server.ended.asScala.toSet shouldBe Set("s1", "s2"))
+        // one after the other they would take eight seconds: far from the one it is, for a machine that is busy
+        (System.nanoTime() - began).nanos should be < 6.seconds
+        eventually(server.ended.asScala.toSet shouldBe (1 to 8).map(n => s"s$n").toSet)
       }
     }
 
@@ -404,10 +411,11 @@ class MCPClosedTransportSpec extends AnyFlatSpec with TestTimeLimit with Matcher
       server.beforeEnd = () => answer.await(20, TimeUnit.SECONDS): Unit
       Using.resource(new AutoCloseable { def close(): Unit = { answer.countDown(); transport.close() } }) { _ =>
         val began = System.nanoTime()
-        (1 to 7).foreach(_ => greet(transport))
+        (1 to 13).foreach(_ => greet(transport))
         transport.sendRequest(list).isRight shouldBe true
-        (System.nanoTime() - began).nanos should be < 4.seconds // a wait of a second for each would make it six
-        eventually(server.ended.asScala should have size 6)
+        // a wait of a second for each would make it twelve
+        (System.nanoTime() - began).nanos should be < 9.seconds
+        eventually(server.ended.asScala should have size 12)
       }
     }
 
