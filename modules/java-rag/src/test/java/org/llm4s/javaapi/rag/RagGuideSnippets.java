@@ -3,6 +3,7 @@ package org.llm4s.javaapi.rag;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import javax.sql.DataSource;
 import org.llm4s.javaapi.JEmbeddingClient;
 import org.llm4s.javaapi.JLlmClient;
 import org.llm4s.javaapi.JMessage;
@@ -117,6 +118,17 @@ final class RagGuideSnippets {
         .build()
         .get();
     return rag;
+  }
+
+  /** "Choose a store", in PostgreSQL. */
+  static JRag postgres(JEmbeddingClient embedder, JLlmClient client, DataSource dataSource) {
+    JRag shared = JRag.builder()
+        .embeddings(embedder)
+        .llm(client)
+        .store(JRag.postgres(dataSource, "docs"))
+        .build()
+        .get();
+    return shared;
   }
 
   /** "Close it". */

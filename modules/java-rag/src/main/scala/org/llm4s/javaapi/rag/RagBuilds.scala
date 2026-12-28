@@ -7,15 +7,16 @@ import org.llm4s.config.{ Llm4sConfig, RerankerConfigLoader }
 import org.llm4s.javaapi.{ FacadeInternals, JCompletionOptions, JEmbeddingClient, JLlmClient, JMessage, LlmResult }
 import org.llm4s.llmconnect.EmbeddingClient
 import org.llm4s.rag.{ QuestionCondenser, RAG, RAGConfig, RerankingStrategy }
-import org.llm4s.rag.loader.SQLiteDocumentRegistry
+import org.llm4s.rag.loader.{ PgDocumentRegistry, SQLiteDocumentRegistry }
 import org.llm4s.rag.transform.{ LLMQueryRewriter, QueryTransformer }
 import org.llm4s.reranker.RerankProviderConfig
 import org.llm4s.types.Result
-import org.llm4s.vectorstore.FusionStrategy
+import org.llm4s.util.SqlIdentifier
+import org.llm4s.vectorstore.{ FusionStrategy, PgDataSources, PgIdentifiers, PgKeywordIndex, PgVectorStore }
 
 import java.util.function.{ BiFunction, Function }
+import javax.sql.DataSource
 import scala.jdk.CollectionConverters.*
-import scala.jdk.OptionConverters.*
 
 /**
  * Not part of the API: what [[JRagBuilder.build]] does with what it was told, and the guard every [[JRag]] call runs
@@ -46,7 +47,7 @@ private[rag] object RagBuilds {
     guarded("JRag.build") {
       for {
         client <- Option(embeddings).toRight(ValidationError.required("embeddings"))
-        where  <- storeOf(store)
+        place  <- placeOf(store)
         chunks <- chunking(
           Option(chunkingStrategy),
           Option(chunkSize).map(_.intValue),
@@ -58,10 +59,7 @@ private[rag] object RagBuilds {
         transformers <- Result.sequence(queryTransformers.asScala.toSeq)
         cohere       <- cohereConfig(rerank)
         registry     <- Llm4sConfig.modelRegistryService()
-        // a SQLite store remembers what sync indexed beside its files, so a sync after a restart sees it (#3021)
-        documents <- where.fold[Result[Option[SQLiteDocumentRegistry]]](Right(None))(file =>
-          SQLiteDocumentRegistry(registryPathFor(file)).map(Some(_))
-        )
+        opened       <- open(place)
         config = settings(
           chunks,
           k,
@@ -69,12 +67,11 @@ private[rag] object RagBuilds {
           Option(systemPrompt),
           Option(completionOptions),
           Option(questionCondenser),
-          where,
           strategy,
           rerank.map(r => rerankingOf(r, cohere)),
           rerank.flatMap(r => Option(r.candidates)).map(_.intValue),
-          documents,
-          transformers
+          transformers,
+          opened
         )
         provider = new JEmbeddingProvider(client)
         rag <- RAG
@@ -86,11 +83,52 @@ private[rag] object RagBuilds {
           )
           .left
           .map { error =>
-            documents.foreach(d => Safety.safely(d.close()))
+            Safety.safely(opened.close()): Unit
             error
           }
-      } yield new JRag(RagFacadeToken.INSTANCE, rag, documents)
+      } yield new JRag(RagFacadeToken.INSTANCE, rag, Some(opened))
     }
+
+  /** A store that is open: the settings that put the pipeline on it, and what `JRag.close()` releases after them. */
+  final private case class OpenedStore(use: RAGConfig => RAGConfig, release: () => Unit) extends AutoCloseable {
+    override def close(): Unit = release()
+  }
+
+  /**
+   * Opens the store at `place`. One that outlives the pipeline also keeps what `sync` indexed, so a sync after a
+   * restart sees it (#3021): SQLite in a file beside its two, PostgreSQL in a table beside its two.
+   */
+  private def open(place: JRagStore.Place): Result[OpenedStore] =
+    place match {
+      case sqlite: JRagStore.Sqlite =>
+        val file = sqlite.file.toString
+        SQLiteDocumentRegistry(registryPathFor(file)).map(documents =>
+          OpenedStore(_.withSQLite(file).withDocumentRegistry(documents), () => documents.close())
+        )
+      case url: JRagStore.PostgresUrl =>
+        PgDataSources.openShared(url.jdbcUrl, url.user, url.password, "JRag.build").flatMap { pool =>
+          postgres(pool, url.table, () => pool.close()).left.map { error =>
+            Safety.safely(pool.close()): Unit
+            error
+          }
+        }
+      case shared: JRagStore.PostgresPool => postgres(shared.dataSource, shared.table, () => ())
+      case _                              => Right(OpenedStore(identity, () => ()))
+    }
+
+  /**
+   * The pipeline's three tables over one pool: the vectors in `table`, the keyword index in `<table>_keyword` and what
+   * `sync` indexed in `<table>_registry`. None of the three closes the pool; `release` does, if the pipeline owns it.
+   */
+  private def postgres(dataSource: DataSource, table: String, release: () => Unit): Result[OpenedStore] =
+    for {
+      vectors   <- PgVectorStore(dataSource, table)
+      keywords  <- PgKeywordIndex(dataSource, table)
+      documents <- PgDocumentRegistry.fromDataSource(dataSource, PgIdentifiers.derived("", table, "_registry"))
+    } yield OpenedStore(
+      _.withVectorStore(vectors).withKeywordIndex(keywords).withDocumentRegistry(documents),
+      release
+    )
 
   /**
    * The registry file beside a SQLite store's vector file: its name's extension replaced by `-registry` plus that
@@ -171,16 +209,36 @@ private[rag] object RagBuilds {
   def guarded[A](operation: String)(call: => Result[A]): LlmResult[A] =
     FacadeInternals.result(CancelledError.attempt(operation)(Safety.safely(call).flatMap(identity)))
 
-  /** The SQLite file, if the store is one; a SQLite store needs a file. */
-  private def storeOf(store: JRagStore): Result[Option[String]] =
-    if (store == null) Left(ValidationError.required("store"))
-    else if (store.isInMemory) Right(None)
-    else
-      store.file.toScala
-        .map(_.toString)
-        .filter(_.trim.nonEmpty)
-        .map(Some(_))
-        .toRight(ValidationError.required("store file"))
+  /** Where the store is, once its values are checked; nothing is opened yet. */
+  private def placeOf(store: JRagStore): Result[JRagStore.Place] =
+    Option(store).map(_.place).toRight(ValidationError.required("store")).flatMap {
+      case sqlite: JRagStore.Sqlite =>
+        Option(sqlite.file)
+          .filter(_.toString.trim.nonEmpty)
+          .toRight(ValidationError.required("store file"))
+          .map(_ => sqlite)
+      case url: JRagStore.PostgresUrl =>
+        for {
+          _ <- Option(url.jdbcUrl).filter(_.trim.nonEmpty).toRight(ValidationError.required("store jdbcUrl"))
+          _ <- Option(url.user).toRight(ValidationError.required("store user"))
+          _ <- Option(url.password).toRight(ValidationError.required("store password"))
+          _ <- tableOf(url.table)
+        } yield url
+      case shared: JRagStore.PostgresPool =>
+        for {
+          _ <- Option(shared.dataSource).toRight(ValidationError.required("store dataSource"))
+          _ <- tableOf(shared.table)
+        } yield shared
+      case memory => Right(memory)
+    }
+
+  /** A table name PostgreSQL takes unquoted, since it goes into the statements as it is. */
+  private def tableOf(table: String): Result[String] =
+    Option(table)
+      .toRight(ValidationError.required("store table"))
+      .flatMap(name =>
+        SqlIdentifier.validate(name, "JRag.build").left.map(e => ValidationError.invalid("store table", e.message))
+      )
 
   private def chunking(
     strategy: Option[JRagChunking],
@@ -220,26 +278,24 @@ private[rag] object RagBuilds {
     systemPrompt: Option[String],
     completionOptions: Option[JCompletionOptions],
     questionCondenser: Option[QuestionCondenser],
-    sqlite: Option[String],
     fusion: Option[FusionStrategy],
     reranking: Option[RerankingStrategy],
     rerankCandidates: Option[Int],
-    documents: Option[SQLiteDocumentRegistry],
-    transformers: Seq[QueryTransformer]
+    transformers: Seq[QueryTransformer],
+    store: OpenedStore
   ): RAGConfig = {
     val steps: Seq[RAGConfig => RAGConfig] = Seq(
       c => chunks.fold(c)((how, s, o) => c.withChunking(how, s, o)),
       c => fusion.fold(c)(c.withFusion),
       c => reranking.fold(c)(c.withReranking),
       c => rerankCandidates.fold(c)(c.withRerankTopK),
-      c => documents.fold(c)(c.withDocumentRegistry),
       c => topK.fold(c)(c.withTopK),
       c => llm.fold(c)(l => c.withLLM(l.underlying)),
       c => systemPrompt.fold(c)(c.withSystemPrompt),
       c => completionOptions.fold(c)(o => c.withCompletionOptions(o.underlying)),
       c => questionCondenser.fold(c)(c.withQuestionCondenser),
       c => if (transformers.isEmpty) c else c.withQueryTransformers(transformers),
-      c => sqlite.fold(c)(c.withSQLite)
+      store.use
     )
     steps.foldLeft(RAGConfig.default)((config, step) => step(config))
   }
