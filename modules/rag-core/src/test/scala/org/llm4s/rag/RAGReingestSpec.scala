@@ -67,6 +67,9 @@ class RAGReingestSpec extends AnyFlatSpec with Matchers {
     @volatile var failingWrites: Boolean  = false
     @volatile var failingDeletes: Boolean = false
 
+    /** When set, a batch delete removes only this many ids and then fails. */
+    @volatile var partialDelete: Option[Int] = None
+
     /** Scripted outcomes for the next batch writes, checked when `failingWrites` is off. */
     @volatile var writes: (=> Result[Unit]) => Result[Unit] = noScript
 
@@ -77,13 +80,18 @@ class RAGReingestSpec extends AnyFlatSpec with Matchers {
       if (failingWrites) down else writes(underlying.upsertBatch(records))
     override def search(queryVector: Array[Float], topK: Int, filter: Option[MetadataFilter]) =
       underlying.search(queryVector, topK, filter)
-    override def get(id: String)                        = underlying.get(id)
-    override def getBatch(ids: Seq[String])             = underlying.getBatch(ids)
-    override def delete(id: String)                     = deleteBatch(Seq(id))
-    override def deleteBatch(ids: Seq[String])          = if (failingDeletes) down else underlying.deleteBatch(ids)
-    override def deleteByPrefix(prefix: String)         = underlying.deleteByPrefix(prefix)
-    override def deleteByFilter(filter: MetadataFilter) = underlying.deleteByFilter(filter)
-    override def count(filter: Option[MetadataFilter])  = underlying.count(filter)
+    override def get(id: String)            = underlying.get(id)
+    override def getBatch(ids: Seq[String]) = underlying.getBatch(ids)
+    override def delete(id: String)         = deleteBatch(Seq(id))
+    override def deleteBatch(ids: Seq[String]) =
+      partialDelete match {
+        case Some(n)                => underlying.deleteBatch(ids.take(n)).flatMap(_ => down)
+        case None if failingDeletes => down
+        case None                   => underlying.deleteBatch(ids)
+      }
+    override def deleteByPrefix(prefix: String)                                = underlying.deleteByPrefix(prefix)
+    override def deleteByFilter(filter: MetadataFilter)                        = underlying.deleteByFilter(filter)
+    override def count(filter: Option[MetadataFilter])                         = underlying.count(filter)
     override def list(limit: Int, offset: Int, filter: Option[MetadataFilter]) = underlying.list(limit, offset, filter)
     override def clear()                                                       = underlying.clear()
     override def stats()                                                       = underlying.stats()
@@ -519,5 +527,35 @@ class RAGReingestSpec extends AnyFlatSpec with Matchers {
     remainingKeywords shouldBe empty
     contents(store, keywords, otherIds) shouldBe before
     rag.documentCount shouldBe 1
+  }
+
+  /** Ingests five chunks, then fails a delete after it has removed chunks 1 and 2. */
+  private def partlyDeleted() = {
+    val (store, keywords, searcher) = flakyStores()
+    val rag                         = build(searcher = Some(searcher))
+    rag.ingestText(fiveChunks, "doc-a").fold(e => fail(e.message), identity) shouldBe 5
+
+    store.partialDelete = Some(2)
+    rag.deleteDocument("doc-a").isLeft shouldBe true
+    contents(store, keywords, fiveIds)._1.keySet shouldBe Set("doc-a-chunk-0", "doc-a-chunk-3", "doc-a-chunk-4")
+    store.partialDelete = None
+
+    (rag, store, keywords)
+  }
+
+  it should "remove every chunk on a retry after a batch delete failed partway" in {
+    val (rag, store, keywords) = partlyDeleted()
+
+    rag.deleteDocument("doc-a").fold(e => fail(e.message), identity)
+
+    contents(store, keywords, fiveIds)._1 shouldBe empty
+  }
+
+  it should "leave no old chunk when a partly deleted document is ingested again" in {
+    val (rag, store, keywords) = partlyDeleted()
+
+    rag.ingestText(oneChunk, "doc-a").fold(e => fail(e.message), identity) shouldBe 1
+
+    contents(store, keywords, fiveIds)._1.keySet shouldBe Set("doc-a-chunk-0")
   }
 }
