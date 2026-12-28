@@ -78,7 +78,7 @@ final class RAG private (
   private val embeddingClient: EmbeddingClient,
   private val embeddingModelConfig: EmbeddingModelConfig,
   private val chunker: DocumentChunker,
-  private val hybridSearcher: HybridSearcher,
+  private[rag] val hybridSearcher: HybridSearcher,
   private val reranker: Option[Reranker],
   private val llmClient: Option[LLMClient],
   private val tracer: Option[Tracing],
@@ -2730,6 +2730,7 @@ object RAG {
     val chunker = createChunker(config, embeddingClient, embeddingModelConfig)
     // a test's searcher is the pipeline's to close, as before
     existingSearcher.fold(createBackend(config))(s => Right(Backend(s, () => s.close()))).flatMap { backend =>
+      if (existingSearcher.isEmpty) inMemoryKeywordIndexWarning(config, backend.searcher).foreach(logger.warn(_))
       // a later step that fails closes the stores this build opened, rather than leaking its pool (#3003)
       assembleWith(
         config,
@@ -2958,6 +2959,37 @@ object RAG {
       case other =>
         ChunkerFactory.create(other)
     }
+
+  /**
+   * The warning a build logs when its keyword index lives only in this process's memory beside a vector store that
+   * outlives it (#4419): pgvector without `withPgHybrid` or `keywordIndexPath`, or a store passed to `withVectorStore`
+   * with no keyword index beside it. After a restart, or in a second process over the same store, keyword search then
+   * finds none of the documents already indexed: hybrid search quietly ranks them by vectors alone, and keyword-only
+   * search finds nothing.
+   *
+   * `None` when the caller supplied the keyword index, the keyword index is on disk or in PostgreSQL, the vector store
+   * is in memory too, the fusion searches no keywords, or the pipeline searches a `SearchIndex`.
+   */
+  private[rag] def inMemoryKeywordIndexWarning(config: RAGConfig, searcher: HybridSearcher): Option[String] = {
+    val keywordsInMemory = config.keywordIndex.isEmpty && (searcher.keywordIndex match {
+      case index: SQLiteKeywordIndex => index.isInMemory
+      case _                         => false
+    })
+    val vectorsInMemory = searcher.vectorStore match {
+      case store: SQLiteVectorStore => store.dbPath == ":memory:"
+      case _                        => false
+    }
+    val searchesKeywords = config.fusionStrategy != FusionStrategy.VectorOnly
+    Option.when(config.searchIndex.isEmpty && keywordsInMemory && !vectorsInMemory && searchesKeywords) {
+      // the full name: an anonymous store's simple name is empty
+      val store = searcher.vectorStore.getClass.getName
+      s"RAG: the keyword index is in memory beside $store, which outlives this process. After a restart, or in " +
+        "another process over the same store, the keyword index starts empty, so keyword search finds none of the " +
+        "documents already indexed: hybrid search ranks them by vectors alone, and keyword-only search finds " +
+        "nothing. Keep the keyword index beside the vectors with withKeywordIndex(...) (withPgHybrid for pgvector) " +
+        "or keywordIndexPath, or search with vectorOnly."
+    }
+  }
 
   /** The configured backends' searcher, under the configured `LegFailurePolicy` whichever backends they are. */
   private[rag] def createHybridSearcher(config: RAGConfig): Result[HybridSearcher] =
