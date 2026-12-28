@@ -52,6 +52,10 @@ def qdrantPipeline(build: RAGConfig => Result[RAG]): Result[Unit] =
   `RAG.close()` closes it. `RAG.clear()` and the deletes a sync makes act on your store like any other.
 - **The other leg.** With only `withVectorStore`, the keyword index is a SQLite one at `keywordIndexPath`, else in
   memory; with only `withKeywordIndex`, the vector store is the pgvector, SQLite or in-memory one the settings name.
+  Over Elasticsearch or OpenSearch, keep the keyword leg on the same cluster with `ElasticsearchKeywordIndex` or
+  `OpenSearchKeywordIndex`, each over an index of its own
+  ([Elasticsearch](vector-store-elasticsearch#keyword-search-for-hybrid-rag),
+  [OpenSearch](vector-store-opensearch#keyword-search-for-hybrid-rag)).
 - **Precedence.** `withVectorStore` replaces `withSQLite`, `withPgVector` and `withPgHybrid`, and each of those, set
   later, replaces it; `withPgHybrid`'s Postgres keyword index is built only beside its own pgvector store, so to use
   `PgKeywordIndex` with another vector store, pass it to `withKeywordIndex`.

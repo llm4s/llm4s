@@ -103,3 +103,26 @@ Engine notes: Faiss supports `cosinesimil` from OpenSearch 2.19 and normalises t
 deprecated by OpenSearch, and a newer cluster may refuse to create an NMSLIB index, so use it only for an index that
 already has it. The `knn_vector` dimension limit is 16,000. `OpenSearchVectorStoreSpec` in `modules/it` (`@Docker`
 tier, `OPENSEARCH_TEST_URL`) runs every operation against a real cluster, on each engine.
+
+## Keyword search for hybrid RAG
+
+`OpenSearchKeywordIndex`, in the same module, is a `KeywordIndex` over an index of its own on the same cluster: the
+keyword leg of a hybrid search, so a RAG over OpenSearch needs no second database for it, and its keyword index
+outlives the process ([#4421](https://github.com/llm4s/llm4s/issues/4421)). Give it an index name of its own:
+
+```scala
+import org.llm4s.rag.RAG
+import org.llm4s.vectorstore.elasticsearch.SearchTextAnalyzer
+import org.llm4s.vectorstore.opensearch._
+
+for {
+  store <- OpenSearchVectorStore(config.withIndex("docs-vectors"))
+  index <- OpenSearchKeywordIndex(config.withIndex("docs-keywords"), SearchTextAnalyzer.Standard)
+} yield RAG.builder().withVectorStore(store).withKeywordIndex(index)
+```
+
+It sends exactly what `ElasticsearchKeywordIndex` sends: an index of its own created with `"dynamic": "strict"`,
+`match` queries ranked by BM25 with the raw `_score`, metadata filtered as the vector store filters it, and the same
+writes and errors; the [Elasticsearch guide](vector-store-elasticsearch#keyword-search-for-hybrid-rag) describes
+them. `OpenSearchKeywordIndexContractSpec` and `HybridRAGOnOpenSearchSpec` in `modules/it` run it against a real
+cluster.

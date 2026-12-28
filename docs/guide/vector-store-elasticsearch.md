@@ -109,3 +109,39 @@ Limits to know: `list` pages with `from` and `size`, so `offset + limit` cannot 
 `search.allow_expensive_queries: false` refuses. The base URL must be `https` when credentials are configured, unless the
 host is loopback. `ElasticsearchVectorStoreSpec` in `modules/it` (`@Docker` tier, `ELASTICSEARCH_TEST_URL`) runs every
 operation against a real cluster.
+
+## Keyword search for hybrid RAG
+
+`ElasticsearchKeywordIndex`, in the same module, is a `KeywordIndex` over an index of its own on the same cluster:
+the keyword leg of a hybrid search, so a RAG over Elasticsearch needs no second database for it, and its keyword
+index outlives the process ([#4421](https://github.com/llm4s/llm4s/issues/4421)). Give it an index name of its own:
+
+```scala
+import org.llm4s.rag.RAG
+import org.llm4s.vectorstore.elasticsearch._
+
+val vectors  = config.withIndex("docs-vectors")
+val keywords = config.withIndex("docs-keywords") // never the vector store's index
+
+for {
+  store <- ElasticsearchVectorStore(vectors)
+  index <- ElasticsearchKeywordIndex(keywords) // or (keywords, SearchTextAnalyzer.English)
+} yield RAG.builder().withVectorStore(store).withKeywordIndex(index)
+```
+
+- **Index**: created on the first write with `"dynamic": "strict"`: `id` as `keyword`, `content` as `text` analysed by
+  the `SearchTextAnalyzer` given (`standard` by default: Unicode words, lower case, no stopwords; `english` and the
+  other language analyzers also stem and drop stopwords), and the metadata kept and filtered exactly as the vector
+  store keeps it, so a filter selects the same chunks in both legs. A vector store pointed at it has its writes
+  refused, and an index that holds vectors is refused as a keyword index, with a `ConfigurationError`. An existing
+  index keeps the analyzer it was created with; for one of your own (synonyms, say), create the index beforehand with
+  that mapping and the analyzer in its settings, and name it with `SearchTextAnalyzer.named`.
+- **Search**: a `match` query on the content, ranked by BM25, its `_score` the score, highest first and not
+  normalised (fusion by rank, the default, does not need it). The text is read as words, never as query syntax, so
+  quotes, `AND`, `*` and `:` are searched for, and a document needs only one of the words. `searchWithHighlights`
+  marks the matched words with `<b>` in one fragment of about `snippetLength` characters. `topK` is at most 10,000.
+- **Writes**: `_bulk` requests of 500 documents or 20 MB, re-indexing an id replaces its document, and `update` is one
+  write. `deleteByPrefix` is a literal `prefix` query on the id. `clear()` deletes the index.
+
+Reads, refreshes and errors behave as the vector store's do. `ElasticsearchKeywordIndexContractSpec` and
+`HybridRAGOnElasticsearchSpec` in `modules/it` run it against a real cluster.
