@@ -1,7 +1,8 @@
 package org.llm4s.extract
 
 import org.apache.pdfbox.Loader
-import org.apache.pdfbox.text.PDFTextStripper
+import org.apache.pdfbox.pdmodel.PDPage
+import org.apache.pdfbox.text.{ PDFTextStripper, TextPosition }
 import org.apache.poi.xwpf.usermodel.XWPFDocument
 import org.apache.tika.Tika
 import org.apache.tika.config.TikaConfig
@@ -28,7 +29,8 @@ import scala.util.{ Failure, Success, Try, Using }
  * `tika-parser-miscoffice-module` for OpenDocument and EPUB, or `tika-parsers-standard-package` for all of them, at
  * the `tika-core` version `llm4s-rag-documents` uses): Tika finds a parser module on the classpath. Without one, such a format
  * is a `ProcessingError` whose `operation` is `unsupported-format` and whose message names the format and the module
- * to add. Text over 50 million characters is an error (`extracted-text-too-long`), never silently truncated.
+ * to add. Text over 50 million characters is an error (`extracted-text-too-long`), never silently truncated, and so is
+ * a PDF page that draws more than [[MaxPdfGlyphsPerPage]] characters (`pdf-page-too-dense`).
  *
  * This object is the single Tika/PDFBox/POI entry point in the library. It replaces both
  * `org.llm4s.extract.TikaDocumentExtractor` and
@@ -59,6 +61,15 @@ object TikaDocumentExtractor extends BytesDocumentExtractor {
     Option(MediaType.parse(mimeType)).exists(parsed =>
       tikaParsers.containsKey(mediaTypes.normalize(parsed.getBaseType))
     )
+
+  /**
+   * The most characters one PDF page may draw (#4422). PDFBox holds an object for every character a page draws until
+   * the page is written, so a page that draws one string again and again costs gigabytes of memory from a file of a
+   * few kilobytes. A page that draws more is a `pdf-page-too-dense` error, never cut short. A dense printed page draws
+   * well under 20,000; a long export on one page, such as a sheet of several thousand rows, can draw a few hundred
+   * thousand, which this reads in a heap of about 512 MB.
+   */
+  val MaxPdfGlyphsPerPage: Int = 300 * 1000
 
   /** The largest file `extractFromPath` reads: 256 MiB. A larger one is refused before it is read (#3012). */
   val MaxFileBytes: Long = DocumentExtractor.MaxFileBytes
@@ -99,12 +110,37 @@ object TikaDocumentExtractor extends BytesDocumentExtractor {
     }
 
   private def extractPDF(content: Array[Byte], filename: String): Result[String] =
+    extractPDF(content, filename, MaxExtractedChars, MaxPdfGlyphsPerPage)
+
+  /**
+   * A PDF's text, at most `maxChars` characters of it, from pages that draw at most `maxGlyphsPerPage` characters
+   * each (#4422). The text is written into a bounded buffer as each page is read, and a page stops being read at the
+   * first character past either limit, its `/ActualText` replacements counted, so the text a PDF yields cannot take
+   * more memory than its limits allow. The streams PDFBox decodes to read it are not bounded here (#4422, part 2).
+   */
+  private[extract] def extractPDF(
+    content: Array[Byte],
+    filename: String,
+    maxChars: Int,
+    maxGlyphsPerPage: Int
+  ): Result[String] =
     Try {
       Using.resource(Loader.loadPDF(content)) { doc =>
-        val stripper = new PDFTextStripper()
-        stripper.getText(doc)
+        val text = new BoundedText(maxChars)
+        new BoundedTextStripper(maxGlyphsPerPage, maxChars).writeText(doc, text)
+        text.toString
       }
     } match {
+      case Failure(_: BoundedText.Full) => Left(tooLong(filename, maxChars))
+      case Failure(dense: BoundedTextStripper.PageTooDense) =>
+        Left(
+          ProcessingError(
+            "pdf-page-too-dense",
+            s"'$filename' page ${dense.page} draws over $maxGlyphsPerPage characters: not extracted, as reading it " +
+              "would hold an object for each of them in memory",
+            None
+          )
+        )
       case Success(text) if text.trim.isEmpty =>
         // an image-only (scanned) PDF has no text layer: a failure, not an empty document a sync would delete (#3013)
         Left(ProcessingError("pdf-extraction", s"'$filename' has no text layer (a scanned PDF needs OCR)", None))
@@ -168,15 +204,14 @@ object TikaDocumentExtractor extends BytesDocumentExtractor {
    * cut short is reported rather than indexed as if whole (#3013).
    */
   private[extract] def withinLimit(text: String, filename: String, limit: Int): Result[String] =
-    if (text.length <= limit) Right(text)
-    else
-      Left(
-        ProcessingError(
-          "extracted-text-too-long",
-          s"'$filename' has over $limit characters of text: not extracted, as it would be cut short",
-          None
-        )
-      )
+    if (text.length <= limit) Right(text) else Left(tooLong(filename, limit))
+
+  private def tooLong(filename: String, limit: Int): ProcessingError =
+    ProcessingError(
+      "extracted-text-too-long",
+      s"'$filename' has over $limit characters of text: not extracted, as it would be cut short",
+      None
+    )
 
   /**
    * The error for a format no extractor here reads and no Tika parser on the classpath reads either (#3013): it
@@ -198,6 +233,69 @@ object TikaDocumentExtractor extends BytesDocumentExtractor {
   }
 
   private lazy val tikaVersion: String = Option(classOf[Tika].getPackage.getImplementationVersion).getOrElse("3.x")
+}
+
+/**
+ * A `Writer` that keeps at most `limit` characters, and fails the write that would pass it (#4422), so a PDF's text is
+ * never held beyond the extraction limit, nor cut short.
+ */
+final private[extract] class BoundedText(limit: Int) extends java.io.Writer {
+  private val text = new java.lang.StringBuilder
+
+  override def write(chars: Array[Char], offset: Int, length: Int): Unit = {
+    room(length)
+    text.append(chars, offset, length)
+  }
+
+  override def write(string: String, offset: Int, length: Int): Unit = {
+    room(length)
+    text.append(string, offset, offset + length)
+  }
+
+  private def room(length: Int): Unit =
+    if (length > limit - text.length) throw new BoundedText.Full
+
+  override def flush(): Unit    = ()
+  override def close(): Unit    = ()
+  override def toString: String = text.toString
+}
+
+private[extract] object BoundedText {
+
+  /** The text passed its limit. No stack trace and no suppressed exceptions: it is control flow, caught by the caller. */
+  final class Full extends RuntimeException("extracted text over its limit", null, false, false)
+}
+
+/**
+ * A `PDFTextStripper` that stops a page at the first character past `maxGlyphsPerPage`, or once the text it keeps for
+ * the page passes `maxChars` (#4422). The stripper keeps a `TextPosition` for every character of a page until the page
+ * is written, about a kilobyte each, so the glyph count is checked before a character is kept. One glyph can carry any
+ * amount of text: inside marked content with an `/ActualText`, the stripper gives the glyph that whole string, decoded
+ * afresh each time. So the text is counted too, after the stripper has swapped it in.
+ */
+final private[extract] class BoundedTextStripper(maxGlyphsPerPage: Int, maxChars: Int) extends PDFTextStripper {
+  private var glyphs = 0
+  private var chars  = 0L
+
+  override def processPage(page: PDPage): Unit = {
+    glyphs = 0
+    chars = 0L
+    super.processPage(page)
+  }
+
+  override protected def processTextPosition(text: TextPosition): Unit = {
+    glyphs += 1
+    if (glyphs > maxGlyphsPerPage) throw new BoundedTextStripper.PageTooDense(getCurrentPageNo)
+    super.processTextPosition(text)
+    chars += Option(text.getUnicode).fold(0)(_.length)
+    if (chars > maxChars) throw new BoundedText.Full
+  }
+}
+
+private[extract] object BoundedTextStripper {
+
+  /** `page` (from 1) draws more characters than the limit. Control flow, as [[BoundedText.Full]]. */
+  final class PageTooDense(val page: Int) extends RuntimeException(s"page $page too dense", null, false, false)
 }
 
 /** Registers [[TikaDocumentExtractor]] as [[DocumentExtractor.default]] (`META-INF/services`). */
