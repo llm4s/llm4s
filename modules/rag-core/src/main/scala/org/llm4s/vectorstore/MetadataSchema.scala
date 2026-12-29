@@ -29,14 +29,14 @@ enum MetadataType(private[llm4s] val holds: String, private[llm4s] val operators
  * @param name the metadata key, as it is stored
  * @param fieldType what its values hold
  * @param description what the field means, for people and models that write filters; empty for none
- * @param allowed the only values that a filter may ask for; empty for any
+ * @param allowed the only values that a filter may ask for: `None` for any value, `Some(Set.empty)` for no value
  * @param filterable whether a filter may use the field at all
  */
 final case class MetadataField private (
   name: String,
   fieldType: MetadataType,
   description: String,
-  allowed: Set[String],
+  allowed: Option[Set[String]],
   filterable: Boolean
 ) {
   def withDescription(description: String): MetadataField = copy(description = description)
@@ -47,24 +47,24 @@ final case class MetadataField private (
 
 object MetadataField {
 
-  /** A field of text. With `allowed`, `Equals` and `In` take only those values; `Contains` takes any part of one. */
-  def text(name: String, description: String = "", allowed: Set[String] = Set.empty): MetadataField =
+  /** A field of text. With `allowed`, `Equals` and `In` take only those values; `Contains` takes any text. */
+  def text(name: String, description: String = "", allowed: Option[Set[String]] = None): MetadataField =
     new MetadataField(name, MetadataType.Text, description, allowed, filterable = true)
 
   /** A field of numbers that may have decimals. */
   def number(name: String, description: String = ""): MetadataField =
-    new MetadataField(name, MetadataType.Number, description, Set.empty, filterable = true)
+    new MetadataField(name, MetadataType.Number, description, None, filterable = true)
 
   /** A field of whole numbers that fit in a `Long`. */
   def integer(name: String, description: String = ""): MetadataField =
-    new MetadataField(name, MetadataType.Integer, description, Set.empty, filterable = true)
+    new MetadataField(name, MetadataType.Integer, description, None, filterable = true)
 
   /** A field of times. */
   def time(name: String, description: String = ""): MetadataField =
-    new MetadataField(name, MetadataType.Time, description, Set.empty, filterable = true)
+    new MetadataField(name, MetadataType.Time, description, None, filterable = true)
 
   /** A field of lists of text. With `allowed`, `ContainsAny` and `ContainsAll` take only those elements. */
-  def textList(name: String, description: String = "", allowed: Set[String] = Set.empty): MetadataField =
+  def textList(name: String, description: String = "", allowed: Option[Set[String]] = None): MetadataField =
     new MetadataField(name, MetadataType.TextList, description, allowed, filterable = true)
 }
 
@@ -74,7 +74,7 @@ object MetadataField {
  * {{{
  * val schema = MetadataSchema(
  *   MetadataField.integer("priority"),
- *   MetadataField.textList("tags", allowed = Set("scala", "python"))
+ *   MetadataField.textList("tags", allowed = Some(Set("scala", "python")))
  * )
  * schema.validate(filter).flatMap(valid => store.search(vector, topK = 10, filter = Some(valid)))
  * }}}
@@ -87,9 +87,10 @@ final case class MetadataSchema private (fields: Vector[MetadataField]) {
   /**
    * `filter`, unchanged, when every part of it uses a declared, filterable field, with an operator of the field's type
    * and with allowed values. Otherwise a [[org.llm4s.error.ValidationError]] whose `violations` hold every mistake, each
-   * with the valid choices. `HasKey` applies to every type, and `All` is always valid.
+   * with the valid choices. `HasKey` applies to every type, and `All` uses no field.
    *
-   * When the schema declares a name more than once, every filter is refused: the declarations may disagree.
+   * When the schema declares a name more than once, every filter is refused, `All` too: the declarations may disagree.
+   * So `validate(MetadataFilter.All)` at startup finds that mistake before the first real filter does.
    */
   def validate(filter: MetadataFilter): Result[MetadataFilter] = {
     val names      = fields.map(_.name)
@@ -110,11 +111,16 @@ final case class MetadataSchema private (fields: Vector[MetadataField]) {
         val supported = field.fieldType.operators.mkString(", ")
         Some(s"'$key' holds ${field.fieldType.holds}, so $operator does not apply; use $supported or HasKey")
       case Some(field) =>
-        val refused = if (field.allowed.isEmpty) Set.empty[String] else values.diff(field.allowed)
-        Option.when(refused.nonEmpty)(
-          s"'$key' does not take ${quoted(refused.toSeq.sorted)}; " +
-            s"its allowed values are ${quoted(field.allowed.toSeq.sorted)}"
-        )
+        for {
+          allowed <- field.allowed
+          refused = values.diff(allowed)
+          if refused.nonEmpty
+        } yield {
+          val valid =
+            if (allowed.isEmpty) "it has no allowed values"
+            else s"its allowed values are ${firstOf(allowed)}"
+          s"'$key' does not take ${firstOf(refused)}; $valid"
+        }
     }
   }
 
@@ -123,10 +129,19 @@ final case class MetadataSchema private (fields: Vector[MetadataField]) {
     if (names.isEmpty) "the schema has no filterable field" else s"the filterable fields are ${quoted(names)}"
   }
 
+  /** The first `MaxListed` values in order, and how many more there are, so that a long list makes a short message. */
+  private def firstOf(values: Set[String]): String = {
+    val (listed, rest) = values.toSeq.sorted.splitAt(MetadataSchema.MaxListed)
+    if (rest.isEmpty) quoted(listed) else s"${quoted(listed)} and ${rest.size} more"
+  }
+
   private def quoted(values: Seq[String]): String = values.map(value => s"'$value'").mkString(", ")
 }
 
 object MetadataSchema {
+
+  /** The most refused values, and the most allowed ones, that an error names. */
+  private val MaxListed = 10
 
   def apply(fields: MetadataField*): MetadataSchema = new MetadataSchema(fields.toVector)
 

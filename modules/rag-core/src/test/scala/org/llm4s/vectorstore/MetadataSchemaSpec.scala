@@ -13,12 +13,12 @@ class MetadataSchemaSpec extends AnyWordSpec with Matchers {
   private val time = Instant.parse("2026-12-26T07:26:49Z")
 
   private val schema = MetadataSchema(
-    MetadataField.text("lang", "The language of the page", allowed = Set("en", "es")),
+    MetadataField.text("lang", "The language of the page", allowed = Some(Set("en", "es"))),
     MetadataField.text("title"),
     MetadataField.number("price"),
     MetadataField.integer("priority"),
     MetadataField.time("lastModified", "When the source last changed"),
-    MetadataField.textList("tags", allowed = Set("scala", "python")),
+    MetadataField.textList("tags", allowed = Some(Set("scala", "python"))),
     MetadataField.text("owner").withFilterable(false)
   )
 
@@ -109,6 +109,16 @@ class MetadataSchemaSpec extends AnyWordSpec with Matchers {
         Seq("'tags' does not take 'rust'; its allowed values are 'python', 'scala'")
     }
 
+    "name the first ten of a long list of values, and count the rest" in {
+      def values(n: Int) = (1 to n).map(i => f"v$i%02d").toSet
+      def listed(n: Int) = values(n).toSeq.sorted.map(value => s"'$value'").mkString(", ")
+      def check(allowed: Int, asked: Set[String]) =
+        violations(In("f", asked), MetadataSchema(MetadataField.text("f", allowed = Some(values(allowed)))))
+      check(10, Set("x")) shouldBe Seq(s"'f' does not take 'x'; its allowed values are ${listed(10)}")
+      check(11, Set("x")) shouldBe Seq(s"'f' does not take 'x'; its allowed values are ${listed(10)} and 1 more")
+      check(0, values(30)) shouldBe Seq(s"'f' does not take ${listed(10)} and 20 more; it has no allowed values")
+    }
+
     "accept allowed values, no value, any value of a field without a list, and part of a value" in {
       accepts(Equals("lang", "en"))
       accepts(In("lang", Set("en", "es")))
@@ -117,6 +127,38 @@ class MetadataSchemaSpec extends AnyWordSpec with Matchers {
       accepts(ContainsAll("tags", Set("scala", "python")))
       accepts(Equals("title", "anything"))
       accepts(Contains("lang", "n"))
+    }
+
+    "refuse every value when no value is allowed, also inside And, Or and Not" in {
+      val none = MetadataSchema(
+        MetadataField.text("team", allowed = Some(Set.empty)),
+        MetadataField.textList("tags", allowed = Some(Set.empty))
+      )
+      val team = "'team' does not take 'blue'; it has no allowed values"
+      val tags = "'tags' does not take 'scala'; it has no allowed values"
+      violations(Equals("team", "blue"), none) shouldBe Seq(team)
+      violations(In("team", Set("red", "blue")), none) shouldBe
+        Seq("'team' does not take 'blue', 'red'; it has no allowed values")
+      violations(ContainsAny("tags", Set("scala")), none) shouldBe Seq(tags)
+      violations(ContainsAll("tags", Set("scala")), none) shouldBe Seq(tags)
+      violations(!Equals("team", "blue"), none) shouldBe Seq(team)
+      violations(HasKey("team").and(In("team", Set.empty).or(!ContainsAll("tags", Set("scala")))), none) shouldBe
+        Seq(tags)
+    }
+
+    "accept a filter that asks for no value, or for part of one, when no value is allowed" in {
+      val none = MetadataSchema(
+        MetadataField.text("team", allowed = Some(Set.empty)),
+        MetadataField.textList("tags", allowed = Some(Set.empty))
+      )
+      Seq(
+        HasKey("team"),
+        In("team", Set.empty),
+        ContainsAny("tags", Set.empty),
+        ContainsAll("tags", Set.empty),
+        !In("team", Set.empty),
+        Contains("team", "blu")
+      ).foreach(filter => none.validate(filter) shouldBe Right(filter))
     }
 
     "accept the filters that the shorter forms build" in {
@@ -137,11 +179,13 @@ class MetadataSchemaSpec extends AnyWordSpec with Matchers {
 
     "refuse every filter when a name is declared twice" in {
       val twice = MetadataSchema(MetadataField.text("a"), MetadataField.integer("b"), MetadataField.integer("a"))
-      twice.validate(HasKey("b")) match {
-        case Left(error: ValidationError) =>
-          error.field shouldBe "schema"
-          error.violations shouldBe Seq("'a' is declared more than once")
-        case other => fail(s"expected a ValidationError, got $other")
+      Seq(HasKey("b"), All).foreach { filter =>
+        twice.validate(filter) match {
+          case Left(error: ValidationError) =>
+            error.field shouldBe "schema"
+            error.violations shouldBe Seq("'a' is declared more than once")
+          case other => fail(s"expected a ValidationError, got $other")
+        }
       }
     }
 
@@ -166,7 +210,9 @@ class MetadataSchemaSpec extends AnyWordSpec with Matchers {
       schema.fields.map(_.name) shouldBe Seq("lang", "title", "price", "priority", "lastModified", "tags", "owner")
       val lang = schema.fields.head
       (lang.fieldType, lang.description, lang.allowed, lang.filterable) shouldBe
-        ((MetadataType.Text, "The language of the page", Set("en", "es"), true))
+        ((MetadataType.Text, "The language of the page", Some(Set("en", "es")), true))
+      MetadataField.text("t").allowed shouldBe None
+      MetadataField.textList("t", allowed = Some(Set.empty)).allowed shouldBe Some(Set.empty)
       MetadataField.integer("n").withDescription("A count").description shouldBe "A count"
       MetadataField.integer("n") shouldBe MetadataField.integer("n")
     }

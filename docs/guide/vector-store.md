@@ -407,7 +407,7 @@ import org.llm4s.vectorstore.{ MetadataField, MetadataFilter, MetadataSchema }
 val schema = MetadataSchema(
   MetadataField.time("lastModified", "When the source last changed"),
   MetadataField.integer("priority"),
-  MetadataField.textList("tags", allowed = Set("scala", "python"))
+  MetadataField.textList("tags", allowed = Some(Set("scala", "python")))
 )
 
 val checked = schema.validate(MetadataFilter.Contains("tags", "java"))
@@ -426,8 +426,16 @@ unknown field, an operator that the field's type does not take, or a value that 
 | `MetadataField.textList` | `ContainsAny`, `ContainsAll` |
 
 - **A number is not compared as text.** `Equals("priority", "7")` would miss a stored `007`, so an integer or number
-  field refuses `Equals`. For an exact match, join a `Gte` and an `Lte` comparison with `and`.
+  field refuses `Equals` and `In`. For an exact match, join two comparisons with `and`: `Gte` and `Lte` on a number
+  field, or `CompareInteger` with `Comparison.Gte` and with `Comparison.Lte` on an integer field.
+- **On a store that refuses `CompareInteger`,** such as Qdrant, declare the field as `text`. `Equals` and `In` then work
+  on it, and match the text exactly as it is stored.
 - **`allowed`** limits the values of `Equals`, `In`, `ContainsAny` and `ContainsAll`. `Contains` takes any text.
+  `None`, the default, allows any value, and `Some(Set.empty)` allows none. So a list of values that your application
+  loads, and that comes back empty, refuses every value. A filter that names no value, such as `HasKey("tags")` or
+  `ContainsAny("tags", Set.empty)`, is still valid.
+- **Declare each name once.** With a name declared twice, `validate` refuses every filter. Call
+  `schema.validate(MetadataFilter.All)` at startup, and the mistake shows before the first real filter.
 - **`withFilterable(false)`** declares a field that no filter may use.
 - **The schema is optional, and checks filters only.** No store reads it, and stored records are not checked. It says
   nothing about what a store can run: Qdrant still refuses a valid `CompareInteger`.
