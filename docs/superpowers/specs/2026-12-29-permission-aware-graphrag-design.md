@@ -32,17 +32,20 @@ still reads the whole graph or un-scoped summaries.
 
 ## Visibility rules
 
-1. **Readable source documents.** A document's readability comes from the RAG permission rules (`UserAuthorization`
-   over accessible collections via `CollectionStore` and per-document `readable_by`, with `auth.isAdmin` bypassing
-   per-document `readable_by`).
-2. **Nodes and merged properties.** An element is visible only through a readable source. When a node has
-   multiple sources in `_llm4s_sources`, do not expose merged properties whose source cannot be verified as readable
-   to the caller.
+1. **Readable source references `(collectionId, documentId)`.** A bare `documentId` is ambiguous because
+   `SearchIndex.ingest` / `RAG.ingestWithPermissions` allows the same `documentId` to exist in multiple collections
+   with different `readable_by` permissions. Provenance and permission checks therefore need collection-qualified
+   document references—`(collectionId, documentId)` or an equivalent unique reference—resolved against `SearchIndex`
+   (`CollectionStore` access for `UserAuthorization` + `CollectionPattern`, `readable_by`, and `auth.isAdmin`).
+2. **Nodes and merged facts.** Return only facts whose provenance can be verified against a readable document
+   reference. Because `EntityLinker` merges properties onto a shared node and `GraphStore.removeDocument` drops the
+   removed source id while keeping those properties, legacy or merged facts whose originating source is uncertain stay
+   out of scoped results.
    - Untracked elements (`!DocumentProvenance.isTracked`, written outside document ingestion) have no source to check
      and stay hidden from normal callers, reserved for an explicit admin path (`auth.isAdmin`).
-3. **Edges.** An edge is returned only when the caller can read a verifiable source of the edge **and** both its
-   `source` and `target` nodes are visible under the same rules. Returning an edge to a hidden neighbour leaks that
-   endpoint's id and existence.
+3. **Edges.** An edge is returned only when the caller can read a verifiable source reference of the edge **and** both
+   its `source` and `target` nodes are visible under the same rules. Returning an edge to a hidden neighbour leaks
+   that endpoint's id and existence.
 4. **External query-time authorizer (#4288).** If a query-time external authorizer hook is configured on `RAG` and the
    graph retrieval path cannot evaluate it on the candidate documents, fail closed and refuse the query rather than
    returning unfiltered graph results.
@@ -56,34 +59,39 @@ As noted in `2026-12-23-graph-name-lookup-design.md`, permission checks must nev
   default implementations return a `Left`, failing closed on stores that do not enforce permissions.
 - Keep `llm4s-knowledgegraph` independent of `llm4s-rag-core`: `knowledgegraph` and `knowledgegraph-postgres`
   do not depend on `rag-core`, while `rag-core` depends on `knowledgegraph`. The `GraphStore` SPI should take a plain
-  provenance/visibility scope (or a small predicate/source filter) rather than `SearchIndex` or `UserAuthorization`
-  directly; `RAG` resolves the caller's collection and principal rules from `SearchIndex`.
-- In `PostgresGraphStore`: populate `kg_node_sources` and `kg_edge_sources` during `upsertNode`, `upsertEdge`,
-  `upsertAll`, and `removeDocument` (the tables and indexes already exist in schema V1). In scoped queries, apply
-  the source visibility check in SQL **before** `LIMIT` and at every neighbour hop so restricted elements never
-  consume result slots.
+  provenance/visibility scope (carrying collection-qualified references or a store-pushed scope) rather than
+  `SearchIndex` or `UserAuthorization` directly; `RAG` resolves the caller's collection and principal rules from
+  `SearchIndex`.
+- In `PostgresGraphStore`: populate `kg_node_sources` and `kg_edge_sources` (carrying collection-qualified source
+  references) during `upsertNode`, `upsertEdge`, `upsertAll`, and `removeDocument` (the tables and indexes already
+  exist in schema V1). In scoped queries, apply the visibility check in SQL **before** `LIMIT` and at every
+  neighbour hop so restricted elements never consume result slots.
 
 ## First code slice and test plan
 
 Once these rules are settled, the first code PR will wire one local neighbour retrieval end-to-end:
 
-1. Populate `kg_node_sources` and `kg_edge_sources` in `PostgresGraphStore`.
+1. Record collection-qualified source references (`(collectionId, documentId)` or equivalent) and populate
+   `kg_node_sources` and `kg_edge_sources` in `PostgresGraphStore`.
 2. Add the scoped seed + neighbour lookup on `GraphStore` (default `Left`, implemented in `InMemoryGraphStore` /
    `PostgresGraphStore`) and wire local permission-filtered retrieval into `GraphRAG` / `RAG`, leaving global and
    un-scoped modes gated.
-3. Add an offline test where a visible seed node has two neighbours: one from a readable document and one from a
-   restricted document. Assert that the scoped lookup returns only the readable neighbour and its connecting edge,
-   and with `limit = 1` still returns the readable neighbour rather than slicing after an unfiltered `LIMIT`.
+3. Add offline tests covering:
+   - A visible seed node with two neighbours—one from a readable document and one from a restricted document—asserting
+     that only the readable neighbour and its edge are returned, and with `limit = 1` the readable neighbour is still
+     returned rather than dropped after an unfiltered `LIMIT`.
+   - The same `documentId` ingested into two collections with different permissions (readable in one, restricted in
+     the other), asserting that scoped retrieval respects each collection's access independently.
 
 ## Open questions for review
 
-1. **Multi-source merged nodes (`_llm4s_sources = [publicDoc, secretDoc]`).** When a caller can read `publicDoc`
-   but not `secretDoc`, should v1 withhold the merged properties on that node (or restrict to elements where every
-   source is readable until per-property provenance exists)? Requiring all sources to be readable is the safest rule
-   with zero leakage, while withholding unverified properties keeps the node itself discoverable when shared across
-   collections.
-2. **Store-boundary representation of document access.** `PostgresGraphStore` and `PgSearchIndex` can share one
-   Postgres database, while `InMemoryGraphStore` runs with no database. Passing resolved allowed document ids (or a
-   collection/principal predicate pushed down in Postgres when both share a schema) avoids adding a `rag-core`
-   dependency to `knowledgegraph`. Confirming which signature you prefer on `GraphStore` before implementation will
-   keep the first code PR small.
+1. **Handling merged nodes without per-property provenance.** Since `removeDocument` drops a removed source id while
+   leaving previously merged properties on a kept node, checking only the remaining ids in `_llm4s_sources` does not
+   make every property on that node safe. For v1, should multi-source / post-removal nodes omit all unattributed
+   merged properties (keeping only facts with verifiable provenance to a readable source, or excluding merged nodes
+   with uncertain provenance from non-admin results)?
+2. **Store-boundary representation of collection-qualified access.** `PostgresGraphStore` and `PgSearchIndex` can share
+   one Postgres database, while `InMemoryGraphStore` runs with no database. Passing resolved collection-qualified
+   references `(collectionId, documentId)` (or a store-level predicate joined in Postgres when both share a schema)
+   avoids adding a `rag-core` dependency to `knowledgegraph`. Confirming which signature you prefer on `GraphStore`
+   before implementation will keep the first code PR small.
