@@ -37,6 +37,7 @@ On [Upgrading from 1.1 to 1.2](https://llm4s.org/migrations/1-1-to-1-2).
 - <a id="pdf-page-limit-4422"></a>[A PDF page that draws over 300,000 characters is refused](https://llm4s.org/migrations/1-1-to-1-2#pdf-page-limit-4422) ([#4422](https://github.com/llm4s/llm4s/issues/4422))
 - <a id="postgresgraphstore-upgrades-its-schema-2985"></a>[`PostgresGraphStore` upgrades its schema](https://llm4s.org/migrations/1-1-to-1-2#postgresgraphstore-upgrades-its-schema-2985) ([#2985](https://github.com/llm4s/llm4s/issues/2985))
 - <a id="graphrag-finds-communities-by-modularity-651"></a>[GraphRAG finds communities by modularity](https://llm4s.org/migrations/1-1-to-1-2#graphrag-finds-communities-by-modularity-651) ([#651](https://github.com/llm4s/llm4s/issues/651))
+- <a id="trace-events-gain-span-4416"></a>[Three trace events gain `span`](https://llm4s.org/migrations/1-1-to-1-2#trace-events-gain-span-4416) ([#4416](https://github.com/llm4s/llm4s/issues/4416))
 
 ## From 1.0.0 to 1.1 {#from-100-to-11}
 

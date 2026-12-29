@@ -88,6 +88,9 @@ object PositionalPatternsGainFields {
     "org/llm4s/toolapi/builtin/http/HTTPResult"                 -> 11,
     "org/llm4s/trace/TraceEvent.CompletionReceived"             -> 17,
     "org/llm4s/trace/TraceEvent.ToolExecuted"                   -> 8,
+    "org/llm4s/trace/TraceEvent.EmbeddingUsageRecorded"         -> 8,
+    "org/llm4s/trace/TraceEvent.CostRecorded"                   -> 7,
+    "org/llm4s/trace/TraceEvent.RAGOperationCompleted"          -> 9,
     "org/llm4s/llmconnect/config/AnthropicConfig"               -> 11,
     "org/llm4s/llmconnect/config/VertexAIConfig"                -> 11,
     "org/llm4s/toolapi/StringSchema"                            -> 5,
@@ -188,7 +191,9 @@ object PositionalPatternsGainFields {
     "org/llm4s/trace/TraceEvent.AgentRunEnded"                      -> (7  -> 14),
     "org/llm4s/trace/TraceEvent.CompletionReceived"                 -> (5  -> 17),
     "org/llm4s/trace/TraceEvent.CustomEvent"                        -> (3  -> 4),
-    "org/llm4s/trace/TraceEvent.EmbeddingUsageRecorded"             -> (5  -> 7),
+    "org/llm4s/trace/TraceEvent.CostRecorded"                       -> (6  -> 7),
+    "org/llm4s/trace/TraceEvent.EmbeddingUsageRecorded"             -> (5  -> 8),
+    "org/llm4s/trace/TraceEvent.RAGOperationCompleted"              -> (7  -> 9),
     "org/llm4s/trace/TraceEvent.TokenUsageRecorded"                 -> (4  -> 5),
     "org/llm4s/vectorstore/VectorStoreFactory.Config"               -> (4  -> 5)
   ) ++ toCurrent(
@@ -231,7 +236,8 @@ object PositionalPatternsGainFields {
    * `EvalSummary` `failures` (#3017), `Commit` `id`
    * (#3262), `ClaimRequest` `id` (#3338), `RunResumedDetails` `skipped` and `edited` (#1749), `Suspension` `taskCalls` (#2451) and `clientCalls` (#3457), `ToolQuestion` and `ToolQuestionRequest` `answerSchema` (#3456), `WriteConfig` `blockedPaths` and `blockedNames` (#3055), `DateTimeResult` `rfc3339` and `epochSeconds`
    * (#3065), `HTTPResult` `binary` (#3057), `ChunkMetadata` `sectionHeadings` (#3010), and `TraceEvent.CompletionReceived`
-   * and `TraceEvent.ToolExecuted` `span` (#2950) and `agentContent` (#3459), `RunOrigin` `background` (#2452),
+   * and `TraceEvent.ToolExecuted` `span` (#2950) and `agentContent` (#3459), `TraceEvent.EmbeddingUsageRecorded`,
+   * `TraceEvent.CostRecorded` and `TraceEvent.RAGOperationCompleted` `span` (#4416), `RunOrigin` `background` (#2452),
    * `AnthropicConfig` `headers` (#3133), `VertexAIConfig` `baseUrl` (#3134), `StringSchema` `pattern` (#2954),
    * `SweepPolicy` `threadAge` and `ThreadQuery` `updatedBefore` and `oldestFirst` (#3260), `AgentInput` `media`
    * (#3153), `QueueEntry` `crashes` (#3287), `retryAt` (#3257), `priority` (#3370) and `webhook` (#2447),
@@ -275,6 +281,9 @@ object PositionalPatternsGainFields {
       "org/llm4s/toolapi/builtin/http/HTTPResult"                 -> 10,
       "org/llm4s/trace/TraceEvent.CompletionReceived"             -> 15,
       "org/llm4s/trace/TraceEvent.ToolExecuted"                   -> 6,
+      "org/llm4s/trace/TraceEvent.EmbeddingUsageRecorded"         -> 7,
+      "org/llm4s/trace/TraceEvent.CostRecorded"                   -> 6,
+      "org/llm4s/trace/TraceEvent.RAGOperationCompleted"          -> 8,
       "org/llm4s/llmconnect/config/AnthropicConfig"               -> 10,
       "org/llm4s/llmconnect/config/VertexAIConfig"                -> 10,
       "org/llm4s/toolapi/StringSchema"                            -> 4,
