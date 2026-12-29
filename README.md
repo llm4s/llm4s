@@ -595,11 +595,6 @@ Our unified CI workflow runs on every push and pull request to main/master branc
   Windows job runs the platform-sensitive tests (`sbt testPlatform`: paths, files, processes, SQLite)
 - **Caching**: Optimized caching strategy with Coursier for faster builds
 
-#### Claude (`claude.yml`, `claude-external-pr-comment.yml`)
-
-AI assistance on issues and pull requests, started by an `@claude` comment or review; a pull request from a fork
-gets a comment from a separate workflow explaining how a maintainer can run it.
-
 #### Release Pipeline (`release.yml`)
 
 Automated release process triggered by version tags (format: `v0.3.2`):
