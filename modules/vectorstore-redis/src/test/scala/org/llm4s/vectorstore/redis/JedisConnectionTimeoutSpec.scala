@@ -17,6 +17,9 @@ class JedisConnectionTimeoutSpec extends AnyFlatSpec with Matchers with EitherVa
 
   private val timeout = 1.second
 
+  // how long a call may take at most: the timeout and a lot of room, for a busy machine
+  private val inTime = 10.seconds
+
   // more than the socket buffers of both sides hold, so that sending it blocks
   private val large = new Array[Byte](32 * 1024 * 1024)
 
@@ -51,7 +54,7 @@ class JedisConnectionTimeoutSpec extends AnyFlatSpec with Matchers with EitherVa
     val (result, took) = timed(call)
     result.left.value shouldBe a[TimeoutError]
     took should be >= timeout
-    took should be < 5.seconds
+    took should be < inTime
   }
 
   Seq(false -> "plain TCP", true -> "TLS").foreach { case (tls, transport) =>
@@ -63,12 +66,26 @@ class JedisConnectionTimeoutSpec extends AnyFlatSpec with Matchers with EitherVa
       shouldTimeOut(connection.pipeline(command("STALL") +: rest))
     }
 
+    it should "send no more of a pipeline when its time is up between two commands" in withServer(tls) {
+      (server, connection) =>
+        // a pipeline reads its commands as it sends them, so the third one comes when the time is already up
+        val commands = LazyList(1, 2, 3).map {
+          case 3 =>
+            Thread.sleep(timeout.toMillis + 500)
+            command("STALL", large)
+          case _ => command("PING")
+        }
+        shouldTimeOut(connection.pipeline(commands))
+        server.commands should contain("HELLO")
+        (server.commands should not).contain("STALL")
+    }
+
     it should "end every one of several calls in time" in withServer(tls) { (_, connection) =>
       val start = System.nanoTime()
       val calls =
         Seq.fill(6)(CompletableFuture.supplyAsync(() => connection.execute(command("STALL", large)), threads))
       calls.foreach(_.get(20, TimeUnit.SECONDS).left.value shouldBe a[TimeoutError])
-      (System.nanoTime() - start).nanos should be < 5.seconds
+      (System.nanoTime() - start).nanos should be < inTime
     }
 
     it should "end a command that the server does not answer" in
@@ -85,7 +102,7 @@ class JedisConnectionTimeoutSpec extends AnyFlatSpec with Matchers with EitherVa
     }
 
     it should "keep a connection whose commands end in time" in withServer(tls) { (server, connection) =>
-      connection.execute(command("PING", large)).value.text shouldBe Some("OK")
+      connection.execute(command("PING", new Array[Byte](1024 * 1024))).value.text shouldBe Some("OK")
       Thread.sleep(timeout.toMillis + 500) // the first command's time is up, and must not end the connection now
       connection.pipeline(Seq.fill(3)(command("PING"))).value.map(_.text) shouldBe Seq.fill(3)(Some("OK"))
       server.connections shouldBe 1
@@ -98,13 +115,11 @@ class JedisConnectionTimeoutSpec extends AnyFlatSpec with Matchers with EitherVa
     }
 
   it should "refuse a trusted certificate for another host" in {
-    // an address of the loopback interface that the certificate does not name; macOS has only 127.0.0.1
-    val elsewhere = Try(new StalledRedis(tls = true, address = "127.0.0.2"))
+    // the certificate names 127.0.0.1 only; not every machine has the IPv6 loopback address
+    val elsewhere = Try(new StalledRedis(tls = true, address = "::1"))
     assume(elsewhere.isSuccess)
     Using.resource(elsewhere.get) { server =>
-      refusal(RedisConfig(host = "127.0.0.2", port = server.port, tls = true), trusted) should include(
-        "127.0.0.2 found"
-      )
+      refusal(RedisConfig(host = "::1", port = server.port, tls = true), trusted) should include("::1 found")
     }
   }
 

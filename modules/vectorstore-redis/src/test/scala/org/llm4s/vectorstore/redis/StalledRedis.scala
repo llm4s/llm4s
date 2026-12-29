@@ -27,11 +27,15 @@ final class StalledRedis(tls: Boolean, address: String = "127.0.0.1") extends Au
 
   private val sockets  = new ConcurrentLinkedQueue[Socket]()
   private val accepted = new AtomicInteger(0)
+  private val received = new ConcurrentLinkedQueue[String]()
 
   val port: Int = server.getLocalPort
 
   /** How many connections were opened. */
   def connections: Int = accepted.get()
+
+  /** The names of the commands that arrived, on every connection. */
+  def commands: Seq[String] = received.asScala.toSeq
 
   daemon {
     while (!server.isClosed) {
@@ -88,6 +92,7 @@ final class StalledRedis(tls: Boolean, address: String = "127.0.0.1") extends Au
   private def readName(in: InputStream): String = {
     val size = readLine(in).drop(1).toInt
     val name = new String(readBulk(in), UTF_8)
+    received.add(name): Unit
     if (name != "STALL") (1 until size).foreach(_ => readBulk(in))
     name
   }

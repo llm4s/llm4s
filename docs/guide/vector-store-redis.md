@@ -88,7 +88,9 @@ How it maps onto Redis:
 - **Records**: each record is a hash at `<keyPrefix><id>`, holding the ID, the content, the metadata as a JSON object,
   the vector as little-endian `FLOAT32` bytes, a write sequence number, and the metadata again as encoded tags.
   `upsert` and `upsertBatch` send a `DEL` and an `HSET` per record, so an upsert replaces the whole record. A batch goes
-  in pipelines of at most 500 records and stops at the first pipeline that fails; the records before it stay written.
+  in pipelines of at most 500 records and stops at the first pipeline that fails. The records before that pipeline stay
+  written, and some of the records in it may be written too. After a timeout an old record can even be gone, when its
+  `DEL` was done and its `HSET` was not. Send the batch again after a failure: that is safe, and writes every record.
   A record whose size differs from the index's is refused before anything is sent.
 - **Index**: created on the first upsert when it does not exist (`FT.CREATE ... ON HASH PREFIX 1 <keyPrefix>`), with
   the `VECTOR` field (`embedding`: the configured algorithm, distance and size), a sortable `NUMERIC` field for write
@@ -106,7 +108,8 @@ How it maps onto Redis:
 - **Deletes**: `delete` and `deleteBatch` are one `DEL`. `deleteByPrefix` walks the store's keys with `SCAN`;
   `deleteByFilter` deletes the matching records a page at a time. Both return the number deleted.
 - **Timeout**: `timeout` limits each command or pipeline as a whole: sending it, waiting, and reading the reply. When the
-  time is up the store closes that connection, and the next call opens a new one.
+  time is up the store closes that connection, and the next call opens a new one. Waiting for a free connection is not
+  included: a store has at most 8, so with more calls at once a call can take longer.
 - **Errors**: a connection failure is a `NetworkError` (a `TimeoutError` when the time is up),
   refused credentials (`NOAUTH`, `WRONGPASS`, `NOPERM`) an `AuthenticationError`, and any other error reply a
   `ProcessingError` with the server's message.

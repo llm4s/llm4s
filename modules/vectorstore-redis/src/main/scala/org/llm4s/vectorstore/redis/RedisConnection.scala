@@ -11,6 +11,7 @@ import org.llm4s.error.{
   TimeoutError
 }
 import org.llm4s.types.Result
+import org.apache.commons.pool2.PooledObject
 import redis.clients.jedis.commands.ProtocolCommand
 import redis.clients.jedis.exceptions.{ JedisAccessControlException, JedisConnectionException, JedisDataException }
 import redis.clients.jedis.{
@@ -181,7 +182,12 @@ private[redis] object JedisConnection {
   /** A pool of connections to `config`'s server, speaking RESP2. None is opened until the first command. */
   def apply(config: RedisConfig, tls: SslOptions = SslOptions.defaults()): Result[JedisConnection] =
     Try {
-      val connections = new ConnectionFactory(sockets(config, tls), clientConfig(config, tls))
+      val opener   = sockets(config, tls)
+      val settings = clientConfig(config, tls)
+      // a socket factory of its own for every connection, so that each opens one socket
+      val connections = new ConnectionFactory(opener, settings) {
+        override def makeObject(): PooledObject[Connection] = new ConnectionFactory(once(opener), settings).makeObject()
+      }
       new ConnectionPool(connections, new ConnectionPoolConfig())
     }.toEither.left
       .map(e =>
@@ -196,6 +202,18 @@ private[redis] object JedisConnection {
     val server = new HostAndPort(config.host, config.port)
     val tcp    = new DefaultJedisSocketFactory(server, clientConfig(config.withTls(false)))
     if (config.tls) () => overTls(tcp.createSocket(), server, tls) else tcp
+  }
+
+  /**
+   * Opens one socket and no other. A Jedis connection whose socket was closed opens a new one for its next command, so a
+   * pipeline whose time is up between two commands would send the rest there: without a deadline, and before `AUTH` and
+   * `SELECT`, so to database 0.
+   */
+  private def once(sockets: JedisSocketFactory): JedisSocketFactory = {
+    val opened = new AtomicBoolean(false)
+    () =>
+      if (opened.compareAndSet(false, true)) sockets.createSocket()
+      else throw new JedisConnectionException("The connection is closed")
   }
 
   private def overTls(plain: Socket, server: HostAndPort, tls: SslOptions): Socket =
