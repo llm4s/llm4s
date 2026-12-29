@@ -82,6 +82,61 @@ class ContextContentLossSpec extends AnyFlatSpec with Matchers with EitherValues
     store.retrieve(ArtifactKey(key)).value shouldBe Some(uri)
   }
 
+  /** `lines`, one per line, as a tool result over 2KB and under 8KB, compressed with a store. */
+  private def compressedLines(lines: Seq[String]): String = {
+    val list = lines.mkString("\n")
+    list.length should ((be > 2048).and(be < 8192))
+    ToolOutputCompressor
+      .compressToolOutputs(Seq(ToolMessage(list, ToolCallId("c"))), ArtifactStore.inMemory())
+      .value
+      .head
+      .content
+  }
+
+  it should "compress a list with one item per line as text, not take it for base64 (#4442)" in {
+    def digest(algorithm: String, i: Int) =
+      java.security.MessageDigest.getInstance(algorithm).digest(s"item $i".getBytes("UTF-8"))
+    def hex(bytes: Array[Byte]) = bytes.map(b => f"${b & 0xff}%02x").mkString
+
+    val lists = Map(
+      "names"      -> (1 to 300).map(i => s"table_$i"),
+      "long names" -> (100 to 1 by -1).map(i => s"monthly_archive_of_the_customer_order_history_for_sales_region_$i"),
+      "same-width ids" -> (1001 to 1300).map(i => s"user_$i"),
+      "numbers"        -> (1000 to 1600).map(_.toString),
+      "commit hashes"  -> (1 to 100).map(i => hex(digest("SHA-1", i))),
+      "sha256 sums"    -> (1 to 100).map(i => hex(digest("SHA-256", i))),
+      "base64 digests" -> (1 to 80).map(i => Base64.getEncoder.encodeToString(digest("SHA-512", i)))
+    )
+    lists.foreach { case (name, lines) =>
+      withClue(s"$name: ") {
+        val out = compressedLines(lines)
+        out should startWith(lines.head)
+        out should endWith(lines.last)
+        out.length should be < lines.mkString("\n").length
+      }
+    }
+  }
+
+  it should "shorten a long list with one item per line when there is no store (#4442)" in {
+    val list = (1 to 4000).map(i => s"table_$i").mkString("\n")
+    val out  = DeterministicCompressor.compressToCap(Seq(ToolMessage(list, ToolCallId("c"))), counter, 100).value
+
+    out.head.content.length should be < 2048
+  }
+
+  it should "still take base64 wrapped over lines for binary (#4442)" in {
+    val bytes = Array.tabulate[Byte](3000)(i => (i * 31 % 256).toByte)
+    Seq(64 -> "\n", 76 -> "\r\n").foreach { case (width, separator) =>
+      val wrapped = Base64.getMimeEncoder(width, separator.getBytes("UTF-8")).encodeToString(bytes)
+      val message = ToolMessage(wrapped, ToolCallId("c"))
+      withClue(s"wrapped at $width: ") {
+        val out = ToolOutputCompressor.compressToolOutputs(Seq(message), ArtifactStore.inMemory()).value
+        out.head.content should include("| BINARY |")
+        DeterministicCompressor.compressToCap(Seq(message), counter, 100).value.head.content shouldBe wrapped
+      }
+    }
+  }
+
   // ============ TokenWindow ============
 
   "TokenWindow.trimToBudget" should "pin a leading system message, as its Scaladoc says" in {
