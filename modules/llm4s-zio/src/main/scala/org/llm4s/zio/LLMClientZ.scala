@@ -10,6 +10,7 @@ import org.llm4s.types.Result
 import org.llm4s.error.{ CancelledError, LLMError }
 import org.llm4s.llmconnect.{ LLMClient, LLMConnect }
 import org.llm4s.llmconnect.model.{ Completion, CompletionOptions, Conversation, StreamedChunk }
+import org.llm4s.toolapi.ObjectSchema
 import zio.{ IO, Queue, Unsafe, ZIO, ZLayer }
 import zio.stream.{ Take, ZStream }
 
@@ -28,6 +29,21 @@ trait LLMClientZ {
     conversation: Conversation,
     options: CompletionOptions = CompletionOptions()
   ): ZIO[Any, LLMError, Completion]
+
+  /**
+   * Sends the conversation with `schema` as the response format and returns the reply read into `A`, through
+   * [[org.llm4s.llmconnect.LLMClient.completeStructured]]. Like [[complete]], the blocking call runs on
+   * `ZIO.attemptBlockingInterrupt`, so interrupting the fiber interrupts the provider thread and the call's blocking
+   * pool and interruption handling are kept.
+   *
+   * A reply that is not JSON, or does not read as `A`, fails with a `ValidationError` whose field is
+   * `structured_output`; any other `LLMError` is the provider call's own error, unchanged.
+   */
+  def completeStructured[A](
+    conversation: Conversation,
+    schema: ObjectSchema[A],
+    options: CompletionOptions = CompletionOptions()
+  )(using upickle.default.Reader[A]): ZIO[Any, LLMError, A]
 
   /**
    * Streams chunks incrementally as a `ZStream`.
@@ -101,6 +117,16 @@ object LLMClientZ {
     ): ZIO[Any, LLMError, Completion] =
       ZIO
         .attemptBlockingInterrupt(underlying.complete(conversation, options))
+        .orDie
+        .flatMap(ZIO.fromEither(_))
+
+    def completeStructured[A](
+      conversation: Conversation,
+      schema: ObjectSchema[A],
+      options: CompletionOptions
+    )(using upickle.default.Reader[A]): ZIO[Any, LLMError, A] =
+      ZIO
+        .attemptBlockingInterrupt(underlying.completeStructured(conversation, schema, options))
         .orDie
         .flatMap(ZIO.fromEither(_))
 

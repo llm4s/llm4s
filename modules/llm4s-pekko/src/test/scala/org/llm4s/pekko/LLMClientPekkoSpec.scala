@@ -5,14 +5,18 @@ import org.apache.pekko.actor.ActorSystem
 import org.apache.pekko.stream.scaladsl.{ Keep, Sink }
 import org.apache.pekko.stream.testkit.scaladsl.TestSink
 import org.llm4s.error.{ CancelledError, NetworkError, ValidationError }
-import org.llm4s.llmconnect.model.StreamedChunk
+import org.llm4s.llmconnect.LLMClient
+import org.llm4s.llmconnect.model.{ ResponseFormat, StreamedChunk }
+import org.llm4s.testkit.{ Reply, ScriptedLLMClient }
+import org.llm4s.toolapi.{ ObjectSchema, Schema }
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import java.util.concurrent.TimeUnit
-import scala.concurrent.{ Await, ExecutionContext }
+import scala.concurrent.{ Await, ExecutionContext, Future }
 import scala.concurrent.duration.*
+import upickle.default.{ macroRW, ReadWriter }
 
 class LLMClientPekkoSpec extends AnyFlatSpec with TestTimeLimit with Matchers with BeforeAndAfterAll {
 
@@ -25,6 +29,20 @@ class LLMClientPekkoSpec extends AnyFlatSpec with TestTimeLimit with Matchers wi
   }
 
   private val Patience = 30.seconds
+
+  // #4564: the same small schema the core structured-output suite uses
+  case class Invoice(vendor: String, amount: Double)
+  object Invoice { implicit val rw: ReadWriter[Invoice] = macroRW }
+
+  private val invoiceSchema: ObjectSchema[Invoice] = Schema
+    .`object`[Invoice]("An invoice")
+    .withRequiredField("vendor", Schema.string("Vendor name"))
+    .withRequiredField("amount", Schema.number("Invoice amount"))
+
+  private def structured(client: LLMClient): Future[Invoice] =
+    LLMClientPekko(client).completeStructured(Fixtures.conversation, invoiceSchema)(using
+      summon[upickle.default.Reader[Invoice]]
+    )(using ec)
 
   private def contents(chunks: Seq[StreamedChunk]): Seq[String] = chunks.map(_.id)
 
@@ -251,5 +269,31 @@ class LLMClientPekkoSpec extends AnyFlatSpec with TestTimeLimit with Matchers wi
   it should "return the builder's error when the agent does not build" in {
     val client = new Fixtures.Scripted()
     LLMClientPekko(client).agent("")() should matchPattern { case Left(_) => }
+  }
+
+  // #4564: completeStructured, the typed reply the bridge was missing
+  "LLMClientPekko.completeStructured" should "return the typed value from a valid reply (#4564)" in {
+    val client = ScriptedLLMClient.sequence(Reply.text("""{"vendor":"Acme","amount":12.5}"""))
+
+    Await.result(structured(client), Patience) shouldBe Invoice("Acme", 12.5)
+  }
+
+  it should "fail with a structured_output ValidationError for a reply that is not JSON (#4564)" in {
+    val client  = ScriptedLLMClient.sequence(Reply.text("not json at all"))
+    val failure = Await.result(structured(client).failed, Patience)
+
+    failure match {
+      case e: LLMException =>
+        e.error should matchPattern { case v: ValidationError if v.field == "structured_output" => }
+      case other => fail(s"expected an LLMException, got $other")
+    }
+  }
+
+  it should "request the schema as a JSON-schema response format (#4564)" in {
+    val client = ScriptedLLMClient.sequence(Reply.text("""{"vendor":"Acme","amount":1.0}"""))
+
+    Await.result(structured(client), Patience)
+
+    client.lastCall.get.options.responseFormat should matchPattern { case Some(_: ResponseFormat.JsonSchema) => }
   }
 }

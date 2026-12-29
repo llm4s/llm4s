@@ -78,6 +78,14 @@ client
   .drain
 ```
 
+### Structured output
+
+`completeStructured` sends the conversation with a schema as the response format and completes with the reply read
+into your own type: `client.completeStructured(conversation, schema)` is an `F[A]`, run on an interruptible blocking
+thread like `complete`, so cancelling the fiber interrupts the provider call. A reply that is not JSON, or does not
+read as `A`, raises an `LLMException` whose `error` is a `ValidationError` with field `structured_output`. See
+[structured output](structured-output) for the schema and what each provider does with it.
+
 ## AgentIO
 
 `AgentIO[F[_]]` wraps an `Agent`, shifting the blocking agent loop to the blocking pool. `client.agent(id)(configure)` builds the agent from `Agent.builder(id, client)` with `configure` applied, so tools, guardrails, handoffs and middleware are set there; a builder that does not build fails the effect with its error.
