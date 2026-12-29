@@ -135,18 +135,23 @@ class A2aListTasksSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
       "pageSize"             -> 0,
       "pageSize"             -> 101,
       "pageSize"             -> 1.5,
-      "pageSize"             -> "10",
+      "pageSize"             -> "0",
+      "pageSize"             -> "101",
+      "pageSize"             -> "x",
+      "pageSize"             -> 3e10,
       "pageToken"            -> "abc",
       "pageToken"            -> 5,
       "includeArtifacts"     -> "yes",
       "historyLength"        -> -5,
-      "historyLength"        -> "x"
+      "historyLength"        -> "x",
+      "historyLength"        -> 3e10
     ).foreach(p => withClue(p)(errorCode(s.rpcCall("ListTasks", ujson.Obj.from(Seq(p)))) shouldBe -32602))
 
     val names =
       Seq("contextId", "status", "statusTimestampAfter", "pageSize", "pageToken", "includeArtifacts", "historyLength")
     ids(s.list(names.map(_ -> ujson.Null)*)) should have size 1
     s.list("pageSize" -> 100)("pageSize").num shouldBe 100
+    s.list("pageSize" -> "100", "historyLength" -> "5")("pageSize").num shouldBe 100
     // any whole number is a time, so a token that no page gave lists from there and is not an error
     ids(s.list("pageToken" -> Long.MinValue.toString)) shouldBe empty
     ids(s.list("pageToken" -> Long.MaxValue.toString)) should have size 1

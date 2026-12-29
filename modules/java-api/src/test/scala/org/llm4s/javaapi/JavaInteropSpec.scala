@@ -47,7 +47,7 @@ class JavaInteropSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
 
   "the documented Java quick-start" should "compile from Java and run end to end" in {
     val log = JavaInteropCheck.quickStart(Llm4s.wrapClient(answering("4"))).asScala.toList
-    log shouldBe List("ok:4", "get:4", "len:1", "opt:4", "cf:4", "conv:4")
+    log shouldBe List("ok:4", "get:4", "len:1", "flatMap:4!", "orElse:4", "opt:4", "cf:4", "conv:4")
   }
 
   "the Java failure path" should "work with an LLMError implemented in Java" in {

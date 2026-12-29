@@ -302,6 +302,36 @@ mcp.close()
 [`MCPToolExample`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/mcp/MCPToolExample.scala)
 calls a local tool and a server's tool through one `MCPToolRegistry`, without an agent.
 
+## Reading resources and prompts
+
+A server can offer more than tools: *resources*, data it names by URI, and *prompts*, messages it fills in for you.
+`MCPClient` lists and reads both, and `MCPToolRegistry` has the same methods by server name, over the connection its
+tools already use:
+
+```scala
+import org.llm4s.llmconnect.model.Conversation
+import org.llm4s.mcp.*
+import org.llm4s.types.Result
+
+def uris(registry: MCPToolRegistry): Result[Seq[String]] = registry.listResources("docs").map(_.map(_.uri))
+
+def review(registry: MCPToolRegistry, uri: String): Result[Conversation] =
+  for {
+    contents <- registry.readResource("docs", uri)
+    code = contents.collect { case t: MCPResourceContents.Text => t.text }.mkString("\n")
+    prompt <- registry.getPrompt("docs", "code_review", Map("code" -> code))
+  } yield Conversation(prompt.messages)
+```
+
+- A resource's contents are `Text`, or `Blob` with its bytes. `listResourceTemplates` lists the URI templates
+  (`file:///{path}`) a server reads by; fill one in and pass the URI to `readResource`.
+- `getPrompt` returns the server's messages as `UserMessage`s and `AssistantMessage`s. An image or audio block a user
+  message can carry stays one; any other block is described as text, as in a tool's result.
+- A server says in the handshake whether it has resources or prompts. One that does not is a `Left`, and is not asked.
+- The text is the server's. Treat it as you would a tool's result, not as your own prompt: a server you do not trust
+  can write instructions in it.
+- The client does not subscribe to changes: list or read again to see them.
+
 ## Exposing your own tools
 
 `MCPServer` serves a list of `ToolFunction`s over both transports at once: Streamable HTTP at `{path}` and HTTP+SSE at
@@ -349,6 +379,8 @@ What the options control:
 - **Sessions.** A Streamable HTTP session expires after `sessionIdleTimeout` (30 minutes) unused, and at most
   `maxSessions` (1,000) are kept, the one unused longest giving way to a new one. A client whose session is gone is
   answered 404 and starts a new one.
+- **Instructions.** `instructions` is sent in the `initialize` result. It tells the client's model how to use the server
+  as a whole, for example which tool to call first. `MCPStdioServer` takes it too.
 
 [`DemonstrationMCPServer`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/mcp/DemonstrationMCPServer.scala)
 serves two tools with annotations on `localhost`, and
@@ -375,6 +407,73 @@ to standard error or a file too. A `notifications/cancelled` interrupts the call
 the session is over: the calls still running are cancelled, and `serve()` returns once they finish (or after `drain`,
 5 seconds). There is no authentication: only the client that started the process can reach it.
 `MCPStdioServer.fromRegistry` takes a `ToolRegistry`, as `MCPServer.fromRegistry` does.
+
+### Inside an HTTP server you already have
+
+`MCPServer` opens a port of its own, and has one key and one list of tools. Use `MCPHttpHandler` when your application
+already has an HTTP server, or when each caller has its own token and tools. It opens no port: you mount it as a route,
+and an `MCPAccess` says who is calling and what that caller gets.
+
+```scala
+import org.llm4s.mcp.{ MCPAccess, MCPHandlerOptions, MCPHttpHandler, MCPHttpRequest, MCPHttpResponse, MCPServedTool }
+import org.llm4s.toolapi.ToolFunction
+
+final case class Project(id: String)
+
+// Your own code: which project a token belongs to, and the tools for one project
+trait Projects {
+  def byToken(token: String): Option[Project]
+  def tools(project: Project): Seq[ToolFunction[?]]
+}
+
+class ProjectAccess(projects: Projects) extends MCPAccess[Project] {
+  // Asked on every request, so a withdrawn token stops working at once. None is answered 401
+  def authenticate(request: MCPHttpRequest): Option[Project] =
+    request.bearerToken.flatMap(token => projects.byToken(token))
+
+  // Built for the caller, so its tools can only reach its own project
+  def tools(project: Project): Seq[MCPServedTool] =
+    projects.tools(project).map(tool => MCPServedTool(tool))
+
+  override def instructions(project: Project): Option[String] =
+    Some("Call list_tasks first. Every tool works on one project.")
+}
+
+def mcpHandler(projects: Projects): MCPHttpHandler[Project] = {
+  // The host names you serve. Without them the handler does not check Host
+  val options = MCPHandlerOptions(name = "projects", version = "1.0.0").withAllowedHosts(Set("api.example.com"))
+  new MCPHttpHandler(options, new ProjectAccess(projects))
+}
+
+// In the route for POST, GET and DELETE on /mcp, with what your HTTP server read. Send the answer back as it is
+def answer(
+  handler: MCPHttpHandler[Project],
+  method: String,
+  path: String,
+  headers: Map[String, String],
+  body: Array[Byte]
+): MCPHttpResponse =
+  handler.handle(MCPHttpRequest(method, path, headers, body))
+```
+
+- **Threads.** `handle` returns when the tool does, so call it on a thread that may block.
+- **Callers.** Two requests come from the same caller when their `C` values (`Project` here) are equal. So use a stable id
+  and never the token: a caller that gets a new token would lose its session. A session belongs to the caller that
+  opened it: any other caller gets a 404 for it, and can't cancel its calls. A tool the caller was not given is answered
+  as an unknown tool.
+- **`Host` is not checked by default,** because the handler can't know the names it is served under. Set `allowedHosts` to
+  the host names you serve, as above. It protects against DNS rebinding, where a web page points a name of its own at your
+  server's address and so passes the browser's same-origin check. A request for any other name is answered 403; loopback
+  names are always allowed.
+- **`Origin`.** A browser request from an `Origin` that is neither loopback nor in `allowedOrigins` is answered 403. Pass
+  `allowedOrigins = None` if your application already checks the origin.
+- **401.** The answer has the header `WWW-Authenticate: Bearer`. If your clients have to find an authorization server, set
+  `challenge` to add the URL of your protected resource metadata:
+  `Bearer resource_metadata="https://api.example.com/.well-known/oauth-protected-resource"`.
+- **Body size.** A body over 10 MiB is answered 413, but your HTTP server has read it by then. Set a limit there too.
+- **Stopping.** `close()` ends the sessions and cancels the calls still running.
+
+It speaks Streamable HTTP. The older HTTP+SSE transport is only in `MCPServer`.
 
 ## How failures surface
 

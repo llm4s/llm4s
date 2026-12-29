@@ -35,7 +35,7 @@ class MCPServerOriginSpec extends AnyFunSpec with Matchers with BeforeAndAfterAl
         "Named",
         "1.0",
         apiKey = Some(Secret("k")),
-        allowedHosts = Set("mcp.example.com"),
+        allowedHosts = Set("mcp.example.com", " Tools.example.com:8443 ", "2001:db8::1"),
         allowedOrigins = Set("https://app.example.com")
       ),
       Seq.empty
@@ -141,6 +141,13 @@ class MCPServerOriginSpec extends AnyFunSpec with Matchers with BeforeAndAfterAl
       post(np, "Host: mcp.example.com", json, auth) shouldBe 200
       post(np, s"Host: MCP.example.com:$np", json, auth, "Origin: https://app.example.com") shouldBe 200
       post(np, "Host: localhost", json, auth) shouldBe 200
+    }
+
+    it("serves a name that is set with a port, and an IPv6 address that is set without brackets") {
+      post(np, "Host: tools.example.com:8443", json, auth) shouldBe 200
+      post(np, "Host: tools.example.com", json, auth) shouldBe 200
+      post(np, s"Host: [2001:db8::1]:$np", json, auth) shouldBe 200
+      post(np, "Host: [2001:db8::2]", json, auth) shouldBe 403
     }
 
     it("refuses any other name or origin, before checking the key") {

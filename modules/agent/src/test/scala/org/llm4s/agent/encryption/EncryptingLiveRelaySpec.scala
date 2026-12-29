@@ -15,6 +15,7 @@ import org.slf4j.LoggerFactory
 import java.time.Instant
 import scala.collection.mutable
 import scala.jdk.CollectionConverters.*
+import scala.util.{ Success, Try }
 
 /** Slice R2 of RFC 0015 (#3458): what a relay's channel sees of a run, and what someone who can write to it can do. */
 class EncryptingLiveRelaySpec extends AnyFlatSpec with Matchers with EitherValues with OptionValues {
@@ -200,6 +201,37 @@ class EncryptingLiveRelaySpec extends AnyFlatSpec with Matchers with EitherValue
     f.seen.clear()
     failing = true
     noException should be thrownBy f.channel.publish(wire)
+    f.seen shouldBe empty
+    f.refused shouldBe 1.0
+  }
+
+  it should "drop the frame, and keep the interrupt, when the key source is interrupted while it waits" in {
+    var waits = true
+    val source = new EncryptionKeySource {
+      private def answer: Result[EncryptionKey] = {
+        if (waits) Thread.sleep(60000)
+        Right(newKey)
+      }
+      def current(tenantId: Option[TenantId]): Result[EncryptionKey] = answer
+      def key(keyId: KeyId): Result[EncryptionKey]                   = answer
+    }
+    val f = new Fixture(source)
+    // interrupted before it waits, so that the test does not
+    Thread.currentThread().interrupt()
+    val sending = Try(f.relay.publish(RelayFrame.of(body("a"))))
+    Thread.interrupted() shouldBe true
+    sending shouldBe Success(())
+    f.channel.sent shouldBe empty
+    f.unsent shouldBe 1.0
+
+    waits = false
+    val wire = f.sealedFrame(body("b"))
+    f.seen.clear()
+    waits = true
+    Thread.currentThread().interrupt()
+    val receiving = Try(f.channel.publish(wire))
+    Thread.interrupted() shouldBe true
+    receiving shouldBe Success(())
     f.seen shouldBe empty
     f.refused shouldBe 1.0
   }

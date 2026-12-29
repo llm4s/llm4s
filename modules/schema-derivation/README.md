@@ -38,7 +38,7 @@ val invoice = client.completeStructuredOf[Invoice](conversation)   // Result[Inv
 
 ## Supported and not
 
-Supported: `String`, `Int`, `Long`, `Double`, `Float`, `Boolean`, `BigDecimal`, `BigInt`, `Option`, `List`, `Seq`,
+Supported: `String`, `Int`, `Long`, `Double`, `Float`, `Boolean`, `BigDecimal`, `BigInt`, `java.util.UUID`, `Option`, `List`, `Seq`,
 `Vector`, `Set`, case classes (nested, generic, with `@upickle.implicits.key`), enums and sealed hierarchies of
 singletons (with `@upickle.implicits.key` on a case, too), and sum types whose cases have fields: an `anyOf` of one
 object per case, tagged with uPickle's discriminator (`"$type"` or the trait's `@upickle.implicits.key`), and named

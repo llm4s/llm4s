@@ -38,6 +38,9 @@ object ChunkingUtils {
    * exception is `size = 1` at an astral character, where moving back would leave the chunk empty: that chunk is the
    * whole character, two units long. Text without astral characters is chunked exactly as by character index.
    *
+   * The chunk that reaches the end of the text is the last (#4414): another would start inside its overlap and hold
+   * only text it already holds.
+   *
    * @param text    Input string.
    * @param size    Maximum characters per chunk (> 0).
    * @param overlap Number of overlapping characters between chunks (0 <= overlap < size).
@@ -63,14 +66,18 @@ object ChunkingUtils {
         else if (nominalEnd - 1 > start) nominalEnd - 1 // move back: the chunk stays within `size`
         else nominalEnd + 1                             // size 1 at an astral character: take the whole character
       chunks += (start -> end)
-      // Next window starts after removing the overlap, shifted by however far this window's end moved.
-      val nominalNext = math.min(start.toLong + size + (end - nominalEnd) - overlap, length.toLong).toInt
-      // A window moved back can leave the overlap start on `start`: always make progress.
-      val next = math.max(nominalNext, start + 1)
-      start =
-        if (!CodePointBoundary.splitsPair(text, next)) next
-        else if (next - 1 > start) next - 1
-        else next + 1
+      // the chunk that reaches the end is the last: the next would lie inside it (#4414)
+      if (end >= length) start = length
+      else {
+        // Next window starts after removing the overlap, shifted by however far this window's end moved.
+        val nominalNext = math.min(start.toLong + size + (end - nominalEnd) - overlap, length.toLong).toInt
+        // A window moved back can leave the overlap start on `start`: always make progress.
+        val next = math.max(nominalNext, start + 1)
+        start =
+          if (!CodePointBoundary.splitsPair(text, next)) next
+          else if (next - 1 > start) next - 1
+          else next + 1
+      }
     }
 
     chunks.toSeq
@@ -79,7 +86,8 @@ object ChunkingUtils {
   // ------------------------------ AUDIO CHUNKING ------------------------------
   /**
    * Window an audio signal into fixed-length segments with overlap.
-   * Optionally right-pad the final window with zeros so all windows have equal length.
+   * Optionally right-pad the final window with zeros so all windows have equal length. The window that reaches the end
+   * of the signal is the last (#4414).
    *
    * @param samples        Mono PCM samples in [-1, 1].
    * @param sampleRate     Samples per second (> 0).
@@ -121,7 +129,8 @@ object ChunkingUtils {
         val buf = new Array[Float](sliceLen)
         System.arraycopy(samples, start, buf, 0, sliceLen)
         out += buf
-        start = start + step
+        // the window that reaches the end is the last: the next would hold only samples this one holds (#4414)
+        start = if (end == n) n else start + step
       }
     }
 
@@ -131,7 +140,7 @@ object ChunkingUtils {
   // ------------------------------ VIDEO CHUNKING ------------------------------
   /**
    * Chunk a sequence of frames into clips of fixed duration with overlap.
-   * Generic over frame type T (e.g., BufferedImage).
+   * Generic over frame type T (e.g., BufferedImage). The clip that reaches the last frame is the last (#4414).
    *
    * @param frames        Sequence of frames.
    * @param fps           Frames per second (> 0).
@@ -160,8 +169,8 @@ object ChunkingUtils {
       val end   = math.min(start + clipFrames, n)
       val slice = frames.slice(start, end)
       if (slice.nonEmpty) out += slice
-      // move by step; if step is large we may skip to end quickly
-      start = start + step
+      // move by step, unless this clip reached the end: the next would hold only frames this one holds (#4414)
+      start = if (end == n) n else start + step
     }
 
     out.toSeq

@@ -36,17 +36,20 @@ client.callCount        // 2
 client.calls.head.lastUserText
 ```
 
+`calls` lists recorded requests oldest first, `callCount` counts them, and `lastCall` returns the latest request as an `Option`. For a `sequence` script, `unusedReplies` lists replies that were not used, `remaining` counts them, and [`assertExhausted()`](../../docs/guide/testing-with-the-testkit.md#check-that-every-reply-was-used) returns `Right(())` or a `Left` describing unused replies. For `respondingTo` and `always`, there are no fixed replies to check.
+
+`withChunkSize(n)` sets the stream text chunk size, allowing one extra character when needed to keep an emoji intact. `withContextWindow(tokens)` changes the context window reported by the fake. `withReserveCompletion(tokens)` changes the completion-token budget. Each returns a fresh client with the same script and no recorded calls.
+
 A call the script has no reply for returns a `Left(UnscriptedCallError)` that names the call and the last message. The
-client is thread-safe. It drives `Agent`, `AgentIO` (`llm4s-effect`) and `AgentZ` (`llm4s-zio`) alike.
+client is thread-safe. It drives `Agent`, `AgentIO` (`llm4s-effect`), `AgentZ` (`llm4s-zio`) and `AgentPekko` (`llm4s-pekko`) alike.
 
 ## Not included
 
-A fake embedding client and a fake tracer. Recording and replaying through the vendor-SDK chat clients (`openai`, `anthropic`, `bedrock`), which do not send through `Llm4sHttpClient`. A Java-friendly fake is
-tracked in [#1497](https://github.com/llm4s/llm4s/issues/1497).
+A fake embedding client and a fake tracer. Recording and replaying through the vendor-SDK chat clients (`openai`, `anthropic`, `bedrock`), which do not send through `Llm4sHttpClient`. Java users can use [`FakeLlmClient`](../java-api/src/main/java/org/llm4s/javaapi/FakeLlmClient.java); see the Java guide's [Testing your code](../../docs/guide/java.md#testing-your-code) section.
 
 ## More
 
 The full guide, with an `Agent` and a tool tested end to end, is `docs/guide/testing-with-the-testkit.md` (its code is
-compiled and run by `TestingWithTestkitGuideSpec` in `modules/samples`, and by `ScriptedAgentIOSpec` and
-`ScriptedAgentZSpec` in `modules/llm4s-effect` and `modules/llm4s-zio`). The module's own tests are in
+compiled and run by `TestingWithTestkitGuideSpec` in `modules/samples`, and by `ScriptedAgentIOSpec`, `ScriptedAgentZSpec` and
+[`ScriptedAgentPekkoSpec`](../llm4s-pekko/src/test/scala/org/llm4s/pekko/ScriptedAgentPekkoSpec.scala) in `modules/llm4s-effect`, `modules/llm4s-zio` and `modules/llm4s-pekko`). The module's own tests are in
 `modules/testkit/src/test`.

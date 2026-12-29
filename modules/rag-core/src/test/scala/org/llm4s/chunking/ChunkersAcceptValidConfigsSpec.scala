@@ -69,7 +69,8 @@ class ChunkersAcceptValidConfigsSpec extends AnyFlatSpec with Matchers with Scal
     val config = ChunkingConfig(targetSize = Int.MaxValue, maxSize = Int.MaxValue, overlap = Int.MaxValue - 1)
     val chunks = SimpleChunker().chunk("abc", config)
     chunks.map(_.index) shouldBe chunks.indices.toList
-    chunks.map(_.content) shouldBe List("abc", "bc", "c")
+    // the first chunk reaches the end of the text, so it is the only one: "bc" and "c" would lie inside it (#4414)
+    chunks.map(_.content) shouldBe List("abc")
   }
 
   "every chunker" should "accept the largest sizes ChunkingConfig allows" in {

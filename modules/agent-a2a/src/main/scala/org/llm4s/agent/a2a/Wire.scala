@@ -28,9 +28,19 @@ private[a2a] object Field:
       case None        => Right(None)
       case Some(value) => read(value).map(Some(_)).toRight(RpcError.invalidParams(s"'$name' must be $form"))
 
+  /** The int32 field `name` of `obj`, from `min` to `max`: a number, or a string that is one, as in ProtoJSON. */
+  def int32(obj: ujson.Obj, name: String, min: Int, max: Int = Int.MaxValue): Either[RpcError, Option[Int]] =
+    Field(obj, name, s"a whole number from $min to $max") { value =>
+      val number = value.numOpt.orElse(value.strOpt.filter(JsonNumber.matches).map(_.toDouble))
+      number.filter(n => n.isWhole && n >= min && n <= max).map(_.toInt)
+    }
+
+  /** A number as JSON writes it. `toDouble` alone would also read "10d", " 10" and "0x1p3". */
+  private val JsonNumber = """-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?""".r
+
   /** Checks `historyLength`. Its value is not needed: a task here carries no history, which is within any limit. */
   def historyLength(obj: ujson.Obj): Either[RpcError, Unit] =
-    Field(obj, "historyLength", "a whole number of 0 or more")(_.numOpt.filter(n => n.isWhole && n >= 0)).map(_ => ())
+    int32(obj, "historyLength", min = 0).map(_ => ())
 
 /** A2A 1.0 task states, as ProtoJSON writes them. */
 private[a2a] enum TaskState(val wire: String, val terminal: Boolean):

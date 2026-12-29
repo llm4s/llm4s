@@ -4,9 +4,12 @@ import org.llm4s.schema.Fixtures.*
 import org.llm4s.toolapi.Schema
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
+import upickle.default.ReadWriter
 
 /** The derived schema of every supported shape, against the JSON it has to be, key order included. */
 class SchemaOfSpec extends AnyFlatSpec with Matchers {
+
+  private case class UuidFields(id: java.util.UUID, maybe: Option[java.util.UUID]) derives SchemaOf, ReadWriter
 
   private def json(text: String): String           = ujson.write(ujson.read(text))
   private def written(schema: ujson.Value): String = ujson.write(schema)
@@ -35,6 +38,15 @@ class SchemaOfSpec extends AnyFlatSpec with Matchers {
         |"bd":{"type":"string","description":"bd"},
         |"bi":{"type":"string","description":"bi"}},
         |"required":["s","i","l","d","f","b","bd","bi"],"additionalProperties":false}""".stripMargin
+    )
+  }
+
+  it should "describe UUID fields as strings and optional UUID fields as nullable strings" in {
+    written(SchemaOf[UuidFields].toJsonSchema()) shouldBe json(
+      """{"type":"object","description":"UuidFields","properties":{
+        |"id":{"type":"string","description":"id"},
+        |"maybe":{"type":["string","null"],"description":"maybe"}},
+        |"required":["id","maybe"],"additionalProperties":false}""".stripMargin
     )
   }
 

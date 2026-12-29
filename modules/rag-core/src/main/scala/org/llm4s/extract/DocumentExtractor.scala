@@ -47,10 +47,14 @@ object DocumentFormat {
   case object CSV     extends DocumentFormat { val name = "text/csv"                 }
   case object Unknown extends DocumentFormat { val name = "application/octet-stream" }
 
+  /** `mimeType` in lower case without its parameters: `Text/HTML; charset=utf-8` is `text/html`. */
+  private[llm4s] def baseMimeType(mimeType: String): String =
+    mimeType.toLowerCase(java.util.Locale.ROOT).takeWhile(_ != ';').trim
+
   /**
    * Get DocumentFormat from MIME type string.
    */
-  def fromMimeType(mimeType: String): DocumentFormat = mimeType.toLowerCase(java.util.Locale.ROOT) match {
+  def fromMimeType(mimeType: String): DocumentFormat = baseMimeType(mimeType) match {
     case "application/pdf"                                                         => PDF
     case "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => DOCX
     case "application/msword"                                                      => DOC

@@ -14,7 +14,8 @@ import scala.concurrent.duration.FiniteDuration
  * It shares everything but the vector field and the kNN query with
  * [[org.llm4s.vectorstore.elasticsearch.ElasticsearchVectorStore]] - OpenSearch keeps Elasticsearch 7.10's document,
  * `_bulk`, `_mget`, `_count`, `_delete_by_query` and query DSL APIs - so records, writes, `get`, `list`, `count`,
- * deletes, `stats` and every [[org.llm4s.vectorstore.MetadataFilter]] behave exactly as they do there.
+ * deletes, `stats` and every [[org.llm4s.vectorstore.MetadataFilter]] behave exactly as they do there, including the
+ * limit on `Contains` and `HasKey` for a metadata value or key over 32,766 bytes.
  *
  * What differs:
  *  - the index is created on the first upsert with `index.knn: true` and a `knn_vector` field sized to

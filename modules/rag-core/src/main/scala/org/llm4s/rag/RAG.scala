@@ -1115,12 +1115,11 @@ final class RAG private (
     }
 
   /**
-   * The ids of the chunks of `docId` the vector store holds, `docId-chunk-0` on, or none when it holds the document
-   * under no id.
+   * The ids of the chunks of `docId` the vector store holds, chunk 0 first, or none when it holds no chunk 0.
    *
-   * Chunk indices run `0 until n` with no gaps, so a document is stored exactly when its chunk 0 is, and its `n`
-   * chunks are the ones carrying `docId` in their metadata, the same way `storedVersion` counts them. The ids are
-   * exact, so the chunks of another document whose id starts with `docId-chunk-` are not among them.
+   * Every write stores chunk 0 and a delete removes it last, so a document is stored exactly when its chunk 0 is.
+   * The other ids are read back by `docId` rather than rebuilt from a count, because a batch delete that failed
+   * part way leaves gaps. Only ids of the form `docId-chunk-N` are taken.
    *
    * If an older version left a document partially deleted with vector chunk 0 missing, this returns no ids.
    * Any legacy orphaned keyword chunks need manual cleanup.
@@ -1129,9 +1128,19 @@ final class RAG private (
     hybridSearcher.vectorStore.get(chunkId(docId, 0)).flatMap {
       case None => Right(Seq.empty[String])
       case Some(_) =>
-        hybridSearcher.vectorStore
-          .count(Some(MetadataFilter.Equals("docId", docId)))
-          .map(stored => (0 until math.max(stored, 1L).toInt).map(chunkId(docId, _)))
+        val first  = chunkId(docId, 0)
+        val prefix = s"$docId-chunk-"
+        val filter = Some(MetadataFilter.Equals("docId", docId))
+
+        hybridSearcher.vectorStore.list(RAG.MaxListedChunks, 0, filter).flatMap { records =>
+          val others =
+            if (records.size < RAG.MaxListedChunks)
+              Right(records.map(_.id).filter(id => id.startsWith(prefix) && id.drop(prefix.length).forall(_.isDigit)))
+            // ponytail: a document with more chunks than one page falls back to counting, which misses gaps.
+            // Page by a cursor once `VectorStore` has one.
+            else hybridSearcher.vectorStore.count(filter).map(n => (0 until n.toInt).map(chunkId(docId, _)))
+          others.map(ids => first +: ids.filterNot(_ == first))
+        }
     }
 
   private def chunkId(docId: String, index: Int): String = s"$docId-chunk-$index"
@@ -2272,17 +2281,15 @@ final class RAG private (
   /**
    * What the stores hold for `docId` before it is re-ingested, kept so a failed write can be undone.
    *
-   * Chunk indices run `0 until n` with no gaps, so a document is stored exactly when its chunk 0 is:
-   * one lookup by id is all a document that was never indexed costs, rather than a scan of the store
-   * by prefix. Only a document that is stored is counted, by `docId`, and read back.
+   * A document is stored exactly when its chunk 0 is: one lookup by id is all a document that was never
+   * indexed costs, rather than a scan of the store by prefix. Only a document that is stored has its ids
+   * listed, by `docId`, and read back.
    */
   private def storedVersion(docId: String): Result[RAG.StoredVersion] =
-    hybridSearcher.vectorStore.get(chunkId(docId, 0)).flatMap {
-      case None => Right(RAG.StoredVersion.empty)
-      case Some(_) =>
+    storedChunkIds(docId).flatMap { ids =>
+      if (ids.isEmpty) Right(RAG.StoredVersion.empty)
+      else
         for {
-          stored <- hybridSearcher.vectorStore.count(Some(MetadataFilter.Equals("docId", docId)))
-          ids = (0 until math.max(stored, 1L).toInt).map(chunkId(docId, _))
           vectors  <- hybridSearcher.vectorStore.getBatch(ids)
           keywords <- org.llm4s.types.Result.traverse(ids.toList)(hybridSearcher.keywordIndex.get)
         } yield RAG.StoredVersion(vectors, keywords.flatten)
@@ -2622,6 +2629,9 @@ object RAG {
 
   private def syncStats(added: Int, updated: Int, deleted: Int, unchanged: Int, failures: Seq[SyncFailure]) =
     SyncStats(added, updated, deleted, unchanged, failed = failures.size, failures = failures)
+
+  /** The most chunk ids read in one `list`: Elasticsearch and OpenSearch refuse a larger page by default. */
+  private val MaxListedChunks: Int = 10000
 
   /** A document's chunks as both stores held them before a re-ingest. */
   final private case class StoredVersion(vectors: Seq[VectorRecord], keywords: Seq[KeywordDocument]) {

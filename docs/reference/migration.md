@@ -32,7 +32,9 @@ On [Upgrading from 1.1 to 1.2](https://llm4s.org/migrations/1-1-to-1-2).
 - <a id="postgres-keyword-search-options-4291"></a>[`PgKeywordIndex.Config` and `SearchIndex.PgConfig` gain keyword search options](https://llm4s.org/migrations/1-1-to-1-2#postgres-keyword-search-options-4291) ([#4291](https://github.com/llm4s/llm4s/issues/4291))
 - <a id="metadatafilter-gains-range-filters-4284"></a>[`MetadataFilter` gains range filters](https://llm4s.org/migrations/1-1-to-1-2#metadatafilter-gains-range-filters-4284) ([#4284](https://github.com/llm4s/llm4s/issues/4284))
 - <a id="a-hybrid-search-returns-a-refused-filter-as-an-error-4284"></a>[A hybrid search returns a refused filter as an error](https://llm4s.org/migrations/1-1-to-1-2#a-hybrid-search-returns-a-refused-filter-as-an-error-4284) ([#4284](https://github.com/llm4s/llm4s/issues/4284))
+- <a id="mcpserveroptions-gains-instructions-4353"></a>[`MCPServerOptions` gains `instructions`](https://llm4s.org/migrations/1-1-to-1-2#mcpserveroptions-gains-instructions-4353) ([#4353](https://github.com/llm4s/llm4s/issues/4353))
 - <a id="rag-is-split-into-modules-4300"></a>[RAG is split into modules](https://llm4s.org/migrations/1-1-to-1-2#rag-is-split-into-modules-4300) ([#4300](https://github.com/llm4s/llm4s/issues/4300))
+- <a id="pdf-page-limit-4422"></a>[A PDF page that draws over 300,000 characters is refused](https://llm4s.org/migrations/1-1-to-1-2#pdf-page-limit-4422) ([#4422](https://github.com/llm4s/llm4s/issues/4422))
 - <a id="postgresgraphstore-upgrades-its-schema-2985"></a>[`PostgresGraphStore` upgrades its schema](https://llm4s.org/migrations/1-1-to-1-2#postgresgraphstore-upgrades-its-schema-2985) ([#2985](https://github.com/llm4s/llm4s/issues/2985))
 - <a id="graphrag-finds-communities-by-modularity-651"></a>[GraphRAG finds communities by modularity](https://llm4s.org/migrations/1-1-to-1-2#graphrag-finds-communities-by-modularity-651) ([#651](https://github.com/llm4s/llm4s/issues/651))
 

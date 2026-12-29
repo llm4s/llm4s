@@ -3,7 +3,7 @@ package org.llm4s.agent.encryption
 import org.llm4s.agent.graph.*
 import org.llm4s.agent.metrics.RelayMetrics
 import org.llm4s.annotation.Experimental
-import org.llm4s.error.ValidationError
+import org.llm4s.error.{ CancelledError, ValidationError }
 import org.llm4s.metrics.MetricsCollector
 import org.llm4s.types.Result
 import org.slf4j.LoggerFactory
@@ -115,9 +115,19 @@ object EncryptingLiveRelay:
     settings: EncryptionSettings = EncryptionSettings()
   ): EncryptingLiveRelay = new EncryptingLiveRelay(inner, keys, settings, () => System.nanoTime())
 
-  /** `result`, a throw of the application's key source included: neither may reach a run or the inner relay. */
+  /**
+   * `result`, a throw of the application's key source included: neither may reach a run or the inner relay. One that was
+   * interrupted while it waited for a key fails like any other, the thread's interrupt flag set again.
+   */
   private def guarded[A](result: => Result[A]): Result[A] =
-    Try(result).fold(e => Left(ValidationError("encryption keys", s"${e.getClass.getSimpleName} was thrown")), identity)
+    def thrown(e: Throwable): Result[A] =
+      Left(ValidationError("encryption keys", s"${e.getClass.getSimpleName} was thrown"))
+    // `Try` alone lets an InterruptedException through
+    CancelledError.catchInterrupt(Try(result)) match
+      case Right(outcome) => outcome.fold(thrown, identity)
+      case Left(e) =>
+        Thread.currentThread().interrupt()
+        thrown(e)
 
   private[encryption] val WarnAgainAfter: FiniteDuration = 1.hour
 

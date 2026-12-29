@@ -2,6 +2,10 @@ package org.llm4s.vectorstore.elasticsearch
 
 import org.llm4s.vectorstore.MetadataFilter
 
+import java.nio.charset.StandardCharsets.UTF_8
+import java.security.MessageDigest
+import java.util.HexFormat
+
 /**
  * The Elasticsearch documents and query DSL [[ElasticsearchVectorStore]] sends.
  *
@@ -20,10 +24,14 @@ import org.llm4s.vectorstore.MetadataFilter
  * key would be refused (#3167). Filters run on two `keyword` arrays instead: `metadata_keys`, every key as written,
  * for `HasKey`, and `metadata_entries`, each entry as [[entry]] encodes it, for `Equals`, `In` and `Contains`. An
  * entry is the key's length, `:`, the key and the value, so two entries are equal exactly when key and value are, and
- * a `Contains` is a `wildcard` behind the literal key prefix. A `flattened` field (Elasticsearch) would also keep keys
- * from being paths, but it reads `a.b` and a nested `a` → `b` as one key, has no OpenSearch counterpart that takes a
- * `wildcard`, and leaves no exact way to tell one key from another; nested `{key, value}` documents would cost one
- * hidden document per entry and a `nested` query inside every kNN filter.
+ * a `Contains` is a `wildcard` behind the literal key prefix. An entry over [[MaxTermBytes]] is indexed as its digest
+ * instead ([[indexedEntry]]), so its record is written and `Equals` and `In` stay exact on it. `Contains` does not see
+ * into a digest: it never matches such a value, and so `Not(Contains(...))` always does, in a `delete` too. A key over
+ * the limit is left out of `metadata_keys`, so `HasKey` on it matches nothing and `Not(HasKey(...))` every record.
+ * A `flattened` field (Elasticsearch) would also keep keys from being paths, but it reads `a.b` and a nested `a` → `b`
+ * as one key, has no OpenSearch counterpart that takes a `wildcard`, and leaves no exact way to tell one key from
+ * another; nested `{key, value}` documents would cost one hidden document per entry and a `nested` query inside every
+ * kNN filter.
  *
  * OpenSearch shares all of this but the vector field and the kNN query; those are in
  * [[org.llm4s.vectorstore.opensearch.OpenSearchQueries]].
@@ -37,6 +45,9 @@ private[vectorstore] object ElasticsearchQueries {
   val EntriesField   = "metadata_entries"
   val KeysField      = "metadata_keys"
   val SeqField       = "seq"
+
+  /** The longest term Lucene indexes, in UTF-8 bytes; it refuses a longer one, and the whole document with it. */
+  val MaxTermBytes = 32766
 
   /** The body of `PUT /<index>`: the mapping, with the vector sized and the similarity set. */
   def indexDefinition(dimensions: Int, similarity: ElasticsearchSimilarity): ujson.Obj =
@@ -84,6 +95,20 @@ private[vectorstore] object ElasticsearchQueries {
   /** The encoded metadata entry `key` → `value`: the key's length, `:`, the key, then the value. */
   def entry(key: String, value: String): String = s"${key.length}:$key$value"
 
+  /**
+   * The term `key` → `value` is indexed and looked up as: its [[entry]], or, when that is over [[MaxTermBytes]], `#` and
+   * the entry's SHA-256 in hex. An entry starts with a digit, so a digest never equals one. The form is stored in the
+   * index, so it must not change.
+   */
+  def indexedEntry(key: String, value: String): String = {
+    val plain = entry(key, value)
+    if (fitsInTerm(plain)) plain
+    else "#" + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(plain.getBytes(UTF_8)))
+  }
+
+  /** Whether Lucene can index `term` as it is (see [[MaxTermBytes]]). */
+  private def fitsInTerm(term: String): Boolean = term.getBytes(UTF_8).length <= MaxTermBytes
+
   /** A vector as a JSON array. */
   def vector(values: Array[Float]): ujson.Arr = ujson.Arr.from(values.iterator.map(f => ujson.Num(f.toDouble)))
 
@@ -99,8 +124,8 @@ private[vectorstore] object ElasticsearchQueries {
       IdField        -> id,
       EmbeddingField -> vector(embedding),
       MetadataField  -> ujson.Obj.from(metadata.map { case (k, v) => k -> ujson.Str(v) }),
-      EntriesField   -> ujson.Arr.from(metadata.toSeq.sorted.map { case (k, v) => ujson.Str(entry(k, v)) }),
-      KeysField      -> ujson.Arr.from(metadata.keys.toSeq.sorted.map(ujson.Str(_))),
+      EntriesField   -> ujson.Arr.from(metadata.toSeq.sorted.map { case (k, v) => ujson.Str(indexedEntry(k, v)) }),
+      KeysField      -> ujson.Arr.from(metadata.keys.toSeq.filter(fitsInTerm).sorted.map(ujson.Str(_))),
       SeqField       -> ujson.Num(seq.toDouble)
     )
     content.foreach(c => doc(ContentField) = c)
@@ -113,13 +138,19 @@ private[vectorstore] object ElasticsearchQueries {
   /** A query that matches no document. */
   val MatchNone: ujson.Obj = ujson.Obj("match_none" -> ujson.Obj())
 
-  /** The query DSL clause for `filter`. */
+  /**
+   * The query DSL clause for `filter`. `Equals` and `In` look an entry up by its [[indexedEntry]]. A `Contains` or `HasKey`
+   * over [[MaxTermBytes]] is `match_none`: nothing that long is indexed as written, and Elasticsearch refuses such a term.
+   */
   def filterQuery(filter: MetadataFilter): ujson.Obj = filter match {
     case MetadataFilter.All =>
       MatchAll
 
     case MetadataFilter.Equals(key, value) =>
-      ujson.Obj("term" -> ujson.Obj(EntriesField -> entry(key, value)))
+      ujson.Obj("term" -> ujson.Obj(EntriesField -> indexedEntry(key, value)))
+
+    case MetadataFilter.Contains(key, substring) if !fitsInTerm(entry(key, substring)) =>
+      MatchNone
 
     case MetadataFilter.Contains(key, substring) =>
       ujson.Obj(
@@ -128,6 +159,9 @@ private[vectorstore] object ElasticsearchQueries {
         )
       )
 
+    case MetadataFilter.HasKey(key) if !fitsInTerm(key) =>
+      MatchNone
+
     case MetadataFilter.HasKey(key) =>
       ujson.Obj("term" -> ujson.Obj(KeysField -> key))
 
@@ -135,9 +169,8 @@ private[vectorstore] object ElasticsearchQueries {
       MatchNone
 
     case MetadataFilter.In(key, values) =>
-      ujson.Obj(
-        "terms" -> ujson.Obj(EntriesField -> ujson.Arr.from(values.toSeq.sorted.map(v => ujson.Str(entry(key, v)))))
-      )
+      val terms = values.toSeq.map(indexedEntry(key, _)).sorted
+      ujson.Obj("terms" -> ujson.Obj(EntriesField -> ujson.Arr.from(terms.map(ujson.Str(_)))))
 
     // the store refuses these before they get here; if one did, match nothing, never everything
     case _: MetadataFilter.Gt | _: MetadataFilter.Gte | _: MetadataFilter.Lt | _: MetadataFilter.Lte |
