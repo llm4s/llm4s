@@ -28,7 +28,8 @@ import scala.util.{ Failure, Success, Try, Using }
  * Configuration options for the MCPServer.
  *
  * @param port    Port to bind to. Use 0 for a random available port.
- * @param path    Base path for MCP endpoints (e.g. "/mcp").
+ * @param path    Base path for MCP endpoints (e.g. "/mcp"). It must start with `/`; a trailing `/` is dropped, so
+ *                `"/"` is the root, and only `{path}`, `{path}/sse` and `{path}/messages` are served.
  * @param name    Server name reported during MCP initialization.
  * @param version Server version reported during MCP initialization.
  * @param apiKey  Optional API key for Bearer-token authentication.
@@ -179,26 +180,50 @@ class MCPServer(
       logger.warn("Set apiKey in MCPServerOptions to enable bearer-token authentication for production use.")
     }
 
+    // Before anything is bound: a context path without a leading '/' is refused by HttpServer.createContext, which
+    // would otherwise leave the port taken (#4460)
+    val basePath = MCPServer.basePath(options.path) match {
+      case Right(base) => base
+      case Left(e) =>
+        logger.error(s"Failed to start MCPServer: ${e.getMessage}")
+        return Left(e)
+    }
+
     Try {
-      val httpServer = HttpServer.create(new InetSocketAddress(options.host, options.port), 0)
-      httpServer.createContext(options.path, new MCPHandler)
-      // Bounded elastic pool: threads are created on demand (like a cached pool, so long-lived
-      // SSE GET connections never starve short Streamable HTTP requests) but capped at
-      // MaxServerThreads so the pool retains a backpressure ceiling under many concurrent connections.
-      executorService = new ThreadPoolExecutor(
-        0,
-        MCPServer.MaxServerThreads,
-        60L,
-        TimeUnit.SECONDS,
-        new SynchronousQueue[Runnable]()
-      )
-      httpServer.setExecutor(executorService)
-      httpServer.start()
+      // Unbound, so that nothing listens until every other step is done: a failed start() then leaves its port free,
+      // which stop() could not do for a server that never started (#4460)
+      val httpServer = HttpServer.create()
+      Try {
+        httpServer.createContext(basePath, new MCPHandler(basePath))
+        // Bounded elastic pool: threads are created on demand (like a cached pool, so long-lived
+        // SSE GET connections never starve short Streamable HTTP requests) but capped at
+        // MaxServerThreads so the pool retains a backpressure ceiling under many concurrent connections.
+        executorService = new ThreadPoolExecutor(
+          0,
+          MCPServer.MaxServerThreads,
+          60L,
+          TimeUnit.SECONDS,
+          new SynchronousQueue[Runnable]()
+        )
+        httpServer.setExecutor(executorService)
+        httpServer.bind(new InetSocketAddress(options.host, options.port), 0)
+        httpServer.start()
+      } match {
+        case Success(_) => ()
+        case Failure(e) =>
+          // Nothing else holds it: stop the server, so a failed start() never leaves the port bound
+          Try(httpServer.stop(0))
+          if (executorService != null) {
+            executorService.shutdownNow()
+            executorService = null
+          }
+          throw e
+      }
       server = Some(httpServer)
       val actualPort = httpServer.getAddress.getPort
-      logger.info(s"MCPServer '${options.name}' started on http://${options.host}:$actualPort${options.path}")
+      logger.info(s"MCPServer '${options.name}' started on http://${options.host}:$actualPort$basePath")
       logger.info(s"Exposing ${tools.size} tools: ${tools.map(_.name).mkString(", ")}")
-      logger.info(s"SSE transport (2024-11-05) at http://${options.host}:$actualPort${options.path}/sse")
+      logger.info(s"SSE transport (2024-11-05) at http://${options.host}:$actualPort$basePath/sse")
     }.toEither.left.map { case e: Exception =>
       logger.error(s"Failed to start MCPServer: ${e.getMessage}", e)
       e
@@ -399,7 +424,10 @@ class MCPServer(
     }
 
   // HTTP handler – entry point for all incoming requests
-  private class MCPHandler extends HttpHandler {
+  private class MCPHandler(base: String) extends HttpHandler {
+    private val ssePath      = MCPServer.endpointPath(base, "/sse")
+    private val messagesPath = MCPServer.endpointPath(base, "/messages")
+
     override def handle(exchange: HttpExchange): Unit = {
       // DNS-rebinding gate (#3069), before the key: a rebound page is same-origin to the browser, so only the
       // name it used (Host) and the page's origin (Origin) give it away.
@@ -430,13 +458,16 @@ class MCPServer(
 
       attempt {
         (method, path) match {
-          case ("GET", p) if p.endsWith("/sse") => handleSSEGet(exchange)
-          case ("POST", p) if p.endsWith("/messages") =>
+          case ("GET", `ssePath`) => handleSSEGet(exchange)
+          case ("POST", `messagesPath`) =>
             if (MCPServer.isJson(exchange.getRequestHeaders.getFirst("Content-Type"))) handleSSEPost(exchange)
             else send(exchange, MCPHttpHandler.notJson)
-          case _ =>
+          case (_, p) if MCPServer.isBasePath(base, p) =>
             val header = (name: String) => Option(exchange.getRequestHeaders.getFirst(name))
             send(exchange, streamable.serve((), method, header, () => readBody(exchange)))
+          case _ =>
+            // the context is registered for the whole base, so HttpServer sends every path under it here (#4460)
+            sendErrorResponse(exchange, 404, s"Not found: $path")
         }
       }.recover { case e =>
         logger.error(s"Unhandled error in $method $path: ${e.getMessage}", e)
@@ -464,8 +495,9 @@ class MCPServer(
       sseConnections.put(sessionId, SSEConnection(sessionId, queue))
 
       // Where the client POSTs: a path (#3081), which it resolves against the stream's URL, so it keeps the scheme,
-      // host and port it reached the server by (a server bound to 0.0.0.0, or behind TLS, has no loopback URL to give)
-      val messageUrl = s"${options.path}/messages?sessionId=$sessionId"
+      // host and port it reached the server by (a server bound to 0.0.0.0, or behind TLS, has no loopback URL to give).
+      // Built from the base, so a server at "/" sends "/messages" and not "//messages" (#4460)
+      val messageUrl = MCPServer.endpointPath(base, s"/messages?sessionId=$sessionId")
 
       exchange.getResponseHeaders.set("Content-Type", "text/event-stream")
       exchange.getResponseHeaders.set("Cache-Control", "no-cache")
@@ -695,6 +727,26 @@ object MCPServer {
 
   /** The protocol versions the server speaks, newest first in [[LatestVersion]]. */
   val SupportedVersions: Set[String] = Set("2025-06-18", "2025-03-26", "2024-11-05")
+
+  /**
+   * The base path `path` configures (#4460): it must start with `/`, which `HttpServer.createContext` requires, and its
+   * trailing slashes are dropped, so `"/"` is the root and `"/mcp/"` is `"/mcp"`. A path without a leading `/` names no
+   * base, and is refused before anything is bound.
+   */
+  private[mcp] def basePath(path: String): Either[IllegalArgumentException, String] =
+    if (!path.startsWith("/")) Left(new IllegalArgumentException(s"MCPServerOptions.path must start with '/': '$path'"))
+    else {
+      val base = path.reverse.dropWhile(_ == '/').reverse
+      Right(if (base.isEmpty) "/" else base)
+    }
+
+  /** The path of `suffix` under `base`: the root base joins them without the `//` a client reads as a host (#4460). */
+  private[mcp] def endpointPath(base: String, suffix: String): String =
+    if (base == "/") suffix else base + suffix
+
+  /** Whether `path` names `base` itself, with or without a trailing `/`. */
+  private[mcp] def isBasePath(base: String, path: String): Boolean =
+    path == base || path == endpointPath(base, "/")
 
   /** The version `initialize` answers with when the client offers one the server does not speak. */
   val LatestVersion: String = "2025-06-18"
