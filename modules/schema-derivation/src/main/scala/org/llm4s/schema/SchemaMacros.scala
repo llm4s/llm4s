@@ -19,13 +19,14 @@ private[schema] object SchemaMacros {
   inline def fieldKeys[A]: List[Option[String]] = ${ fieldAnnotationsImpl[A]("upickle.implicits.key") }
 
   /**
-   * The `@upickle.implicits.key` of each case of the enum or sealed hierarchy `A`, by case name: the string uPickle
-   * writes for that case instead of its name.
+   * The tag uPickle writes for each of `Cases`, the case types of the enum or sealed hierarchy `A`, in order: the
+   * case's `@upickle.implicits.key`, else its name, with the path in front that uPickle adds when the cases are not
+   * all declared in one place (see `caseTag`).
    */
-  inline def caseKeys[A]: Map[String, String] = ${ caseAnnotationsImpl[A]("upickle.implicits.key") }
+  inline def caseTags[A, Cases <: Tuple]: List[String] = ${ caseTagsImpl[A, Cases] }
 
-  /** The `@description` of each case of the enum or sealed hierarchy `A` that has one, by case name. */
-  inline def caseDescriptions[A]: Map[String, String] = ${ caseAnnotationsImpl[A]("org.llm4s.schema.description") }
+  /** The `@description` of each of `Cases`, the case types of the enum or sealed hierarchy `A`, in order. */
+  inline def caseDescriptions[A, Cases <: Tuple]: List[Option[String]] = ${ caseDescriptionsImpl[A, Cases] }
 
   /**
    * The key uPickle writes a case of the sum `A` with fields under, which holds the case's tag: the sum's
@@ -60,17 +61,20 @@ private[schema] object SchemaMacros {
   /** The named tuple `A` as it is written in code, `(city: String, days: Int)`, without package prefixes. */
   inline def shortName[A]: String = ${ shortNameImpl[A] }
 
-  private def shortNameImpl[A: Type](using q: Quotes): Expr[String] = {
+  // The element types of a tuple type, written either as `TupleN[...]` or as `h *: t`
+  private def elements(using q: Quotes)(t: q.reflect.TypeRepr): Option[List[q.reflect.TypeRepr]] = {
     import q.reflect.*
-
-    // The element types of a tuple type, written either as `TupleN[...]` or as `h *: t`
-    def elements(t: TypeRepr): Option[List[TypeRepr]] = t.dealias match {
+    t.dealias match {
       case AppliedType(tycon, List(h, tail)) if tycon.typeSymbol == TypeRepr.of[*:].typeSymbol =>
         elements(tail).map(h :: _)
       case t if t =:= TypeRepr.of[EmptyTuple]                                              => Some(Nil)
       case AppliedType(tycon, args) if tycon.typeSymbol.fullName.startsWith("scala.Tuple") => Some(args)
       case _                                                                               => None
     }
+  }
+
+  private def shortNameImpl[A: Type](using q: Quotes): Expr[String] = {
+    import q.reflect.*
 
     def show(t: TypeRepr): String = t match {
       case AppliedType(_, List(names, values)) if t <:< TypeRepr.of[NamedTuple.AnyNamedTuple] =>
@@ -111,20 +115,54 @@ private[schema] object SchemaMacros {
     )
   }
 
-  private def caseAnnotationsImpl[A: Type](annotationClass: String)(using q: Quotes): Expr[Map[String, String]] = {
+  private def caseTagsImpl[A: Type, Cases: Type](using q: Quotes): Expr[List[String]] =
+    Expr(caseTypes[Cases].map(c => caseAnnotation[A](c, "upickle.implicits.key").getOrElse(caseTag(c))))
+
+  private def caseDescriptionsImpl[A: Type, Cases: Type](using q: Quotes): Expr[List[Option[String]]] =
+    Expr(caseTypes[Cases].map(caseAnnotation[A](_, "org.llm4s.schema.description")))
+
+  private def caseTypes[Cases: Type](using q: Quotes): List[q.reflect.TypeRepr] = {
+    import q.reflect.*
+    elements(TypeRepr.of[Cases])
+      .getOrElse(report.errorAndAbort(s"Unexpected case types: ${TypeRepr.of[Cases].show}"))
+  }
+
+  // An enum case without parameters is a term, whose type is that of the enum; any other case has a class of its own.
+  private def caseSymbol(using q: Quotes)(caseType: q.reflect.TypeRepr): q.reflect.Symbol =
+    if (caseType.termSymbol.isNoSymbol) caseType.typeSymbol else caseType.termSymbol
+
+  // The string the annotation of a case of `A` was given. A case object's annotations sit on its class.
+  private def caseAnnotation[A: Type](using
+    q: Quotes
+  )(caseType: q.reflect.TypeRepr, annotationClass: String): Option[String] = {
     import q.reflect.*
     val annotation = Symbol.requiredClass(annotationClass)
-    // An enum case without parameters is a term; a case object is a module, whose annotations sit on its class.
-    def key(child: Symbol): Option[String] =
-      List(child, child.moduleClass, child.companionModule)
-        .filterNot(_.isNoSymbol)
-        .flatMap(_.getAnnotation(annotation))
-        .map(a => stringArgument[A](a, s"case ${child.name.stripSuffix("$")}"))
-        .headOption
-    val keys = TypeRepr.of[A].typeSymbol.children.flatMap { child =>
-      key(child).map(written => child.name.stripSuffix("$") -> written)
+    val symbol     = caseSymbol(caseType)
+    List(symbol, symbol.moduleClass, symbol.companionModule)
+      .filterNot(_.isNoSymbol)
+      .flatMap(_.getAnnotation(annotation))
+      .map(a => stringArgument[A](a, s"case ${symbol.name.stripSuffix("$")}"))
+      .headOption
+  }
+
+  /**
+   * The tag uPickle's derived `ReadWriter` gives a case without a key, as its own macro `shortTagName` works it out:
+   * an enum's case is written as its name; a sealed trait's as its full name without the leading segments that it
+   * shares with every case of the sealed types it extends. So cases declared side by side are written as their names,
+   * and `Order.Failed` and `Payment.Failed`, in two objects of the trait's companion, with the object in front.
+   */
+  private def caseTag(using q: Quotes)(caseType: q.reflect.TypeRepr): String = {
+    import q.reflect.*
+    if (caseType <:< TypeRepr.of[scala.reflect.Enum]) caseSymbol(caseType).name
+    else {
+      def segments(symbol: Symbol): List[String] = symbol.fullName.split('.').toList
+      val own                                    = segments(caseType.typeSymbol)
+      val siblings =
+        caseType.baseClasses.filter(_.flags.is(Flags.Sealed)).flatMap(_.children).filter(_.flags.is(Flags.Case))
+      val paths  = own :: siblings.map(segments)
+      val shared = (0 until paths.map(_.size).max - 1).takeWhile(i => paths.map(_.lift(i)).distinct.size == 1).size
+      own.drop(shared).map(_.filter(_ != '$')).mkString(".")
     }
-    Expr(keys.toMap)
   }
 
   private def singletonsImpl[A: Type](using q: Quotes): Expr[Boolean] = {
