@@ -2,7 +2,7 @@
 package org.llm4s.mcp
 
 import org.llm4s.error.{ CancelledError, LLMError, SimpleError, TimeoutError }
-import org.llm4s.http.{ HttpFailures, HttpMethod, HttpRequest, Llm4sHttpClient, StreamingHttpResponse }
+import org.llm4s.http.{ HttpFailures, HttpMethod, HttpRequest, Llm4sHttpClient, StreamingHttpResponse, UrlReference }
 import org.llm4s.types.Result
 import org.llm4s.util.{ Deadlines, DurationRounding, Redaction }
 import org.slf4j.LoggerFactory
@@ -468,7 +468,7 @@ private[mcp] object SSETransportImpl {
    * client's headers and bearer key go to it, and a server must not be able to send them elsewhere.
    */
   def resolveEndpoint(url: String, data: String): Either[String, String] =
-    Try(URI.create(url).resolve(data.trim)).toEither.left
+    Try(UrlReference.resolve(URI.create(url), data.trim)).toEither.left
       .map(_ => "the endpoint event is not a URL")
       .flatMap { target =>
         val base = URI.create(url)

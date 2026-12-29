@@ -1,6 +1,7 @@
 package org.llm4s.toolapi.builtin.http
 
 import org.llm4s.core.safety.UsingOps.using
+import org.llm4s.http.UrlReference
 import org.llm4s.toolapi._
 import org.llm4s.types.Result
 import org.llm4s.util.{ CodePointBoundary, Deadlines, DurationRounding, Redaction }
@@ -545,7 +546,7 @@ object HTTPTool {
                         )
                       case Some(location) =>
                         val absoluteLocation =
-                          Try(url.toURI.resolve(location).toString).getOrElse(location)
+                          Try(UrlReference.resolve(url.toURI, location).toString).getOrElse(location)
 
                         // Per HTTP spec: 301/302 convert POST→GET and drop the body, 303 makes any method but HEAD a GET
                         // without a body (#3057), and 307/308 preserve the original method and body.
