@@ -17,7 +17,7 @@ import scala.concurrent.duration.*
  * Ollama does not serve the OpenAI-compatible `/models` shape, so unlike most
  * providers it cannot use `ProviderModelListers.openAICompatible` (in `llm4s-openai-compatible`). This was
  * `ProviderModelListers.Ollama` until the provider moved to `llm4s-ollama`
- * ([[https://github.com/llm4s/llm4s/issues/1132 #1132]]).
+ * ([[https://github.com/llm4s/llm4s/issues/1132 #1132]]). The section's `headers` are sent, as on a chat request.
  */
 @Stable
 object OllamaModelLister extends ProviderModelLister:
@@ -29,13 +29,17 @@ object OllamaModelLister extends ProviderModelLister:
       ollama <- config.requireProvider(ProviderId("ollama"))
       // The same default as a chat section's (#1991): a section without `baseUrl` means the local server.
       baseUrl = ollama.baseUrl.getOrElse(OllamaProvider.DefaultBaseUrl)
-      models <- listOllamaModels(baseUrl, httpClient)
+      models <- listOllamaModels(baseUrl, ollama.headers, httpClient)
     yield models
 
-  private def listOllamaModels(baseUrl: BaseUrl, httpClient: Llm4sHttpClient): Result[List[DiscoveredModel]] =
+  private def listOllamaModels(
+    baseUrl: BaseUrl,
+    headers: Map[String, String],
+    httpClient: Llm4sHttpClient
+  ): Result[List[DiscoveredModel]] =
     for
       response <- httpClient
-        .get(OllamaUrls.endpoint(baseUrl, "/api/tags"), timeout = 10.seconds)
+        .get(OllamaUrls.endpoint(baseUrl, "/api/tags"), headers = headers, timeout = 10.seconds)
         .mapServiceError(OllamaProvider.id, "Failed to discover models")
       okResponse <- response.ensureSuccess(OllamaProvider.id)
       json       <- readBody(okResponse.body)

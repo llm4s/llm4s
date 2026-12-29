@@ -23,6 +23,9 @@ import org.llm4s.types.Result
  * @param reserveCompletion Tokens held back from prompt history for the completion.
  * @param timeouts how long a request and a stream may take: the section's `timeouts` block. An absent
  *                 value keeps the client's own default ([[ProviderTimeouts]])
+ * @param headers  extra HTTP headers sent on every request: the section's `headers` key, for a reverse proxy in
+ *                 front of the server that wants an `Authorization` or a routing header (#4570). The client's own
+ *                 `Content-Type` is sent whatever this holds. Values are hidden in `toString`.
  */
 @Stable
 final case class OllamaConfig private (
@@ -31,7 +34,8 @@ final case class OllamaConfig private (
   contextWindow: Int,
   reserveCompletion: Int,
   override val timeouts: ProviderTimeouts,
-  override val network: HttpNetworkSettings
+  override val network: HttpNetworkSettings,
+  headers: Map[String, String]
 ) extends ProviderConfig:
   override val providerId: ProviderId                                  = ProviderId("ollama")
   override def endpointUrl: Option[BaseUrl]                            = Some(baseUrl)
@@ -49,6 +53,14 @@ final case class OllamaConfig private (
   def withBaseUrl(baseUrl: BaseUrl): OllamaConfig                 = copy(baseUrl = baseUrl)
   def withContextWindow(contextWindow: Int): OllamaConfig         = copy(contextWindow = contextWindow)
   def withReserveCompletion(reserveCompletion: Int): OllamaConfig = copy(reserveCompletion = reserveCompletion)
+
+  /** `headers` sent on every request, in place of any set before. */
+  def withHeaders(headers: Map[String, String]): OllamaConfig = copy(headers = headers)
+
+  override def toString: String =
+    s"OllamaConfig(model=$model, baseUrl=$baseUrl, contextWindow=$contextWindow, " +
+      s"reserveCompletion=$reserveCompletion, timeouts=$timeouts, network=$network" +
+      s"${if (headers.isEmpty) "" else headers.keys.map(k => s"$k -> ***").mkString(", headers=Map(", ", ", ")")})"
 
 object OllamaConfig {
   private val standardReserve = 4096
@@ -78,7 +90,8 @@ object OllamaConfig {
       contextWindow,
       reserveCompletion,
       timeouts,
-      network = HttpNetworkSettings.default
+      network = HttpNetworkSettings.default,
+      headers = Map.empty
     )
 
   /**
