@@ -74,7 +74,7 @@ guide/reliability.md | 920c90ecff | skip | API reference: the class's signature 
 guide/reliability.md | f4a41421d1 | with | import org.llm4s.reliability._
 guide/reliability.md | 390cc3e0e3 | with | import org.llm4s.reliability._
 guide/reliability.md | fd2c3a178c | with | import org.llm4s.reliability._
-guide/reliability.md | a48b40ce3c | with | import org.llm4s.reliability._; import scala.concurrent.duration._; import org.llm4s.error._
+guide/reliability.md | 2945f973c0 | with | import org.llm4s.reliability._; import scala.concurrent.duration._; import org.llm4s.error._
 guide/reliability.md | b30e8f450e | with | import org.llm4s.reliability._; import scala.concurrent.duration._
 guide/reliability.md | 3e8d9ad0b6 | with | import org.llm4s.reliability._
 guide/reliability.md | e74c980066 | with | import org.llm4s.reliability._
