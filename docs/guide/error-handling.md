@@ -191,8 +191,9 @@ Some modules add their own `LLMError` subtypes, and each says whether it is retr
 | `llm4s-agent` | `org.llm4s.agent.graph` | `GraphError`, from the graph runtime | only `DeadlineExceeded` and `ThreadBusy` |
 | `llm4s-image` | `org.llm4s.imagegeneration` | `ImageGenerationError`, from the image-generation clients | `ImageRateLimitError`, and an `ImageServiceError` with a transient status |
 
-The image module's cases that would share a name with an `org.llm4s.error` type carry an `Image` prefix. Its vision
-clients (`org.llm4s.imageprocessing`) return the core errors in the table above.
+The image module's cases that would share a name with an `org.llm4s.error` type carry an `Image` prefix. An
+`ImageRateLimitError` carries the provider's `Retry-After` as `retryAfter`. The module's vision clients
+(`org.llm4s.imageprocessing`) return the core errors in the table above.
 
 ## 5. Handling specific error types
 

@@ -1,6 +1,6 @@
 package org.llm4s.imagegeneration.provider
 
-import org.llm4s.http.{ HttpResponse, MultipartPart }
+import org.llm4s.http.{ HttpHeaders, HttpResponse, MultipartPart }
 import org.llm4s.imagegeneration._
 import org.llm4s.llmconnect.config.ProviderConfig
 import org.llm4s.media.{ ImageMediaType, MediaType }
@@ -9,7 +9,7 @@ import org.slf4j.LoggerFactory
 import ujson._
 
 import java.nio.file.Path
-import java.time.Instant
+import java.time.{ Clock, Instant }
 import scala.concurrent.{ ExecutionContext, Future, blocking }
 import scala.util.Try
 import scala.concurrent.duration.*
@@ -413,8 +413,9 @@ class OpenAIImageClient(config: OpenAIConfig, httpClient: HttpClient) extends Im
     }.toEither.fold(_ => response.body, identity))
 
     response.statusCode match {
-      case 401  => Left(ImageAuthenticationError("Invalid API key"))
-      case 429  => Left(ImageRateLimitError("Rate limit exceeded"))
+      case 401 => Left(ImageAuthenticationError("Invalid API key"))
+      case 429 =>
+        Left(ImageRateLimitError("Rate limit exceeded", HttpHeaders.retryAfter(response.headers, Clock.systemUTC())))
       case 400  => Left(ImageValidationError(s"Invalid request: $errorMessage"))
       case code => Left(ImageServiceError(s"API error: $errorMessage", code))
     }
