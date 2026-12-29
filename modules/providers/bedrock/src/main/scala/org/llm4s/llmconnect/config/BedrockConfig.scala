@@ -96,21 +96,7 @@ object BedrockConfig:
     profile: Option[String] = None,
     endpointUrl: Option[String] = None
   )(using resolver: ContextWindowResolver): Result[BedrockConfig] =
-    for
-      _ <- ProviderConfig.nonEmpty("Bedrock", "region", region)
-      _ <- ProviderConfig.nonEmpty("Bedrock", "model", modelName.asString)
-      _ <- credentials.fold[Result[Unit]](Right(())) { c =>
-        for
-          _ <- ProviderConfig.nonEmpty("Bedrock", "accessKeyId", c.accessKeyId.reveal)
-          _ <- ProviderConfig.nonEmpty("Bedrock", "secretAccessKey", c.secretAccessKey.reveal)
-        yield ()
-      }
-      _ <- Either.cond(
-        !(credentials.isDefined && profile.isDefined),
-        (),
-        ConfigurationError("Bedrock: set either explicit credentials or a profile, not both")
-      )
-    yield
+    checked(modelName, region, credentials, profile).map { _ =>
       val ContextLimits(cw, rc) = resolver.resolve(
         lookupProviders = Seq(ProviderId("bedrock_converse"), ProviderId("bedrock")),
         modelName = modelName,
@@ -127,3 +113,27 @@ object BedrockConfig:
         profile = profile,
         endpointUrl = endpointUrl.map(BaseUrl(_))
       )
+    }
+
+  /** What a chat section and an embeddings section must both hold: a region, a model, and one way to sign. */
+  private[llmconnect] def checked(
+    modelName: ModelName,
+    region: String,
+    credentials: Option[BedrockCredentials],
+    profile: Option[String]
+  ): Result[Unit] =
+    for
+      _ <- ProviderConfig.nonEmpty("Bedrock", "region", region)
+      _ <- ProviderConfig.nonEmpty("Bedrock", "model", modelName.asString)
+      _ <- credentials.fold[Result[Unit]](Right(())) { c =>
+        for
+          _ <- ProviderConfig.nonEmpty("Bedrock", "accessKeyId", c.accessKeyId.reveal)
+          _ <- ProviderConfig.nonEmpty("Bedrock", "secretAccessKey", c.secretAccessKey.reveal)
+        yield ()
+      }
+      _ <- Either.cond(
+        !(credentials.isDefined && profile.isDefined),
+        (),
+        ConfigurationError("Bedrock: set either explicit credentials or a profile, not both")
+      )
+    yield ()

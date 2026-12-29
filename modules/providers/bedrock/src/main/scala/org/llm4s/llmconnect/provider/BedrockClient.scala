@@ -157,20 +157,7 @@ final class BedrockClient private[provider] (
 
   private val credentialsProvider: AwsCredentialsProvider = credentialsFor(config)
 
-  private val sdkClient: BedrockRuntimeClient = {
-    val builder = BedrockRuntimeClient
-      .builder()
-      .region(Region.of(config.region))
-      .credentialsProvider(credentialsProvider)
-    config.endpointUrl.foreach(url => builder.endpointOverride(URI.create(url.asUrl)))
-    BedrockNetwork.syncHttpClient(config).foreach(builder.httpClientBuilder)
-    // One attempt per call: retrying belongs to ReliableClient, whose policy, deadline, breaker and metrics an SDK
-    // retry underneath would bypass (#3210). Without a configured request timeout the SDK keeps its default.
-    val overrides = ClientOverrideConfiguration.builder().retryStrategy(AwsRetryStrategy.doNotRetry())
-    requestTimeout.foreach(timeout => overrides.apiCallTimeout(java.time.Duration.ofNanos(timeout.toNanos)))
-    builder.overrideConfiguration(overrides.build())
-    builder.build()
-  }
+  private val sdkClient: BedrockRuntimeClient = syncClient(config, credentialsProvider, requestTimeout)
 
   // Only streaming needs it, and it brings a Netty event loop, so it is built on first use.
   private lazy val asyncClient: BedrockRuntimeAsyncClient = {
@@ -504,7 +491,7 @@ final class BedrockClient private[provider] (
             case StreamSignal.Tier(tier) =>
               servedTier = Some(tier)
               drain()
-            case StreamSignal.Finished(Some(error))      => Left(mapException(error, streaming = true))
+            case StreamSignal.Finished(Some(error))      => Left(mapStreamException(error))
             case StreamSignal.Finished(None) if !stopped =>
               // The connection ended cleanly but the model never said it was done: what was
               // delivered is a truncated answer, and a truncated tool call is worse.
@@ -813,68 +800,13 @@ final class BedrockClient private[provider] (
 
   // ---- errors ----
 
-  private def endpointLabel: String =
-    config.endpointUrl.map(_.asUrl).getOrElse(s"bedrock-runtime.${config.region}.amazonaws.com")
+  private def endpointLabel: String = BedrockClient.endpointLabel(config)
 
-  /**
-   * An AWS exception's message, redacted and capped: the service's message can echo request text, and the SDK
-   * appends it to whatever it read from the response body.
-   */
-  private def safeMessage(e: Throwable): String = Option(e.getMessage).fold("")(Redaction.safeBody(_))
+  private def mapException(throwable: Throwable): LLMError =
+    toError(throwable, config, config.model, "bedrock.complete", requestTimeout)
 
-  private def mapException(throwable: Throwable): LLMError = mapException(throwable, streaming = false)
-
-  /**
-   * An AWS failure as an [[org.llm4s.error.LLMError]], with the service's HTTP status and request id wherever the
-   * error type holds them (#3132): `ThrottlingException` a retryable `RateLimitError`, `ServiceQuotaExceededException`
-   * (a hard account quota) a `ServiceError` that is not retried, `ResourceNotFoundException` and an invalid model
-   * identifier a `ModelNotFoundError` naming the model, and `ModelTimeoutException` a `TimeoutError`.
-   */
-  private def mapException(throwable: Throwable, streaming: Boolean): LLMError = {
-    val operation = if (streaming) "bedrock.streamComplete" else "bedrock.complete"
-    val timeout   = (if (streaming) streamTimeout else requestTimeout).getOrElse(FiniteDuration(0, TimeUnit.SECONDS))
-    unwrap(throwable) match {
-      case e: BedrockRuntimeException =>
-        val status  = e.statusCode()
-        val message = safeMessage(e)
-        val mapped: LLMError = e match {
-          case _: ThrottlingException => RateLimitError(BedrockProvider.id).withDetail(message).withHttpStatus(status)
-          case _: ServiceQuotaExceededException => ServiceError(status, BedrockProvider.id, message)
-          case _: ResourceNotFoundException => ModelNotFoundError(BedrockProvider.id, message).withHttpStatus(status)
-          case _: ModelTimeoutException =>
-            TimeoutError(message, timeout, operation, Some(e)).withContext("endpoint", endpointLabel)
-          case _: ValidationException =>
-            // "Input is too long for requested model" is the typed context-length error, "The provided model
-            // identifier is invalid" the model-not-found one
-            HttpErrorMapper
-              .typed(400, Set.empty, message, BedrockProvider.id)
-              .getOrElse(ValidationError("request", message).withHttpStatus(400))
-          case _: AccessDeniedException            => AuthenticationError(BedrockProvider.id, message, status.toString)
-          case _ if status == 401 || status == 403 => AuthenticationError(BedrockProvider.id, message, status.toString)
-          case _                                   => ServiceError(status, BedrockProvider.id, message)
-        }
-        HttpErrorMapper.naming(
-          HttpErrorMapper.withRequestId(mapped, Option(e.requestId()).filter(_.nonEmpty)),
-          config.model.asString
-        )
-      case e: ApiCallTimeoutException =>
-        TimeoutError(safeMessage(e), timeout, operation, Some(e)).withContext("endpoint", endpointLabel)
-      // The SDK reports "no credentials" as a client exception; retrying cannot fix it.
-      case e: SdkClientException
-          if Option(e.getMessage).exists(_.toLowerCase(java.util.Locale.ROOT).contains("credentials")) =>
-        AuthenticationError(BedrockProvider.id, safeMessage(e))
-      case e: SdkClientException =>
-        NetworkError(safeMessage(e), Some(e), endpointLabel)
-      case e => SdkErrorMapper(e, BedrockProvider.id)
-    }
-  }
-
-  /** The async client reports failures wrapped in `CompletionException`. */
-  private def unwrap(t: Throwable): Throwable =
-    t match {
-      case e: java.util.concurrent.CompletionException if e.getCause != null => unwrap(e.getCause)
-      case other                                                             => other
-    }
+  private def mapStreamException(throwable: Throwable): LLMError =
+    toError(throwable, config, config.model, "bedrock.streamComplete", streamTimeout)
 
   // ---- exchange logging ----
 
@@ -1241,7 +1173,100 @@ object BedrockClient {
   ): Result[BedrockClient] =
     Try(new BedrockClient(config, options.metrics, options.exchangeLogging)).toResult
 
-  private def credentialsFor(config: BedrockConfig): AwsCredentialsProvider =
+  /**
+   * The SDK client for calls that return one response, over the config's region, endpoint and network settings.
+   *
+   * One attempt per call: retrying belongs to ReliableClient, whose policy, deadline, breaker and metrics an SDK
+   * retry underneath would bypass (#3210). Without `callTimeout` the SDK keeps its default.
+   */
+  private[provider] def syncClient(
+    config: BedrockConfig,
+    credentials: AwsCredentialsProvider,
+    callTimeout: Option[FiniteDuration]
+  ): BedrockRuntimeClient = {
+    val builder = BedrockRuntimeClient
+      .builder()
+      .region(Region.of(config.region))
+      .credentialsProvider(credentials)
+    config.endpointUrl.foreach(url => builder.endpointOverride(URI.create(url.asUrl)))
+    BedrockNetwork.syncHttpClient(config).foreach(builder.httpClientBuilder)
+    val overrides = ClientOverrideConfiguration.builder().retryStrategy(AwsRetryStrategy.doNotRetry())
+    callTimeout.foreach(timeout => overrides.apiCallTimeout(java.time.Duration.ofNanos(timeout.toNanos)))
+    builder.overrideConfiguration(overrides.build())
+    builder.build()
+  }
+
+  private def endpointLabel(config: BedrockConfig): String =
+    config.endpointUrl.map(_.asUrl).getOrElse(s"bedrock-runtime.${config.region}.amazonaws.com")
+
+  /**
+   * An AWS exception's message, redacted and capped: the service's message can echo request text, and the SDK
+   * appends it to whatever it read from the response body.
+   */
+  private def safeMessage(e: Throwable): String = Option(e.getMessage).fold("")(Redaction.safeBody(_))
+
+  /**
+   * An AWS failure as an [[org.llm4s.error.LLMError]], with the service's HTTP status and request id wherever the
+   * error type holds them (#3132): `ThrottlingException` a retryable `RateLimitError`, `ServiceQuotaExceededException`
+   * (a hard account quota) a `ServiceError` that is not retried, `ResourceNotFoundException` and an invalid model
+   * identifier a `ModelNotFoundError` naming the model, and `ModelTimeoutException` a `TimeoutError`.
+   *
+   * @param model         the model the failed call asked for
+   * @param operation     the call, as a `TimeoutError` names it
+   * @param configuredFor how long the call was allowed to take, when a limit was set
+   */
+  private[provider] def toError(
+    throwable: Throwable,
+    config: BedrockConfig,
+    model: ModelName,
+    operation: String,
+    configuredFor: Option[FiniteDuration]
+  ): LLMError = {
+    val timeout = configuredFor.getOrElse(FiniteDuration(0, TimeUnit.SECONDS))
+    unwrap(throwable) match {
+      case e: BedrockRuntimeException =>
+        val status  = e.statusCode()
+        val message = safeMessage(e)
+        val mapped: LLMError = e match {
+          case _: ThrottlingException => RateLimitError(BedrockProvider.id).withDetail(message).withHttpStatus(status)
+          case _: ServiceQuotaExceededException => ServiceError(status, BedrockProvider.id, message)
+          case _: ResourceNotFoundException => ModelNotFoundError(BedrockProvider.id, message).withHttpStatus(status)
+          case _: ModelTimeoutException =>
+            TimeoutError(message, timeout, operation, Some(e)).withContext("endpoint", endpointLabel(config))
+          case _: ValidationException =>
+            // "Input is too long for requested model" is the typed context-length error, "The provided model
+            // identifier is invalid" the model-not-found one
+            HttpErrorMapper
+              .typed(400, Set.empty, message, BedrockProvider.id)
+              .getOrElse(ValidationError("request", message).withHttpStatus(400))
+          case _: AccessDeniedException            => AuthenticationError(BedrockProvider.id, message, status.toString)
+          case _ if status == 401 || status == 403 => AuthenticationError(BedrockProvider.id, message, status.toString)
+          case _                                   => ServiceError(status, BedrockProvider.id, message)
+        }
+        HttpErrorMapper.naming(
+          HttpErrorMapper.withRequestId(mapped, Option(e.requestId()).filter(_.nonEmpty)),
+          model.asString
+        )
+      case e: ApiCallTimeoutException =>
+        TimeoutError(safeMessage(e), timeout, operation, Some(e)).withContext("endpoint", endpointLabel(config))
+      // The SDK reports "no credentials" as a client exception; retrying cannot fix it.
+      case e: SdkClientException
+          if Option(e.getMessage).exists(_.toLowerCase(java.util.Locale.ROOT).contains("credentials")) =>
+        AuthenticationError(BedrockProvider.id, safeMessage(e))
+      case e: SdkClientException =>
+        NetworkError(safeMessage(e), Some(e), endpointLabel(config))
+      case e => SdkErrorMapper(e, BedrockProvider.id)
+    }
+  }
+
+  /** The async client reports failures wrapped in `CompletionException`. */
+  private def unwrap(t: Throwable): Throwable =
+    t match {
+      case e: java.util.concurrent.CompletionException if e.getCause != null => unwrap(e.getCause)
+      case other                                                             => other
+    }
+
+  private[provider] def credentialsFor(config: BedrockConfig): AwsCredentialsProvider =
     config.credentials match {
       case Some(c) =>
         // An empty AWS_SESSION_TOKEN is "no token", not a token of "".
