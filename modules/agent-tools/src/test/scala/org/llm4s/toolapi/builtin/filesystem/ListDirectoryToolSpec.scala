@@ -230,4 +230,77 @@ class ListDirectoryToolSpec extends AnyFlatSpec with Matchers with BeforeAndAfte
 
     list("path" -> link.toString).left.getOrElse("") should include("symbolic link")
   }
+
+  // #4563: a glob over entry names, so a model lists only the names it is looking for
+  it should "list only the names a pattern matches (#4563)" in {
+    file("a.txt")
+    file("b.txt")
+    file("readme.md")
+    dir("c.scala")
+
+    listOk("path" -> tempDir.toString, "pattern" -> "*.txt").entries.map(_.name) shouldBe Seq("a.txt", "b.txt")
+  }
+
+  it should "match a brace alternative and a single character in a pattern (#4563)" in {
+    file("a.txt")
+    file("b.txt")
+    file("c.txt")
+    dir("a-dir")
+    dir("d-dir")
+
+    listOk("path" -> tempDir.toString, "pattern" -> "{a,b}*").entries.map(_.name) shouldBe
+      Seq("a-dir", "a.txt", "b.txt")
+    listOk("path" -> tempDir.toString, "pattern" -> "?.txt").entries.map(_.name) shouldBe
+      Seq("a.txt", "b.txt", "c.txt")
+  }
+
+  it should "not report truncation when only a few of many names match (#4563)" in {
+    (0 until 150).foreach(i => file(f"file-$i%03d.log"))
+    file("report.scala")
+    file("widget.scala")
+    file("zoo.scala")
+
+    val result = listOk("path" -> tempDir.toString, "pattern" -> "*.scala")
+
+    result.entries.map(_.name) shouldBe Seq("report.scala", "widget.scala", "zoo.scala")
+    result.truncated shouldBe false
+  }
+
+  it should "cap the matching names at max_entries (#4563)" in {
+    file("a.txt")
+    file("b.txt")
+    file("c.txt")
+
+    val result = listOk("path" -> tempDir.toString, "pattern" -> "*.txt", "max_entries" -> 2)
+
+    result.entries.map(_.name) shouldBe Seq("a.txt", "b.txt")
+    result.truncated shouldBe true
+  }
+
+  it should "still require include_hidden for a hidden name a pattern matches (#4563)" in {
+    file(".hidden.txt")
+    file("visible.txt")
+
+    listOk("path" -> tempDir.toString, "pattern" -> "*.txt").entries.map(_.name) shouldBe Seq("visible.txt")
+    listOk("path" -> tempDir.toString, "pattern" -> "*.txt", "include_hidden" -> true).entries.map(_.name) shouldBe
+      Seq(".hidden.txt", "visible.txt")
+  }
+
+  it should "refuse a pattern that is a path, or a malformed glob, as an error and not an exception (#4563)" in {
+    file("a.txt")
+
+    list("path" -> tempDir.toString, "pattern" -> "sub/*.txt").left.getOrElse("") should
+      include("Invalid pattern 'sub/*.txt'")
+    list("path" -> tempDir.toString, "pattern" -> "[a").left.getOrElse("") should
+      include("Invalid pattern '[a'")
+    list("path" -> tempDir.toString, "pattern" -> 42).isLeft shouldBe true
+  }
+
+  it should "list every name when the pattern is absent or null (#4563)" in {
+    file("a.txt")
+    file("b.md")
+
+    listOk("path" -> tempDir.toString).entries.map(_.name) shouldBe Seq("a.txt", "b.md")
+    listOk("path" -> tempDir.toString, "pattern" -> ujson.Null).entries.map(_.name) shouldBe Seq("a.txt", "b.md")
+  }
 }
