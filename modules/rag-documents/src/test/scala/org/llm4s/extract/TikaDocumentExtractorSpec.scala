@@ -150,6 +150,16 @@ class TikaDocumentExtractorSpec extends AnyFunSuite with Matchers {
     TikaDocumentExtractor.canExtract("video/mp4") shouldBe false
   }
 
+  test("a MIME type is read without its parameters and in any case (#4438)") {
+    TikaDocumentExtractor.canExtract("Application/PDF; name=a.pdf") shouldBe true
+    val result =
+      TikaDocumentExtractor.extract("{}".getBytes("UTF-8"), "a.json", Some("Application/JSON; charset=utf-8"))
+    result.map(_.text) shouldBe Right("{}")
+    // reaches the PDF reader, which refuses these bytes, rather than "unsupported-format"
+    val pdf = TikaDocumentExtractor.extract("x".getBytes("UTF-8"), "a.pdf", Some("Application/PDF; name=a.pdf"))
+    pdf.left.map(_.message).left.getOrElse("") should include("from PDF")
+  }
+
   // ================================= BYTE-BASED EXTRACTION =================================
 
   test("extract should extract plain text from bytes") {

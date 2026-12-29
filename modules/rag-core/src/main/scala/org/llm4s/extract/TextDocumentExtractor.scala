@@ -64,21 +64,23 @@ private[llm4s] trait BytesDocumentExtractor extends DocumentExtractor {
 private[llm4s] object TextDocumentExtractor extends BytesDocumentExtractor {
 
   override def canExtract(mimeType: String): Boolean = {
-    val mime = mimeType.toLowerCase(Locale.ROOT)
-    mime.startsWith("text/") || mime == "application/json" || mime == "application/xml"
+    val mime = DocumentFormat.baseMimeType(mimeType)
+    mime.startsWith("text/") || Set("application/json", "application/xml", "application/xhtml+xml")(mime)
   }
 
   /** The text of a format read here, or `None` for any other. */
-  def textOf(content: Array[Byte], mimeType: String, filename: String): Option[Result[String]] =
-    if (mimeType.startsWith("text/html") || mimeType == "application/xhtml+xml")
+  def textOf(content: Array[Byte], mimeType: String, filename: String): Option[Result[String]] = {
+    val mime = DocumentFormat.baseMimeType(mimeType)
+    if (mime == "text/html" || mime == "application/xhtml+xml")
       // the text of the page, not its markup, scripts and styles (#3013); its trailing whitespace is the extractor's
       Some(
         decode(content, filename, mimeType).map(html => HtmlContentExtractor.extract(html, "").content.stripTrailing)
       )
-    else if (mimeType.startsWith("text/") || mimeType == "application/json" || mimeType == "application/xml")
+    else if (canExtract(mime))
       // a text file is its content as written, a final newline included
       Some(decode(content, filename, mimeType))
     else None
+  }
 
   override protected def extractText(content: Array[Byte], mimeType: String, filename: String): Result[String] =
     textOf(content, mimeType, filename).getOrElse(

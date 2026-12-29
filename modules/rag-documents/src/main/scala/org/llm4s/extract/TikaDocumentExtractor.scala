@@ -90,7 +90,7 @@ object TikaDocumentExtractor extends BytesDocumentExtractor {
    * Images, audio and video are not documents here, whatever parser is present: they are media (`MediaExtractor`).
    */
   override def canExtract(mimeType: String): Boolean = {
-    val mime = mimeType.toLowerCase(java.util.Locale.ROOT)
+    val mime = DocumentFormat.baseMimeType(mimeType)
     mime == PdfMime ||
     mime == DocxMime ||
     TextDocumentExtractor.canExtract(mime) ||
@@ -99,7 +99,7 @@ object TikaDocumentExtractor extends BytesDocumentExtractor {
 
   override protected def extractText(content: Array[Byte], mimeType: String, filename: String): Result[String] =
     // a derived text's trailing whitespace is the extractor's (PDFBox and POI end with a line break), not the document's
-    mimeType match {
+    DocumentFormat.baseMimeType(mimeType) match {
       case PdfMime  => extractPDF(content, filename).map(_.stripTrailing)
       case DocxMime => extractDocx(content, filename).map(_.stripTrailing)
       case _ =>
