@@ -89,6 +89,15 @@ class MCPToolRegistryCloseLockSpec extends AnyFlatSpec with Matchers {
     f.clients.size shouldBe 2
   }
 
+  // Checked on the lock itself: an unfair one lets a later lookup in first only if it asks as the lock is let go, which
+  // a test cannot bring about reliably
+  it should "rely on a fair refresh lock, so that it comes before the lookups that ask for it later" in {
+    val f = new Fixture
+    f.registry.withServerLock(server)(()) shouldBe Some(())
+    f.registry.refreshLocks.get(server.name).isFair shouldBe true
+    f.registry.close()
+  }
+
   it should "close the client all the same when its wait is interrupted" in {
     val f       = new Fixture
     val refresh = f.refreshInFlight()

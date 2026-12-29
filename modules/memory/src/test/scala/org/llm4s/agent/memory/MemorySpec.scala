@@ -49,6 +49,18 @@ class MemorySpec extends AnyFlatSpec with Matchers {
   it should "create custom types for unknown strings" in {
     MemoryType.fromString("custom_type") shouldBe MemoryType.Custom("custom_type")
     MemoryType.fromString("my-special-type") shouldBe MemoryType.Custom("my-special-type")
+    MemoryType.fromString("Report") shouldBe MemoryType.Custom("Report")
+    MemoryType.fromString(" Task ") shouldBe MemoryType.Task
+
+    val memory = Memory(
+      id = MemoryId.generate(),
+      content = "Quarterly report",
+      memoryType = MemoryType.Custom("Report")
+    )
+
+    val filter = MemoryFilter.ByType(MemoryType.fromString("Report"))
+
+    filter.matches(memory) shouldBe true
   }
 
   "Memory" should "be created with required fields" in {

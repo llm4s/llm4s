@@ -21,6 +21,7 @@ import java.util.concurrent.{
 }
 
 import scala.concurrent.duration.*
+import scala.util.control.NonFatal
 import scala.util.{ Failure, Success, Try, Using }
 
 /**
@@ -38,10 +39,10 @@ import scala.util.{ Failure, Success, Try, Using }
  *                Change to "0.0.0.0" (or a specific IP) only when `apiKey` is set;
  *                `start()` refuses to bind a non-loopback host without an `apiKey`.
  * @param allowedHosts   Host names, besides the loopback ones, that a request's `Host` header may name (matched
- *                       without its port, ignoring case), for a server reached through a known name. Empty (the
- *                       default): a server bound to a loopback `host` serves only `localhost`, `127.0.0.1` and
- *                       `[::1]`, which is what stops DNS rebinding; a server bound to another interface serves
- *                       any `Host`.
+ *                       without a port, ignoring case; an IPv6 address with or without its brackets), for a server
+ *                       reached through a known name. Empty (the default): a server bound to a loopback `host` serves
+ *                       only `localhost`, `127.0.0.1` and `[::1]`, which is what stops DNS rebinding; a server bound
+ *                       to another interface serves any `Host`.
  * @param allowedOrigins Origins (`scheme://host[:port]`, ignoring case) besides the loopback ones whose browser
  *                       requests are served. A request without `Origin` (not from a browser) is unaffected; one
  *                       with any other `Origin`, including `null`, is refused with 403.
@@ -134,6 +135,7 @@ class MCPServer(
   outputSchemas: Map[String, ujson.Value] = Map.empty
 ) {
   import JsonRpcMessages.{ Incoming, classify, errorReply, renderReply, tooDeepMessage }
+  import MCPServer.{ attempt, uninterrupted }
   import RunningCalls.Registration
 
   private val logger: Logger                   = LoggerFactory.getLogger(getClass)
@@ -141,7 +143,7 @@ class MCPServer(
   private var executorService: ExecutorService = _
 
   private val loopbackBound: Boolean           = isLoopbackHost(options.host)
-  private val allowedHostNames: Set[String]    = options.allowedHosts.map(_.trim.toLowerCase(java.util.Locale.ROOT))
+  private val allowedHostNames: Set[String]    = options.allowedHosts.map(MCPServer.allowedHostName)
   private val allowedOriginValues: Set[String] = options.allowedOrigins.map(MCPServer.normalizeOrigin)
 
   // SSE connection management – one entry per open SSE connection
@@ -311,7 +313,7 @@ class MCPServer(
     stdioChannels.add(channel)
     val writer = new java.io.BufferedWriter(new java.io.OutputStreamWriter(out, StandardCharsets.UTF_8))
     def send(message: String): Unit = writer.synchronized {
-      Try { writer.write(message); writer.write('\n'); writer.flush() }.failed.foreach { e =>
+      uninterrupted(Try { writer.write(message); writer.write('\n'); writer.flush() }).failed.foreach { e =>
         logger.warn(s"Could not write to the stdio client: ${e.getMessage}")
       }
     }
@@ -322,7 +324,7 @@ class MCPServer(
     // A handler that throws is answered with an internal error, so the client never waits out its timeout for a call
     // that has already failed; a cancelled call is still answered with nothing
     def answer(registration: Registration, request: JsonRpcRequest, id: ujson.Value): Unit =
-      Try(dispatch(registration, request, MCPServer.LatestVersion)) match {
+      attempt(dispatch(registration, request, MCPServer.LatestVersion)) match {
         case Success(reply) => reply.foreach(r => send(renderReply(id, r)))
         case Failure(e) =>
           logger.error(s"${request.method} ${request.id} failed: ${e.getClass.getSimpleName}")
@@ -426,7 +428,7 @@ class MCPServer(
       val path   = exchange.getRequestURI.getPath
       logger.debug(s"$method $path")
 
-      Try {
+      attempt {
         (method, path) match {
           case ("GET", p) if p.endsWith("/sse") => handleSSEGet(exchange)
           case ("POST", p) if p.endsWith("/messages") =>
@@ -551,13 +553,14 @@ class MCPServer(
                           afterAcknowledged()
                           // the POST is already answered 202: a handler that throws is answered on the stream with
                           // an internal error, or the client would wait out its timeout for a call that has failed
-                          val reply = Try(processSSERequest(registration, request)) match {
+                          val reply = attempt(processSSERequest(registration, request)) match {
                             case Success(r) => r.map(renderReply(id, _))
                             case Failure(e) =>
                               logger.error(s"SSE ${request.method} ${request.id} failed: ${e.getClass.getSimpleName}")
                               Some(errorReply(id, MCPErrorCodes.INTERNAL_ERROR, s"${request.method} failed"))
                           }
-                          reply.foreach(r => conn.queue.put(Some(s"event: message\ndata: $r\n\n")))
+                          // unbounded, so offer neither blocks nor throws; put throws on an interrupted thread
+                          reply.foreach(r => conn.queue.offer(Some(s"event: message\ndata: $r\n\n")): Unit)
                       }
                     case Incoming.Notification(notification) =>
                       calls.handleNotification(Some(SseChannel + sid), notification)
@@ -578,7 +581,10 @@ class MCPServer(
 
     // ── HTTP helpers ─────────────────────────────────────────────────────────
 
-    private def send(exchange: HttpExchange, response: MCPHttpResponse): Unit = {
+    private def send(exchange: HttpExchange, response: MCPHttpResponse): Unit =
+      uninterrupted(write(exchange, response))
+
+    private def write(exchange: HttpExchange, response: MCPHttpResponse): Unit = {
       response.headers.foreach { case (name, value) => exchange.getResponseHeaders.set(name, value) }
       if (response.body.isEmpty) {
         exchange.sendResponseHeaders(response.status, -1)
@@ -665,6 +671,28 @@ object MCPServer {
       case _ => Map.empty
     }
 
+  // scalafix:off DisableSyntax.NoKeywordCatch
+  /**
+   * `Try`, for what answers a client: it also catches a `LinkageError` (a tool whose jar is missing) and a
+   * `StackOverflowError`, so the client is told and does not wait for its timeout. An error of the JVM itself, such as an
+   * `OutOfMemoryError`, is thrown on.
+   */
+  private def attempt[A](body: => A): Try[A] =
+    try Success(body)
+    catch { case e @ (_: LinkageError | _: StackOverflowError | NonFatal(_)) => Failure(e) }
+  // scalafix:on DisableSyntax.NoKeywordCatch
+
+  /**
+   * Runs `write`, which sends a reply, with this thread's interrupt taken off, and sets it again after: a channel that
+   * an interrupted thread writes to is closed, and the reply would be lost.
+   */
+  private def uninterrupted[A](write: => A): A = {
+    val interrupted = Thread.interrupted()
+    val written     = Try(write)
+    if (interrupted) Thread.currentThread().interrupt()
+    written.fold(e => throw e, identity)
+  }
+
   /** The protocol versions the server speaks, newest first in [[LatestVersion]]. */
   val SupportedVersions: Set[String] = Set("2025-06-18", "2025-03-26", "2024-11-05")
 
@@ -736,6 +764,15 @@ object MCPServer {
         case -1    => value
         case colon => value.substring(0, colon)
       }
+  }
+
+  /**
+   * The host name an `allowedHosts` setting names, as [[hostName]] reads it from a request. An IPv6 address is in
+   * brackets there, and may be set without them: it has more than one colon, a name with a port has one.
+   */
+  private[mcp] def allowedHostName(setting: String): String = {
+    val value = setting.trim
+    hostName(if (!value.startsWith("[") && value.count(_ == ':') > 1) s"[$value]" else value)
   }
 
   /**

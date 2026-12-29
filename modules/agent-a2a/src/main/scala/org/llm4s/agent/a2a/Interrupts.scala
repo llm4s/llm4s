@@ -41,8 +41,10 @@ private[a2a] object Interrupts:
       "reason"     -> r.reason
     )
 
+  /** A tool's question, with the schema of its answer when the tool declared one (RFC 0016). */
   private def toolQuestion(r: ToolQuestionRequest): Fields =
-    Seq("toolCallId" -> r.call.id.asString, "tool" -> r.call.name, "question" -> r.question)
+    Seq[(String, ujson.Value)]("toolCallId" -> r.call.id.asString, "tool" -> r.call.name, "question" -> r.question) ++
+      r.answerSchema.map(schema => "answerSchema" -> ujson.copy(schema))
 
   private def breakpoint(r: BreakpointRequest): Fields =
     Seq[(String, ujson.Value)]("node" -> r.node.value, "phase" -> r.phase.toString) ++

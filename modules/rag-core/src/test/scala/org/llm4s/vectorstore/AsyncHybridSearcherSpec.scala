@@ -47,6 +47,18 @@ class AsyncHybridSearcherSpec extends AnyWordSpec with Matchers with BeforeAndAf
   private def await[A](f: Future[A]): A = Await.result(f, 10.seconds)
 
   "AsyncHybridSearcher" should {
+    "report a cancelled rerank as cancelled" in {
+      val cancelled = new Reranker {
+        def rerank(request: RerankRequest): Result[RerankResponse] =
+          throw new InterruptedException("cancelled")
+      }
+
+      val result = await(
+        searcher.searchWithReranking(Array(0.85f, 0.15f, 0.0f), "Scala", reranker = Some(cancelled))
+      )
+
+      result.left.toOption.get shouldBe a[org.llm4s.error.CancelledError]
+    }
 
     "perform VectorOnly search" in {
       val queryEmbedding = Array(0.85f, 0.15f, 0.0f)
@@ -358,6 +370,41 @@ class AsyncHybridSearcherSpec extends AnyWordSpec with Matchers with BeforeAndAf
         }
       }
       vectors.close()
+    }
+  }
+
+  "AsyncHybridSearcher with a failed vector Future" should {
+
+    // `search` is the only method a fused search calls, so a proxy that throws from every method is enough
+    def failingVectors: AsyncVectorStore =
+      AsyncVectorStore(
+        java.lang.reflect.Proxy
+          .newProxyInstance(
+            classOf[VectorStore].getClassLoader,
+            Array[Class[_]](classOf[VectorStore]),
+            (_, _, _) => throw new IllegalStateException("vector store unavailable")
+          )
+          .asInstanceOf[VectorStore]
+      )
+
+    Seq("RRF" -> FusionStrategy.RRF(), "weighted" -> FusionStrategy.WeightedScore()).foreach { case (name, strategy) =>
+      s"answer from keyword results under Degrade ($name)" in {
+        val degrading = AsyncHybridSearcher(failingVectors, AsyncKeywordIndex(keywordIndex))
+
+        val result = await(degrading.search(Array(1.0f, 0.0f, 0.0f), "Scala", strategy = strategy))
+
+        result.toOption.get should not be empty
+        result.toOption.get.foreach(_.vectorScore shouldBe None)
+      }
+
+      s"return the error under Fail ($name)" in {
+        val failing = AsyncHybridSearcher(failingVectors, AsyncKeywordIndex(keywordIndex))
+          .withLegFailurePolicy(LegFailurePolicy.Fail)
+
+        val result = await(failing.search(Array(1.0f, 0.0f, 0.0f), "Scala", strategy = strategy))
+
+        result.left.toOption.get.message should include("vector store unavailable")
+      }
     }
   }
 }

@@ -150,7 +150,7 @@ and a data part `{"interrupts": [...]}`, one entry per pending interrupt with `i
 | `kind` | From | Other fields | Answer |
 |---|---|---|---|
 | `approval` | `Suspension.approvals` | `toolCallId`, `tool`, `arguments`, `reason` | `{"decision": "approve"}`, `{"decision": "reject", "reason": "..."}` (a default reason when none), `{"decision": "edit", "arguments": {...}}`; mapped to `ApprovalDecision` |
-| `question` | `questions`, `middlewareQuestions` | `toolCallId` and `tool` for a tool's, `question` | the value, as the tool's answer type reads it |
+| `question` | `questions`, `middlewareQuestions` | `toolCallId` and `tool` for a tool's, `question`, and `answerSchema` when the tool declares one | the value, as the tool's answer type reads it |
 | `breakpoint` | `breakpoints` | `node`, `phase`, the held call's `toolCallId` and `tool` | ignored: an agent's breakpoint only proceeds |
 | `delegated` | `delegated` | `agent`, `request` (the child interrupt's `kind` and that kind's fields; nothing of the child run) | the answer `request.kind` takes, by composite id |
 

@@ -214,10 +214,14 @@ object ToolOutputCompressor {
   /** The fewest characters a run of base64 needs before it counts as binary. */
   private val MinBase64Run = 256
 
+  /** The narrowest line base64 is taken to be wrapped at: PEM wraps at 64 characters and MIME at 76. */
+  private val MinBase64LineWidth = 60
+
   /**
    * Whether `content` is binary: a base64 `data:` URI, a run of at least [[MinBase64Run]] base64 characters with
-   * no spaces (line breaks allowed), or text more than a tenth of which is control characters. Mentioning the word
-   * "base64" is not enough (#2817).
+   * no spaces, or text more than a tenth of which is control characters. Mentioning the word "base64" is not enough
+   * (#2817). The run may be wrapped over lines, but only as an encoder wraps it (see [[isWrappedBase64]]): a list of
+   * names, numbers or hashes, one per line, is made of the same characters and is text (#4442).
    */
   private[context] def looksBinary(content: String): Boolean = {
     val trimmed = content.trim
@@ -226,7 +230,7 @@ object ToolOutputCompressor {
     def dataUri = trimmed.startsWith("data:") && trimmed.indexOf(";base64,") > 0
     def base64Run = {
       val body = trimmed.filterNot(c => c == '\n' || c == '\r')
-      body.length >= MinBase64Run && body.forall(isBase64Char)
+      body.length >= MinBase64Run && body.forall(isBase64Char) && isWrappedBase64(trimmed.linesIterator.toVector)
     }
     def controlHeavy = {
       val control =
@@ -235,6 +239,20 @@ object ToolOutputCompressor {
     }
     dataUri || base64Run || controlHeavy
   }
+
+  /**
+   * Whether `lines`, all of base64 characters, are one encoded value: a single line, or lines wrapped at one width of
+   * at least [[MinBase64LineWidth]], the last one possibly shorter. Padding ends the value, so `=` before the last
+   * line means a list of values, and lines of hex digits alone are a list of checksums.
+   */
+  private def isWrappedBase64(lines: Vector[String]): Boolean =
+    lines.sizeIs <= 1 || {
+      val width = lines.head.length
+      width >= MinBase64LineWidth &&
+      lines.init.forall(line => line.length == width && !line.contains('=')) &&
+      lines.last.length <= width &&
+      lines.exists(_.exists(c => Character.digit(c, 16) < 0))
+    }
 
   private def detectContentType(content: String): String = {
     val trimmed = content.trim

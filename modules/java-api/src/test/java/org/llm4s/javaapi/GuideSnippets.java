@@ -132,9 +132,11 @@ final class GuideSnippets {
         String orNull = result.getOrNull();               // the value, or null when the call failed
         Optional<String> optional = result.toOptional();  // Optional.empty() when the call failed
         LlmResult<Integer> length = result.map(String::length);
+        LlmResult<String> chained = result.flatMap(value -> LlmResult.success(value + "!"));
+        String fallback = result.orElse("fallback");
         CompletableFuture<String> future = result.toCompletableFuture();
 
-        return Arrays.asList(text, orNull, optional.orElse("none"), String.valueOf(length.get()), future.join());
+        return Arrays.asList(text, orNull, optional.orElse("none"), String.valueOf(length.get()), chained.get(), fallback, future.join());
     }
 
     /** The "The whole reply" block: the model, token usage, cost and tool calls of one reply. */

@@ -552,11 +552,12 @@ String text = result.get();                       // the value, or throws LlmExc
 String orNull = result.getOrNull();               // the value, or null when the call failed
 Optional<String> optional = result.toOptional();  // Optional.empty() when the call failed
 LlmResult<Integer> length = result.map(String::length);
+LlmResult<String> chained = result.flatMap(value -> LlmResult.success(value + "!"));
+String fallback = result.orElse("fallback");
 CompletableFuture<String> future = result.toCompletableFuture();
 ```
 
-`isSuccess()` and `isFailure()` test it, `getError()` returns the `LlmException` of a failure (or `null`), and `map`
-transforms a success and passes a failure through. `toCompletableFuture()` returns a future that is already complete: it
+`isSuccess()` and `isFailure()` test it, and `getError()` returns the `LlmException` of a failure (or `null`). `map` transforms a success value. `flatMap` chains a function that returns another `LlmResult`, passing failures through without calling the function; `orElse` returns a fallback value on failure. `toCompletableFuture()` returns a future that is already complete: it
 makes a result fit an API that expects a future, and does not make the call asynchronous (see
 [Asynchronous calls](#asynchronous-calls)).
 

@@ -307,6 +307,38 @@ class ConsoleTracingSpec extends AnyFlatSpec with Matchers {
     (output should not).include("c" * 201)
   }
 
+  it should "not cut an emoji in half when truncating captured content (#4484)" in {
+    val emoji      = "\uD83D\uDE00"
+    val completion = ("a" * 199) + emoji + "more"
+    val toolInput  = ("a" * 99) + emoji + "more"
+    val short      = "hello " + emoji
+
+    val output = printed {
+      val tracing = new ConsoleTracing(captureContent = true)
+      tracing.traceEvent(TraceEvent.CompletionReceived("c-1", ModelName("m"), 0, completion))
+      tracing.traceToolCall("tool", toolInput, "ok", scala.concurrent.duration.Duration.Zero, success = true)
+      tracing.traceEvent(TraceEvent.CompletionReceived("c-2", ModelName("m"), 0, short))
+    }
+
+    val contentLine = output.linesIterator.find(_.startsWith("Content: " + "a" * 199)).get
+    val inputLine   = output.linesIterator.find(_.startsWith("Input: ")).get
+
+    contentLine shouldBe "Content: " + "a" * 199 + "..."
+    inputLine shouldBe "Input: " + "a" * 99 + "..."
+    (contentLine should not).include("?")
+    (inputLine should not).include("?")
+    loneSurrogate(contentLine) shouldBe false
+    loneSurrogate(inputLine) shouldBe false
+    output should include("Content: " + short)
+  }
+
+  private def loneSurrogate(s: String): Boolean =
+    s.indices.exists { i =>
+      val c = s.charAt(i)
+      (Character.isHighSurrogate(c) && (i + 1 == s.length || !Character.isLowSurrogate(s.charAt(i + 1)))) ||
+      (Character.isLowSurrogate(c) && (i == 0 || !Character.isHighSurrogate(s.charAt(i - 1))))
+    }
+
   it should "show the model named by the caller and the tool call count for traceCompletion" in {
     val toolCall = ToolCall(ToolCallId("call-1"), "echo", ujson.Obj("message" -> "hi"))
     val completion = Completion(

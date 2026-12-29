@@ -14,6 +14,8 @@ import scala.util.Try
  */
 class RoundTripSpec extends AnyFlatSpec with Matchers {
 
+  private case class UuidTicket(id: java.util.UUID, optionalId: Option[java.util.UUID]) derives SchemaOf, ReadWriter
+
   /** What uPickle writes for `value` satisfies the schema (relaxed, so an absent `Option` is allowed), and reads back. */
   private def writtenConforms[A: SchemaOf: ReadWriter](value: A): Unit = {
     val json = ujson.read(write(value))
@@ -30,6 +32,12 @@ class RoundTripSpec extends AnyFlatSpec with Matchers {
 
   "What uPickle writes" should "satisfy the schema, and read back, for every supported shape" in {
     writtenConforms(Invoice("Acme", 1250.0, "GBP", "chairs"))
+    writtenConforms(
+      UuidTicket(
+        java.util.UUID.fromString("123e4567-e89b-12d3-a456-426614174000"),
+        Some(java.util.UUID.fromString("123e4567-e89b-12d3-a456-426614174001"))
+      )
+    )
     writtenConforms(Scalars("x", 1, 2L, 1.5, 2.5f, true, BigDecimal("1.5"), BigInt(7)))
     writtenConforms(Nested(Inner(1), List(Inner(2), Inner(3)), Described("l")))
     writtenConforms(Optionals(Some(1), Some(Inner(2)), Some(Color.Green)))

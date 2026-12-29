@@ -1,10 +1,11 @@
 package org.llm4s.vectorstore
 
-import org.llm4s.error.ProcessingError
+import org.llm4s.error.{ CancelledError, ProcessingError }
 import org.llm4s.reranker.{ RerankRequest, Reranker }
-import org.llm4s.types.AsyncResult
+import org.llm4s.types.{ AsyncResult, Result }
 
 import scala.concurrent.{ ExecutionContext, Future }
+import scala.util.control.NonFatal
 
 /**
  * Asynchronous Hybrid Searcher.
@@ -72,7 +73,11 @@ final class AsyncHybridSearcher private (
               // but if it is synchronous Result, wrap it:
               Future(r.rerank(request))
                 .recover { case ex: Throwable =>
-                  Left(ProcessingError("reranking", s"Reranking failed: ${ex.getMessage}"))
+                  Left(
+                    CancelledError
+                      .fromThrowable(ex, "reranking")
+                      .getOrElse(ProcessingError("reranking", s"Reranking failed: ${ex.getMessage}"))
+                  )
                 }
                 .map {
                   case Left(err)       => Left(err)
@@ -133,8 +138,11 @@ final class AsyncHybridSearcher private (
   )(implicit ec: ExecutionContext): AsyncResult[Seq[HybridSearchResult]] = {
 
     // FIRE CONCURRENTLY: The JVM dispatches these to independent threads immediately
-    val vectorFuture  = vectorStore.search(queryEmbedding, HybridFusion.candidates(topK), filter)
-    val keywordFuture = keywordIndex.searchWithHighlights(queryText, HybridFusion.candidates(topK), filter = filter)
+    val vectorFuture = leg("vector-search")(vectorStore.search(queryEmbedding, HybridFusion.candidates(topK), filter))
+    val keywordFuture =
+      leg("keyword-search")(
+        keywordIndex.searchWithHighlights(queryText, HybridFusion.candidates(topK), filter = filter)
+      )
 
     // Await both futures (non-blocking yield)
     for {
@@ -156,8 +164,11 @@ final class AsyncHybridSearcher private (
   )(implicit ec: ExecutionContext): AsyncResult[Seq[HybridSearchResult]] = {
 
     // FIRE CONCURRENTLY
-    val vectorFuture  = vectorStore.search(queryEmbedding, HybridFusion.candidates(topK), filter)
-    val keywordFuture = keywordIndex.searchWithHighlights(queryText, HybridFusion.candidates(topK), filter = filter)
+    val vectorFuture = leg("vector-search")(vectorStore.search(queryEmbedding, HybridFusion.candidates(topK), filter))
+    val keywordFuture =
+      leg("keyword-search")(
+        keywordIndex.searchWithHighlights(queryText, HybridFusion.candidates(topK), filter = filter)
+      )
 
     for {
       vEither <- vectorFuture
@@ -167,6 +178,18 @@ final class AsyncHybridSearcher private (
       HybridFusion.weighted(vectorResults, keywordResults, topK, vectorWeight, keywordWeight)
     }
   }
+
+  /**
+   * One leg of a fused search. A leg that throws, or whose `Future` fails, becomes a `Left`, so that
+   * `legFailurePolicy` applies to it as to a returned error. A cancellation is not a failed leg: it stays a
+   * failed `Future`.
+   */
+  private def leg[A](operation: String)(search: => AsyncResult[A])(implicit ec: ExecutionContext): AsyncResult[A] =
+    Future.delegate(search).recover {
+      case NonFatal(ex) if !CancelledError.isCancellation(ex) =>
+        val failed: Result[A] = Left(ProcessingError(operation, ex.getMessage, Some(ex)))
+        failed
+    }
 
   def close(): Unit = {
     vectorStore.close()

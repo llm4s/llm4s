@@ -152,7 +152,7 @@ trait MCPAccess[C] {
  *                           them, so set this: it protects against DNS rebinding, where a web page points a name of
  *                           its own at your server's address and so passes the browser's same-origin check. Once
  *                           set, a request whose `Host` is neither one of these nor a loopback name is answered 403;
- *                           the port and the case do not matter
+ *                           the port and the case do not matter, nor do the brackets of an IPv6 address
  * @param allowedOrigins     origins (`scheme://host[:port]`, ignoring case), besides the loopback ones, whose browser
  *                           requests are served; any other `Origin` is answered 403. A request without `Origin` (not
  *                           from a browser) is unaffected. Empty by default; `None` checks no `Origin`, for an
@@ -239,7 +239,7 @@ final class MCPHttpHandler[C] private[mcp] (
 
   @volatile private var closed = false
 
-  private val allowedHosts   = options.allowedHosts.map(_.map(MCPServer.hostName))
+  private val allowedHosts   = options.allowedHosts.map(_.map(MCPServer.allowedHostName))
   private val allowedOrigins = options.allowedOrigins.map(_.map(MCPServer.normalizeOrigin))
 
   private val requests = new ToolRequests(logger, options.name, options.version)
