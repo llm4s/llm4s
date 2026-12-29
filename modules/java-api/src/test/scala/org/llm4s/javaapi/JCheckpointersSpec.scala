@@ -204,6 +204,14 @@ class JCheckpointersSpec extends AnyFlatSpec with TestTimeLimit with Matchers wi
       .getMessage should include("was 'not a schema'")
   }
 
+  it should "use the schema llm4s when none is named, and fail when no server answers" in {
+    // the real module, and a port nothing listens on
+    val error = JCheckpointers.postgres("jdbc:postgresql://127.0.0.1:1/app", "ada", "s3cret-word").getError()
+    error.error shouldBe a[ProcessingError]
+    error.getMessage should include("\"llm4s\"")
+    (error.toString should not).include("s3cret-word")
+  }
+
   it should "keep the password out of the error when the store fails to open with it" in {
     val failing = new Recorder(Left(ProcessingError("open", "login failed for u/s3cret-word")))
     val values  = Map("url" -> "jdbc:postgresql://localhost/app", "user" -> "u", "password" -> "s3cret-word")
