@@ -189,8 +189,8 @@ return assistant.ask("Where is order 42?");
 ```
 
 With tools, an enum or record answer is asked for in the system prompt, as JSON matching its schema, and read from the
-turn's final answer. A turn that ends without an answer - its step limit reached - fails. `JCompletion` and
-`Flow.Publisher` methods cannot be used with tools.
+turn's final answer, passing over a code fence or text around the JSON as a service without tools does. A turn that ends
+without an answer - its step limit reached - fails. `JCompletion` and `Flow.Publisher` methods cannot be used with tools.
 
 ## Mistakes fail at build()
 
