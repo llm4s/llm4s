@@ -10,12 +10,13 @@ import org.llm4s.llmconnect.config.{
   ModelDimensionRegistry,
   ProviderTimeouts
 }
-import org.llm4s.llmconnect.model.{ EmbeddingRequest, EmbeddingUsage, InputPurpose }
+import org.llm4s.llmconnect.model.{ EmbeddingRequest, EmbeddingResponse, EmbeddingUsage, InputPurpose }
 import org.llm4s.llmconnect.spi.{ EmbeddingBuildContext, ProviderRegistry }
 import org.llm4s.security.{ KnownSecrets, Secret }
 import org.llm4s.testkit.{ CredentialEchoChecks, LocalProviderTestServer, ProviderModuleChecks, ProviderTestConfig }
 import org.llm4s.types.ProviderModelTypes.{ BaseUrl, ModelName, ProviderId }
-import org.scalatest.EitherValues
+import org.llm4s.types.Result
+import org.scalatest.{ EitherValues, OptionValues }
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
@@ -24,7 +25,12 @@ import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 
 /** Mistral embeddings (#4498): the request, the answer, the errors, and the configuration. */
-class MistralEmbeddingProviderSpec extends AnyWordSpec with Matchers with EitherValues with ProviderModuleChecks:
+class MistralEmbeddingProviderSpec
+    extends AnyWordSpec
+    with Matchers
+    with EitherValues
+    with OptionValues
+    with ProviderModuleChecks:
 
   private given ProviderRegistry = ProviderRegistry.default
 
@@ -55,9 +61,38 @@ class MistralEmbeddingProviderSpec extends AnyWordSpec with Matchers with Either
       .value
       .embed(request("one", "two"))
 
+  /**
+   * Embeds `texts` against a server that answers each with its length, and counts one prompt and two total tokens a
+   * text. Returns the response and how many texts each call held.
+   */
+  private def embedLengths(
+    texts: Seq[String],
+    usageIn: Int => Boolean = _ => true,
+    failingCall: Option[Int] = None
+  ): (Result[EmbeddingResponse], Seq[Int]) = {
+    val sizes    = new CopyOnWriteArrayList[Int]()
+    var response = Option.empty[Result[EmbeddingResponse]]
+    LocalProviderTestServer.withServer("/") { exchange =>
+      val sent = ujson.read(new String(exchange.getRequestBody.readAllBytes(), "UTF-8"))("input").arr.map(_.str)
+      val size = sent.size
+      sizes.add(size)
+      if (failingCall.contains(sizes.size))
+        LocalProviderTestServer.sendJsonResponse(exchange, 400, """{"message":"Too many tokens in batch"}""")
+      else {
+        val data = sent.zipWithIndex
+          .map((text, i) => s"""{"index":$i,"embedding":[${text.length}]}""")
+          .mkString("[", ",", "]")
+        val usage =
+          if (usageIn(sizes.size)) s""","usage":{"prompt_tokens":$size,"total_tokens":${size * 2}}""" else ""
+        LocalProviderTestServer.sendJsonResponse(exchange, 200, s"""{"data":$data$usage}""")
+      }
+    }(baseUrl => response = Some(MistralEmbeddingProvider.fromConfig(config(baseUrl)).embed(request(texts*))))
+    (response.value, sizes.asScala.toSeq)
+  }
+
   "an embedding request" should {
 
-    "send all texts in one call, to /v1/embeddings, with the key as a bearer token" in {
+    "go to /v1/embeddings, with the texts in order and the key as a bearer token" in {
       val seen = new CopyOnWriteArrayList[(String, String, String)]()
       LocalProviderTestServer.withServer("/") { exchange =>
         val body = new String(exchange.getRequestBody.readAllBytes(), "UTF-8")
@@ -71,6 +106,45 @@ class MistralEmbeddingProviderSpec extends AnyWordSpec with Matchers with Either
       }
       seen.asScala.map(call => (call._1, call._2)) shouldBe Seq(("/v1/embeddings", "Bearer test-key"))
       ujson.read(seen.get(0)._3) shouldBe ujson.Obj("model" -> "mistral-embed", "input" -> ujson.Arr("one", "two"))
+    }
+
+    "go in calls of at most 64 texts and 32,000 characters, a longer text alone" in {
+      Seq(
+        "64 texts"                  -> Seq.fill(65)("x")                  -> Seq(64, 1),
+        "32,000 characters"         -> Seq.fill(64)("x" * 1200)           -> Seq(26, 26, 12),
+        "exactly 32,000"            -> Seq.fill(3)("x" * 16000)           -> Seq(2, 1),
+        "a longer text"             -> Seq("x", "x" * 40000, "x", "x")    -> Seq(1, 1, 2),
+        "longer texts at both ends" -> Seq("x" * 40000, "x", "x" * 40000) -> Seq(1, 1, 1)
+      ).foreach { case ((name, texts), sizes) =>
+        withClue(name)(embedLengths(texts)._2 shouldBe sizes)
+      }
+    }
+
+    "keep the order of the vectors and add up the usage of its calls" in {
+      val (response, sizes) = embedLengths((1 to 130).map("x" * _))
+      sizes shouldBe Seq(64, 64, 2)
+      response.value.embeddings shouldBe (1 to 130).map(length => Vector(length.toDouble))
+      response.value.usage shouldBe Some(EmbeddingUsage(promptTokens = 130, totalTokens = 260))
+      response.value.metadata("count") shouldBe "130"
+    }
+
+    "have no usage when one of its calls reports none" in {
+      val (response, _) = embedLengths(Seq.fill(130)("x"), usageIn = _ != 2)
+      response.value.embeddings should have size 130
+      response.value.usage shouldBe None
+    }
+
+    "stop at the first call that fails" in {
+      val (response, sizes) = embedLengths(Seq.fill(200)("x"), failingCall = Some(2))
+      sizes shouldBe Seq(64, 64)
+      response.left.value should matchPattern { case e: EmbeddingError if e.code.contains("400") => }
+    }
+
+    "send nothing without a text" in {
+      val (response, sizes) = embedLengths(Seq.empty)
+      sizes shouldBe empty
+      response.value.embeddings shouldBe empty
+      response.value.usage shouldBe None
     }
 
     "go to the same address whether the base URL ends in /v1 or not, as chat does" in {

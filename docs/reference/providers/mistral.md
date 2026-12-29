@@ -77,7 +77,8 @@ export MISTRAL_API_KEY=your-key
 | `mistral-embed` | text | 1024 |
 | `codestral-embed` | code | 1536 |
 
-- All texts of a request go in one call.
+- Texts are sent in calls of at most 64 texts and 32,000 characters, one after the other, because Mistral refuses a
+  call that is too large. A longer text goes alone. The first call that fails fails the request.
 - A query and a document are embedded alike, so a request's `purpose` is not sent.
 - `codestral-embed` can also return vectors of another size. The provider does not ask for one, so you get its default.
 - `MISTRAL_EMBEDDING_BASE_URL` (`llm4s.embeddings.mistral.baseUrl`) sends embeddings to another address. It is read as
