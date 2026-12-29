@@ -51,7 +51,9 @@ def qdrantPipeline(build: RAGConfig => Result[RAG]): Result[Unit] =
   pipelines, and you close it after the last. A store the pipeline built from its settings is the pipeline's, and
   `RAG.close()` closes it. `RAG.clear()` and the deletes a sync makes act on your store like any other.
 - **The other leg.** With only `withVectorStore`, the keyword index is a SQLite one at `keywordIndexPath`, else in
-  memory; with only `withKeywordIndex`, the vector store is the pgvector, SQLite or in-memory one the settings name.
+  memory; with only `withKeywordIndex`, the vector store is the pgvector, SQLite or in-memory one the settings name. Over
+  Redis, `RedisKeywordIndex` keeps the keyword leg on the same server, in an index of its own
+  ([Redis](vector-store-redis#keyword-search-for-hybrid-rag)).
 - **A keyword index in memory.** It starts empty in every process, so beside a store that outlives the process
   (yours, or pgvector without `withPgHybrid`) keyword search finds none of the documents indexed before a restart:
   hybrid search ranks them by vectors alone, and keyword-only search finds nothing. The pipeline logs a warning when
