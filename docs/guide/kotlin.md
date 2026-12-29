@@ -113,6 +113,22 @@ The `openAi { }` block also has `api` (`"responses"` or `"chat-completions"`; un
 from the model registry), `keepReasoning` and `reasoningSummary`, the Java builder's settings of the same names
 ([Which API a section uses](../reference/providers/openai#which-api-a-section-uses)).
 
+A client sends a call once. In any of the blocks, `retry` makes it try again after a failure that may pass, and
+`circuitBreaker` and `deadline` limit what it does when the provider stays down
+([what each one does](java#retrying-a-failed-call)):
+
+```kotlin
+val patient = Llm4s.openAi {
+    apiKey = System.getenv("OPENAI_API_KEY")
+    model = "gpt-5.6-luna"
+    retry(maxAttempts = 4, maxDelay = 20.seconds)
+    circuitBreaker(failureThreshold = 5)
+    deadline = 120.seconds
+}
+```
+
+*From `ClientSpec.retry`, `ClientSpec.circuitBreaker` and `ClientSpec.deadline` (`ClientDsl.kt`).*
+
 If you already have a `JLlmClient`, for example one from `JLlm4s.ollama()...build().get()` or
 `createClient(ProviderConfig)`, `Llm4s.wrapClient(client)` wraps it; closing the wrapper closes it.
 

@@ -21,6 +21,24 @@
       "description": "The LLM4S health indicator."
     },
     {
+      "name": "llm4s.reliability",
+      "type": "org.llm4s.spring.ReliabilityProperties",
+      "sourceType": "org.llm4s.spring.Llm4sProperties",
+      "description": "Retries, circuit breaker and deadline of the auto-configured client. None applies unless set."
+    },
+    {
+      "name": "llm4s.reliability.retry",
+      "type": "org.llm4s.spring.RetryProperties",
+      "sourceType": "org.llm4s.spring.ReliabilityProperties",
+      "description": "When the client sends a failed call again."
+    },
+    {
+      "name": "llm4s.reliability.circuit-breaker",
+      "type": "org.llm4s.spring.CircuitBreakerProperties",
+      "sourceType": "org.llm4s.spring.ReliabilityProperties",
+      "description": "When the client stops calling a provider that keeps failing."
+    },
+    {
       "name": "llm4s.agent",
       "type": "org.llm4s.spring.AgentProperties",
       "sourceType": "org.llm4s.spring.Llm4sProperties",
@@ -153,6 +171,47 @@
       "type": "java.util.List<java.lang.String>",
       "sourceType": "org.llm4s.spring.AiServicesProperties",
       "description": "The packages searched for @AiService interfaces, with their subpackages. Replaces the @SpringBootApplication class's packages rather than adding to them, so list the application's own beside a library's; when empty, the application's are searched."
+    },
+    {
+      "name": "llm4s.reliability.retry.max-attempts",
+      "type": "java.lang.Integer",
+      "description": "The most attempts one call makes, the first included. The default, 1, never sends a call again; 3 is the first try and up to two more after a rate limit, timeout, network error or 5xx. Must be at least 1.",
+      "defaultValue": 1
+    },
+    {
+      "name": "llm4s.reliability.retry.base-delay",
+      "type": "java.time.Duration",
+      "description": "The wait before the second attempt, doubled before each one after it. A Retry-After header of the provider is waited for instead. Must not be negative.",
+      "defaultValue": "1s"
+    },
+    {
+      "name": "llm4s.reliability.retry.max-delay",
+      "type": "java.time.Duration",
+      "description": "The longest wait between two attempts. Must not be negative.",
+      "defaultValue": "32s"
+    },
+    {
+      "name": "llm4s.reliability.circuit-breaker.failure-threshold",
+      "type": "java.lang.Integer",
+      "description": "The calls in a row that must fail to open the circuit; while it is open, calls fail at once and no request is sent. The default, 0, is no circuit breaker. Must not be negative.",
+      "defaultValue": 0
+    },
+    {
+      "name": "llm4s.reliability.circuit-breaker.recovery-timeout",
+      "type": "java.time.Duration",
+      "description": "How long the open circuit refuses calls before it lets one through. Must not be negative.",
+      "defaultValue": "30s"
+    },
+    {
+      "name": "llm4s.reliability.circuit-breaker.success-threshold",
+      "type": "java.lang.Integer",
+      "description": "The calls let through after llm4s.reliability.circuit-breaker.recovery-timeout which must succeed to close the circuit. Must be at least 1.",
+      "defaultValue": 2
+    },
+    {
+      "name": "llm4s.reliability.deadline",
+      "type": "java.time.Duration",
+      "description": "How long the attempts of one call and the waits between them may take together. No limit when unset. It starts no further attempt; it does not stop one that is running. Must be more than zero."
     },
     {
       "name": "llm4s.agent.enabled",
