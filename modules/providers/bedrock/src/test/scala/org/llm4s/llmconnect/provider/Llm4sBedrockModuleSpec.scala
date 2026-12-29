@@ -119,8 +119,17 @@ class Llm4sBedrockModuleSpec extends AnyWordSpec with Matchers with ProviderModu
       size("cohere.embed-v4:0") shouldBe Some(1536)
       size("eu.cohere.embed-v4:0") shouldBe Some(1536)
       size("arn:aws:bedrock:eu-west-1::foundation-model/amazon.titan-embed-text-v2:0") shouldBe Some(1024)
+      // names the provider accepts without the version, in any letter case
+      size("cohere.embed-v4") shouldBe Some(1536)
+      size("amazon.titan-embed-text-v2") shouldBe Some(1024)
+      size("Amazon.Titan-Embed-Text-v2:0") shouldBe Some(1024)
       size("cohere.command-r-v1:0") shouldBe None
     }
+
+    "list its models with the size that dimensionsOf answers" in
+      BedrockEmbeddingProvider.modelDimensions.foreach { (model, size) =>
+        withClue(model.asString)(BedrockEmbeddingProvider.dimensionsOf(model) shouldBe Some(size))
+      }
   }
 
   "the llm4s-bedrock descriptor" should {

@@ -84,6 +84,10 @@ final class BedrockEmbeddingProviderSpec
     )
   }
 
+  /** An answer of Titan with a vector of `size` numbers. */
+  private def titanOf(size: Int)(exchange: HttpExchange, @annotation.unused body: ujson.Value): Unit =
+    sendJsonResponse(exchange, 200, ujson.Obj("embedding" -> Seq.fill(size)(0.5)).render())
+
   private def lengths(body: ujson.Value): Seq[Seq[Double]] =
     body("texts").arr.map(t => Seq(t.str.length.toDouble)).toSeq
 
@@ -115,10 +119,18 @@ final class BedrockEmbeddingProviderSpec
     }
 
     "send dimensions and normalize when the section sets them" in {
-      val (_, sent) =
-        embed(Titan, Seq("a"), extras = Seq(DIMENSIONS_KEY -> "256", NORMALIZE_KEY -> "false"))(titan)
+      val (result, sent) =
+        embed(Titan, Seq("a"), extras = Seq(DIMENSIONS_KEY -> "256", NORMALIZE_KEY -> "false"))(titanOf(256))
       sent.head.body shouldBe ujson.Obj("inputText" -> "a", "dimensions" -> 256, "normalize" -> false)
+      result.value.embeddings.map(_.size) shouldBe Seq(256)
     }
+
+    "refuse a vector of another size than the dimensions the section sets" in
+      Seq(0, 2, 1024).foreach { size =>
+        val (result, _) = embed(Titan, Seq("a"), extras = Seq(DIMENSIONS_KEY -> "256"))(titanOf(size))
+        result.left.value shouldBe a[EmbeddingError]
+        result.left.value.message should include(s"expected vectors of 256 numbers but received one of $size")
+      }
 
     "embed a query as it embeds a document" in {
       val (_, sent) = embed(Titan, Seq("a"), InputPurpose.Query)(titan)

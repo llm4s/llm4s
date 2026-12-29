@@ -76,13 +76,9 @@ object BedrockEmbeddingProvider extends EmbeddingProviderDescriptor {
     ModelName("cohere.embed-v4:0")            -> 1536
   )
 
-  /** Also knows an inference profile, whose id is a model id behind a geography (`us.cohere.embed-v4:0`), and an ARN. */
+  /** The size of every model this provider accepts, also by another of its names (`us.cohere.embed-v4:0`, an ARN). */
   override def dimensionsOf(model: ModelName): Option[Int] =
-    modelDimensions.collectFirst {
-      case (known, size)
-          if model == known || Seq(".", "/").exists(end => model.asString.endsWith(end + known.asString)) =>
-        size
-    }
+    Family.of(model).toOption.map(_.size)
 
   /** The section's settings, checked, so that a mistake in them is reported when the configuration is loaded. */
   override def buildConfig(
@@ -128,11 +124,14 @@ object BedrockEmbeddingProvider extends EmbeddingProviderDescriptor {
 
   private def regionalEndpoint(region: String): BaseUrl = BaseUrl(s"https://bedrock-runtime.$region.amazonaws.com")
 
-  /** The kinds of embedding model on Bedrock whose request and response this provider knows. */
-  private enum Family(val dimensions: Seq[Int], val normalizes: Boolean, val textsPerCall: Int) {
-    case TitanV2  extends Family(Seq(256, 512, 1024), normalizes = true, textsPerCall = 1)
-    case CohereV3 extends Family(Seq.empty, normalizes = false, textsPerCall = MaxCohereTexts)
-    case CohereV4 extends Family(Seq(256, 512, 1024, 1536), normalizes = false, textsPerCall = MaxCohereTexts)
+  /**
+   * The kinds of embedding model on Bedrock whose request and response this provider knows: the `size` of their vectors,
+   * and the `dimensions` a request can ask for instead.
+   */
+  private enum Family(val size: Int, val dimensions: Seq[Int], val normalizes: Boolean, val textsPerCall: Int) {
+    case TitanV2  extends Family(1024, Seq(256, 512, 1024), normalizes = true, textsPerCall = 1)
+    case CohereV3 extends Family(1024, Seq.empty, normalizes = false, textsPerCall = MaxCohereTexts)
+    case CohereV4 extends Family(1536, Seq(256, 512, 1024, 1536), normalizes = false, textsPerCall = MaxCohereTexts)
   }
 
   private object Family {
@@ -299,7 +298,10 @@ object BedrockEmbeddingProvider extends EmbeddingProviderDescriptor {
           json
       }
 
-    /** The vectors of one answer. There must be one per text: a short answer would pair vectors with the wrong texts. */
+    /**
+     * The vectors of one answer. There must be one per text, since a short answer would pair vectors with the wrong
+     * texts, and each must have the size that was asked for.
+     */
     private def read(family: Family, response: InvokeModelResponse, expected: Int): Batch = {
       val json = ujson.read(response.body().asUtf8String())
       val batch = family match {
@@ -315,6 +317,10 @@ object BedrockEmbeddingProvider extends EmbeddingProviderDescriptor {
       }
       if (batch.vectors.size != expected)
         throw new IllegalStateException(s"expected $expected vectors but received ${batch.vectors.size}")
+      for {
+        size  <- settings.dimensions
+        other <- batch.vectors.map(_.size).find(_ != size)
+      } throw new IllegalStateException(s"expected vectors of $size numbers but received one of $other")
       batch
     }
 

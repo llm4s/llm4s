@@ -119,7 +119,8 @@ llm4s.embeddings {
 | `cohere.embed-v4:0` | 1536, or 256, 512 or 1024 | 96 |
 
 An inference profile of one of them (`eu.cohere.embed-v4:0`) works too. Another model is refused when the
-configuration is loaded.
+configuration is loaded. So is the ARN of an application inference profile or of provisioned throughput, because it does
+not name the model.
 
 The block takes the keys of a chat section with the same meaning: `region`, `profile`, `accessKeyId`,
 `secretAccessKey`, `sessionToken`, `baseUrl` and `timeouts.request` (2 minutes without it). It has two more:
@@ -134,6 +135,8 @@ The block takes the keys of a chat section with the same meaning: `region`, `pro
   `RAGConfig.withEmbeddingDimensions`.
 - **Many texts.** Titan takes one text per call, so a request of 100 texts is 100 calls, one after the other. Cohere
   takes 96 texts per call. The first call that fails fails the request.
+- **Long texts.** Cohere v3 reads the first 512 tokens of a text, and Bedrock cuts off the rest without an error. Keep
+  your chunks below that size.
 - **Queries.** Cohere embeds a query and a document differently, and the request's `purpose` decides which
   ([Queries and documents](../../getting-started/configuration#queries-and-documents)). Titan embeds both alike.
 - **Usage.** Titan reports its tokens in the answer. For Cohere they come from a response header of Bedrock; without
