@@ -291,7 +291,8 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
    */
   private def sendRecovering(
     transportImpl: MCPTransportImpl,
-    newRequest: () => JsonRpcRequest
+    newRequest: () => JsonRpcRequest,
+    needs: Option[String] = None
   ): Result[JsonRpcResponse] =
     // Taken under the lock, so a request made while a recovery runs waits for it (#4093)
     // The epoch is read before the request is built, not taken from the session id the request carried.
@@ -301,7 +302,12 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
     withSessionLock[Long](Right(sessionEpoch)).flatMap { epoch =>
       sendCancelling(transportImpl, newRequest()) match {
         case Left(lost: MCPSessionLost) =>
-          recover(transportImpl, epoch, lost).flatMap(_ => sendCancelling(transportImpl, newRequest()))
+          for {
+            _ <- recover(transportImpl, epoch, lost)
+            // the server that came back may declare less than the one that was lost
+            _        <- needs.fold[Result[Unit]](Right(()))(declared)
+            response <- sendCancelling(transportImpl, newRequest())
+          } yield response
         case other => other
       }
     }
@@ -398,12 +404,21 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
     result
   }
 
+  /** Every page of the server's `tools/list` (#3075), as [[listAll]] reads any list. */
+  private def listAllTools(transportImpl: MCPTransportImpl): Result[Seq[Value]] =
+    listAll(transportImpl, "tools/list", "tools")
+
   /**
-   * Every page of the server's `tools/list` (#3075): the request is sent again with each `nextCursor` until a page
-   * has none. A cursor seen before, or more than [[MCPClientImpl.MaxToolPages]] pages, ends the listing with the
-   * tools read so far and a warning: a server that pages for ever cannot hang discovery.
+   * Every page of the list `method` answers under `key` (#3075, #3082): the request is sent again with each
+   * `nextCursor` until a page has none. A cursor seen before, or more than [[MCPClientImpl.MaxToolPages]] pages, ends
+   * the listing with the entries read so far and a warning: a server that pages for ever cannot hang discovery.
    */
-  private def listAllTools(transportImpl: MCPTransportImpl): Result[Seq[Value]] = {
+  private def listAll(
+    transportImpl: MCPTransportImpl,
+    method: String,
+    key: String,
+    needs: Option[String] = None
+  ): Result[Seq[Value]] = {
     def page(cursor: Option[String]): Result[(Seq[Value], Option[String])] =
       for {
         response <- sendRecovering(
@@ -411,16 +426,18 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
           () =>
             MCPClientImpl.listRequest.copy(
               id = generateId(),
+              method = method,
               params = cursor.map(c => ujson.Obj("cursor" -> ujson.Str(c)))
-            )
+            ),
+          needs
         )
-        value <- response.result.toRight(SimpleError(s"No tools result from ${config.name}"): LLMError)
-        tools <- value.objOpt
-          .flatMap(_.get("tools"))
+        value <- response.result.toRight(SimpleError(s"No $key result from ${config.name}"): LLMError)
+        entries <- value.objOpt
+          .flatMap(_.get(key))
           .flatMap(_.arrOpt)
           .map(_.toSeq)
-          .toRight(SimpleError(s"Failed to parse tools from ${config.name}: no tools array"): LLMError)
-      } yield tools -> value.objOpt.flatMap(_.get("nextCursor")).flatMap(_.strOpt).filter(_.nonEmpty)
+          .toRight(SimpleError(s"Failed to parse $key from ${config.name}: no $key array"): LLMError)
+      } yield entries -> value.objOpt.flatMap(_.get("nextCursor")).flatMap(_.strOpt).filter(_.nonEmpty)
 
     @scala.annotation.tailrec
     def loop(cursor: Option[String], seen: Set[String], pages: Int, acc: Seq[Value]): Result[Seq[Value]] =
@@ -432,14 +449,14 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
             case None => Right(all)
             case Some(c) if seen.contains(c) =>
               logger.warn(
-                "MCP server {} repeated a tools/list cursor; keeping the {} tools listed",
+                s"MCP server {} repeated a $method cursor; keeping the {} $key listed",
                 config.name,
                 all.size
               )
               Right(all)
             case Some(_) if pages + 1 >= MCPClientImpl.MaxToolPages =>
               logger.warn(
-                "MCP server {} listed more than {} pages of tools; keeping the {} tools listed",
+                s"MCP server {} listed more than {} pages of $key; keeping the {} $key listed",
                 config.name,
                 MCPClientImpl.MaxToolPages,
                 all.size
@@ -542,6 +559,78 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
         case other => other.map(_ => ())
       }
     } yield ()
+
+  /**
+   * The transport, once the handshake has run and the server's reply to `initialize` declared `capability`; a server
+   * that did not is a `Left`, and is sent nothing more.
+   */
+  private def offered(capability: String): Result[MCPTransportImpl] =
+    for {
+      _             <- initialize()
+      transportImpl <- transport.toRight(SimpleError(s"No transport available for ${config.name}"): LLMError)
+      _             <- declared(capability)
+    } yield transportImpl
+
+  /** Whether the server's last reply to `initialize` declared `capability`; a `null` one declares nothing. */
+  private def declared(capability: String): Result[Unit] =
+    Either.cond(
+      serverCaps.flatMap(_.objOpt).flatMap(_.get(capability)).exists(_ != ujson.Null),
+      (),
+      SimpleError(
+        s"MCP server ${config.name} does not offer $capability: its reply to initialize declared no " +
+          s"'$capability' capability"
+      )
+    )
+
+  /**
+   * Every entry of the list, read by `read`. As for tools, an entry it cannot read is skipped and logged, and a list
+   * none of whose entries it can read is a `Left`: a broken server must not look like one with nothing to offer.
+   */
+  private def listed[A](capability: String, method: String, key: String)(read: Value => Option[A]): Result[Seq[A]] =
+    offered(capability).flatMap(listAll(_, method, key, Some(capability))).flatMap { entries =>
+      val got     = entries.flatMap(read(_))
+      val skipped = entries.size - got.size
+      // one line however many there are, so a server cannot fill the log with them
+      if (skipped > 0)
+        logger
+          .warn(s"MCP server ${config.name}: skipped $skipped of ${entries.size} $method entries: they cannot be read")
+      Either.cond(
+        entries.isEmpty || got.nonEmpty,
+        got,
+        SimpleError(s"None of the ${entries.size} $method entries from ${config.name} can be read"): LLMError
+      )
+    }
+
+  /** Sends `method` with `params` to a server that offers `capability`, and returns its `result`. */
+  private def requested(capability: String, method: String, params: Value, what: String): Result[Value] =
+    for {
+      transportImpl <- offered(capability)
+      response <- sendRecovering(
+        transportImpl,
+        () => JsonRpcRequest("2.0", generateId(), method, Some(params)),
+        Some(capability)
+      )
+      result <- response.result.toRight(SimpleError(s"No $method result from ${config.name} for $what"): LLMError)
+    } yield result
+
+  override def listResources(): Result[Seq[MCPResource]] =
+    listed("resources", "resources/list", "resources")(MCPResources.resource)
+
+  override def listResourceTemplates(): Result[Seq[MCPResourceTemplate]] =
+    listed("resources", "resources/templates/list", "resourceTemplates")(MCPResources.template)
+
+  override def readResource(uri: String): Result[Seq[MCPResourceContents]] =
+    requested("resources", "resources/read", ujson.Obj("uri" -> uri), MCPResources.shown(uri))
+      .flatMap(MCPResources.contents(_, uri))
+
+  override def listPrompts(): Result[Seq[MCPPrompt]] =
+    listed("prompts", "prompts/list", "prompts")(MCPResources.prompt)
+
+  override def getPrompt(name: String, arguments: Map[String, String]): Result[MCPPromptResult] = {
+    val params = ujson.Obj("name" -> name, "arguments" -> ujson.Obj.from(arguments.map((k, v) => k -> ujson.Str(v))))
+    requested("prompts", "prompts/get", params, s"prompt ${MCPResources.shown(name)}")
+      .flatMap(MCPResources.promptResult(_, name))
+  }
 
   private[mcp] def transport: Option[MCPTransportImpl]               = transportRef.get()
   private[mcp] def transport_=(open: Option[MCPTransportImpl]): Unit = transportRef.set(open)
@@ -793,7 +882,7 @@ object MCPClientImpl {
     org.llm4s.util.Hex.sha256(bytes)
   }
 
-  /** The most `tools/list` pages read from one server, a bound on a server that pages for ever (#3075). */
+  /** The most pages of one list, of tools or any other, read from a server: one that pages for ever is cut off (#3075). */
   val MaxToolPages: Int = 100
 
   val listRequest: JsonRpcRequest = JsonRpcRequest(
