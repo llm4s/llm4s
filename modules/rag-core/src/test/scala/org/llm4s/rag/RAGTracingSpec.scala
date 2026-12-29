@@ -132,7 +132,9 @@ class RAGTracingSpec extends AnyFlatSpec with Matchers {
 
       val Seq(event) = tracer.ragEvents
       event.operation shouldBe "answer"
-      event shouldBe metrics.toTraceEvent("answer").withTimestamp(event.timestamp)
+      // placed as the query's own span, the root of its trace (#4416)
+      event.span.flatMap(_.parent) shouldBe None
+      event shouldBe metrics.toTraceEvent("answer").withTimestamp(event.timestamp).withSpan(event.span)
       event.toJson.obj("stage_durations_ms").obj.keySet shouldBe metrics.stageDurations.keySet
     } finally r.close()
   }
@@ -166,7 +168,9 @@ class RAGTracingSpec extends AnyFlatSpec with Matchers {
     val r      = rag(RAGConfig.default.withLLM(new RoutingClient(failAnswer = true)).withTracing(tracer))
     try {
       r.queryWithAnswer("Q?").isLeft shouldBe true
-      tracer.events.collect { case e: TraceEvent.ErrorOccurred => e }.size shouldBe 1
+      // the model call's error, and the error that closes the query's span in its place (#4416)
+      val errors = tracer.events.collect { case e: TraceEvent.ErrorOccurred => e }
+      errors.map(_.operation).toSet shouldBe Set(Some("chat"), Some("rag.answer"))
       tracer.ragEvents shouldBe empty
     } finally r.close()
   }

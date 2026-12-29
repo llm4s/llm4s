@@ -286,4 +286,76 @@ class LangfuseSpanTreeSpec extends AnyFlatSpec with Matchers with OptionValues w
     // the same run always names the same spans, so a resend updates rather than duplicates
     send().map(_.spanId) shouldBe spans.map(_.spanId)
   }
+
+  "A traced RAG query" should "arrive as one tree, its stages as spans, each call under its stage (#4416)" in {
+    val tracing   = new Recording
+    val query     = TraceContext.rootFor("rag-query")
+    val embedding = query.spanFor("rag.embedding/1")
+    val generate  = query.spanFor("rag.generate/2")
+    val call      = embedding.spanFor("llm4s.embedding/1")
+    val answer    = generate.spanFor("llm4s.completion/1")
+    def stage(name: String, at: TraceContext, from: Int, to: Int) =
+      TraceEvent.CustomEvent(
+        name,
+        ujson.Obj("duration_ms" -> (to - from) * 1000, "status" -> "ok"),
+        t0.plusSeconds(to),
+        Some(TraceSpan(at, Some(query), t0.plusSeconds(from)))
+      )
+    tracing.traceEvent(
+      TraceEvent
+        .EmbeddingUsageRecorded(
+          org.llm4s.llmconnect.model.EmbeddingUsage(7, 7),
+          ModelName("text-embedding-3-small"),
+          "query",
+          1,
+          t0.plusSeconds(1)
+        )
+        .withSpan(TraceSpan(call, Some(embedding), t0))
+    )
+    tracing.traceEvent(stage("rag.embedding", embedding, 0, 1))
+    tracing.traceEvent(
+      TraceEvent.CompletionReceived(
+        "c1",
+        ModelName("gpt-x"),
+        0,
+        "the answer is 42",
+        timestamp = t0.plusSeconds(3),
+        input = Seq(UserMessage("what is it?")),
+        span = Some(TraceSpan(answer, Some(generate), t0.plusSeconds(1)))
+      )
+    )
+    tracing.traceEvent(stage("rag.generate", generate, 1, 3))
+    tracing.traceEvent(
+      TraceEvent
+        .RAGOperationCompleted(
+          "answer",
+          scala.concurrent.duration.Duration(3, "seconds"),
+          timestamp = t0.plusSeconds(3)
+        )
+        .withSpan(TraceSpan(query, None, t0))
+    )
+
+    val spans = tracing.sent.toSeq
+    spans should have size 5
+    spans.map(_.traceId).distinct shouldBe Seq(query.traceId)
+    val byId = spans.map(s => s.spanId -> s).toMap
+    byId(query.spanId).parentSpanId shouldBe None
+    byId(embedding.spanId).parentSpanId shouldBe Some(query.spanId)
+    byId(generate.spanId).parentSpanId shouldBe Some(query.spanId)
+    byId(call.spanId).parentSpanId shouldBe Some(embedding.spanId)
+    byId(answer.spanId).parentSpanId shouldBe Some(generate.spanId)
+    // a stage is a span from its start to its end, not a point event
+    byId(generate.spanId).kind shouldBe "span"
+    byId(generate.spanId).startTime shouldBe t0.plusSeconds(1)
+    byId(generate.spanId).endTime shouldBe t0.plusSeconds(3)
+    byId(query.spanId).startTime shouldBe t0
+    // placed in a trace, the answer's content is withheld without captureContent, as an agent run's is (#2950)
+    byId(answer.spanId).hasOutput shouldBe false
+  }
+
+  it should "keep an unplaced custom event a point event, as before" in {
+    val tracing = new Recording
+    tracing.traceEvent(TraceEvent.CustomEvent("rag.search", ujson.Obj("status" -> "ok"), t0))
+    tracing.sent.toSeq.loneElement.kind shouldBe "event"
+  }
 }

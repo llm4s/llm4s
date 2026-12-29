@@ -983,6 +983,62 @@ class RAGWithMocksSpec extends AnyFlatSpec with Matchers with BeforeAndAfterEach
     result.toOption.get.communityIds should not be empty
   }
 
+  it should "be one trace with a tracer, the vector half's stages under the graph query's span (#4416)" in {
+    val events = new java.util.concurrent.ConcurrentLinkedQueue[org.llm4s.trace.TraceEvent]()
+    val tracer = new org.llm4s.trace.Tracing {
+      def traceEvent(event: org.llm4s.trace.TraceEvent): Result[Unit] = { events.add(event); Right(()) }
+    }
+    val config = RAGConfig.default
+      .withGraphStore(createSeededGraphStore())
+      .withGraphRAG(GraphRAGConfig(localTraversalDepth = 1, globalTopCommunities = 2))
+      .withTracing(tracer)
+    mockLLMClient.responseOverride = Some("hybrid graph answer")
+    val rag = createMockRAG(withLLM = true, config = config).toOption.get
+    rag.ingestText("Alice works with Bob at Acme Corp.", "doc1").isRight shouldBe true
+    events.clear()
+
+    rag.queryWithGraphRAGMode("Who is connected to Alice?", GraphRAGMode.Hybrid).isRight shouldBe true
+    import scala.jdk.CollectionConverters.*
+    val all  = events.asScala.toSeq
+    val root = all.collectFirst { case e: org.llm4s.trace.TraceEvent.RAGOperationCompleted => e }.get
+    root.operation shouldBe "graph"
+    val rootSpan = root.span.get.context
+    all.flatMap(_.span).map(_.context.traceId).toSet shouldBe Set(rootSpan.traceId)
+    root.span.get.parent shouldBe None
+    val stages = all.collect { case e: org.llm4s.trace.TraceEvent.CustomEvent if e.name.startsWith("rag.") => e }
+    (stages.map(_.name) should contain).allOf("rag.embedding", "rag.search")
+    stages.foreach(_.span.flatMap(_.parent) shouldBe Some(rootSpan))
+  }
+
+  it should "place a traced client's graph calls under the graph query's span (#4416)" in {
+    val events = new java.util.concurrent.ConcurrentLinkedQueue[org.llm4s.trace.TraceEvent]()
+    val tracer = new org.llm4s.trace.Tracing {
+      def traceEvent(event: org.llm4s.trace.TraceEvent): Result[Unit] = { events.add(event); Right(()) }
+    }
+    mockLLMClient.responseOverride = Some("hybrid graph answer")
+    // the caller traces its own client: the graph half's calls, made outside any stage, are the query's children
+    val config = RAGConfig.default
+      .withGraphStore(createSeededGraphStore())
+      .withGraphRAG(GraphRAGConfig(localTraversalDepth = 1, globalTopCommunities = 2))
+      .withTracing(tracer)
+      .copy(llmClient = Some(org.llm4s.trace.TracingLLMClient(mockLLMClient, tracer)))
+    val rag = RAG.buildWithClient(config, EmbeddingClient(mockEmbeddingProvider)).toOption.get
+    rag.ingestText("Alice works with Bob at Acme Corp.", "doc1").isRight shouldBe true
+    events.clear()
+
+    rag.queryWithGraphRAGMode("Who is connected to Alice?", GraphRAGMode.Hybrid).isRight shouldBe true
+    import scala.jdk.CollectionConverters.*
+    val all = events.asScala.toSeq
+    val rootSpan =
+      all.collectFirst { case e: org.llm4s.trace.TraceEvent.RAGOperationCompleted => e }.get.span.get.context
+    val stageIds = all.collect { case e: org.llm4s.trace.TraceEvent.CustomEvent => e }.flatMap(_.span).map(_.context)
+    val graphCalls = all
+      .collect { case e: org.llm4s.trace.TraceEvent.CompletionReceived => e }
+      .filterNot(_.span.flatMap(_.parent).exists(stageIds.contains))
+    graphCalls should not be empty
+    graphCalls.foreach(_.span.flatMap(_.parent) shouldBe Some(rootSpan))
+  }
+
   it should "apply the configured query transformers to hybrid mode's vector search (#3022)" in {
     val transformed = mutable.ListBuffer.empty[String]
     val rewriter = new org.llm4s.rag.transform.QueryTransformer {

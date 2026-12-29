@@ -3,9 +3,11 @@ package org.llm4s.rag
 import org.llm4s.annotation.Experimental
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model.{ Completion, CompletionOptions, Conversation, StreamedChunk, TokenUsage }
-import org.llm4s.trace.{ TraceEvent, Tracing, TracingLLMClient }
+import org.llm4s.trace.{ TraceContext, TraceEvent, TraceScope, TraceSpan, Tracing, TracingLLMClient }
 import org.llm4s.types.ProviderModelTypes.ProviderId
 import org.llm4s.types.Result
+
+import java.time.Instant
 
 import scala.concurrent.duration.*
 import scala.util.Try
@@ -116,9 +118,19 @@ object RAGQueryMetrics {
 
 /**
  * Times one RAG call's stages. One per call, used on the calling thread only.
+ *
+ * With a tracer it also makes the call one trace (#4416): the call's span is a child of the caller's
+ * [[org.llm4s.trace.TraceScope]] when there is one, else the root of a new trace. Each stage runs inside a scope of
+ * its own span, a child of the call's (or of the stage it runs in), so the model and embedding calls a stage makes are
+ * placed under it, and the
+ * stage's span is emitted when it ends, as a placed `CustomEvent` named for the stage (`rag.rewrite`,
+ * `rag.embedding`, `rag.search`, `rag.rerank`, `rag.generate`, `rag.condense`). [[complete]] emits the call's
+ * `RAGOperationCompleted` as the call's span; a call that fails before it does is closed by [[traced]] with a placed
+ * `ErrorOccurred`, so no stage is left under a span that was never emitted.
  */
-final private[rag] class QueryMeter {
+final private[rag] class QueryMeter(tracer: Option[Tracing] = None) {
   private val startedAt                  = System.nanoTime()
+  private val startedInstant             = Instant.now()
   private var rewriteNanos               = 0L
   private var embeddingNanos             = 0L
   private var searchNanos                = 0L
@@ -128,6 +140,15 @@ final private[rag] class QueryMeter {
   private var candidates                 = 0
   private var answer: Option[Completion] = None
 
+  // the caller's span, read once: the call's span is its child
+  private val caller: Option[TraceContext] = tracer.flatMap(_ => TraceScope.current)
+  // the call's span, when traced
+  private val span: Option[TraceContext] = tracer.map { _ =>
+    caller.fold(TraceContext.random())(_.spanFor(s"llm4s.rag/${startedInstant.toEpochMilli}/$startedAt"))
+  }
+  private var stages    = 0
+  private var completed = false
+
   private def timed[A](record: Long => Unit)(f: => A): A = {
     val t0 = System.nanoTime()
     val a  = f
@@ -135,22 +156,91 @@ final private[rag] class QueryMeter {
     a
   }
 
-  def rewrite[A](f: => A): A = timed(n => rewriteNanos += n)(f)
+  /**
+   * `f` as the stage `name`: with a tracer, run inside a scope of the stage's own span, a child of the call's, which is
+   * emitted when `f` returns, with its duration and whether it failed. Without one, `f` alone.
+   */
+  private def stage[A](name: String)(f: => A): A =
+    (tracer, span) match {
+      case (Some(t), Some(call)) =>
+        stages += 1
+        // a stage inside another (the permission search embeds as it searches) is its child, else the call's
+        val parent  = TraceScope.current.filter(_.traceId == call.traceId).getOrElse(call)
+        val context = call.spanFor(s"$name/$stages")
+        val start   = Instant.now()
+        val t0      = System.nanoTime()
+        val result  = TraceScope.under(context)(f)
+        // a stage's result is a Result, whose Left is the stage's failure
+        val failure = result match {
+          case Left(error) => Some(error)
+          case _           => None
+        }
+        val data = ujson.Obj(
+          "duration_ms" -> ((System.nanoTime() - t0) / 1e6),
+          "status"      -> (if (failure.isEmpty) "ok" else "error")
+        )
+        failure.foreach(error => data("error_type") = error.getClass.getSimpleName)
+        RAGTracing.emit(
+          Some(t),
+          TraceEvent.CustomEvent(name, data, Instant.now(), Some(TraceSpan(context, Some(parent), start)))
+        )
+        result
+      case _ => f
+    }
 
-  def embedding[A](f: => A): A = timed(n => embeddingNanos += n)(f)
+  def rewrite[A](f: => A): A = timed(n => rewriteNanos += n)(stage(RAGTracing.RewriteStage)(f))
+
+  def embedding[A](f: => A): A = timed(n => embeddingNanos += n)(stage(RAGTracing.EmbeddingStage)(f))
 
   /** The search, less any embedding done inside it (the permission search embeds as it goes). */
   def search[A](f: => A): A = {
     val embeddedBefore = embeddingNanos
-    timed(n => searchNanos += math.max(0L, n - (embeddingNanos - embeddedBefore)))(f)
+    timed(n => searchNanos += math.max(0L, n - (embeddingNanos - embeddedBefore)))(stage(RAGTracing.SearchStage)(f))
   }
 
-  def rerank[A](f: => A): A = timed(n => rerankNanos = Some(rerankNanos.getOrElse(0L) + n))(f)
+  def rerank[A](f: => A): A =
+    timed(n => rerankNanos = Some(rerankNanos.getOrElse(0L) + n))(stage(RAGTracing.RerankStage)(f))
+
+  /** Condensing a follow-up into a standalone question: traced as a stage, not one of [[RAGQueryMetrics]]'s. */
+  def condense[A](f: => A): A = stage(RAGTracing.CondenseStage)(f)
 
   def answering(f: => Result[Completion]): Result[Completion] = {
-    val result = timed(n => answerNanos = Some(answerNanos.getOrElse(0L) + n))(f)
+    val result = timed(n => answerNanos = Some(answerNanos.getOrElse(0L) + n))(stage(RAGTracing.GenerateStage)(f))
     result.foreach(c => answer = Some(c))
     result
+  }
+
+  /**
+   * Runs the call's `body` inside a scope of the call's span, when traced, so whatever it traces outside a stage is
+   * placed under the call too. A `body` that fails before [[complete]] emits the call's span as a placed
+   * `ErrorOccurred` naming `operation`.
+   */
+  def traced[A](operation: String)(body: => Result[A]): Result[A] =
+    (tracer, span) match {
+      case (Some(t), Some(call)) =>
+        val result = TraceScope.under(call)(body)
+        result.left.foreach { error =>
+          if (!completed)
+            RAGTracing.emit(
+              Some(t),
+              TraceEvent.ErrorOccurred(
+                error.message,
+                error.getClass.getSimpleName,
+                s"rag.$operation",
+                timestamp = Instant.now(),
+                operation = Some(s"rag.$operation"),
+                span = Some(TraceSpan(call, caller, startedInstant))
+              )
+            )
+        }
+        result
+      case _ => body
+    }
+
+  /** Emits `event` - the call's `RAGOperationCompleted` - as the call's span when traced; unplaced otherwise. */
+  def complete(event: TraceEvent.RAGOperationCompleted): Unit = {
+    completed = true
+    RAGTracing.emit(tracer, span.fold(event)(call => event.withSpan(TraceSpan(call, caller, startedInstant))))
   }
 
   def addEmbeddingTokens(tokens: Int): Unit = embeddingTokens = Some(embeddingTokens.getOrElse(0) + tokens)
@@ -184,6 +274,14 @@ private[rag] object RAGTracing {
   val Rewrite  = "rag.rewrite"
   val Condense = "rag.condense"
 
+  // the stage spans of a traced query (#4416)
+  val RewriteStage   = "rag.rewrite"
+  val EmbeddingStage = "rag.embedding"
+  val SearchStage    = "rag.search"
+  val RerankStage    = "rag.rerank"
+  val GenerateStage  = "rag.generate"
+  val CondenseStage  = "rag.condense"
+
   /**
    * `client`, traced: each call as `TracingLLMClient` traces it (a `CompletionReceived` or an `ErrorOccurred`), and
    * its usage as a `TokenUsageRecorded` tagged with `operation`, so a backend can tell the answer from the rerank,
@@ -208,8 +306,17 @@ private[rag] object RAGTracing {
     ): Result[Completion] =
       tagged(traced.streamComplete(conversation, options)(onChunk))
 
+    // the usage tagged with the operation; inside a scope (a traced query's stage, #4416), placed under its span
     private def tagged(result: Result[Completion]): Result[Completion] = {
-      result.foreach(c => c.usage.foreach(u => Try(tracing.traceTokenUsage(u, c.model, operation)): Unit))
+      result.foreach { c =>
+        c.usage.foreach { u =>
+          val at = Instant.now()
+          val placed = TraceScope.current.map(parent =>
+            TraceSpan(parent.spanFor(s"llm4s.usage/${at.toEpochMilli}/${System.nanoTime()}"), Some(parent), at)
+          )
+          Try(tracing.traceEvent(TraceEvent.TokenUsageRecorded(u, c.model, operation, at, placed))): Unit
+        }
+      }
       result
     }
 
