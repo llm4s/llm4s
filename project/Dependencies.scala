@@ -60,6 +60,9 @@ object Versions {
   val catsEffect = "3.5.7"
   val fs2        = "3.11.0"
 
+  // Only llm4s-vectorstore-skunk (#4520). The 0.6 line, which is on cats-effect 3.5.
+  val skunk = "0.6.4"
+
   // doobie, Test scope in the unpublished samples only, for the compiled doobie snippet of docs/guide/vector-store-pgvector.md
   // (#2300). 1.0.0-RC5 is the last release built on the cats-effect above and on HikariCP 5.1.0 (RC8 takes HikariCP 6).
   val doobie = "1.0.0-RC5"
@@ -216,6 +219,7 @@ object Deps {
 
   val openaiJava       = "com.openai"         % "openai-java"      % Versions.openaiJava
   val azureIdentity    = "com.azure"          % "azure-identity"   % Versions.azureIdentity
+  val skunk            = "org.tpolecat"      %% "skunk-core"       % Versions.skunk
   val spiffeCore       = "io.spiffe"          % "java-spiffe-core" % Versions.javaSpiffe
   val grpcApi          = "io.grpc"            % "grpc-api"         % Versions.grpc
   val grpcStub         = "io.grpc"            % "grpc-stub"        % Versions.grpc

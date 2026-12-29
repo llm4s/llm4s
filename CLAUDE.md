@@ -92,6 +92,7 @@ llm4s/
 │   ├── rag-testkit/           # VectorStoreContract, KeywordIndexContract: the suites every store must pass (published)
 │   ├── vectorstore-elasticsearch/ # ElasticsearchVectorStore and OpenSearchVectorStore over their REST APIs (published)
 │   ├── vectorstore-redis/     # RedisVectorStore over Redis Query Engine or valkey-search, via Jedis (published)
+│   ├── vectorstore-skunk/     # llm4s-vectorstore-skunk: SkunkVectorStore, non-blocking pgvector (published, experimental)
 │   ├── knowledgegraph/        # Knowledge graph model, storage, query (published)
 │   ├── memory/                # Agent memory: managers, in-memory + SQLite stores (published)
 │   ├── memory-postgres/       # Agent memory: Postgres/pgvector store (published)

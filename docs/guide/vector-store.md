@@ -8,7 +8,7 @@ nav_order: 302
 grand_parent: User Guide
 has_children: true
 type: guide
-module: [llm4s-vectorstore-elasticsearch, llm4s-vectorstore-redis, llm4s-rag-testkit]
+module: [llm4s-vectorstore-elasticsearch, llm4s-vectorstore-redis, llm4s-vectorstore-skunk, llm4s-rag-testkit]
 ---
 
 # Vector Store
@@ -494,6 +494,28 @@ A reranker reorders the hits of a search by relevance to the query, with Cohere'
 Moved: <a id="quick-start-2"></a>[Quick Start](reranking#quick-start), <a id="reranker-options"></a>[Reranker Options](reranking#reranker-options), <a id="llm-reranker"></a>[LLM Reranker](reranking#llm-reranker), <a id="reranking-in-the-rag-pipeline"></a>[Reranking in the RAG pipeline](reranking#reranking-in-the-rag-pipeline), <a id="direct-reranking-api"></a>[Direct Reranking API](reranking#direct-reranking-api), <a id="configuration"></a>[Configuration](reranking#configuration).
 
 ---
+
+## Non-blocking pgvector with Skunk
+
+`llm4s-vectorstore-skunk` (experimental) is a pgvector store over [Skunk](https://typelevel.org/skunk/), for applications that have no JDBC pool. It uses the same table as `PgVectorStore`, so each reads what the other wrote.
+
+```scala
+import cats.effect.IO
+import natchez.Trace.Implicits.noop
+import org.llm4s.vectorstore.skunk.SkunkVectorStore
+import skunk.Session
+
+val pool = Session.pooled[IO](host = "localhost", user = "postgres", database = "postgres", password = Some(dbPassword), max = 10)
+
+pool.use { sessions =>
+  SkunkVectorStore.create(sessions, "vectors").flatMap {
+    case Left(error)  => IO.println(error.message)
+    case Right(store) => store.search(queryVector, 5, None).flatMap(IO.println)
+  }
+}
+```
+
+Every operation returns `IO[Result[A]]`. Your application owns the session pool and closes it. `store.blocking` gives a `VectorStore` for code that takes one. The store does not build HNSW indexes: create them with `PgVectorStore.createHnswIndex`, or in SQL.
 
 ## Document Chunking
 
