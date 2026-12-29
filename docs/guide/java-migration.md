@@ -405,8 +405,6 @@ provider module binds its vendor's variable ([configuration](../getting-started/
 
 Plainly, as of this page's sources:
 
-- **Guardrails written in Java.** `JGuardrails` offers the built-in ones (length, profanity, regex, JSON); a guardrail
-  of your own needs the Scala `Agent.builder` and `Llm4s.wrapAgent`.
 - **Other vector stores from Java.** `JRag` keeps its index in memory or in SQLite; the pgvector, Qdrant,
   Elasticsearch, OpenSearch and Redis stores of `llm4s-rag` are Scala APIs ([vector stores](vector-store)).
 - **Breadth.** LangChain4j and Spring AI list many more model providers, vector stores and document loaders than

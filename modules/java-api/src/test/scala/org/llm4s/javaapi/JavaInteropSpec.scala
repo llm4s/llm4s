@@ -215,6 +215,8 @@ class JavaInteropSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     Class.forName("org.llm4s.javaapi.JGuardrails"),
     classOf[JOutputGuardrail],
     classOf[JGuardrail],
+    classOf[JGuardrailCheck],
+    classOf[JGuardrailResult],
     classOf[JContextWindow],
     Class.forName("org.llm4s.javaapi.JCheckpointers"),
     classOf[JCheckpointStore],
@@ -418,7 +420,8 @@ class JavaInteropSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     classOf[PendingInterrupt],
     classOf[JCompletion],
     classOf[JTokenUsage],
-    classOf[JEmbeddings]
+    classOf[JEmbeddings],
+    classOf[JGuardrailResult]
   )
 
   /** A method as `javap` would list it: its name and parameter types. */
@@ -473,7 +476,8 @@ class JavaInteropSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
       "profanity()",
       "regex(String)",
       "regex(String,String)",
-      "json()"
+      "json()",
+      "custom(String,JGuardrailCheck)"
     ),
     classOf[JContextWindow] -> Set("lastMessages(int)"),
     Class.forName("org.llm4s.javaapi.JCheckpointers") -> Set(
@@ -481,6 +485,7 @@ class JavaInteropSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
       "postgres(String,String,String)",
       "postgres(String,String,String,String)"
     ),
+    classOf[JGuardrailResult] -> Set("pass()", "block(String)", "replace(String)"),
     classOf[JRetry]          -> Set("exponential(int)", "exponential(int,Duration,Duration)", "fixed(int,Duration)"),
     classOf[JCircuitBreaker] -> Set("of(int,Duration)", "of(int,Duration,int)")
   )

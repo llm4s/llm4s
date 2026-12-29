@@ -1,6 +1,7 @@
 package org.llm4s.javaapi
 
 import org.llm4s.agent.graph.GraphError
+import org.llm4s.agent.graph.middleware.GuardrailUnavailable
 import org.llm4s.error.*
 
 import java.time.Duration
@@ -140,11 +141,15 @@ private[javaapi] object LlmErrorKinds {
     case root            => byClass.getOrElse(root.getClass, LlmErrorKind.OTHER)
   }
 
-  /** The error a graph error wraps, however deep: what the provider or tool said, not which node carried it. */
+  /**
+   * The error a graph error, or a guardrail that could not decide, wraps, however deep: what the provider or tool said,
+   * not which node or guardrail carried it.
+   */
   def rootCause(error: LLMError): LLMError = error match {
     case GraphError.NodeFailed(_, _, cause)     => rootCause(cause)
     case failed: GraphError.ToolFailed          => rootCause(failed.cause)
     case GraphError.StateUpdateFailed(_, cause) => rootCause(cause)
+    case GuardrailUnavailable(_, cause)         => rootCause(cause)
     case other                                  => other
   }
 
