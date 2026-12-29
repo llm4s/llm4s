@@ -222,8 +222,10 @@ object NetworkSecurity {
   }
 
   /** The one normal form hostnames and blocked entries are compared in. */
-  private def normalizeHostname(hostname: String): String =
-    hostname.trim.toLowerCase(Locale.ROOT).replaceAll("\\.+$", "")
+  private def normalizeHostname(hostname: String): String = {
+    val lower = hostname.trim.toLowerCase(Locale.ROOT)
+    lower.substring(0, lower.lastIndexWhere(_ != '.') + 1)
+  }
 
   /** The URL protocols [[validateUrl(urlString:String)*]] allows. */
   private val DefaultAllowedProtocols: Set[String] = Set("http", "https")

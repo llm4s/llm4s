@@ -1,5 +1,6 @@
 package org.llm4s.security
 
+import org.llm4s.testutil.LinearTime
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -106,6 +107,11 @@ class NetworkSecuritySpec extends AnyFlatSpec with Matchers {
     NetworkSecurity.isBlockedHostname("internal.example", Set(" internal.example. ")) shouldBe true
     NetworkSecurity.isBlockedHostname("example.com", Set(".")) shouldBe false
     NetworkSecurity.isBlockedHostname("example.com.") shouldBe false
+  }
+
+  it should "take a long run of dots in linear time" in {
+    val host = "a" + "." * 1000000 + "x"
+    LinearTime.timed("dots")(NetworkSecurity.isBlockedHostname(host) shouldBe false)
   }
 
   it should "support additional blocked hostnames" in {
