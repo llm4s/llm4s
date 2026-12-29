@@ -198,7 +198,7 @@ final class RedisVectorStore private (
         case None => Right(Seq.empty)
         case Some(query) =>
           val args = Seq[Arg](config.index, query, "SORTBY", SeqField, "ASC") ++ returnFields() ++
-            Seq[Arg]("LIMIT", offset.toString, limit.toString, "DIALECT", "2")
+            Seq[Arg]("LIMIT", offset.toString, limit.toString) ++ NoTimeLimit ++ Dialect
           searchOptional("list", command("FT.SEARCH", args*)).flatMap { docs =>
             parse("list")(docs.map { case (k, fields) => toRecord(k, fields) })
           }
@@ -292,17 +292,22 @@ final class RedisVectorStore private (
     }
 
   private def countMatching(query: String): Result[Long] =
-    connection.execute(command("FT.SEARCH", config.index, query, "LIMIT", "0", "0", "DIALECT", "2")).flatMap {
-      case RedisReply.Error(message) if isIndexMissing(message) => Right(0L)
-      case RedisReply.Error(message)                            => Left(refused("count", message))
-      case reply                                                => parse("count")(searchTotal(reply))
-    }
+    connection
+      .execute(command("FT.SEARCH", (Seq[Arg](config.index, query, "LIMIT", "0", "0") ++ NoTimeLimit ++ Dialect)*))
+      .flatMap {
+        case RedisReply.Error(message) if isIndexMissing(message) => Right(0L)
+        case RedisReply.Error(message)                            => Left(refused("count", message))
+        case reply                                                => parse("count")(searchTotal(reply))
+      }
 
   /** Deletes the records matching `query` a page at a time, until none is left or a page deletes nothing. */
   @tailrec
   private def deleteMatching(query: String, deleted: Long): Result[Long] = {
     val page = connection.execute(
-      command("FT.SEARCH", config.index, query, "NOCONTENT", "LIMIT", "0", DeletePage.toString, "DIALECT", "2")
+      command(
+        "FT.SEARCH",
+        (Seq[Arg](config.index, query, "NOCONTENT", "LIMIT", "0", DeletePage.toString) ++ NoTimeLimit ++ Dialect)*
+      )
     ) match {
       case Right(RedisReply.Error(message)) if isIndexMissing(message) => Right(Seq.empty)
       case Right(RedisReply.Error(message))                            => Left(refused("delete by filter", message))
@@ -423,6 +428,16 @@ object RedisVectorStore {
     val m = message.toLowerCase(java.util.Locale.ROOT)
     m.contains("no such index") || m.contains("unknown index name") || (m.contains("index") && m.contains("not found"))
   }
+
+  /**
+   * `TIMEOUT 0`: no server time limit for this query (#4444). Past the limit (`search-timeout`, 500 ms by default) the
+   * server's default `ON_TIMEOUT return` answers with what it found so far and no error, so a count, a list page or a
+   * page of `deleteByFilter` that must be complete would come back short as if it were whole. The wait stays bounded
+   * by [[RedisConfig.timeout]], past which the call fails with a `TimeoutError`. `search` keeps the server's limit.
+   */
+  private val NoTimeLimit: Seq[Arg] = Seq[Arg]("TIMEOUT", "0")
+
+  private val Dialect: Seq[Arg] = Seq[Arg]("DIALECT", "2")
 
   private def returnFields(extra: String*): Seq[Arg] = {
     val fields = Seq(
