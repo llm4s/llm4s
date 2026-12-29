@@ -365,7 +365,8 @@ label='--all: no decisions, every module, the legs in full'
 (cd "$repo" && scripts/ci-changes.sh --all "a push run" > "$WORK/sel.out" 2>/dev/null)
 got="$(summary "$WORK/sel.out")"
 if [ "$got" = "modules=ALL legs=ALL full=true" ] && ! grep -qE "^($(echo "$ORDER" | tr ' ' '|'))=" "$WORK/sel.out" &&
-   [ "$(grep -c '' "$WORK/sel.out")" = 3 ]; then ok "$label"; else bad "$label" "$got; $(cat "$WORK/sel.out")"; fi
+   grep -qx 'graph_determinism=true' "$WORK/sel.out" &&
+   [ "$(grep -c '' "$WORK/sel.out")" = 4 ]; then ok "$label"; else bad "$label" "$got; $(cat "$WORK/sel.out")"; fi
 
 # The rule on this repository's own graph and legs.
 real() { # real <label> <ruby condition on `sel` (selected ids), `legs` (rows) and `full` (legs file rows)> <command>
