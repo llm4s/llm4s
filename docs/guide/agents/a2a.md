@@ -253,11 +253,16 @@ curl -N localhost:8080/a2a -H 'Content-Type: application/json' -H 'A2A-Version: 
 ```
 
 An A2A 1.0 client pointed at `http://localhost:8080` works the same way: it reads the card and follows its `url`. Set
-`LLM4S_SERVICE_A2A_URL` when clients reach the service at another address. A streamed reply sends a keep-alive comment
-(`agui.keepAlive`, 15 seconds), which finds a client that left and cancels its turn. `X-Tenant-Id` names the tenant. It
-is **not authentication**, and every caller of a tenant is the same principal, so each can read the others' tasks: the
+`LLM4S_SERVICE_A2A_URL` when clients reach the service at another address. `X-Tenant-Id` names the tenant. It is
+**not authentication**, and every caller of a tenant is the same principal, so each can read the others' tasks: the
 example shows the wiring, not a production server. Tasks live in one process, so with several instances a client's
 requests must reach the one that holds its task.
+
+A streamed reply sends a keep-alive comment every 3 seconds (`llm4s.deploy-service.a2a.keepAlive`), which finds a client
+that left and cancels its turn. It also keeps a client from giving up while a tool works quietly: the official Python
+client (`a2a-sdk`) stops after 5 seconds without data unless its HTTP client is given a longer timeout. Send one in your
+own server too, more often than your clients' read timeout. A call that is not streamed sends nothing until the turn is
+over, so for a slow tool that client needs streaming or a longer timeout.
 
 ## Not yet supported
 
