@@ -505,14 +505,16 @@ import natchez.Trace.Implicits.noop
 import org.llm4s.vectorstore.skunk.SkunkVectorStore
 import skunk.Session
 
-val pool = Session.pooled[IO](host = "localhost", user = "postgres", database = "postgres", password = Some(dbPassword), max = 10)
+def pool(dbPassword: String) =
+  Session.pooled[IO](host = "localhost", user = "postgres", database = "postgres", password = Some(dbPassword), max = 10)
 
-pool.use { sessions =>
-  SkunkVectorStore.create(sessions, "vectors").flatMap {
-    case Left(error)  => IO.println(error.message)
-    case Right(store) => store.search(queryVector, 5, None).flatMap(IO.println)
+def run(dbPassword: String, queryVector: Array[Float]) =
+  pool(dbPassword).use { sessions =>
+    SkunkVectorStore.create(sessions, "vectors").flatMap {
+      case Left(error)  => IO.println(error.message)
+      case Right(store) => store.search(queryVector, 5, None).flatMap(IO.println)
+    }
   }
-}
 ```
 
 Every operation returns `IO[Result[A]]`. Your application owns the session pool and closes it. `store.blocking` gives a `VectorStore` for code that takes one. The store does not build HNSW indexes: create them with `PgVectorStore.createHnswIndex`, or in SQL.
