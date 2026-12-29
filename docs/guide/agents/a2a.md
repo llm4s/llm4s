@@ -231,7 +231,7 @@ another is refused (`InternalError`) until one finishes, is canceled or times ou
 
 A message with `returnImmediately` holds no server thread while its run goes on, so the server also bounds those:
 `A2aOptions.maxImmediateTasks` (100) may run at once, and a message past that is refused (`InternalError`) before its
-run starts, until one of them ends. A task started that way lives in this process: stopping the server cuts it short,
+run starts, until one of them ends. The limit is one for the whole server, shared by every tenant and principal. A task started that way lives in this process: stopping the server cuts it short,
 and a restart forgets it.
 
 A restart forgets the tasks; the threads, in the agent's checkpointer, remain. A context that was at rest takes its

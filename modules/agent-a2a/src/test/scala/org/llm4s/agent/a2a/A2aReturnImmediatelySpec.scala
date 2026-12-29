@@ -5,6 +5,7 @@ import org.llm4s.agent.SpecTools.{ call, calling }
 import org.llm4s.agent.graph.{ ForwardingCheckpointer, GraphRuntime, InMemoryCheckpointer, RunId, ThreadId }
 import org.llm4s.agent.graph.middleware.{ ApprovalMiddleware, GuardrailMiddleware }
 import org.llm4s.agent.graph.tool.{ ToolContent, ToolOutcome }
+import org.llm4s.agent.guardrails.InputGuardrail
 import org.llm4s.agent.guardrails.builtin.LengthCheck
 import org.llm4s.error.ValidationError
 import org.llm4s.testutil.TestTimeLimit
@@ -122,6 +123,48 @@ class A2aReturnImmediatelySpec extends AnyFlatSpec with TestTimeLimit with Match
     val started = task(sendImmediately(s, userMessage(Seq(text("far too long")))))
 
     state(settled(s, started("id"), "TASK_STATE_FAILED")) shouldBe "TASK_STATE_FAILED"
+  }
+
+  it should "keep the permit free when a guardrail throws while the run starts" in {
+    val throwing = new InputGuardrail:
+      val name = "throwing"
+      def validate(value: String) =
+        if value == "boom" then throw new LinkageError("the guardrail is broken") else Right(value)
+    val s = server(
+      AgentFixture.built(
+        Agent
+          .builder("assistant", ScriptedLLMClient.of(CompletionFixture.simple("fine")))
+          .withInputGuardrails(throwing)
+      ),
+      A2aOptions.default.withMaxImmediateTasks(1)
+    )
+
+    a[LinkageError] should be thrownBy sendImmediately(s, userMessage(Seq(text("boom")), Some("a")))
+    state(task(sendImmediately(s, userMessage(Seq(text("ok")), Some("b"))))) shouldBe "TASK_STATE_WORKING"
+  }
+
+  it should "settle a task and free its permit when the store interrupts the settling thread" in {
+    val store = new ForwardingCheckpointer(new InMemoryCheckpointer):
+      override def latestOfRuns(threadId: ThreadId, runIds: Set[RunId]) = throw new InterruptedException("stopped")
+    val agent = AgentFixture.built(
+      Agent
+        .builder("assistant", ScriptedLLMClient.of(CompletionFixture.simple("never")))
+        .withMiddleware(new GuardrailMiddleware(input = Seq(LengthCheck(1, 3)), output = Nil))
+        .withRuntime(new GraphRuntime(store))
+    )
+    val s       = server(agent, A2aOptions.default.withMaxImmediateTasks(1))
+    val started = task(sendImmediately(s, userMessage(Seq(text("far too long")), Some("a"))))
+
+    val deadline = System.nanoTime() + 10_000_000_000L
+    @scala.annotation.tailrec
+    def next(): ujson.Value =
+      val r = sendImmediately(s, userMessage(Seq(text("far too long")), Some("b")))
+      if r.obj.contains("error") && System.nanoTime() < deadline then
+        Thread.sleep(10)
+        next()
+      else r
+    state(task(next())) shouldBe "TASK_STATE_WORKING"
+    state(s.rpcCall("GetTask", ujson.Obj("id" -> started("id")))("result")) should not be "TASK_STATE_WORKING"
   }
 
   it should "refuse a message past maxImmediateTasks before its run starts, and take one again when a task ends" in {

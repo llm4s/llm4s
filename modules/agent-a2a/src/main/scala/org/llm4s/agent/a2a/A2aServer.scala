@@ -114,24 +114,32 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
         )
       )
     else
-      begin(request.params, scope, None) match
-        case Left(error) =>
-          immediate.release()
-          Wire.error(request.id, error)
-        case Right((task, run)) =>
-          val started = Wire.result(request.id, ujson.Obj("task" -> tasks.json(task)))
-          val _ = Thread.ofVirtual().name(s"a2a-task-${task.id}").start { () =>
-            // allCatch, not Try: a LinkageError or a StackOverflowError would end this thread with the task working
-            val ended = allCatch.either(outcome(run)).fold(t => Failure(t).toResult, identity)
-            val _     = allCatch.either(settle(task, run, ended))
-            immediate.release()
-          }
-          started
+      // the permit is this call's until the settling thread has it: a guardrail that throws here must not keep it
+      var handedOver = false
+      // scalafix:off DisableSyntax.NoKeywordFinally
+      try
+        begin(request.params, scope, None) match
+          case Left(error) => Wire.error(request.id, error)
+          case Right((task, run)) =>
+            val answer = Wire.result(request.id, ujson.Obj("task" -> tasks.json(task)))
+            val _ = Thread.ofVirtual().name(s"a2a-task-${task.id}").start { () =>
+              // every throw, not Try's: a LinkageError or an InterruptedException would leave the task working
+              val ended = caught(outcome(run)).fold(t => Failure(t).toResult, identity)
+              val _     = caught(settle(task, run, ended))
+              immediate.release()
+            }
+            handedOver = true
+            answer
+      finally if !handedOver then immediate.release()
+      // scalafix:on DisableSyntax.NoKeywordFinally
+
+  private def caught[A](body: => A): Either[Throwable, A] =
+    CancelledError.catchInterrupt(allCatch.either(body)).fold(Left(_), identity)
 
   /**
    * Whether `configuration.returnImmediately` is true: `SendMessage` then answers the task as it starts and the run
-   * goes on. `SendStreamingMessage` ignores it, as A2A has it (specification 3.2.2). Read after [[configuration]]
-   * has checked its type.
+   * goes on. `SendStreamingMessage` ignores it, as A2A has it (specification 3.2.2). Read before
+   * [[configuration]] checks its type: a value that is not a boolean is false here and is refused there.
    */
   private def returnsImmediately(params: ujson.Obj): Boolean =
     params.value
@@ -420,7 +428,7 @@ object A2aServer:
 
   /**
    * A server for `agent`, refused when `card` is not valid ([[A2aAgentCard.validated]]) or one of `options.maxTasks`,
-   * `inputTimeout` and `maxRequestChars` is not positive.
+   * `inputTimeout`, `maxRequestChars` and `maxImmediateTasks` is not positive.
    */
   @Experimental
   def apply(agent: Agent, card: A2aAgentCard, options: A2aOptions = A2aOptions.default): Result[A2aServer] =
