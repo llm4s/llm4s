@@ -17,8 +17,10 @@ import scala.concurrent.duration.*
  *
  * @param allowedDomains Optional list of allowed domains. If None, all domains are allowed. An entry also matches its
  *                        subdomains; trailing dots are ignored, and a leading `www.` is ignored only for the exact-host
- *                        comparison, never when matching a subdomain.
+ *                        comparison, never when matching a subdomain. Entries are trimmed, and a blank one is
+ *                        ignored: a list with only blank entries allows no domain.
  * @param blockedDomains List of domains that are always blocked. A leading `www.` and trailing dots are ignored, so `example.com.` is blocked with `example.com`.
+ *                       Entries are trimmed, and a blank one is ignored.
  * @param blockInternalIPs Whether to block requests to internal/private IP ranges (default: true).
  * @param maxResponseSize Maximum number of response body bytes read (default 1 MiB); the rest is never read, and
  *                        the result's `truncated` is `true`. The tool hands the model at most `maxResultChars`
@@ -63,7 +65,7 @@ case class HttpConfig(
    * Check if a domain is allowed based on blocklist/allowlist configuration.
    *
    * This method performs hostname-based checks only:
-   * 1. Hostname-based blocklist check, ignoring case, trailing dots and a leading `www.` in both the domain and configured entries
+   * 1. Hostname-based blocklist check, ignoring case, surrounding spaces, trailing dots and a leading `www.` in both the domain and configured entries
    * 2. Allowlist check (if configured): the exact host, a leading `www.` ignored, or a subdomain of the configured host
    *
    * Note: IP-based SSRF protection (DNS resolution + IP range validation) is performed
@@ -75,8 +77,8 @@ case class HttpConfig(
 
     // Check blocked domains first. A blocklist match errs on the broad side: a leading `www.` is ignored
     // in the entry and the host before either the exact or the subdomain comparison.
-    val isBlocked = blockedDomains.exists { blocked =>
-      val b = HttpConfig.withoutLeadingWww(HttpConfig.normalizeHost(blocked))
+    val isBlocked = HttpConfig.normalizeEntries(blockedDomains).exists { blocked =>
+      val b = HttpConfig.withoutLeadingWww(blocked)
       domainWithoutWww == b || domainWithoutWww.endsWith(s".$b")
     }
 
@@ -87,8 +89,7 @@ case class HttpConfig(
       // configured host as written.
       allowedDomains match {
         case Some(allowed) =>
-          allowed.exists { a =>
-            val normalizedAllowed = HttpConfig.normalizeHost(a)
+          HttpConfig.normalizeEntries(allowed).exists { normalizedAllowed =>
             domainWithoutWww == HttpConfig.withoutLeadingWww(normalizedAllowed) ||
             normalizedDomain.endsWith(s".$normalizedAllowed")
           }
@@ -175,15 +176,19 @@ object HttpConfig {
     Seq("Accept", "Accept-Language", "Accept-Encoding", "User-Agent", "Content-Type")
 
   /**
-   * The form a host and a configured domain are compared in: lower case and without trailing dots. A trailing dot
-   * names the same host (the DNS root), so `example.com.` matches what `example.com` matches.
+   * The form a host and a configured domain are compared in: trimmed, lower case and without trailing dots. A
+   * trailing dot names the same host (the DNS root), so `example.com.` matches what `example.com` matches.
    */
   private def normalizeHost(host: String): String = {
-    val lower = host.toLowerCase(Locale.ROOT)
+    val lower = host.trim.toLowerCase(Locale.ROOT)
     var end   = lower.length
     while (end > 0 && lower.charAt(end - 1) == '.') end -= 1
     lower.substring(0, end)
   }
+
+  /** The configured domains as [[normalizeHost]] reads them, without the blank ones. */
+  private def normalizeEntries(domains: Seq[String]): Seq[String] =
+    domains.map(normalizeHost).filter(_.nonEmpty)
 
   /** `host` without one leading `www.`, for exact-host comparisons only. */
   private def withoutLeadingWww(host: String): String = host.stripPrefix("www.")
