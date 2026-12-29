@@ -119,19 +119,21 @@ private[llm4s] object PgMetadataFilterSql {
     )
 
   /**
-   * A list filter: the text is read as JSON only where it has few enough brackets ([[ListMetadata.MaxBrackets]]) and
-   * the server says that it is `jsonb`. `jsonb_exists_any` and `jsonb_exists_all` look at an array's strings only; they
-   * are the `?|` and `?&` operators, which pgjdbc would read as placeholders.
+   * A list filter: the text is read as JSON only where it is short enough ([[ListMetadata.MaxLength]]), has few enough
+   * brackets ([[ListMetadata.MaxBrackets]]) and the server says that it is `jsonb`. `jsonb_exists_any` and
+   * `jsonb_exists_all` look at an array's strings only; they are the `?|` and `?&` operators, which pgjdbc would read as
+   * placeholders.
    */
   private def list(key: String, function: String, values: Seq[String]): (String, Seq[String]) = {
     val holds =
       if (values.isEmpty) "TRUE"
       else s"$function(CAST(metadata->>? AS jsonb), CAST(ARRAY[${values.map(_ => "?").mkString(",")}] AS text[]))"
     (
-      "COALESCE(CASE WHEN length(metadata->>?) - length(translate(metadata->>?, '[{', '')) " +
+      s"COALESCE(CASE WHEN length(metadata->>?) <= ${ListMetadata.MaxLength} THEN " +
+        "CASE WHEN length(metadata->>?) - length(translate(metadata->>?, '[{', '')) " +
         s"<= ${ListMetadata.MaxBrackets} THEN CASE WHEN pg_input_is_valid(metadata->>?, 'jsonb') THEN " +
-        s"CASE WHEN jsonb_typeof(CAST(metadata->>? AS jsonb)) = 'array' THEN $holds END END END, FALSE)",
-      Seq.fill(if (values.isEmpty) 4 else 5)(key) ++ values
+        s"CASE WHEN jsonb_typeof(CAST(metadata->>? AS jsonb)) = 'array' THEN $holds END END END END, FALSE)",
+      Seq.fill(if (values.isEmpty) 5 else 6)(key) ++ values
     )
   }
 
