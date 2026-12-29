@@ -18,8 +18,11 @@ final class FakeRedis extends RedisConnection {
   /** Every command sent, raw, in order; a pipeline's commands are recorded one by one. */
   val sent: mutable.ArrayBuffer[Seq[Array[Byte]]] = mutable.ArrayBuffer.empty
 
+  /** How many commands each pipeline sent. */
+  val pipelineSizes: mutable.ArrayBuffer[Int] = mutable.ArrayBuffer.empty
+
   /** How many pipelines were sent. */
-  var pipelines: Int = 0
+  def pipelines: Int = pipelineSizes.size
 
   var closed: Boolean = false
 
@@ -58,7 +61,7 @@ final class FakeRedis extends RedisConnection {
 
   def reset(): Unit = {
     sent.clear()
-    pipelines = 0
+    pipelineSizes.clear()
   }
 
   private def answer(command: Seq[Array[Byte]]): Result[RedisReply] = {
@@ -77,7 +80,7 @@ final class FakeRedis extends RedisConnection {
   override def execute(command: Seq[Array[Byte]]): Result[RedisReply] = answer(command)
 
   override def pipeline(commands: Seq[Seq[Array[Byte]]]): Result[Seq[RedisReply]] = {
-    pipelines += 1
+    pipelineSizes += commands.size
     val replies = commands.map(answer)
     replies.collectFirst { case Left(e) => e }.toLeft(replies.collect { case Right(r) => r })
   }

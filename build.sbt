@@ -1367,7 +1367,7 @@ lazy val vectorstoreElasticsearch = (project in file("modules/vectorstore-elasti
 // Experimental, like any new module until it has users. Its suite against a real server is `RedisVectorStoreSpec` in
 // `modules/it` (@Docker tier).
 lazy val vectorstoreRedis = (project in file("modules/vectorstore-redis"))
-  .dependsOn(ragCore)
+  .dependsOn(ragCore, core % "test->test")
   .settings(
     name := "llm4s-vectorstore-redis",
     commonSettings,

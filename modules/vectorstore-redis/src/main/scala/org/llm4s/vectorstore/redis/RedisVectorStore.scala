@@ -68,7 +68,7 @@ final class RedisVectorStore private (
         _        <- checkDimensions(records, wanted)
         expected <- ensureIndex(wanted)
         _        <- checkDimensions(records, expected)
-        commands = records.flatMap { r =>
+        _ <- inPipelines("upsert", records) { r =>
           val fields = Seq[Arg](
             IdField,
             r.id,
@@ -86,9 +86,22 @@ final class RedisVectorStore private (
           // DEL first, so a field the new record lacks (its content) does not survive from the old one.
           Seq(command("DEL", key(r.id)), command("HSET", (key(r.id) +: fields)*))
         }
-        replies <- connection.pipeline(commands)
-        _       <- firstError("upsert", replies).toLeft(())
       } yield ()
+
+  /**
+   * Sends each item's commands and returns the replies, in order. A pipeline carries at most [[PipelineItems]] items, so
+   * that a batch of any size can be sent and answered within the timeout; the first one that fails is the last sent.
+   */
+  private def inPipelines[A](operation: String, items: Seq[A])(
+    commands: A => Seq[Seq[Array[Byte]]]
+  ): Result[Seq[RedisReply]] =
+    items.grouped(PipelineItems).foldLeft[Result[Vector[RedisReply]]](Right(Vector.empty)) { (done, chunk) =>
+      for {
+        before  <- done
+        replies <- connection.pipeline(chunk.flatMap(commands))
+        _       <- firstError(operation, replies).toLeft(())
+      } yield before ++ replies
+    }
 
   override def delete(id: String): Result[Unit] =
     deleteBatch(Seq(id))
@@ -167,13 +180,9 @@ final class RedisVectorStore private (
     run("get", command("HGETALL", key(id))).flatMap(reply => parse("get")(hashRecord(id, reply)))
 
   override def getBatch(ids: Seq[String]): Result[Seq[VectorRecord]] =
-    if (ids.isEmpty) Right(Seq.empty)
-    else
-      connection.pipeline(ids.map(id => command("HGETALL", key(id)))).flatMap { replies =>
-        firstError("get batch", replies).toLeft(()).flatMap { _ =>
-          parse("get batch")(ids.zip(replies).flatMap { case (id, reply) => hashRecord(id, reply) })
-        }
-      }
+    inPipelines("get batch", ids)(id => Seq(command("HGETALL", key(id)))).flatMap { replies =>
+      parse("get batch")(ids.zip(replies).flatMap { case (id, reply) => hashRecord(id, reply) })
+    }
 
   override def count(filter: Option[MetadataFilter]): Result[Long] =
     refuseComparisons(filter).flatMap(_ => text(translate(filter)).fold[Result[Long]](Right(0L))(countMatching))
@@ -391,6 +400,9 @@ object RedisVectorStore {
       case s: String      => s.getBytes(StandardCharsets.UTF_8)
       case b: Array[Byte] => b
     }
+
+  /** The most records one pipeline writes, or ids it reads: 500 vectors of 1,536 dimensions are about 3 MB. */
+  private[redis] val PipelineItems: Int = 500
 
   /** How many keys a delete-by-filter removes per round trip. */
   private[redis] val DeletePage: Int = 1000
