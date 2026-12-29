@@ -7,11 +7,12 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import java.nio.charset.StandardCharsets
-import java.nio.file.Files
+import java.nio.file.{ Files, Path }
 import java.util.concurrent.{ CompletableFuture, CountDownLatch, Executors, TimeUnit }
 import java.util.concurrent.atomic.{ AtomicBoolean, AtomicInteger }
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
+import scala.util.Using
 
 /**
  * A lost MCP session, or a restarted server, is recovered (#3072): the client runs the handshake again and retries
@@ -278,12 +279,13 @@ class MCPSessionRecoverySpec extends AnyFlatSpec with Matchers {
 
   // ---- a handshake for a new session that fails: the next call runs it again, and is sent only after it (#4433)
 
-  it should "run the handshake again before the next call when a stdio server refused it" in {
-    val dir      = Files.createTempDirectory("llm4s-mcp-refused")
-    val pidFile  = dir.resolve("pid")
-    val record   = dir.resolve("record")
-    val starting = dir.resolve("starting")
-    val command = StdioTestServers.command(
+  /** A stdio server with the tool `echo`, which refuses `initialize` for as long as the file `starting` exists. */
+  final private class RefusingStdioServer extends AutoCloseable {
+    private val dir     = Files.createTempDirectory("llm4s-mcp-refused")
+    private val pidFile = dir.resolve("pid")
+    private val record  = dir.resolve("record")
+    val starting: Path  = dir.resolve("starting")
+    private val command = StdioTestServers.command(
       "--require-init",
       s"--pidfile=$pidFile",
       s"--record=$record",
@@ -293,25 +295,48 @@ class MCPSessionRecoverySpec extends AnyFlatSpec with Matchers {
       StdioTestServers.reply("tools/call", s"""{"jsonrpc":"2.0","id":"$$id","result":$Pong}""")
     )
     val client = new MCPClientImpl(MCPServerConfig.stdio("refusing", command, 10.seconds))
-    try {
-      val echo = client.getTools().toOption.flatMap(_.find(_.name == "echo")).get
-      Files.createFile(starting)
+
+    def kill(): Unit =
       ProcessHandle.of(Files.readString(pidFile).trim.toLong).ifPresent { process =>
         process.destroyForcibly(): Unit
         process.onExit().get(10, TimeUnit.SECONDS): Unit
       }
-      echo.execute(ujson.Obj()).isLeft shouldBe true
 
-      Files.delete(starting)
-      echo.execute(ujson.Obj()) shouldBe Right(ujson.Str("pong"))
+    /** The methods of the messages that the last process has read. */
+    def lastProcessSaw: Seq[String] = {
       val seen = Files.readAllLines(record).asScala.toSeq
-      methods(seen.drop(seen.lastIndexOf("started") + 1).map(ujson.read(_))) shouldBe
-        Seq("initialize", "initialize", "notifications/initialized", "tools/call")
-    } finally {
+      methods(seen.drop(seen.lastIndexOf("started") + 1).map(ujson.read(_)))
+    }
+
+    override def close(): Unit = {
       client.close()
       Seq(pidFile, record, starting, dir).foreach(Files.deleteIfExists)
     }
   }
+
+  it should "run the handshake again before the next call when a stdio server refused it" in
+    Using.resource(new RefusingStdioServer) { server =>
+      val echo = server.client.getTools().toOption.flatMap(_.find(_.name == "echo")).get
+      Files.createFile(server.starting)
+      server.kill()
+      echo.execute(ujson.Obj()).isLeft shouldBe true
+
+      Files.delete(server.starting)
+      echo.execute(ujson.Obj()) shouldBe Right(ujson.Str("pong"))
+      server.lastProcessSaw shouldBe Seq("initialize", "initialize", "notifications/initialized", "tools/call")
+    }
+
+  it should "run the handshake again before the next call when a stdio server refused initialize() after a close" in
+    Using.resource(new RefusingStdioServer) { server =>
+      val echo = server.client.getTools().toOption.flatMap(_.find(_.name == "echo")).get
+      server.client.close()
+      Files.createFile(server.starting)
+      server.client.initialize().isLeft shouldBe true
+
+      Files.delete(server.starting)
+      echo.execute(ujson.Obj()) shouldBe Right(ujson.Str("pong"))
+      server.lastProcessSaw shouldBe Seq("initialize", "initialize", "notifications/initialized", "tools/call")
+    }
 
   Seq(
     "refused it"                 -> Some("error" -> ujson.Obj("code" -> -32603, "message" -> "Still starting")),
@@ -398,6 +423,38 @@ class MCPSessionRecoverySpec extends AnyFlatSpec with Matchers {
       } finally {
         server.releaseInitialize.countDown()
         pool.shutdownNow(): Unit
+        client.close()
+      }
+    }
+
+  it should "share one that fails too, and not each run their own" in
+    withSessionServer { (server, url) =>
+      val client = new MCPClientImpl(MCPServerConfig.streamableHTTP("sessions", url, 10.seconds))
+      try {
+        val echo = client.getTools().toOption.flatMap(_.find(_.name == "echo")).get
+        server.refuseInitialize.set(true)
+        server.sessions.clear()
+        echo.execute(ujson.Obj()).isLeft shouldBe true
+        val before = server.initializes.get
+
+        server.holdInitialize.set(true)
+        val failed = new AtomicInteger(0)
+        val callers = Seq.fill(10)(Thread.ofPlatform().start { () =>
+          if (echo.execute(ujson.Obj()).isLeft) failed.incrementAndGet(): Unit
+        })
+        server.initializeStarted.await(5, TimeUnit.SECONDS) shouldBe true
+        // one call runs the handshake; the others are to wait for it before it fails
+        def waiting  = callers.count(_.getStackTrace.exists(_.getMethodName == "lockInterruptibly"))
+        val deadline = System.nanoTime() + 5.seconds.toNanos
+        while (waiting < 9 && System.nanoTime() < deadline) Thread.sleep(10)
+        waiting shouldBe 9
+        server.releaseInitialize.countDown()
+
+        callers.foreach(_.join(30000))
+        failed.get shouldBe 10
+        server.initializes.get shouldBe before + 1
+      } finally {
+        server.releaseInitialize.countDown()
         client.close()
       }
     }

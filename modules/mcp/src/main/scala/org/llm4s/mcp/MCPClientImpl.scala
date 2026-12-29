@@ -62,7 +62,7 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
   private val closesEnded                = new AtomicLong(0)
   private val closeLock                  = new ReentrantLock // held while a transport is being closed
   private val sessionLock                = new ReentrantLock
-  private var sessionEpoch               = 0L                // guarded by sessionLock
+  @volatile private var sessionEpoch     = 0L                // written holding sessionLock
   private var lastRecovery: Result[Unit] = Right(())         // shared with waiters; guarded by sessionLock
   @volatile private var toolHints: Map[String, ToolHints] = Map.empty
   @volatile private var outputSchemas: Map[String, Value] = Map.empty
@@ -210,10 +210,13 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
     withSessionLock[Unit] {
       if (initialized) Right(())
       else if (closesDone < closesSeen || closesBegun.get != closesSeen) Left(wasClosed)
-      else
+      else {
+        // It may still name a transport closed since, and this handshake can fail and leave its own transport open
+        ready = None
         connect(closesSeen)
           .flatMap { case (transportImpl, response) => completeHandshake(transportImpl, response) }
           .map(_ => recovered(Right(())))
+      }
     }
   }
 
@@ -302,7 +305,13 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
     // If another call recovers, or initialize() runs, and the new session expires too before this request is sent,
     // recover() skips the handshake and this request's one retry fails. That needs two expiries within one
     // request's window, and MCPSessionLost means the server did not run the request, so nothing runs twice.
-    withSessionLock[(Long, Boolean)](Right(sessionEpoch -> ready.isEmpty)).flatMap { case (epoch, unfinished) =>
+    val asked = sessionEpoch
+    withSessionLock[(Long, Boolean)] {
+      val unfinished = ready.isEmpty
+      // A handshake that failed while this request waited for the lock is this request's too. Else each of many requests
+      // would run its own after the one before it
+      Right((if (unfinished && lastRecovery.isLeft) asked else sessionEpoch) -> unfinished)
+    }.flatMap { case (epoch, unfinished) =>
       def sendAfterHandshake(reason: String) =
         recover(transportImpl, epoch, reason).flatMap(_ => sendCancelling(transportImpl, newRequest()))
       if (unfinished) sendAfterHandshake("the last handshake did not finish")
