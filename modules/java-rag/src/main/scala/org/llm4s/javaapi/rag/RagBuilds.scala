@@ -8,11 +8,12 @@ import org.llm4s.javaapi.{ FacadeInternals, JCompletionOptions, JEmbeddingClient
 import org.llm4s.llmconnect.EmbeddingClient
 import org.llm4s.rag.{ QuestionCondenser, RAG, RAGConfig, RerankingStrategy }
 import org.llm4s.rag.loader.SQLiteDocumentRegistry
+import org.llm4s.rag.transform.{ LLMQueryRewriter, QueryTransformer }
 import org.llm4s.reranker.RerankProviderConfig
 import org.llm4s.types.Result
 import org.llm4s.vectorstore.FusionStrategy
 
-import java.util.function.BiFunction
+import java.util.function.{ BiFunction, Function }
 import scala.jdk.CollectionConverters.*
 import scala.jdk.OptionConverters.*
 
@@ -39,7 +40,8 @@ private[rag] object RagBuilds {
     completionOptions: JCompletionOptions,
     questionCondenser: QuestionCondenser,
     fusion: JRagFusion,
-    reranker: JRagReranker
+    reranker: JRagReranker,
+    queryTransformers: java.util.List[Result[QueryTransformer]]
   ): LlmResult[JRag] =
     guarded("JRag.build") {
       for {
@@ -53,8 +55,9 @@ private[rag] object RagBuilds {
         k        <- Option(topK).map(_.intValue).fold(Right(None))(k => positive("topK", k).map(Some(_)))
         strategy <- Option(fusion).fold[Result[Option[FusionStrategy]]](Right(None))(f => fusionOf(f).map(Some(_)))
         rerank   <- Option(reranker).fold[Result[Option[JRagReranker]]](Right(None))(r => rerankerOf(r).map(Some(_)))
-        cohere   <- cohereConfig(rerank)
-        registry <- Llm4sConfig.modelRegistryService()
+        transformers <- Result.sequence(queryTransformers.asScala.toSeq)
+        cohere       <- cohereConfig(rerank)
+        registry     <- Llm4sConfig.modelRegistryService()
         // a SQLite store remembers what sync indexed beside its files, so a sync after a restart sees it (#3021)
         documents <- where.fold[Result[Option[SQLiteDocumentRegistry]]](Right(None))(file =>
           SQLiteDocumentRegistry(registryPathFor(file)).map(Some(_))
@@ -70,7 +73,8 @@ private[rag] object RagBuilds {
           strategy,
           rerank.map(r => rerankingOf(r, cohere)),
           rerank.flatMap(r => Option(r.candidates)).map(_.intValue),
-          documents
+          documents,
+          transformers
         )
         provider = new JEmbeddingProvider(client)
         rag <- RAG
@@ -146,6 +150,23 @@ private[rag] object RagBuilds {
       }
     }.orNull
 
+  /** A Java function as a query transformer, or the validation error for a missing argument. */
+  def transformer(transformerName: String, f: Function[String, String]): Result[QueryTransformer] =
+    if (transformerName == null) Left(ValidationError.required("queryTransformer.name"))
+    else if (f == null) Left(ValidationError.required("queryTransformer.transform"))
+    else
+      Right(new QueryTransformer {
+        override val name: String = transformerName
+        override def transform(query: String): Result[String] =
+          Safety
+            .safely(f.apply(query))
+            .map(rewritten => Option(rewritten).filter(_.trim.nonEmpty).getOrElse(query))
+      })
+
+  /** The built-in query rewriter, or the validation error for a missing client. */
+  def llmQueryRewriter(client: JLlmClient): Result[QueryTransformer] =
+    Option(client).map(c => LLMQueryRewriter(c.underlying)).toRight(ValidationError.required("llmQueryRewriter.client"))
+
   /** `call`, whose exceptions and interrupts become failed results, as Java callers read them. */
   def guarded[A](operation: String)(call: => Result[A]): LlmResult[A] =
     FacadeInternals.result(CancelledError.attempt(operation)(Safety.safely(call).flatMap(identity)))
@@ -203,7 +224,8 @@ private[rag] object RagBuilds {
     fusion: Option[FusionStrategy],
     reranking: Option[RerankingStrategy],
     rerankCandidates: Option[Int],
-    documents: Option[SQLiteDocumentRegistry]
+    documents: Option[SQLiteDocumentRegistry],
+    transformers: Seq[QueryTransformer]
   ): RAGConfig = {
     val steps: Seq[RAGConfig => RAGConfig] = Seq(
       c => chunks.fold(c)((how, s, o) => c.withChunking(how, s, o)),
@@ -216,6 +238,7 @@ private[rag] object RagBuilds {
       c => systemPrompt.fold(c)(c.withSystemPrompt),
       c => completionOptions.fold(c)(o => c.withCompletionOptions(o.underlying)),
       c => questionCondenser.fold(c)(c.withQuestionCondenser),
+      c => if (transformers.isEmpty) c else c.withQueryTransformers(transformers),
       c => sqlite.fold(c)(c.withSQLite)
     )
     steps.foldLeft(RAGConfig.default)((config, step) => step(config))
