@@ -472,11 +472,19 @@ RUBY
 }
 
 if [ -n "$ALL" ]; then
+  echo "graph_determinism=true"
   select_modules "$ALL" ""
   exit 0
 fi
 
 files="$(git diff --name-only --no-renames "$BASE" "$HEAD")"
+# The second graph pass checks whether loading the build depends on HEAD or session settings (#3192).
+# Skip it only for known source and documentation paths. New or unfamiliar paths keep the check.
+if [ -z "$files" ] || [ -n "$(printf '%s\n' "$files" | grep -vE '^(modules/.+/src/|docs/|changelog\.d/)|^[^/]+\.md$' || true)" ]; then
+  echo "graph_determinism=true"
+else
+  echo "graph_determinism=false"
+fi
 any() { # any PATTERN...: the changed files matching any of the patterns
   printf '%s\n' "$files" | grep -E "$(re "$@")" || true
 }
