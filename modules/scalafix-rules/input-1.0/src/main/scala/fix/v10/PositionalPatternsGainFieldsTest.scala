@@ -398,4 +398,9 @@ object PositionalPatternsGainFieldsTest {
   def gained51(value: org.llm4s.rag.permissions.SearchIndex.PgConfig): Any = value match {
     case org.llm4s.rag.permissions.SearchIndex.PgConfig(first, _, _, _, _, _, _, _) => first
   }
+
+  // ImageRateLimitError gained `retryAfter` (#4569)
+  def gained52(value: org.llm4s.imagegeneration.ImageRateLimitError): Any = value match {
+    case org.llm4s.imagegeneration.ImageRateLimitError(first) => first
+  }
 }
