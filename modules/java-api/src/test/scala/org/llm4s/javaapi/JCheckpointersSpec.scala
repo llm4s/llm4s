@@ -1,6 +1,7 @@
 package org.llm4s.javaapi
 
-import org.llm4s.agent.graph.{ GraphError, InMemoryCheckpointer }
+import org.llm4s.agent.AgentNode
+import org.llm4s.agent.graph.{ GraphError, GraphRuntime, InMemoryCheckpointer }
 import org.llm4s.agent.graph.spi.{ CheckpointStore, CheckpointerBackend, CheckpointerBackends, CheckpointerSettings }
 import org.llm4s.error.{ ConfigurationError, NetworkError, ProcessingError, ValidationError }
 import org.llm4s.javaapi.usage.ConversationRestartCheck
@@ -9,6 +10,7 @@ import org.llm4s.llmconnect.model._
 import org.llm4s.testutil.TestTimeLimit
 import org.llm4s.types.ProviderModelTypes.ModelName
 import org.llm4s.types.Result
+import org.scalatest.BeforeAndAfterAll
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -20,7 +22,7 @@ import scala.jdk.CollectionConverters.*
 import scala.util.Using
 
 /** #4499: an agent's conversations kept in a store, and continued by their ids. */
-class JCheckpointersSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
+class JCheckpointersSpec extends AnyFlatSpec with TestTimeLimit with Matchers with BeforeAndAfterAll {
 
   /** A model that gives `replies` in order, the last one again and again, and records what each call was sent. */
   final private class Scripted(replies: Result[String]*) extends LLMClient {
@@ -36,7 +38,15 @@ class JCheckpointersSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     override def reserveCompletion: Int = 512
   }
 
-  private def newFile(): Path = Files.createTempDirectory("java-checkpointers").resolve("chats.db")
+  private lazy val directory = Files.createTempDirectory("java-checkpointers")
+
+  private def newDirectory(): Path = Files.createTempDirectory(directory, "test")
+
+  private def newFile(): Path = newDirectory().resolve("chats.db")
+
+  override protected def afterAll(): Unit =
+    try TempFiles.delete(directory)
+    finally super.afterAll()
 
   private def agentOver(store: JCheckpointStore, model: LLMClient): JAgent =
     Llm4s.agentBuilder("support", Llm4s.wrapClient(model)).checkpointer(store.checkpointer()).build().get()
@@ -82,6 +92,26 @@ class JCheckpointersSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     }
   }
 
+  it should "refuse a new turn and recover while a turn waits, also after a restart, until resume continues it" in {
+    val file  = newFile()
+    val model = new Scripted(Right("hi"))
+    def agentThatAsks(store: JCheckpointStore): JAgent =
+      StreamFixtures.jAgentOf(model)(
+        _.withInterruptBefore(AgentNode.Model).withRuntime(new GraphRuntime(store.checkpointer()))
+      )
+    val pending = Using.resource(JCheckpointers.sqlite(file).get())(store =>
+      agentThatAsks(store).run("c", "hello").get().status().pending().asScala.toList.map(_.id())
+    )
+    pending should have size 1
+    Using.resource(JCheckpointers.sqlite(file).get()) { store =>
+      val agent = agentThatAsks(store)
+      agent.run("c", "again").getError().error shouldBe GraphError.PendingInterrupts("c", pending)
+      agent.recover("c").getError().error shouldBe GraphError.PendingInterrupts("c", pending)
+      model.sent.size shouldBe 0
+      agent.resume("c", java.util.List.of(Answer.proceed(pending.head))).get().answer().orElseThrow() shouldBe "hi"
+    }
+  }
+
   "a closed store" should "fail a turn, and take a second close" in {
     val store = JCheckpointers.sqlite(newFile()).get()
     val model = new Scripted(Right("ok"))
@@ -121,7 +151,7 @@ class JCheckpointersSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
   }
 
   it should "say so when the store's module is there but cannot be loaded" in {
-    val jar      = Files.createTempDirectory("broken-store")
+    val jar      = newDirectory()
     val services = Files.createDirectories(jar.resolve("META-INF").resolve("services"))
     Files.writeString(services.resolve(classOf[CheckpointerBackend].getName), "org.example.MissingBackend")
     val backends =
@@ -138,11 +168,36 @@ class JCheckpointersSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     def open(settings: CheckpointerSettings): Result[CheckpointStore] = { opened.add(settings.extras); answer }
   }
 
-  "JCheckpointers.postgres" should "check the URL and the schema's name before it connects" in {
-    // the real module, no server: both are refused by the store's own checks
-    JCheckpointers.postgres("jdbc:mysql://db/app", "ada", "s3cret-word").getError().getMessage should include(
-      "jdbc:postgresql://"
-    )
+  "JCheckpointers.postgres" should "refuse a URL that is not PostgreSQL's or carries a password, naming jdbcUrl" in {
+    def refusal(url: String) = JCheckpointers.postgres(url, "ada", "s3cret-word").getError().error
+    refusal("jdbc:mysql://db/app") shouldBe
+      ValidationError.invalid("jdbcUrl", "must be a jdbc:postgresql://host:port/database URL")
+    Seq(
+      "jdbc:postgresql://db/app?password=hunter2",
+      "jdbc:postgresql://db/app?ssl=true&sslPassword=hunter2",
+      "jdbc:postgresql://ada:hunter2@db/app"
+    ).foreach { url =>
+      withClue(url)(
+        refusal(url) shouldBe
+          ValidationError.invalid("jdbcUrl", "must not carry a user or a password: pass them as user and password")
+      )
+    }
+  }
+
+  it should "give the store its arguments, and a schema only when there is one" in {
+    val url    = "jdbc:postgresql://db:5433/app?sslmode=require"
+    val store  = new Recorder(Right(CheckpointStore.unmanaged("postgres", new InMemoryCheckpointer())))
+    val values = Map("url" -> url, "user" -> "ada", "password" -> "s3cret-word")
+    Seq(None, Some("chats")).foreach { schema =>
+      CheckpointerBuilds
+        .postgres(url, "ada", "s3cret-word", schema, CheckpointerBackends.of(store))
+        .isSuccess shouldBe true
+    }
+    store.opened.asScala.toList shouldBe List(values, values + ("schema" -> "chats"))
+  }
+
+  it should "check the schema's name before it connects" in {
+    // the real module, no server: the store's own check
     JCheckpointers
       .postgres("jdbc:postgresql://localhost/app", "ada", "s3cret-word", "not a schema")
       .getError()

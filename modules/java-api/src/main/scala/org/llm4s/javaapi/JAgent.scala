@@ -118,8 +118,9 @@ final class JAgent private[javaapi] (
    *
    * One turn runs on a conversation at a time: a second is refused with `GraphError.ThreadBusy`. A turn that failed, or
    * that a stopped process left unfinished, is continued with [[recover]] or closed with [[abandon]] first; until then
-   * the thread refuses a new turn with `GraphError.IncompleteRun`. Blocks and handles an interrupt as
-   * [[continueConversation]] does.
+   * the thread refuses a new turn with `GraphError.IncompleteRun`. A turn that waits for an approval or an answer goes on
+   * with [[resume]]; until then a new turn, and [[recover]], are refused with `GraphError.PendingInterrupts`. Blocks and
+   * handles an interrupt as [[continueConversation]] does.
    */
   def run(threadId: String, query: String): LlmResult[JAgentResult] =
     if (threadId == null) LlmResult.failure(ValidationError.required("threadId"))

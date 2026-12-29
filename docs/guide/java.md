@@ -862,6 +862,8 @@ when it stops.
   refused until you settle it (`GraphError.IncompleteRun`): `recover(threadId)` finishes it, `abandon(threadId)` closes
   it. After a process was killed, `recover` is refused as busy for up to 30 seconds, until the dead process's
   [claim](agents/checkpointer-claims) on the conversation expires.
+- **A turn that waits** for an approval or an answer is kept as well, also over a restart. `resume(threadId, answers)`
+  continues it; until then a new turn and `recover` are refused (`GraphError.PendingInterrupts`).
 - **The files and tables** are the ones the agent guide describes: [SQLite](agents/sqlite-checkpointer),
   [PostgreSQL](agents/postgres-checkpointer). They hold the messages as they are, unless you
   [encrypt them](agents/checkpoint-encryption).

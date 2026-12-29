@@ -291,7 +291,8 @@ class JavaGuideSpec extends AnyWordSpec with TestTimeLimit with Matchers {
   "The restart block" should {
 
     "continue the conversation of an earlier run over the same file (#4499)" in {
-      val file = java.nio.file.Files.createTempDirectory("java-guide").resolve("chats.db")
+      val directory = java.nio.file.Files.createTempDirectory("java-guide")
+      val file      = directory.resolve("chats.db")
       captured(
         GuideSnippets.keptConversation(client(new SimpleMock("Nothing yet")), file)
       ) shouldBe Printed("Nothing yet\n", "")
@@ -309,6 +310,7 @@ class JavaGuideSpec extends AnyWordSpec with TestTimeLimit with Matchers {
           "ok"
         )
       } finally store.close()
+      TempFiles.delete(directory)
     }
   }
 

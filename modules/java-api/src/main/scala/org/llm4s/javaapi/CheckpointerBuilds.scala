@@ -18,19 +18,36 @@ private[javaapi] object CheckpointerBuilds {
     open("sqlite", required("file", Option(file).map(_.toString)).map(path => Map("path" -> path)), installed)
 
   /** `schema` is `None` for the store's default, and `Some(null)` for a caller's `null`, which is refused. */
-  def postgres(jdbcUrl: String, user: String, password: String, schema: Option[String]): LlmResult[JCheckpointStore] =
+  def postgres(
+    jdbcUrl: String,
+    user: String,
+    password: String,
+    schema: Option[String],
+    backends: => CheckpointerBackends = installed
+  ): LlmResult[JCheckpointStore] =
     open(
       "postgres",
       for {
-        url    <- required("jdbcUrl", Option(jdbcUrl))
+        url    <- required("jdbcUrl", Option(jdbcUrl)).flatMap(postgresUrl)
         name   <- required("user", Option(user))
         secret <- Option(password).toRight(ValidationError.required("password"))
         in <- schema.fold[Result[Map[String, String]]](Right(Map.empty))(s =>
           required("schema", Option(s)).map(value => Map("schema" -> value))
         )
       } yield in ++ Map("url" -> url, "user" -> name, "password" -> secret),
-      installed
+      backends
     )
+
+  /** A password in a JDBC URL: a parameter (`password`, `sslpassword`), or user info before the host. */
+  private val PasswordInUrl = "(?i)[?&;](?:ssl)?password=|^jdbc:postgresql://[^/?]*@".r
+
+  /** `url`, unless the store would refuse it: its own checks name keys of `application.conf`, not this argument. */
+  private def postgresUrl(url: String): Result[String] =
+    if (!url.startsWith("jdbc:postgresql:"))
+      Left(ValidationError.invalid("jdbcUrl", "must be a jdbc:postgresql://host:port/database URL"))
+    else if (PasswordInUrl.findFirstIn(url).isDefined)
+      Left(ValidationError.invalid("jdbcUrl", "must not carry a user or a password: pass them as user and password"))
+    else Right(url)
 
   private def required(field: String, value: Option[String]): Result[String] =
     value.filterNot(_.isBlank).toRight(ValidationError.required(field))
