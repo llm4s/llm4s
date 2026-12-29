@@ -208,6 +208,12 @@ wrong list does not compile. `LengthCheck`, `ProfanityFilter`, `JSONValidator` a
 through their companions; `RegexValidator` takes its pattern as a `String` (`RegexValidator("...")`, pre-screened
 by the regex safety manager) or as a `Regex` (`RegexValidator("...".r)`, used as given).
 
+`JSONValidator.withSchema(schema)` checks a subset of JSON Schema: required fields, property types (including
+lists of accepted types), and property enums, including within nested objects. Missing optional properties are not
+checked, and enums compare JSON values (so `1` and `"1"` differ). Errors name nested fields with dotted paths
+such as `order.id`. Unsupported constraints such as `items`, `format`, and `pattern`, unknown types, and non-array
+enums are ignored.
+
 ### LLM-as-Judge Guardrails
 
 These use an LLM to evaluate subjective qualities:

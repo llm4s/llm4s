@@ -16,15 +16,17 @@ import scala.util.Try
  *
  * The schema is a deliberately small subset of JSON Schema:
  *
- *  - `required`: the listed fields must be present on the top-level object.
- *  - `properties.<field>.type`: when a top-level field is present, its value must have that type. The
+ *  - `required`: the listed fields must be present on an object, including nested objects.
+ *  - `properties.<field>.type`: when a field is present, its value must have that type. The
  *    types are `string`, `number`, `integer` (a number with no fractional part), `boolean`, `object`,
  *    `array` and `null`; a list such as `["string", "null"]` accepts any of its types. A field the
  *    document does not contain is not checked (list it under `required` to demand it).
+ *  - `properties.<field>.enum`: when a field is present, its JSON value must equal one of the listed values.
+ *  - Nested `properties` and `required` are checked recursively when the field's value is an object.
  *
- * Everything else in a schema is ignored: nested `properties`, `items`, `enum`, `format`, and a `type`
- * that is not one of the names above, so a schema this validator cannot judge never rejects output.
- * Every field whose type does not match is reported, in the order the schema lists them.
+ * Everything else in a schema is ignored: `items`, `format`, `pattern`, an `enum` that is not an array,
+ * and a `type` that is not one of the names above, so a schema this validator cannot judge never rejects output.
+ * Mismatches are reported in the order the schema lists the fields, using dotted paths for nested fields.
  *
  * @param schema Optional JSON schema to validate against (minimal subset)
  */
@@ -65,12 +67,8 @@ final class JSONValidator private (schema: Option[ujson.Value]) extends OutputGu
 
     json match {
       case obj: ujson.Obj =>
-        val missing = requiredKeys.filterNot(obj.obj.contains)
-        if (missing.nonEmpty) Some(s"Missing required JSON fields: ${missing.mkString(", ")}")
-        else {
-          val mismatches = typeMismatches(obj, extractPropertyTypes(schema))
-          if (mismatches.isEmpty) None else Some(mismatches.mkString("; "))
-        }
+        val mismatches = objectMismatches(obj, schema, "")
+        if (mismatches.isEmpty) None else Some(mismatches.mkString("; "))
 
       case _ if requiredKeys.isEmpty =>
         // `properties` constrains an object and says nothing about other values, as in JSON Schema.
@@ -81,13 +79,33 @@ final class JSONValidator private (schema: Option[ujson.Value]) extends OutputGu
     }
   }
 
-  /** One message per top-level field whose value is not of any of its declared types, in schema order. */
-  private def typeMismatches(obj: ujson.Obj, propertyTypes: Seq[(String, Seq[String])]): Seq[String] =
-    propertyTypes.flatMap { case (field, expected) =>
-      obj.obj.get(field).filterNot(value => expected.exists(matchesType(value, _))).map { value =>
-        s"Field '$field' has type '${typeName(value)}', expected ${expected.map(t => s"'$t'").mkString(" or ")}"
+  /** Check required fields before properties, retaining schema order and the path to each object. */
+  private def objectMismatches(obj: ujson.Obj, schema: ujson.Value, prefix: String): Seq[String] = {
+    val missing = extractRequiredKeys(schema).filterNot(obj.obj.contains).map(prefix + _)
+    if (missing.nonEmpty) Seq(s"Missing required JSON fields: ${missing.mkString(", ")}")
+    else
+      extractProperties(schema).flatMap { case (field, fieldSchema) =>
+        obj.obj.get(field).toSeq.flatMap { value =>
+          val path = s"$prefix$field"
+          val typeMismatch = declaredTypes(fieldSchema)
+            .filterNot(expected => expected.exists(matchesType(value, _)))
+            .map(expected =>
+              s"Field '$path' has type '${typeName(value)}', expected ${expected.map(t => s"'$t'").mkString(" or ")}"
+            )
+          val enumMismatch = Try(fieldSchema.obj).toOption
+            .flatMap(_.get("enum"))
+            .collect {
+              case ujson.Arr(allowed) if !allowed.contains(value) =>
+                s"Field '$path' must be one of ${allowed.map(v => ujson.write(v)).mkString("[", ", ", "]")}"
+            }
+          val nestedMismatches = value match {
+            case child: ujson.Obj => objectMismatches(child, fieldSchema, s"$path.")
+            case _                => Seq.empty
+          }
+          typeMismatch.toSeq ++ enumMismatch.toSeq ++ nestedMismatches
+        }
       }
-    }
+  }
 
   /**
    * Extracts the list of required field names from a JSON schema.
@@ -99,21 +117,11 @@ final class JSONValidator private (schema: Option[ujson.Value]) extends OutputGu
       .collect { case ujson.Arr(items) => items.collect { case ujson.Str(s) => s }.toList }
       .getOrElse(List.empty)
 
-  /**
-   * Extracts the declared type(s) of each property, in the order the schema lists them.
-   * Looks for: { "properties": { "field1": { "type": "string" }, "field2": { "type": ["string", "null"] } } }
-   *
-   * A property is left out when it declares no type, or any type name this validator does not know,
-   * because a type that cannot be judged must not reject output.
-   */
-  private def extractPropertyTypes(schema: ujson.Value): Seq[(String, Seq[String])] =
+  /** Extract the properties in the order the schema lists them. */
+  private def extractProperties(schema: ujson.Value): Seq[(String, ujson.Value)] =
     Try(schema.obj).toOption
       .flatMap(_.get("properties"))
-      .collect { case ujson.Obj(props) =>
-        props.iterator.flatMap { case (field, fieldSchema) =>
-          declaredTypes(fieldSchema).map(field -> _)
-        }.toList
-      }
+      .collect { case ujson.Obj(props) => props.toList }
       .getOrElse(List.empty)
 
   private def declaredTypes(fieldSchema: ujson.Value): Option[Seq[String]] =
