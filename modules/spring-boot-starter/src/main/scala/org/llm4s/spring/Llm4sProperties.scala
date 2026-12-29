@@ -45,6 +45,12 @@ class AgentProperties {
 
   /** The most model calls and tool rounds one turn may take before it ends `STEP_LIMIT_REACHED`; at least 1. */
   @BeanProperty var maxSteps: Int = 50
+
+  /** Maximum duration of one agent turn. An unset value keeps the agent's default timeout. */
+  @BeanProperty var timeout: Duration = null
+
+  /** Maximum tokens one agent turn may consume. An unset value keeps the agent's default token limit. */
+  @BeanProperty var maxTokens: java.lang.Long = null
 }
 
 /** When the client sends a failed call again (`llm4s.reliability.retry.*`, #4502). */

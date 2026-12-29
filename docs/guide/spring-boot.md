@@ -149,6 +149,8 @@ secrets store and refer to it with a placeholder, as above; do not commit it.
 | `llm4s.agent.system-prompt` | empty | sent first on every model call of the agent; none when empty |
 | `llm4s.agent.streaming` | `false` | the agent's model calls stream, so `JAgent.stream` carries text deltas |
 | `llm4s.agent.max-steps` | `50` | the most model calls and tool rounds one turn may take; then it ends `STEP_LIMIT_REACHED` |
+| `llm4s.agent.timeout` | empty | Maximum duration of one agent turn, for example `30s`. Must be positive when set. |
+| `llm4s.agent.max-tokens` | empty | Maximum tokens per turn. Must be at least `1` when set. Reaching the limit ends the turn with `TOKEN_LIMIT_REACHED`. |
 | `llm4s.ai-services.enabled` | `true` | `false` builds no `@AiService` interface (see [AI services](#ai-services)) |
 | `llm4s.ai-services.base-packages` | empty | the packages searched for `@AiService` interfaces; replaces the `@SpringBootApplication` class's, which empty searches |
 
