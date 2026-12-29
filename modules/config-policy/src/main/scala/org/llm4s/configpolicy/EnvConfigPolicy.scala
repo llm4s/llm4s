@@ -94,7 +94,10 @@ object PolicyBuilder {
           }
     }
 
-  /** Passes a model matching one of `patterns`, regular expressions over the whole bare model id. */
+  /**
+   * Passes a model matching one of `patterns`, regular expressions over the whole bare model id. The model is trimmed
+   * first, as in `allowedModels`; the patterns are not, since a space in a regular expression is meaningful.
+   */
   def allowedModelPatterns(patterns: Seq[String], envs: Set[String] = Set.empty): EnvConfigPolicy =
     new EnvConfigPolicy {
       override val name: String = "allowed-models"
@@ -103,8 +106,9 @@ object PolicyBuilder {
       override def evaluate(config: ConfigSnapshot, env: String): PolicyResult =
         if (!shouldRun(envs, env)) PolicySkip(name)
         else {
-          val model = config.model.getOrElse("")
-          if (model.nonEmpty && compiled.exists(_.matches(model))) PolicyPass(name)
+          val model   = config.model.getOrElse("")
+          val trimmed = model.trim
+          if (trimmed.nonEmpty && compiled.exists(_.matches(trimmed))) PolicyPass(name)
           else PolicyFail(name, s"model '$model' is not allowed in env '$env'")
         }
     }

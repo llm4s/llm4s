@@ -363,6 +363,16 @@ class MCPHttpHandlerSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAl
     status(withPort, "Host" -> "api.example:8443") shouldBe 200
     status(withPort, "Host" -> "api.example") shouldBe 200
     status(withPort, "Host" -> "evil.example:8443") shouldBe 403
+    // an IPv6 address may be set with or without the brackets it has in a request
+    Seq("2001:DB8::1", "[2001:db8::1]", "[2001:db8::1]:8443").foreach { setting =>
+      withClue(s"$setting: ") {
+        val ipv6 = options.withAllowedHosts(Set(setting))
+        status(ipv6, "Host" -> "[2001:db8::1]:8443") shouldBe 200
+        status(ipv6, "Host" -> "[2001:db8::1]") shouldBe 200
+        status(ipv6, "Host" -> "[2001:db8::2]") shouldBe 403
+        status(ipv6, "Host" -> "2001") shouldBe 403
+      }
+    }
     send(twoCallers(checked)._2, "alice-token", request(1, "ping")).status shouldBe 403 // no Host at all
   }
 
@@ -430,6 +440,18 @@ class MCPHttpHandlerSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAl
         val interrupted = Thread.interrupted()
         reply.status shouldBe 500
         text(reply) shouldBe "Internal server error"
+        interrupted shouldBe true
+      }
+    }
+  }
+
+  it should "say that a call was interrupted, and keep the thread's interrupt flag" in {
+    Seq("tools", "tool").foreach { failing =>
+      withClue(s"from $failing: ") {
+        val reply       = send(failingIn(failing, new InterruptedException("hunter2")), "t", call(1, "a"))
+        val interrupted = Thread.interrupted()
+        reply.status shouldBe 200
+        json(reply)("error")("message").str shouldBe "Tool call interrupted"
         interrupted shouldBe true
       }
     }

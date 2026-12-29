@@ -9,6 +9,7 @@ import org.llm4s.agent.guardrails.builtin.LengthCheck
 import org.llm4s.error.ValidationError
 import org.llm4s.llmconnect.model.{ ToolMessage, UserMessage }
 import org.llm4s.testutil.TestTimeLimit
+import org.llm4s.toolapi.{ Schema, SchemaDefinition }
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import upickle.default.ReadWriter
@@ -216,7 +217,25 @@ class A2aTaskSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
     answerText(done) shouldBe "both"
   }
 
-  "A tool's question" should "be answered by the text of a message on its task" in {
+  "A tool's question" should "list the schema of its answer when the tool declares one" in {
+    val schema = Schema.`object`[Answer]("Whether to go on").withRequiredField("ok", Schema.boolean("Go on"))
+    def asking(answerSchema: Option[SchemaDefinition[Answer]]) =
+      new AgentTool.Asking[Text, Confirm, Answer](SpecTools.spec("confirm"), answerSchema) {
+        def execute(args: Text, context: ToolContext): ToolOutcome = ask(Confirm(s"really ${args.text}?"))
+        def resume(args: Text, question: Confirm, answer: Answer, context: ToolContext): ToolOutcome =
+          ToolOutcome.success(ToolContent.Json(ujson.Str(s"${answer.ok}")))
+      }
+    def listed(answerSchema: Option[SchemaDefinition[Answer]]) =
+      val client = ScriptedLLMClient.of(calling(call("c1", "confirm", "go")))
+      val agent =
+        AgentFixture.built(Agent.builder("assistant", client).withToolSet(SpecTools.set(asking(answerSchema))))
+      interrupts(task(server(agent).send(userMessage(Seq(text("go")))))).head.obj.get("answerSchema")
+
+    listed(Some(schema)) shouldBe Some(schema.toJsonSchema(false))
+    listed(None) shouldBe None
+  }
+
+  it should "be answered by the text of a message on its task" in {
     val asker = new AgentTool.Asking[Text, Confirm, Answer](SpecTools.spec("confirm")) {
       def execute(args: Text, context: ToolContext): ToolOutcome = ask(Confirm(s"really ${args.text}?"))
       def resume(args: Text, question: Confirm, answer: Answer, context: ToolContext): ToolOutcome =

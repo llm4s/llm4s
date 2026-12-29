@@ -32,7 +32,7 @@ jobs:
             
             Thank you for your contribution! This PR is from an external repository, so automated Claude review is disabled for security reasons.
             
-            **For maintainers:** To get Claude review for this PR, comment \`@claude\` and I'll trigger a manual review.
+            **For maintainers:** To get Claude review for this PR, comment \`@claude\` and I'll trigger a manual review. A comment from anyone else does nothing.
             
             **PR Summary:**
             - Files changed: ${{ github.event.pull_request.changed_files }}

@@ -3,7 +3,9 @@ package org.llm4s.agent.a2a
 import org.llm4s.agent.{ AgentId, Suspension }
 import org.llm4s.agent.delegation.{ ChildInterrupt, ChildRef, DelegatedRequest }
 import org.llm4s.agent.graph.{ Breakpoint, BreakpointPhase, InterruptId, NodeId, RunId, ThreadId }
-import org.llm4s.agent.graph.toolloop.BreakpointRequest
+import org.llm4s.agent.graph.toolloop.{ BreakpointRequest, ToolQuestionRequest }
+import org.llm4s.llmconnect.model.{ ToolCall, ToolCallId }
+import org.llm4s.toolapi.IdempotencyKey
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -32,6 +34,26 @@ class A2aInterruptsSpec extends AnyFlatSpec with Matchers:
     // answered as the interrupt the subagent waits on: a breakpoint proceeds, whatever the value
     val answer = ujson.Obj("data" -> ujson.Obj("answers" -> ujson.Obj("task-1~bp-1" -> "go")))
     Interrupts.answers(pending, Vector(answer)) shouldBe Right(Map(id -> Breakpoint.proceed))
+  }
+
+  it should "list the schema of the answer to a subagent's question" in {
+    val id     = InterruptId("task-1~q-1")
+    val child  = ChildRef(ThreadId("thread"), RunId("run"), AgentId.unsafe("researcher"), None, 1)
+    val schema = ujson.Obj("type" -> "integer")
+    val key    = IdempotencyKey("k")
+    val asked =
+      ToolQuestionRequest(
+        "m1",
+        ToolCall(ToolCallId("c1"), "ask", ujson.Obj()),
+        "How many?",
+        key,
+        answerSchema = Some(schema)
+      )
+    val request = DelegatedRequest(child, ChildInterrupt.Question(InterruptId("q-1"), asked))
+
+    val listed = Interrupts.pending(Suspension(delegated = Vector(id -> request))).head.description("request")
+    listed("question").str shouldBe "How many?"
+    listed("answerSchema") shouldBe schema
   }
 
   "CancelTask's read of a task" should "wait while a resume is being started, then see how it began" in {

@@ -16,10 +16,12 @@ permissions:
 
 jobs:
   claude:
+    # Only for people with a role in the repository: the steps below read the comment before the action's own check.
     if: |
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association || github.event.review.author_association) && (
       (github.event_name == 'issue_comment' && github.event.issue.pull_request != null && contains(github.event.comment.body, '@claude')) ||
       (github.event_name == 'pull_request_review_comment' && contains(github.event.comment.body, '@claude')) ||
-      (github.event_name == 'pull_request_review' && contains(github.event.review.body, '@claude'))
+      (github.event_name == 'pull_request_review' && contains(github.event.review.body, '@claude')))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -61,16 +63,18 @@ jobs:
               ;;
           esac
 
-          if [[ -z "$pr_number" || "$pr_number" == "null" ]]; then
+          if [[ ! "$pr_number" =~ ^[0-9]+$ ]]; then
             echo "Unable to resolve PR number from event payload" >&2
             exit 1
           fi
 
+          # A random delimiter: a comment holding a fixed one could end its value early and set other outputs.
+          delimiter="EOF_$(openssl rand -hex 16)"
           {
             echo "pr_number=$pr_number"
-            echo "trigger_text<<EOF"
+            echo "trigger_text<<$delimiter"
             echo "$trigger_text"
-            echo "EOF"
+            echo "$delimiter"
           } >> "$GITHUB_OUTPUT"
 
       - name: Prepare Claude prompt
@@ -78,6 +82,7 @@ jobs:
         shell: bash
         env:
           TRIGGER_TEXT: ${{ steps.context.outputs.trigger_text }}
+          PR_NUMBER: ${{ steps.context.outputs.pr_number }}
         run: |
           set -euo pipefail
 
@@ -120,16 +125,17 @@ jobs:
             clean_request="Run mandatory strict review now."
           fi
 
+          delimiter="EOF_$(openssl rand -hex 16)"
           {
             echo "review_doc_path=$review_doc"
-            echo "clean_request<<EOF"
+            echo "clean_request<<$delimiter"
             echo "$clean_request"
-            echo "EOF"
-            echo "prompt<<EOF"
+            echo "$delimiter"
+            echo "prompt<<$delimiter"
             printf '%s\n' \
               "MANDATORY PR REVIEW MODE" \
               "" \
-              "Pull request number: #${{ steps.context.outputs.pr_number }}" \
+              "Pull request number: #$PR_NUMBER" \
               "Review guideline source of truth: $review_doc" \
               "" \
               "Non-negotiable instructions:" \
@@ -152,7 +158,7 @@ jobs:
               "- Return structured JSON only via the provided schema fields." \
               "- Put final PR-ready markdown summary in review_summary_markdown." \
               "- If there are no findings, return empty arrays and explain residual risk in holistic_assessment."
-            echo "EOF"
+            echo "$delimiter"
           } >> "$GITHUB_OUTPUT"
 
       - name: Run Claude Code

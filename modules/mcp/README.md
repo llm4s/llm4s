@@ -3,8 +3,9 @@
 A [Model Context Protocol](https://modelcontextprotocol.io) (MCP) client and server for LLM4S. The client connects to
 an MCP server over stdio, SSE or Streamable HTTP, lists the tools it offers and exposes them as LLM4S tools;
 `MCPToolRegistry` combines them with local tools so an agent can call both. `MCPServer` serves LLM4S tools to MCP
-clients over HTTP, and `MCPHttpHandler` does so as a route of an HTTP server you already have. The module covers the tools part of MCP as the code implements it, and it is not an agent
-runtime: `llm4s-agent` runs the agents that use these tools.
+clients over HTTP, and `MCPHttpHandler` does so as a route of an HTTP server you already have. The client also reads a
+server's resources and prompts; `MCPServer` serves tools only. The module is not an agent runtime: `llm4s-agent` runs
+the agents that use these tools.
 
 ## Installation
 

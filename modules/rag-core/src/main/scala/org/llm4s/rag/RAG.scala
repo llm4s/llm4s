@@ -78,7 +78,7 @@ final class RAG private (
   private val embeddingClient: EmbeddingClient,
   private val embeddingModelConfig: EmbeddingModelConfig,
   private val chunker: DocumentChunker,
-  private val hybridSearcher: HybridSearcher,
+  private[rag] val hybridSearcher: HybridSearcher,
   private val reranker: Option[Reranker],
   private val llmClient: Option[LLMClient],
   private val tracer: Option[Tracing],
@@ -1115,12 +1115,11 @@ final class RAG private (
     }
 
   /**
-   * The ids of the chunks of `docId` the vector store holds, `docId-chunk-0` on, or none when it holds the document
-   * under no id.
+   * The ids of the chunks of `docId` the vector store holds, chunk 0 first, or none when it holds no chunk 0.
    *
-   * Chunk indices run `0 until n` with no gaps, so a document is stored exactly when its chunk 0 is, and its `n`
-   * chunks are the ones carrying `docId` in their metadata, the same way `storedVersion` counts them. The ids are
-   * exact, so the chunks of another document whose id starts with `docId-chunk-` are not among them.
+   * Every write stores chunk 0 and a delete removes it last, so a document is stored exactly when its chunk 0 is.
+   * The other ids are read back by `docId` rather than rebuilt from a count, because a batch delete that failed
+   * part way leaves gaps. Only ids of the form `docId-chunk-N` are taken.
    *
    * If an older version left a document partially deleted with vector chunk 0 missing, this returns no ids.
    * Any legacy orphaned keyword chunks need manual cleanup.
@@ -1129,9 +1128,19 @@ final class RAG private (
     hybridSearcher.vectorStore.get(chunkId(docId, 0)).flatMap {
       case None => Right(Seq.empty[String])
       case Some(_) =>
-        hybridSearcher.vectorStore
-          .count(Some(MetadataFilter.Equals("docId", docId)))
-          .map(stored => (0 until math.max(stored, 1L).toInt).map(chunkId(docId, _)))
+        val first  = chunkId(docId, 0)
+        val prefix = s"$docId-chunk-"
+        val filter = Some(MetadataFilter.Equals("docId", docId))
+
+        hybridSearcher.vectorStore.list(RAG.MaxListedChunks, 0, filter).flatMap { records =>
+          val others =
+            if (records.size < RAG.MaxListedChunks)
+              Right(records.map(_.id).filter(id => id.startsWith(prefix) && id.drop(prefix.length).forall(_.isDigit)))
+            // ponytail: a document with more chunks than one page falls back to counting, which misses gaps.
+            // Page by a cursor once `VectorStore` has one.
+            else hybridSearcher.vectorStore.count(filter).map(n => (0 until n.toInt).map(chunkId(docId, _)))
+          others.map(ids => first +: ids.filterNot(_ == first))
+        }
     }
 
   private def chunkId(docId: String, index: Int): String = s"$docId-chunk-$index"
@@ -2237,17 +2246,15 @@ final class RAG private (
   /**
    * What the stores hold for `docId` before it is re-ingested, kept so a failed write can be undone.
    *
-   * Chunk indices run `0 until n` with no gaps, so a document is stored exactly when its chunk 0 is:
-   * one lookup by id is all a document that was never indexed costs, rather than a scan of the store
-   * by prefix. Only a document that is stored is counted, by `docId`, and read back.
+   * A document is stored exactly when its chunk 0 is: one lookup by id is all a document that was never
+   * indexed costs, rather than a scan of the store by prefix. Only a document that is stored has its ids
+   * listed, by `docId`, and read back.
    */
   private def storedVersion(docId: String): Result[RAG.StoredVersion] =
-    hybridSearcher.vectorStore.get(chunkId(docId, 0)).flatMap {
-      case None => Right(RAG.StoredVersion.empty)
-      case Some(_) =>
+    storedChunkIds(docId).flatMap { ids =>
+      if (ids.isEmpty) Right(RAG.StoredVersion.empty)
+      else
         for {
-          stored <- hybridSearcher.vectorStore.count(Some(MetadataFilter.Equals("docId", docId)))
-          ids = (0 until math.max(stored, 1L).toInt).map(chunkId(docId, _))
           vectors  <- hybridSearcher.vectorStore.getBatch(ids)
           keywords <- org.llm4s.types.Result.traverse(ids.toList)(hybridSearcher.keywordIndex.get)
         } yield RAG.StoredVersion(vectors, keywords.flatten)
@@ -2588,6 +2595,9 @@ object RAG {
   private def syncStats(added: Int, updated: Int, deleted: Int, unchanged: Int, failures: Seq[SyncFailure]) =
     SyncStats(added, updated, deleted, unchanged, failed = failures.size, failures = failures)
 
+  /** The most chunk ids read in one `list`: Elasticsearch and OpenSearch refuse a larger page by default. */
+  private val MaxListedChunks: Int = 10000
+
   /** A document's chunks as both stores held them before a re-ingest. */
   final private case class StoredVersion(vectors: Seq[VectorRecord], keywords: Seq[KeywordDocument]) {
     val ids: Set[String] = vectors.map(_.id).toSet ++ keywords.map(_.id)
@@ -2730,6 +2740,7 @@ object RAG {
     val chunker = createChunker(config, embeddingClient, embeddingModelConfig)
     // a test's searcher is the pipeline's to close, as before
     existingSearcher.fold(createBackend(config))(s => Right(Backend(s, () => s.close()))).flatMap { backend =>
+      if (existingSearcher.isEmpty) inMemoryKeywordIndexWarning(config, backend.searcher).foreach(logger.warn(_))
       // a later step that fails closes the stores this build opened, rather than leaking its pool (#3003)
       assembleWith(
         config,
@@ -2958,6 +2969,37 @@ object RAG {
       case other =>
         ChunkerFactory.create(other)
     }
+
+  /**
+   * The warning a build logs when its keyword index lives only in this process's memory beside a vector store that
+   * outlives it (#4419): pgvector without `withPgHybrid` or `keywordIndexPath`, or a store passed to `withVectorStore`
+   * with no keyword index beside it. After a restart, or in a second process over the same store, keyword search then
+   * finds none of the documents already indexed: hybrid search quietly ranks them by vectors alone, and keyword-only
+   * search finds nothing.
+   *
+   * `None` when the caller supplied the keyword index, the keyword index is on disk or in PostgreSQL, the vector store
+   * is in memory too, the fusion searches no keywords, or the pipeline searches a `SearchIndex`.
+   */
+  private[rag] def inMemoryKeywordIndexWarning(config: RAGConfig, searcher: HybridSearcher): Option[String] = {
+    val keywordsInMemory = config.keywordIndex.isEmpty && (searcher.keywordIndex match {
+      case index: SQLiteKeywordIndex => index.isInMemory
+      case _                         => false
+    })
+    val vectorsInMemory = searcher.vectorStore match {
+      case store: SQLiteVectorStore => store.dbPath == ":memory:"
+      case _                        => false
+    }
+    val searchesKeywords = config.fusionStrategy != FusionStrategy.VectorOnly
+    Option.when(config.searchIndex.isEmpty && keywordsInMemory && !vectorsInMemory && searchesKeywords) {
+      // the full name: an anonymous store's simple name is empty
+      val store = searcher.vectorStore.getClass.getName
+      s"RAG: the keyword index is in memory beside $store, which outlives this process. After a restart, or in " +
+        "another process over the same store, the keyword index starts empty, so keyword search finds none of the " +
+        "documents already indexed: hybrid search ranks them by vectors alone, and keyword-only search finds " +
+        "nothing. Keep the keyword index beside the vectors with withKeywordIndex(...) (withPgHybrid for pgvector) " +
+        "or keywordIndexPath, or search with vectorOnly."
+    }
+  }
 
   /** The configured backends' searcher, under the configured `LegFailurePolicy` whichever backends they are. */
   private[rag] def createHybridSearcher(config: RAGConfig): Result[HybridSearcher] =

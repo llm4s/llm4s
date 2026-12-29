@@ -45,7 +45,8 @@ private[eval] object Runner {
     target: Target[I, O],
     scorers: Seq[Scorer[I, R, O]],
     options: EvalOptions,
-    tracing: Tracing
+    tracing: Tracing,
+    caseTimestamp: () => Instant = () => Instant.now()
   ): Result[EvalRun] =
     for {
       _ <- checkOptions(options)
@@ -55,7 +56,7 @@ private[eval] object Runner {
       version <- Try(DatasetVersion.of(dataset)).toEither.left
         .map(e => ValidationError("dataset", s"cannot compute the dataset's version: ${describe(e)}"))
       cache <- options.outputCache.fold[Result[Option[EvalCache]]](Right(None))(dir => EvalCache.open(dir).map(Some(_)))
-      run   <- execute(dataset, version, target, scorers.toVector, options, tracing, cache)
+      run   <- execute(dataset, version, target, scorers.toVector, options, tracing, cache, caseTimestamp)
     } yield run
 
   private def failed(e: Throwable): LLMError =
@@ -158,7 +159,8 @@ private[eval] object Runner {
     scorers: Vector[Scorer[I, R, O]],
     options: EvalOptions,
     tracing: Tracing,
-    cache: Option[EvalCache]
+    cache: Option[EvalCache],
+    caseTimestamp: () => Instant
   ): Result[EvalRun] = {
     val startedAt  = Instant.now()
     val examples   = dataset.examples.toVector.sortBy(_.id.value)
@@ -201,7 +203,7 @@ private[eval] object Runner {
     // scalafix:off DisableSyntax.NoKeywordCatch
     def sendCase(result: CaseResult): Runnable = {
       // built now, so its timestamp is when the case finished, however long it waits to be sent
-      val event = TraceEvent.CustomEvent("llm4s.eval.case", caseEvent(result, options.repeats))
+      val event = TraceEvent.CustomEvent("llm4s.eval.case", caseEvent(result, options.repeats), caseTimestamp())
       () =>
         try send(tracing, event)
         catch {

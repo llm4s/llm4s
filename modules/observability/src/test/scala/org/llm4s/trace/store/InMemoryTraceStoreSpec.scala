@@ -306,6 +306,25 @@ class InMemoryTraceStoreSpec extends AnyFlatSpec with Matchers with BeforeAndAft
     page.traces.map(_.traceId) shouldBe List(TraceId("trace-1"), TraceId("trace-2"), TraceId("trace-3"))
   }
 
+  it should "order traces that start within the same millisecond by their full start time" in {
+    store.saveTrace(makeTrace("trace-1", Instant.parse("2026-01-01T00:00:00.000200Z"), SpanStatus.Ok))
+    store.saveTrace(makeTrace("trace-2", Instant.parse("2026-01-01T00:00:00.000100Z"), SpanStatus.Ok))
+
+    store.queryTraces(TraceQuery.empty).traces.map(_.traceId.value) shouldBe List("trace-2", "trace-1")
+  }
+
+  it should "page through traces with the same start time once each while more traces are saved" in {
+    val ids = (1 to 6).map(i => s"trace-$i")
+    ids.take(4).reverse.foreach(id => store.saveTrace(makeTrace(id, t1, SpanStatus.Ok)))
+
+    // The fifth trace makes the store's immutable Map change its representation, and so its iteration order.
+    val first = store.queryTraces(TraceQuery(limit = 1))
+    ids.drop(4).foreach(id => store.saveTrace(makeTrace(id, t1, SpanStatus.Ok)))
+
+    first.traces.map(_.traceId.value) ++
+      walk(TraceQuery(limit = 1, cursor = first.nextCursor)).map(_.value) shouldBe ids
+  }
+
   it should "query traces by metadata filter" in {
     val trace1 = makeTrace("trace-1", t1, SpanStatus.Ok, Map("env" -> "production"))
     val trace2 = makeTrace("trace-2", t2, SpanStatus.Ok, Map("env" -> "staging"))

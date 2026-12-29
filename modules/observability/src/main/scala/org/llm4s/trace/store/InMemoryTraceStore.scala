@@ -35,6 +35,7 @@ class InMemoryTraceStore extends TraceStore[Id] {
 
   /**
    * Returns a page of traces matching the query, ordered by start time ascending.
+   * Traces with the same start time are ordered by trace id.
    *
    * == Cursor semantics ==
    * The `nextCursor` in the returned `TracePage` is the `traceId` string of the
@@ -56,7 +57,7 @@ class InMemoryTraceStore extends TraceStore[Id] {
       .filter(t => query.status.forall(_ == t.status))
       .filter(t => query.metadata.forall { case (k, v) => t.metadata.get(k).contains(v) })
 
-    val sorted = filtered.sortBy(_.startTime.toEpochMilli)
+    val sorted = filtered.sortBy(t => (t.startTime, t.traceId.value))
 
     if (query.limit < 1) TracePage(List.empty, None)
     else {

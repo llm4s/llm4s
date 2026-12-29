@@ -144,6 +144,29 @@ class EnvConfigPolicySpec extends AnyFunSpec with Matchers {
       )
     }
 
+    it("should trim the configured model before matching, as allowedModels does (#4462)") {
+      val p = PolicyBuilder.allowedModelPatterns(Seq(ConfigPolicy.ModelFamilies.OpenAI), Set("prod"))
+      p.evaluate(base.copy(model = Some(" gpt-6-luna ")), "prod") shouldBe PolicyPass("allowed-models")
+    }
+
+    it("should fail a blank model, even against a pattern that matches spaces (#4462)") {
+      Seq(ConfigPolicy.ModelFamilies.OpenAI, ".*").foreach { pattern =>
+        val p = PolicyBuilder.allowedModelPatterns(Seq(pattern), Set("prod"))
+        p.evaluate(base.copy(model = Some("   ")), "prod") shouldBe PolicyFail(
+          "allowed-models",
+          "model '   ' is not allowed in env 'prod'"
+        )
+      }
+    }
+
+    it("should not trim the patterns, and should report a refused model as configured (#4462)") {
+      val p = PolicyBuilder.allowedModelPatterns(Seq(" gpt-4o-mini"), Set("prod"))
+      p.evaluate(base.copy(model = Some(" gpt-4o-mini")), "prod") shouldBe PolicyFail(
+        "allowed-models",
+        "model ' gpt-4o-mini' is not allowed in env 'prod'"
+      )
+    }
+
     it("should fail every model when there are no patterns") {
       val p = PolicyBuilder.allowedModelPatterns(Seq.empty, Set("prod"))
       p.evaluate(base, "prod") shouldBe PolicyFail(

@@ -3,6 +3,7 @@ package org.llm4s.trace
 import org.llm4s.annotation.Stable
 import org.llm4s.error.{ ConfigurationError, UnknownError }
 import org.llm4s.types.Result
+import org.llm4s.util.CodePointBoundary
 import scala.util.Try
 
 /**
@@ -75,7 +76,7 @@ class ConsoleTracing(val captureContent: Boolean) extends Tracing with TraceScru
 
   private def formatJson(json: String, maxLength: Int): String =
     if (json.length > maxLength) {
-      json.take(maxLength) + "..."
+      CodePointBoundary.take(json, maxLength) + "..."
     } else {
       json
     }

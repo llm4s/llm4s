@@ -7,7 +7,7 @@ import org.scalatest.matchers.should.Matchers
 
 import java.io.{ BufferedReader, ByteArrayInputStream, InputStreamReader }
 import java.nio.charset.StandardCharsets
-import java.util.concurrent.{ CountDownLatch, Semaphore, TimeUnit }
+import java.util.concurrent.{ CompletableFuture, CountDownLatch, Semaphore, TimeUnit }
 import scala.concurrent.duration.*
 
 /**
@@ -22,11 +22,7 @@ class MCPStdioServerSpec extends AnyFlatSpec with Matchers {
 
   private val noArgs = Schema.`object`[Map[String, Any]]("No parameters")
 
-  private val tools: Seq[ToolFunction[_]] = Seq(
-    ToolBuilder[String]("boom", "Throws", noArgs)
-      .withHandler(_ => throw new java.io.IOException("disk on fire"))
-      .build()
-      .fold(e => fail(e.formatted), identity),
+  private val tools: Seq[ToolFunction[_]] = ThrowingTools.all ++ Seq(
     ToolBuilder[String]("hello", "Says hello", noArgs)
       .withHandler(_ => Right("hello"))
       .build()
@@ -62,8 +58,11 @@ class MCPStdioServerSpec extends AnyFlatSpec with Matchers {
     }
 
     def send(line: String): Unit = { toServer.write((line + "\n").getBytes(StandardCharsets.UTF_8)); toServer.flush() }
-    def reply(): ujson.Value     = ujson.read(replies.readLine())
-    def closeInput(): Unit       = toServer.close()
+
+    /** The next reply; fails when there is none in 20 seconds. */
+    def reply(): ujson.Value =
+      ujson.read(CompletableFuture.supplyAsync(() => replies.readLine()).get(20, TimeUnit.SECONDS))
+    def closeInput(): Unit          = toServer.close()
     def remaining(): Option[String] = Option(replies.readLine())
     def join(): Unit                = serving.join(30000)
   }
@@ -81,7 +80,7 @@ class MCPStdioServerSpec extends AnyFlatSpec with Matchers {
 
     s.send("""{"jsonrpc":"2.0","method":"notifications/initialized"}""")
     s.send(request(2, "tools/list"))
-    s.reply()("result")("tools").arr.map(_("name").str) should contain theSameElementsAs Seq("boom", "hello", "stall")
+    s.reply()("result")("tools").arr.map(_("name").str) should contain theSameElementsAs tools.map(_.name)
 
     s.send(request(3, "tools/call", ujson.Obj("name" -> "hello", "arguments" -> ujson.Obj())))
     val call = s.reply()
@@ -106,14 +105,24 @@ class MCPStdioServerSpec extends AnyFlatSpec with Matchers {
     s.join()
   }
 
-  it should "answer a call whose handler throws, rather than leave the client waiting" in {
+  ThrowingTools.failing.foreach { tool =>
+    it should s"answer a call of a tool that ${tool.description}, rather than leave the client waiting" in {
+      val s = new Session()
+      s.send(request(9, "tools/call", ujson.Obj("name" -> tool.name, "arguments" -> ujson.Obj())))
+      val reply = s.reply()
+      reply("id") shouldBe ujson.Num(9)
+      // a JSON-RPC error, or a tool result flagged isError: either way the call is answered as failed
+      val failed = reply.obj.contains("error") || reply("result")("isError") == ujson.True
+      failed shouldBe true
+      s.closeInput()
+      s.join()
+    }
+  }
+
+  it should "send the result of a tool that leaves its thread interrupted" in {
     val s = new Session()
-    s.send(request(9, "tools/call", ujson.Obj("name" -> "boom", "arguments" -> ujson.Obj())))
-    val reply = s.reply()
-    reply("id") shouldBe ujson.Num(9)
-    // a JSON-RPC error, or a tool result flagged isError: either way the call is answered as failed
-    val failed = reply.obj.contains("error") || reply("result")("isError") == ujson.True
-    failed shouldBe true
+    s.send(request(11, "tools/call", ujson.Obj("name" -> "interrupting", "arguments" -> ujson.Obj())))
+    s.reply()("result")("content")(0)("text") shouldBe ujson.Str("done")
     s.closeInput()
     s.join()
   }

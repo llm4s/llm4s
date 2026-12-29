@@ -79,6 +79,32 @@ class LlmResultSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     LlmResult.failure[Int](error).map(n => n * 2).isFailure shouldBe true
   }
 
+  "flatMap" should "transform a success into another result" in {
+    LlmResult.success(3).flatMap(n => LlmResult.success(n * 2)).get() shouldBe 6
+  }
+
+  it should "return a failure produced by the function" in {
+    val result = LlmResult.success(3).flatMap(_ => LlmResult.failure[Int](error))
+    result.isFailure shouldBe true
+    result.getError().error shouldBe error
+  }
+
+  it should "pass an existing failure through without calling the function" in {
+    var called = false
+    val result = LlmResult.failure[Int](error).flatMap { n =>
+      called = true
+      LlmResult.success(n * 2)
+    }
+    called shouldBe false
+    result.isFailure shouldBe true
+    result.getError().error shouldBe error
+  }
+
+  "orElse" should "return the value on success and the fallback on failure" in {
+    LlmResult.success("value").orElse("fallback") shouldBe "value"
+    LlmResult.failure[String](error).orElse("fallback") shouldBe "fallback"
+  }
+
   "toOptional" should "return Optional.of on success" in {
     LlmResult.success("value").toOptional shouldBe Optional.of("value")
   }

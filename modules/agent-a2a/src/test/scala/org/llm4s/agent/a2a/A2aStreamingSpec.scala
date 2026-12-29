@@ -10,6 +10,7 @@ import org.llm4s.llmconnect.model._
 import org.llm4s.testutil.TestTimeLimit
 import org.llm4s.types.ProviderModelTypes.ModelName
 import org.llm4s.types.Result
+import org.scalatest.concurrent.Eventually.{ eventually, interval, timeout }
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -97,6 +98,44 @@ class A2aStreamingSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
     resumed.map(kind) shouldBe Vector("task", "artifactUpdate", "statusUpdate")
     resumed.head("result")("task")("id").str shouldBe taskId
     resumed.last("result")("statusUpdate")("status")("state").str shouldBe "TASK_STATE_COMPLETED"
+  }
+
+  it should "write no text after the whole answer when the client read too slowly for the run to wait" in {
+    val chunks  = (1 to 5000).map(i => s"$i,")
+    val s       = server(AgentFixture.built(Agent.builder("assistant", new StreamingClient(chunks*)).withStreaming()))
+    val seen    = new CopyOnWriteArrayList[ujson.Value]()
+    val stalled = new CountDownLatch(1)
+    val resume  = new CountDownLatch(1)
+    val writer = Thread.ofVirtual().start { () =>
+      s.handle(rpc("SendStreamingMessage", sendParams(userMessage(Seq(text("go"))))), A2aScope.Unscoped) match
+        case A2aReply.Events(write) =>
+          write { json =>
+            seen.add(ujson.read(json))
+            // the client stops reading at the first text
+            if seen.size == 2 then
+              stalled.countDown()
+              val _ = resume.await(30, TimeUnit.SECONDS)
+          }
+        case _ => ()
+    }
+    stalled.await(10, TimeUnit.SECONDS) shouldBe true
+    // the run is over, and has given up waiting for the text still to be written
+    val id = ujson.Obj("id" -> seen.get(0)("result")("task")("id"))
+    eventually(timeout(20.seconds), interval(50.millis)) {
+      state(s.rpcCall("GetTask", id)("result")) shouldBe "TASK_STATE_COMPLETED"
+    }
+    resume.countDown()
+    writer.join(10_000)
+
+    // what a client shows that follows A2A's append rules
+    val shown =
+      seen.asScala.toVector.filter(kind(_) == "artifactUpdate").map(_("result")("artifactUpdate")).foldLeft("") {
+        (shown, u) =>
+          val text = u("artifact")("parts")(0)("text").str
+          if u("append").bool then shown + text else text
+      }
+    (shown == chunks.mkString) shouldBe true
+    kind(seen.asScala.last) shouldBe "statusUpdate"
   }
 
   "CancelTask" should "cancel a running task, end its stream canceled, and leave the context usable" in {

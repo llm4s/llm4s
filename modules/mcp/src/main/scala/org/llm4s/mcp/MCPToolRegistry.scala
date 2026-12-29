@@ -4,6 +4,7 @@ import cats.data.ValidatedNel
 import cats.implicits._
 import org.llm4s.error.{ CancelledError, LLMError, SimpleError }
 import org.llm4s.toolapi._
+import org.llm4s.types.Result
 import org.slf4j.LoggerFactory
 
 import java.util.concurrent.ConcurrentHashMap
@@ -87,8 +88,8 @@ class MCPToolRegistry(
   private val mcpClients: ConcurrentHashMap[String, MCPClient]  = new ConcurrentHashMap()
   private val toolCache: ConcurrentHashMap[String, CachedTools] = new ConcurrentHashMap()
   // A server's last failures: how many in a row, and when it may be dialled again (#3080)
-  private val failures: ConcurrentHashMap[String, FailedRefresh]     = new ConcurrentHashMap()
-  private val refreshLocks: ConcurrentHashMap[String, ReentrantLock] = new ConcurrentHashMap()
+  private val failures: ConcurrentHashMap[String, FailedRefresh]          = new ConcurrentHashMap()
+  private[mcp] val refreshLocks: ConcurrentHashMap[String, ReentrantLock] = new ConcurrentHashMap()
   // held while a server's client is closed, by `closeMCPClients`: it does not always hold the server's refresh lock too
   private val closeLocks: ConcurrentHashMap[String, ReentrantLock] = new ConcurrentHashMap()
   // each server's pinned tool definitions (#3405), kept when its client is replaced or closed
@@ -372,6 +373,54 @@ class MCPToolRegistry(
     )
 
   /**
+   * The resources the server named `serverName` lists (#3082), as [[MCPClient.listResources]]. It and the four methods
+   * below ask the server each time, over the connection its tools use, and may run beside each other and beside a
+   * refresh of its tools. A name this registry has no server for is a `Left`.
+   */
+  def listResources(serverName: String): Result[Seq[MCPResource]] = onServer(serverName)(_.listResources())
+
+  /** The resource templates the server named `serverName` lists, as [[MCPClient.listResourceTemplates]]. */
+  def listResourceTemplates(serverName: String): Result[Seq[MCPResourceTemplate]] =
+    onServer(serverName)(_.listResourceTemplates())
+
+  /** The contents of the resource at `uri` on the server named `serverName`, as [[MCPClient.readResource]]. */
+  def readResource(serverName: String, uri: String): Result[Seq[MCPResourceContents]] =
+    onServer(serverName)(_.readResource(uri))
+
+  /** The prompts the server named `serverName` lists, as [[MCPClient.listPrompts]]. */
+  def listPrompts(serverName: String): Result[Seq[MCPPrompt]] = onServer(serverName)(_.listPrompts())
+
+  /** The prompt `name` of the server named `serverName`, filled in with `arguments`, as [[MCPClient.getPrompt]]. */
+  def getPrompt(serverName: String, name: String, arguments: Map[String, String]): Result[MCPPromptResult] =
+    onServer(serverName)(_.getPrompt(name, arguments))
+
+  /**
+   * Asks the client the registry holds for the server named `serverName`, without its refresh lock, so a long read does
+   * not keep a refresh of its tools from starting (one that fails closes the client, and may wait for the read to end).
+   * The registry may let go of that client meanwhile - a refresh failed, or [[closeMCPClients]] ran. Its transport then
+   * stays closed, but the client itself connects again when it is asked again, to a connection nobody would close; so
+   * one the registry no longer holds is closed once more afterwards.
+   */
+  private def onServer[A](serverName: String)(ask: MCPClient => Result[A]): Result[A] =
+    for {
+      server <- mcpServers
+        .find(_.name == serverName)
+        .toRight(
+          SimpleError(
+            s"No MCP server named '$serverName' in this registry; it has ${mcpServers.map(_.name).mkString(", ")}"
+          ): LLMError
+        )
+      client <- Try(getOrCreateClient(server)).toEither.leftMap(ex => SimpleError(ex.getMessage): LLMError)
+      answer <- Using.resource(new AutoCloseable {
+        def close(): Unit = if (mcpClients.get(server.name) ne client) {
+          Try(client.close()).failed.foreach(e =>
+            logger.debug(s"Error closing the replaced client for ${server.name}: ${e.getMessage}")
+          )
+        }
+      })(_ => ask(client))
+    } yield answer
+
+  /**
    * Discards all cached tool lists, forcing a fresh fetch from each MCP server
    * on the next tool lookup.
    */
@@ -406,6 +455,8 @@ class MCPToolRegistry(
    * Once this returns, the clients are closed, by another thread that was at it too, and the caller may close an HTTP
    * client it supplied, which the end of a session is sent with. Two ends of a session can still be on their way: one a
    * server takes over a second to answer, and that of a session which a tool call was just opening, having lost its own.
+   * A resource or prompt call that had its client before this began may also connect that client again; it closes it
+   * when it ends.
    *
    * On a thread that is or gets interrupted, the clients are closed without waiting for the refresh locks (#3992). This
    * still waits for those closes, and for whoever holds a lock, but 3 seconds at most. It then interrupts the closes, so

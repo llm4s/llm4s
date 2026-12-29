@@ -82,6 +82,16 @@ final class LlmResult[A] private[javaapi] (token: FacadeToken, private val under
     new LlmResult(FacadeToken.INSTANCE, underlying.map(a => f.apply(a)))
 
   /**
+   * Transforms the success value with another result-producing function, without nesting results.
+   * If this result is a failure, its error passes through unchanged and `f` is not called.
+   */
+  def flatMap[B](f: JFunction[A, LlmResult[B]]): LlmResult[B] =
+    new LlmResult(FacadeToken.INSTANCE, underlying.flatMap(a => f.apply(a).underlying))
+
+  /** Returns the success value, or `other` when this result is a failure. */
+  def orElse(other: A): A = underlying.getOrElse(other)
+
+  /**
    * Returns `Optional.of(value)` on success, `Optional.empty()` on failure, and also
    * `Optional.empty()` when the success value is `null` (never throws).
    */

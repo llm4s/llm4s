@@ -4,6 +4,7 @@ import org.llm4s.speech.{ AudioMeta, AudioInput }
 import org.llm4s.types.Result
 import org.llm4s.error.ProcessingError
 import org.llm4s.speech.io.AudioDecoding
+import org.slf4j.LoggerFactory
 import java.nio.file.Path
 import java.io.InputStream
 
@@ -128,14 +129,22 @@ object AudioConsumers {
    * Consumer that logs audio information
    */
   object LoggingConsumer extends AudioConsumer[Any] {
+    private val logger = LoggerFactory.getLogger(getClass)
+
     def consume(audio: Any): Result[Unit] = {
       audio match {
         case (bytes: Array[Byte], meta: AudioMeta) =>
-          println(s"Audio: ${bytes.length} bytes, ${meta.sampleRate}Hz, ${meta.numChannels}ch, ${meta.bitDepth}bit")
+          logger.info(
+            "Audio: {} bytes, {}Hz, {}ch, {}bit",
+            bytes.length,
+            meta.sampleRate,
+            meta.numChannels,
+            meta.bitDepth
+          )
         case meta: AudioMeta =>
-          println(s"AudioMeta: ${meta.sampleRate}Hz, ${meta.numChannels}ch, ${meta.bitDepth}bit")
+          logger.info("AudioMeta: {}Hz, {}ch, {}bit", meta.sampleRate, meta.numChannels, meta.bitDepth)
         case other =>
-          println(s"Audio data: ${other.getClass.getSimpleName}")
+          logger.info("Audio data: {}", other.getClass.getSimpleName)
       }
       Right(())
     }
