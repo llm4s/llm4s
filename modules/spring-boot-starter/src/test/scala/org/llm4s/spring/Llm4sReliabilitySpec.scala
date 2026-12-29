@@ -1,13 +1,16 @@
 package org.llm4s.spring
 
 import org.llm4s.javaapi.{ JLlmClient, LlmErrorKind, LlmException }
+import org.llm4s.reliability.CircuitBreakerConfig
 import org.llm4s.testkit.LocalProviderTestServer.{ openAICompletion, sendJsonResponse, withServer }
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import org.springframework.boot.autoconfigure.AutoConfigurations
 import org.springframework.boot.test.context.runner.ApplicationContextRunner
 
+import java.time.Duration
 import java.util.concurrent.atomic.AtomicInteger
+import scala.concurrent.duration.DurationInt
 
 /**
  * `llm4s.reliability.*` (#4502): the auto-configured client's retries, circuit breaker and deadline, against a local
@@ -89,17 +92,47 @@ class Llm4sReliabilitySpec extends AnyFlatSpec with Matchers {
       requests.get shouldBe 1
     }
 
-  "a value out of range" should "fail startup, naming it" in
+  "a value out of range" should "fail startup, naming the property, also when its feature is off" in
     Seq(
-      "llm4s.reliability.retry.max-attempts=0" -> "'retry.maxAttempts' is invalid: must be at least 1, got 0",
-      "llm4s.reliability.circuit-breaker.failure-threshold=-1" -> "'circuitBreaker.failureThreshold' is invalid: must be at least 1, got -1",
-      "llm4s.reliability.deadline=0s" -> "'deadline' is invalid: must be more than zero, got PT0S"
-    ).foreach { (property, message) =>
-      withClue(property) {
-        runner.withPropertyValues((flat("http://localhost:1") :+ property)*).run { ctx =>
+      ("retry.max-attempts", "0", "must be at least 1, got 0"),
+      ("retry.base-delay", "-1s", "must not be negative, got PT-1S"),
+      ("retry.max-delay", "-1s", "must not be negative, got PT-1S"),
+      ("circuit-breaker.failure-threshold", "-1", "must be at least 0, got -1"),
+      ("circuit-breaker.recovery-timeout", "-1s", "must not be negative, got PT-1S"),
+      ("circuit-breaker.success-threshold", "0", "must be at least 1, got 0"),
+      ("deadline", "0s", "must be more than zero, got PT0S"),
+      ("deadline", "-1s", "must be more than zero, got PT-1S"),
+      ("deadline", "110000d", "must be at most 292 years, got PT2640000H")
+    ).foreach { (name, value, message) =>
+      val property = s"llm4s.reliability.$name"
+      withClue(s"$property=$value: ") {
+        runner.withPropertyValues((flat("http://localhost:1") :+ s"$property=$value")*).run { ctx =>
           val causes = Iterator.iterate[Throwable](ctx.getStartupFailure)(_.getCause).takeWhile(_ != null).toList
-          causes.collect { case e: LlmException => e.getMessage }.mkString should include(message)
+          causes.collect { case e: LlmException => e.getMessage }.mkString should include(s"$property $message")
         }
       }
     }
+
+  "the features" should "be off by default, and each be switched on by itself" in {
+    def settings(set: ReliabilityProperties => Unit) = {
+      val properties = new ReliabilityProperties
+      set(properties)
+      ReliabilitySettings
+        .of(properties)
+        .map(_.map(config => (config.retryPolicy.maxAttempts, config.circuitBreaker, config.deadline)))
+    }
+    settings(_ => ()) shouldBe Right(None)
+    settings(_.retry.maxAttempts = 2) shouldBe Right(Some((2, CircuitBreakerConfig.disabled, None)))
+    settings(_.circuitBreaker.failureThreshold = 1) shouldBe
+      Right(Some((1, CircuitBreakerConfig(1, 30.seconds, 2), None)))
+    settings(_.deadline = Duration.ofSeconds(5)) shouldBe
+      Right(Some((1, CircuitBreakerConfig.disabled, Some(5.seconds))))
+  }
+
+  "a duration set to null in code" should "be refused, naming the property" in {
+    val properties = new ReliabilityProperties
+    properties.retry.baseDelay = null
+    ReliabilitySettings.of(properties).left.map(_.message) shouldBe
+      Left("llm4s.reliability.retry.base-delay must not be negative, got null")
+  }
 }

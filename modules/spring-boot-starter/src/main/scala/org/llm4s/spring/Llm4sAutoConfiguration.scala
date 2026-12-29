@@ -1,16 +1,7 @@
 package org.llm4s.spring
 
 import org.llm4s.agent.graph.{ Checkpointer, InMemoryCheckpointer }
-import org.llm4s.javaapi.{
-  FacadeInternals,
-  JAgent,
-  JCircuitBreaker,
-  JEmbeddingClient,
-  JLlmClient,
-  JRetry,
-  Llm4s,
-  LlmResult
-}
+import org.llm4s.javaapi.{ FacadeInternals, JAgent, JEmbeddingClient, JLlmClient, Llm4s, LlmResult }
 import org.llm4s.llmconnect.config.ProviderConfig
 import org.llm4s.metrics.MetricsCollector
 import org.llm4s.trace.Tracing
@@ -76,25 +67,14 @@ object Llm4sAutoConfiguration {
 
   /**
    * The client for `config` with the retries, circuit breaker and deadline of `llm4s.reliability.*` (#4502), or a failed
-   * result naming the property out of range. Retrying starts at 2 attempts and the circuit breaker at 1 failure, so
-   * their defaults, 1 and 0, leave the client as it is without them; a number below those is refused, not read as "off".
+   * result naming the property out of range.
    */
   private[spring] def client(
     config: ProviderConfig,
     metrics: MetricsCollector,
     reliability: ReliabilityProperties
-  ): LlmResult[JLlmClient] = {
-    val (retry, breaker) = (reliability.retry, reliability.circuitBreaker)
-    FacadeInternals
-      .reliability(
-        if (retry.maxAttempts == 1) null
-        else JRetry.exponential(retry.maxAttempts, retry.baseDelay, retry.maxDelay),
-        if (breaker.failureThreshold == 0) null
-        else JCircuitBreaker.of(breaker.failureThreshold, breaker.recoveryTimeout, breaker.successThreshold),
-        reliability.deadline
-      )
-      .fold(LlmResult.failure, FacadeInternals.createClient(config, metrics, _))
-  }
+  ): LlmResult[JLlmClient] =
+    ReliabilitySettings.of(reliability).fold(LlmResult.failure, FacadeInternals.createClient(config, metrics, _))
 }
 
 @AutoConfiguration
