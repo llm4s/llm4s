@@ -166,12 +166,15 @@ object MediaType {
   /**
    * The media type named by the extension of a file path or URL.
    *
-   * A URL's query string and fragment are ignored.
+   * A URL's host, query string and fragment are ignored: a URL with no path names no file.
    */
   def fromPath(path: String): Option[MediaType] = {
-    val trimmed  = path.trim
-    val pathOnly = if (trimmed.contains("://")) trimmed.takeWhile(char => char != '?' && char != '#') else trimmed
-    val name     = pathOnly.substring(pathOnly.lastIndexOf('/') + 1)
+    val trimmed = path.trim
+    val scheme  = trimmed.indexOf("://")
+    val pathOnly =
+      if (scheme < 0) trimmed
+      else trimmed.substring(scheme + 3).takeWhile(char => char != '?' && char != '#').dropWhile(_ != '/')
+    val name = pathOnly.substring(pathOnly.lastIndexOf('/') + 1)
     if (name.contains('.')) fromExtension(name.substring(name.lastIndexOf('.') + 1)) else None
   }
 
