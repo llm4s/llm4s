@@ -19,6 +19,12 @@ class Arity11Spec extends AnyFlatSpec with Matchers {
     gained(maps, "org/llm4s/mcp/MCPServerOptions", 10) shouldBe Some(1)
   }
 
+  it should "widen an OpenTelemetryConfig pattern, whose arity 1.0.0 and 1.1.0 share" in {
+    val maps = List(arity10, arity11)
+    gained(maps, "org/llm4s/llmconnect/config/OpenTelemetryConfig", 4) shouldBe Some(1)
+    gained(maps, "org/llm4s/llmconnect/config/OpenTelemetryConfig", 5) shouldBe None
+  }
+
   it should "widen a pattern of a type 1.1.0 was the first to have" in {
     gained(List(arity10, arity11), "org/llm4s/agent/agui/AguiInput", 8) shouldBe Some(2)
     gained(List(arity10, arity11), "org/llm4s/agent/agui/AguiOptions", 10) shouldBe Some(2)
