@@ -2342,6 +2342,8 @@ lazy val examplesHttp = (project in file("modules/examples-http"))
     core,
     agent,
     llm4sEffect,
+    // The http4s app serves the published module's routes instead of carrying a copy of them (#4517).
+    http4s,
     llm4sZio,
     // The ZIO app mounts the published routes, so it carries no copy of them (#4518).
     zioHttp,
