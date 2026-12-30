@@ -181,6 +181,72 @@ class OpenTelemetrySpanTreeSpec extends AnyWordSpec with Matchers:
           .flatMap(_.getAttributes.asMap.asScala.values.map(_.toString))
           .filter(_.contains("secret")) shouldBe empty
     }
+
+    "export a traced RAG query as one tree: the query, its stages, each call under its stage (#4416)" in withTracing {
+      (tracing, spans) =>
+        // the events a traced RAG query emits, in the order it emits them
+        val query     = TraceContext.rootFor("rag-query")
+        val embedding = query.spanFor("rag.embedding/1")
+        val search    = query.spanFor("rag.search/2")
+        val generate  = query.spanFor("rag.generate/3")
+        val call      = embedding.spanFor("llm4s.embedding/1")
+        val answer    = generate.spanFor("llm4s.completion/1")
+        def stage(name: String, at: TraceContext, from: Int, to: Int) =
+          TraceEvent.CustomEvent(
+            name,
+            ujson.Obj("duration_ms" -> (to - from) * 1000, "status" -> "ok"),
+            t0.plusSeconds(to),
+            Some(TraceSpan(at, Some(query), t0.plusSeconds(from)))
+          )
+        tracing.traceEvent(
+          TraceEvent
+            .EmbeddingUsageRecorded(
+              org.llm4s.llmconnect.model.EmbeddingUsage(7, 7),
+              ModelName("text-embedding-3-small"),
+              "query",
+              1,
+              t0.plusSeconds(1)
+            )
+            .withSpan(TraceSpan(call, Some(embedding), t0))
+        )
+        tracing.traceEvent(stage("rag.embedding", embedding, 0, 1))
+        tracing.traceEvent(stage("rag.search", search, 1, 2))
+        tracing.traceEvent(
+          TraceEvent.CompletionReceived(
+            "c1",
+            ModelName("gpt-x"),
+            0,
+            "42",
+            timestamp = t0.plusSeconds(4),
+            span = Some(TraceSpan(answer, Some(generate), t0.plusSeconds(2)))
+          )
+        )
+        tracing.traceEvent(stage("rag.generate", generate, 2, 4))
+        tracing.traceEvent(
+          TraceEvent
+            .RAGOperationCompleted(
+              "answer",
+              scala.concurrent.duration.Duration(4, TimeUnit.SECONDS),
+              timestamp = t0.plusSeconds(4)
+            )
+            .withSpan(TraceSpan(query, None, t0))
+        )
+
+        val all = spans()
+        all should have size 6
+        all.map(_.getTraceId).distinct shouldBe Vector(query.traceId)
+        val byId = all.map(s => s.getSpanId -> s).toMap
+        byId(query.spanId).getParentSpanContext.isValid shouldBe false
+        Seq(embedding, search, generate).foreach(s => byId(s.spanId).getParentSpanId shouldBe query.spanId)
+        byId(call.spanId).getParentSpanId shouldBe embedding.spanId
+        byId(call.spanId).getKind shouldBe SpanKind.CLIENT
+        byId(answer.spanId).getParentSpanId shouldBe generate.spanId
+        // the query spans its whole call; each stage its own part of it
+        byId(query.spanId).getStartEpochNanos shouldBe TimeUnit.SECONDS.toNanos(t0.getEpochSecond)
+        byId(query.spanId).getEndEpochNanos shouldBe TimeUnit.SECONDS.toNanos(t0.getEpochSecond + 4)
+        byId(generate.spanId).getStartEpochNanos shouldBe TimeUnit.SECONDS.toNanos(t0.getEpochSecond + 2)
+        byId(generate.spanId).getEndEpochNanos shouldBe TimeUnit.SECONDS.toNanos(t0.getEpochSecond + 4)
+    }
   }
 
   extension [A](as: Vector[A])

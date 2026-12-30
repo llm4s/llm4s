@@ -344,6 +344,10 @@ class LangfuseTracing(
       case e: TraceEvent.AgentRunEnded =>
         obs(e.eventType, ObservationType.Event, metadata = LangfuseTracing.runMetadata(e))
 
+      // a traced RAG query's stage (#4416) is a span over the stage, its model and embedding calls inside it
+      case e: TraceEvent.CustomEvent if e.span.isDefined && LangfuseTracing.ragStages.contains(e.name) =>
+        obs(e.name, ObservationType.Span, input = e.data, metadata = ujson.Obj("source" -> "rag_stage"))
+
       case e: TraceEvent.CustomEvent =>
         obs(e.name, ObservationType.Event, input = e.data, metadata = ujson.Obj("source" -> "custom_event"))
 
@@ -463,6 +467,10 @@ object LangfuseTracing {
 
   /** The agent events a placed one of becomes an observation with a duration, rather than a point event. */
   private[trace] val spanEvents: Set[String] = Set(ModelCallCompleted, ToolExecuted)
+
+  /** The stages of a traced RAG query (#4416), each emitted as a placed `CustomEvent` that spans the stage. */
+  private[trace] val ragStages: Set[String] =
+    Set("rag.condense", "rag.rewrite", "rag.embedding", "rag.search", "rag.rerank", "rag.generate")
 
   /** An agent event's payload: the `payload` object of its custom event's data. */
   private[trace] def payload(e: TraceEvent.CustomEvent): Option[collection.Map[String, ujson.Value]] =

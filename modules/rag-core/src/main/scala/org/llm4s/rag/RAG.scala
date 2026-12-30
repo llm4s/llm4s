@@ -1261,13 +1261,15 @@ final class RAG private (
    * @return ranked search results
    */
   def query(query: String, options: RAGQueryOptions): Result[Seq[RAGSearchResult]] = {
-    val meter = new QueryMeter
-    for {
-      _       <- plainQueryAllowed("query", "queryWithPermissions")
-      results <- retrieve(query, options, meter)
-    } yield {
-      RAGTracing.emit(tracer, meter.metrics(results.size).toTraceEvent("query"))
-      results
+    val meter = new QueryMeter(tracer)
+    meter.traced("query") {
+      for {
+        _       <- plainQueryAllowed("query", "queryWithPermissions")
+        results <- retrieve(query, options, meter)
+      } yield {
+        meter.complete(meter.metrics(results.size).toTraceEvent("query"))
+        results
+      }
     }
   }
 
@@ -1342,12 +1344,14 @@ final class RAG private (
           )
         )
       case Some(client) =>
-        val meter = new QueryMeter
-        for {
-          searchQuestion <- searchQuestion(question, history)
-          searchResults  <- retrieve(searchQuestion, queryOptions, meter)
-          answer         <- generateAnswer(client, question, history, searchResults, options, queryOptions, meter)
-        } yield answer
+        val meter = new QueryMeter(tracer)
+        meter.traced("answer") {
+          for {
+            searchQuestion <- searchQuestion(question, history, meter)
+            searchResults  <- retrieve(searchQuestion, queryOptions, meter)
+            answer         <- generateAnswer(client, question, history, searchResults, options, queryOptions, meter)
+          } yield answer
+        }
     }
 
   /**
@@ -1427,13 +1431,15 @@ final class RAG private (
           )
         )
       case Some(client) =>
-        val meter = new QueryMeter
-        for {
-          searchQuestion <- searchQuestion(question, history)
-          searchResults  <- retrieve(searchQuestion, queryOptions, meter)
-          answer <-
-            streamAnswer(client, question, history, searchResults, options, queryOptions, onContexts, onChunk, meter)
-        } yield answer
+        val meter = new QueryMeter(tracer)
+        meter.traced("answer") {
+          for {
+            searchQuestion <- searchQuestion(question, history, meter)
+            searchResults  <- retrieve(searchQuestion, queryOptions, meter)
+            answer <-
+              streamAnswer(client, question, history, searchResults, options, queryOptions, onContexts, onChunk, meter)
+          } yield answer
+        }
     }
 
   /**
@@ -1530,20 +1536,26 @@ final class RAG private (
       case GraphRAGMode.Hybrid =>
         // The vector half searches as `query` does, with the configured query transformers applied (#3022); the
         // graph half and the answer get the question as asked
-        val meter = new QueryMeter
-        for {
-          k                <- RAG.validTopK(topK.getOrElse(config.topK))
-          transformedQuery <- applyQueryTransforms(question, meter)
-          queryEmbedding   <- embedQuery(transformedQuery, meter)
-          vectorResults    <- searchWithStrategy(queryEmbedding, transformedQuery, k, None, None, meter)
-          hybrid           <- engine.hybridSearch(question, vectorResults, config.graphRAGConfig.localTraversalDepth)
-        } yield GraphRAGAnswer(
-          query = question,
-          mode = GraphRAGMode.Hybrid,
-          answer = hybrid.answer,
-          communityIds = hybrid.communities.map(_.id),
-          nodeIds = hybrid.hits.map(_.node.id)
-        )
+        val meter = new QueryMeter(tracer)
+        meter.traced("graph") {
+          for {
+            k                <- RAG.validTopK(topK.getOrElse(config.topK))
+            transformedQuery <- applyQueryTransforms(question, meter)
+            queryEmbedding   <- embedQuery(transformedQuery, meter)
+            vectorResults    <- searchWithStrategy(queryEmbedding, transformedQuery, k, None, None, meter)
+            hybrid           <- engine.hybridSearch(question, vectorResults, config.graphRAGConfig.localTraversalDepth)
+          } yield {
+            // with a tracer, the call's span (#4416): its stages are the vector half's
+            meter.complete(meter.metrics(vectorResults.size).toTraceEvent("graph"))
+            GraphRAGAnswer(
+              query = question,
+              mode = GraphRAGMode.Hybrid,
+              answer = hybrid.answer,
+              communityIds = hybrid.communities.map(_.id),
+              nodeIds = hybrid.hits.map(_.node.id)
+            )
+          }
+        }
     }
 
   /** Check if GraphRAG is available for this pipeline. */
@@ -1613,10 +1625,12 @@ final class RAG private (
     queryText: String,
     options: RAGQueryOptions
   ): Result[Seq[RAGSearchResult]] = {
-    val meter = new QueryMeter
-    retrieveWithPermissions(auth, collectionPattern, queryText, options, meter).map { results =>
-      RAGTracing.emit(tracer, meter.metrics(results.size).toTraceEvent("query"))
-      results
+    val meter = new QueryMeter(tracer)
+    meter.traced("query") {
+      retrieveWithPermissions(auth, collectionPattern, queryText, options, meter).map { results =>
+        meter.complete(meter.metrics(results.size).toTraceEvent("query"))
+        results
+      }
     }
   }
 
@@ -1808,12 +1822,14 @@ final class RAG private (
           )
         )
       case Some(client) =>
-        val meter = new QueryMeter
-        for {
-          searchQuestion <- searchQuestion(question, history)
-          searchResults  <- retrieveWithPermissions(auth, collectionPattern, searchQuestion, queryOptions, meter)
-          answer         <- generateAnswer(client, question, history, searchResults, options, queryOptions, meter)
-        } yield answer
+        val meter = new QueryMeter(tracer)
+        meter.traced("answer") {
+          for {
+            searchQuestion <- searchQuestion(question, history, meter)
+            searchResults  <- retrieveWithPermissions(auth, collectionPattern, searchQuestion, queryOptions, meter)
+            answer         <- generateAnswer(client, question, history, searchResults, options, queryOptions, meter)
+          } yield answer
+        }
     }
 
   /**
@@ -1887,13 +1903,15 @@ final class RAG private (
           )
         )
       case Some(client) =>
-        val meter = new QueryMeter
-        for {
-          searchQuestion <- searchQuestion(question, history)
-          searchResults  <- retrieveWithPermissions(auth, collectionPattern, searchQuestion, queryOptions, meter)
-          answer <-
-            streamAnswer(client, question, history, searchResults, options, queryOptions, onContexts, onChunk, meter)
-        } yield answer
+        val meter = new QueryMeter(tracer)
+        meter.traced("answer") {
+          for {
+            searchQuestion <- searchQuestion(question, history, meter)
+            searchResults  <- retrieveWithPermissions(auth, collectionPattern, searchQuestion, queryOptions, meter)
+            answer <-
+              streamAnswer(client, question, history, searchResults, options, queryOptions, onContexts, onChunk, meter)
+          } yield answer
+        }
     }
 
   /**
@@ -2499,7 +2517,7 @@ final class RAG private (
   /** The answer given when nothing was retrieved: no contexts, no usage, no model call. */
   private def noContextResult(question: String, queryOptions: RAGQueryOptions, meter: QueryMeter): RAGAnswerResult = {
     val metrics = meter.metrics(0)
-    RAGTracing.emit(tracer, metrics.toTraceEvent("answer"))
+    meter.complete(metrics.toTraceEvent("answer"))
     RAGAnswerResult(
       answer = queryOptions.noContextAnswer,
       question = question,
@@ -2514,7 +2532,7 @@ final class RAG private (
     completion: Completion
   ): RAGAnswerResult = {
     val metrics = meter.metrics(selection.sent.size)
-    RAGTracing.emit(tracer, metrics.toTraceEvent("answer"))
+    meter.complete(metrics.toTraceEvent("answer"))
     RAGAnswerResult(
       answer = completion.content,
       question = question,
@@ -2552,7 +2570,7 @@ final class RAG private (
    * The question to search with: `question` itself, or, with a non-empty history and a question condenser configured,
    * the standalone question the condenser builds from both. A history holding a `SystemMessage` is refused first.
    */
-  private def searchQuestion(question: String, history: Seq[Message]): Result[String] =
+  private def searchQuestion(question: String, history: Seq[Message], meter: QueryMeter): Result[String] =
     if (history.exists(_.isInstanceOf[SystemMessage]))
       Left(
         ValidationError(
@@ -2562,7 +2580,7 @@ final class RAG private (
       )
     else
       questionCondenser match {
-        case Some(condenser) if history.nonEmpty => condenser.condense(question, history)
+        case Some(condenser) if history.nonEmpty => meter.condense(condenser.condense(question, history))
         case _                                   => Right(question)
       }
 }

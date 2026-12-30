@@ -133,6 +133,33 @@ variants ends with one `RAGOperationCompleted` (`query` or `answer`) carrying th
 The same numbers are on every `RAGAnswerResult` as `metrics` (`RAGQueryMetrics`), with or without a tracer, along with
 the candidates retrieved and the chunks kept.
 
+#### Tracing a RAG query
+
+With a tracer, each RAG query is one trace ([#4416](https://github.com/llm4s/llm4s/issues/4416)), with a span for each
+stage that ran and each model and embedding call under the stage that made it:
+
+```
+rag.answer                    the RAGOperationCompleted: the whole query
+├── rag.condense              a QuestionCondenser.llm's call, for a follow-up question
+├── rag.rewrite               the query transformers' calls
+├── rag.embedding             embeddings <model>, and its cost
+├── rag.search                vector and keyword search and their fusion
+├── rag.rerank                the LLM reranker's call
+└── rag.generate              chat <model>: the answer, plain or streamed
+```
+
+- **Where it sits.** Run inside a `TraceScope` (an agent's tool call is one), the query is a child of the scope's span,
+  in the caller's trace, with its sampling flag. Otherwise it is the root of a new trace.
+- **Which paths.** `query`, `queryWithAnswer` and `queryWithAnswerStreaming`, the three `queryWithPermissions*` methods,
+  and `queryWithGraphRAGMode`'s hybrid mode (`graph`, its stages the vector half's). The permission search embeds as it
+  searches, so its `rag.embedding` is a child of `rag.search`.
+- **A failure.** A failed stage's span has `status` `error` and the error's type, and a failed model call's error is
+  placed under its stage. A query that fails is closed by an `ErrorOccurred` in place of its `RAGOperationCompleted`.
+- **Usage, once.** The tokens stay on the calls that bill them; the stage spans carry their duration and status only.
+- **Content.** The answer's completion is now placed in a trace, so Langfuse records its messages only with
+  `captureContent`, as it does for an agent run's model calls. OpenTelemetry records message content only with
+  `captureContent` in any case.
+
 | Span | Kind | Attributes |
 |------|------|------------|
 | `chat <model>` (a completion, plain or streamed) | `CLIENT` | `gen_ai.operation.name` = `chat`, `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.response.model`, `gen_ai.response.id`, `gen_ai.response.finish_reasons`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `gen_ai.request.temperature`, `gen_ai.request.top_p`, `gen_ai.request.max_tokens` (when set), `gen_ai.request.presence_penalty`, `gen_ai.request.frequency_penalty`, `server.address`, `llm4s.model_call.tool_calls`, `llm4s.model_call.streamed`, `llm4s.service_tier` (the tier the provider reports serving it at, when it reports one) and, for OpenAI and Azure OpenAI, `openai.response.service_tier`; with `captureContent`, `gen_ai.input.messages` and `gen_ai.output.messages` |
