@@ -27,6 +27,16 @@ private[http4s] object ChatProtocol {
       case None => Left(ValidationError("message", """the body must be a JSON object with a string "message""""))
     }
 
+  /** The `413` body for a request whose body is longer than `maxBytes`. */
+  def tooLarge(maxBytes: Long): ujson.Obj =
+    ujson.Obj(
+      "error" -> ujson.Obj(
+        "type"      -> "PayloadTooLarge",
+        "message"   -> s"the request body must be at most $maxBytes bytes",
+        "retryable" -> false
+      )
+    )
+
   /** The `/chat` response, and the `done` event's data. */
   def result(r: AgentResult): ujson.Obj =
     ujson.Obj(

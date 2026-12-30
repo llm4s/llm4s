@@ -8,6 +8,7 @@ import org.http4s.CacheDirective
 import org.llm4s.annotation.Experimental
 import org.llm4s.effect.cats.AgentIO
 
+import java.nio.charset.StandardCharsets.UTF_8
 import scala.concurrent.duration.*
 
 /**
@@ -21,9 +22,20 @@ import scala.concurrent.duration.*
  * keeps proxies from closing a quiet stream and makes a client that has gone away visible to the server: the next
  * write fails, the response stream is interrupted, and interrupting `AgentIO.stream` cancels the run, which
  * interrupts the provider call.
+ *
+ * A request body longer than `maxBodyBytes` is answered `413` and never reaches the model. The routes have no
+ * authentication of their own: mount them behind your application's own http4s middleware.
+ *
+ * @param agent        the agent a turn runs on
+ * @param heartbeat    how often an idle stream sends a comment
+ * @param maxBodyBytes the largest request body the routes read
  */
 @Experimental
-final class ChatRoutes(agent: AgentIO[IO], heartbeat: FiniteDuration = ChatRoutes.DefaultHeartbeat) {
+final class ChatRoutes(
+  agent: AgentIO[IO],
+  heartbeat: FiniteDuration = ChatRoutes.DefaultHeartbeat,
+  maxBodyBytes: Long = ChatRoutes.DefaultMaxBodyBytes
+) {
 
   val routes: HttpRoutes[IO] = HttpRoutes.of[IO] {
     case request @ POST -> Root / "chat" =>
@@ -36,17 +48,37 @@ final class ChatRoutes(agent: AgentIO[IO], heartbeat: FiniteDuration = ChatRoute
 
     case request @ POST -> Root / "chat" / "stream" =>
       withMessage(request) { message =>
-        Ok(ChatEvents(agent, message, heartbeat)).map(_.putHeaders(`Cache-Control`(CacheDirective.`no-cache`())))
+        Ok(ChatEvents(agent, message, heartbeat))
+          .map(_.putHeaders(`Cache-Control`(CacheDirective.`no-cache`())))
       }
   }
 
   private def withMessage(request: Request[IO])(handle: String => IO[Response[IO]]): IO[Response[IO]] =
-    request.as[String].flatMap { body =>
-      ChatProtocol.message(body) match {
-        case Right(message) => handle(message)
-        case Left(invalid)  => failed(HttpErrors.of(invalid))
-      }
+    body(request).flatMap {
+      case Left(response) => IO.pure(response)
+      case Right(text) =>
+        ChatProtocol.message(text) match {
+          case Right(message) => handle(message)
+          case Left(invalid)  => failed(HttpErrors.of(invalid))
+        }
     }
+
+  /** The body as text, or the `413` response for a body longer than `maxBodyBytes`. */
+  private def body(request: Request[IO]): IO[Either[Response[IO], String]] = {
+    def tooLarge: IO[Either[Response[IO], String]] =
+      json(Status.PayloadTooLarge, ChatProtocol.tooLarge(maxBodyBytes)).map(Left(_))
+    request.contentLength match {
+      case Some(length) if length > maxBodyBytes => tooLarge
+      case _ =>
+        request.body
+          .take(maxBodyBytes + 1)
+          .compile
+          .to(Array)
+          .flatMap { bytes =>
+            if (bytes.length > maxBodyBytes) tooLarge else IO.pure(Right(new String(bytes, UTF_8)))
+          }
+    }
+  }
 
   private def failed(failure: HttpFailure): IO[Response[IO]] =
     json(Status.fromInt(failure.status).getOrElse(Status.BadGateway), failure.body).map { response =>
@@ -66,4 +98,8 @@ object ChatRoutes {
 
   /** How often an idle stream sends a comment. */
   val DefaultHeartbeat: FiniteDuration = 15.seconds
+
+  /** The largest request body the routes read: one megabyte, far more than a message needs. */
+  val DefaultMaxBodyBytes: Long = 1024L * 1024L
+
 }

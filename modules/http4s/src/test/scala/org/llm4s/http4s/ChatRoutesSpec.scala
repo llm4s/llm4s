@@ -20,7 +20,10 @@ import TestAgents.{ agentOver, Failing, Slow }
 class ChatRoutesSpec extends AnyFlatSpec with Matchers {
 
   private def post(agent: AgentIO[IO], path: String, body: String): Response[IO] =
-    new ChatRoutes(agent).routes.orNotFound
+    post(new ChatRoutes(agent), path, body)
+
+  private def post(routes: ChatRoutes, path: String, body: String): Response[IO] =
+    routes.routes.orNotFound
       .run(Request[IO](Method.POST, Uri.unsafeFromString(path)).withEntity(body))
       .unsafeRunSync()
 
@@ -148,5 +151,26 @@ class ChatRoutesSpec extends AnyFlatSpec with Matchers {
 
   "Another path" should "answer 404" in {
     post(agentOver(hello), "/nope", "{}").status shouldBe Status.NotFound
+  }
+
+  it should "answer 413 for a body over the limit, and 200 for one under it, without calling the model" in {
+    val client = ScriptedLLMClient.always(Reply.text("ok"))
+    val routes = new ChatRoutes(agentOver(client), maxBodyBytes = 64)
+    val under  = """{"message": "hi"}"""
+    post(routes, "/chat", under).status shouldBe Status.Ok
+    val over = """{"message": """" + ("x" * 64) + """"}"""
+    val response = post(routes, "/chat", over)
+    response.status shouldBe Status.PayloadTooLarge
+    json(response)("error")("type").str shouldBe "PayloadTooLarge"
+    json(response)("error")("message").str should include("64")
+    post(routes, "/chat/stream", over).status shouldBe Status.PayloadTooLarge
+  }
+
+  it should "answer 413 for a body whose Content-Length alone is over the limit" in {
+    val routes = new ChatRoutes(agentOver(hello), maxBodyBytes = 64)
+    val request = Request[IO](Method.POST, uri"/chat")
+      .withEntity("""{"message": "hi"}""")
+      .putHeaders(org.http4s.headers.`Content-Length`(1000L))
+    routes.routes.orNotFound.run(request).unsafeRunSync().status shouldBe Status.PayloadTooLarge
   }
 }
