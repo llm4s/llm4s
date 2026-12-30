@@ -46,8 +46,13 @@ mixes the trait in and implements its one or two abstract members.
 | `FileBackendContract` | `FileBackend` | `newBackend()` |
 | `FileToolsContract` | `FileBackend`, through the seven file tools as a model calls them | `newBackend()` |
 | `ReplayContract` | any external target whose effects `recover` may run again | `newSubject()` |
+| `ScheduleStoreContract` | `ScheduleStore` | `newStores(clock)` |
+| `WebhookOutboxContract` | `WebhookOutbox`, with its checkpointer and run queue | `newStores(clock)` |
+| `LiveRelayContract` | `LiveRelay` | `newRelay(settings)` |
+| `AssistantStoreContract` | `AssistantStore` | `newStore(clock)` |
 
-`CheckpointerContract` and `RunQueueContract` carry no stability annotation; the other seven are `@Experimental`.
+`CheckpointerContract`, `RunQueueContract`, `ScheduleStoreContract`, `WebhookOutboxContract`, `LiveRelayContract` and
+`AssistantStoreContract` carry no stability annotation; the other seven are `@Experimental`.
 The stores LLM4S ships pass the same suites: `InMemoryCheckpointer`, `SqliteCheckpointer` and
 `PostgresCheckpointer` with their run queues, `InMemoryLongTermStore` and the PostgreSQL long-term store, and the
 file backends.
@@ -252,6 +257,91 @@ code path. The testkit has the subject for two kinds of target:
 
 `ReplayContract` runs on `InMemoryCheckpointer` unless you override `newCheckpointer(clock)`; that store must judge
 claims by the `clock` it is given.
+
+## A schedule store
+
+`ScheduleStoreContract` checks creation, updates and tenant-scoped reads, then exercises due schedules, claims, settling,
+redrive, thread cleanup and concurrent operations across sibling stores. A durable store usually overrides `reopen` and
+`sibling`; a store that uses its database clock can override `advanceStoreClock` and set `exactExpiry` to `false`. The
+reference schedule-store spec also overrides `corruptSchedule` so the unreadable-row case runs:
+
+```scala
+import org.llm4s.agent.graph.InMemoryCheckpointer
+import org.llm4s.agent.service.{ InMemoryScheduleStore, Schedule }
+import org.llm4s.agent.testkit.ScheduleStoreContract
+import org.scalatest.flatspec.AnyFlatSpec
+
+import java.time.Clock
+
+class InMemoryScheduleStoreContractSpec extends AnyFlatSpec with ScheduleStoreContract {
+  protected def newStores(clock: Clock): ScheduleStoreContract.Stores =
+    ScheduleStoreContract.Stores(InMemoryCheckpointer(clock).scheduleStore)
+
+  override protected def corruptSchedule(stores: ScheduleStoreContract.Stores, schedule: Schedule): Unit =
+    stores.schedules match {
+      case store: InMemoryScheduleStore =>
+        store.corrupt(schedule.tenantId, schedule.id, "unknown zone id 'Mars/Olympus'")
+      case other => fail(s"expected the in-memory store, got $other")
+    }
+}
+```
+
+## A webhook outbox
+
+`WebhookOutboxContract` checks that closing a queue entry creates one delivery with the expected ids and payload, then
+checks leasing, expiry, retries, delivery and dead-letter behavior, redelivery, tenant isolation and reclamation. A
+durable implementation usually overrides `sibling` to open another instance over the same database; stores with their
+own clock can override `advanceStoreClock` and set `exactExpiry` to `false`:
+
+```scala
+import org.llm4s.agent.graph.InMemoryCheckpointer
+import org.llm4s.agent.testkit.WebhookOutboxContract
+import org.scalatest.flatspec.AnyFlatSpec
+
+import java.time.Clock
+
+class InMemoryWebhookOutboxContractSpec extends AnyFlatSpec with WebhookOutboxContract {
+  protected def newStores(clock: Clock): WebhookOutboxContract.Stores = {
+    val store = InMemoryCheckpointer(clock)
+    WebhookOutboxContract.Stores(store, store.runQueue, store.webhookOutbox)
+  }
+}
+```
+
+## A live relay
+
+`LiveRelayContract` checks routing and delivery order, and that cancellation waits for a running callback and prevents
+later callbacks. It also checks that `publish` stays non-blocking when a subscriber blocks, that closed relays do not
+throw, and that one subscriber throwing does not affect another; `patience` can be raised for a slower implementation:
+
+```scala
+import org.llm4s.agent.graph.{ InMemoryLiveRelay, LiveRelay, RelaySettings }
+import org.llm4s.agent.testkit.LiveRelayContract
+import org.scalatest.flatspec.AnyFlatSpec
+
+class InMemoryLiveRelayContractSpec extends AnyFlatSpec with LiveRelayContract {
+  protected def newRelay(settings: RelaySettings): LiveRelay = new InMemoryLiveRelay(settings)
+}
+```
+
+## An assistant store
+
+`AssistantStoreContract` checks creation, missing records, ordered versions, activation, staged versions and concurrent
+version numbering. It also verifies that `activatedAt` records the first activation and survives rollback and reopen.
+A durable store overrides `reopen`, and one whose timestamps come from the database sets `stampsByGivenClock` to
+`false`:
+
+```scala
+import org.llm4s.agent.service.{ AssistantStore, InMemoryAssistantStore }
+import org.llm4s.agent.testkit.AssistantStoreContract
+import org.scalatest.flatspec.AnyFlatSpec
+
+import java.time.Clock
+
+class InMemoryAssistantStoreContractSpec extends AnyFlatSpec with AssistantStoreContract {
+  protected def newStore(clock: Clock): AssistantStore = new InMemoryAssistantStore(clock)
+}
+```
 
 ## See also
 

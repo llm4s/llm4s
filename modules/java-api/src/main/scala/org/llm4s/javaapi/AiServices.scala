@@ -5,6 +5,7 @@ import org.llm4s.agent.graph.{ RunConfig, ThreadId }
 import org.llm4s.error.Safety
 import org.llm4s.error.{ CancelledError, ProcessingError, ValidationError }
 import org.llm4s.javaapi.services.{ ChatMemoryStore, ChatTurn, MemoryId, SystemMessage, UserMessage, V }
+import org.llm4s.llmconnect.JsonReply
 import org.llm4s.llmconnect.model.{
   AssistantMessage,
   CompletionOptions,
@@ -20,7 +21,6 @@ import java.lang.reflect.{ InvocationHandler, Method, Modifier, Parameter, Param
 import java.util.UUID
 import java.util.concurrent.{ CompletableFuture, Flow }
 import scala.jdk.CollectionConverters.*
-import scala.util.Try
 
 /**
  * What `AiServiceBuilder` keeps and what its `build()` makes (#2277): a plan per interface method, checked once, and
@@ -75,9 +75,6 @@ private[javaapi] object AiServices {
   final private case class Prompt(system: Option[String], user: String, memory: Option[AnyRef])
 
   private val Placeholder = """\{\{\s*([^{}\s]+)\s*\}\}""".r
-
-  /** A JSON answer wrapped in a markdown fence, which models often add even when told not to. */
-  private val Fence = """(?s)^\s*```(?:json)?\s*(.*?)\s*```\s*$"""
 
   private val AgentId = "ai-service"
 
@@ -341,11 +338,10 @@ private[javaapi] object AiServices {
       } yield reply
     }
 
+    /** The answer in `text`, its JSON found as `completeStructured` finds it for a service without tools. */
     private def parsed(s: Shape.Structured, text: String): Result[(String, AnyRef)] =
       for {
-        json <- Try(ujson.read(text.replaceAll(Fence, "$1"))).toEither.left.map(e =>
-          ValidationError("structured_output", s"the answer is not JSON: ${e.getMessage}")
-        )
+        json  <- JsonReply.problemOrObject(text).left.map(ValidationError("structured_output", _))
         value <- s.decode(json).left.map(ValidationError("structured_output", _))
       } yield (json.render(), value)
 

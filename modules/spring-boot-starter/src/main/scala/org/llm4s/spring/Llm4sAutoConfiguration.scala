@@ -1,7 +1,8 @@
 package org.llm4s.spring
 
 import org.llm4s.agent.graph.{ Checkpointer, InMemoryCheckpointer }
-import org.llm4s.javaapi.{ JAgent, JEmbeddingClient, JLlmClient, Llm4s }
+import org.llm4s.javaapi.{ FacadeInternals, JAgent, JEmbeddingClient, JLlmClient, Llm4s, LlmResult }
+import org.llm4s.llmconnect.config.ProviderConfig
 import org.llm4s.metrics.MetricsCollector
 import org.llm4s.trace.Tracing
 import org.springframework.beans.factory.ObjectProvider
@@ -63,6 +64,17 @@ object Llm4sAutoConfiguration {
       case many   => MetricsCollector.compose(many*)
     }
   }
+
+  /**
+   * The client for `config` with the retries, circuit breaker and deadline of `llm4s.reliability.*` (#4502), or a failed
+   * result naming the property out of range.
+   */
+  private[spring] def client(
+    config: ProviderConfig,
+    metrics: MetricsCollector,
+    reliability: ReliabilityProperties
+  ): LlmResult[JLlmClient] =
+    ReliabilitySettings.of(reliability).fold(LlmResult.failure, FacadeInternals.createClient(config, metrics, _))
 }
 
 @AutoConfiguration
@@ -74,7 +86,8 @@ class Llm4sAutoConfiguration {
 
   /**
    * The client, reporting its calls to every `MetricsCollector` bean in the context: the Micrometer one
-   * `LlmMetricsAutoConfiguration` registers, any of the application's own, or none.
+   * `LlmMetricsAutoConfiguration` registers, any of the application's own, or none. It retries, breaks the circuit and
+   * keeps a deadline as `llm4s.reliability.*` says (#4502); with none of those set it does none of them.
    */
   @Bean
   @ConditionalOnMissingBean
@@ -85,7 +98,9 @@ class Llm4sAutoConfiguration {
   ): JLlmClient =
     ProviderSelection
       .resolve(properties, environment)
-      .map(config => Llm4s.createClient(config, Llm4sAutoConfiguration.collector(metrics)).get())
+      .map(config =>
+        Llm4sAutoConfiguration.client(config, Llm4sAutoConfiguration.collector(metrics), properties.reliability).get()
+      )
       .get()
 
   // shutdownNow, not Spring's inferred close(): close() waits for running LLM calls to finish,

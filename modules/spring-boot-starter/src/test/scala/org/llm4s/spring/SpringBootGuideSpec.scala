@@ -194,11 +194,32 @@ class SpringBootGuideSpec extends AnyWordSpec with Matchers {
 
     "be the only flat properties block, and no block keeps a comment on a value line, which a .properties file would read as part of the value" in {
       blocksIn("properties")
-        .filterNot(b => Seq("llm4s.providers.", "llm4s.embeddings.", "llm4s.tracing.").exists(b.contains))
+        .filterNot(b =>
+          Seq("llm4s.providers.", "llm4s.embeddings.", "llm4s.tracing.", "llm4s.reliability.").exists(b.contains)
+        )
         .size shouldBe 1
       blocksIn("properties").foreach(
         _.linesIterator.filterNot(_.trim.startsWith("#")).foreach(_ should not include "#")
       )
+    }
+  }
+
+  "The reliability block of the guide" should {
+
+    "set the attempts, the circuit breaker and the deadline it shows (#4502)" in {
+      val block = blocksIn("properties").filter(_.contains("llm4s.reliability."))
+      block should have size 1
+      val pairs =
+        propertyPairs(blocksIn("properties").head) ++ propertyPairs(block.head) :+ "OPENAI_API_KEY=sk-from-env"
+      runner
+        .withPropertyValues(pairs: _*)
+        .run { context =>
+          val reliability = context.getBean(classOf[Llm4sProperties]).reliability
+          reliability.retry.maxAttempts shouldBe 4
+          reliability.circuitBreaker.failureThreshold shouldBe 5
+          reliability.deadline shouldBe java.time.Duration.ofMinutes(2)
+          context.getBean(classOf[org.llm4s.javaapi.JLlmClient]) should not be null
+        }
     }
   }
 
@@ -275,6 +296,7 @@ class SpringBootGuideSpec extends AnyWordSpec with Matchers {
             case duration: java.time.Duration => duration shouldBe DurationStyle.detectAndParse(declared)
             case list: java.util.List[?] =>
               String.join(",", list.asInstanceOf[java.util.List[String]]) shouldBe declared
+            case null  => declared shouldBe "" // no default: unset
             case other => String.valueOf(other) shouldBe declared
           }
         }

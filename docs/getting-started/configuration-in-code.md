@@ -153,7 +153,7 @@ Each config class has a `DEFAULT_BASE_URL` where the vendor has one. Each module
 ### Embeddings
 
 An embedding provider takes one `EmbeddingProviderConfig` for every vendor (`openai`, `voyage`,
-`jina`, `cohere`, `ollama`), named by its `providerId`; a provider that takes no key leaves `apiKey` out:
+`jina`, `cohere`, `bedrock`, `ollama`), named by its `providerId`; a provider that takes no key leaves `apiKey` out:
 
 ```scala
 import org.llm4s.llmconnect.EmbeddingClient

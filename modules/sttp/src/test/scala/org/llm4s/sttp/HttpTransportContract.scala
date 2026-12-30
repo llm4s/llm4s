@@ -74,6 +74,15 @@ trait HttpTransportContract extends AnyFlatSpecLike with Matchers with BeforeAnd
         respond(ex, code, s"""{"error":"status $code"}""".getBytes(UTF_8), "X-Request-Id" -> s"req-$code")
       }
     )
+    // To /echo, which records the query it is asked with
+    server.createContext(
+      "/redirect",
+      ex => {
+        val code = ex.getRequestURI.getPath.stripPrefix("/redirect/").toInt
+        ex.getRequestBody.readAllBytes()
+        respond(ex, code, Array.emptyByteArray, "Location" -> s"$baseUrl/echo?followed=true")
+      }
+    )
     server.createContext(
       "/binary",
       ex => {
@@ -242,6 +251,19 @@ trait HttpTransportContract extends AnyFlatSpecLike with Matchers with BeforeAnd
       client.postRaw(url),
       client.postStream(url)
     ).foreach(_.left.toOption.get shouldBe a[NetworkError])
+  }
+
+  it should "return a redirect as the response, without following it" in {
+    lastRequestQuery = ""
+    Seq(301, 302, 303, 307, 308).foreach { code =>
+      val url = s"$baseUrl/redirect/$code"
+      Seq(client.get(url), client.post(url, Map("X-Api-Key" -> "k"), "{}")).foreach { result =>
+        val response = result.ok
+        response.statusCode shouldBe code
+        response.headers("location") shouldBe Seq(s"$baseUrl/echo?followed=true")
+      }
+    }
+    lastRequestQuery shouldBe ""
   }
 
   it should "return Left(ValidationError) for an invalid URL" in {

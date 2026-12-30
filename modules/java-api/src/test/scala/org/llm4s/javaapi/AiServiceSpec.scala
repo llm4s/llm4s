@@ -281,6 +281,22 @@ class AiServiceSpec extends AnyWordSpec with TestTimeLimit with Matchers {
       system should include("JSON Schema")
     }
 
+    val ticketJson = "{\"title\":\"Late order\",\"priority\":3}"
+    List(
+      "after a sentence, in a fence"  -> s"Here is the ticket:\n```json\n$ticketJson\n```",
+      "before a sentence"             -> s"$ticketJson\n\nLet me know if you need anything else.",
+      "after a citation"              -> s"Order 7 is late [1]. $ticketJson",
+      "in a fence with another label" -> s"```JSON\n$ticketJson\n```"
+    ).foreach { (where, answer) =>
+      s"read a structured answer $where, as a service without tools does" in {
+        val service =
+          Llm4s.aiService(classOf[Agentic]).client(Llm4s.wrapClient(new Recording(_ => AssistantMessage(answer))))
+        withClue("without tools: ")(service.build().ticket("Order 7 is late") shouldBe new Ticket("Late order", 3))
+        val withTools = service.tools(new OrderTools).build()
+        withClue("with tools: ")(withTools.ticket("Order 7 is late") shouldBe new Ticket("Late order", 3))
+      }
+    }
+
     "fail with kind VALIDATION when the structured answer is not JSON or does not fit" in {
       val notJson = Llm4s.aiService(classOf[Agentic]).client(Llm4s.wrapClient(replying("happy"))).tools(new OrderTools)
       val result  = notJson.build().mood("How do I feel?")

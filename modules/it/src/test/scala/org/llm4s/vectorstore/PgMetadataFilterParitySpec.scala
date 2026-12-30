@@ -11,6 +11,9 @@ import org.llm4s.vectorstore.testkit.MetadataFilterMatrix
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
+import java.sql.DriverManager
+import scala.util.Using
+
 /**
  * `PgSearchIndex` selects the records [[MetadataFilterMatrix]] states for every filter (#2996), in `query` for an admin
  * and for an anonymous reader, and in `keywordQuery`: `HasKey` runs, `Not` keeps a record that lacks the key,
@@ -157,6 +160,48 @@ class PgMetadataFilterParitySpec extends AnyWordSpec with Matchers {
         ids(MetadataFilter.ContainsAll("tags", Set.empty)) shouldBe Right(Set("long", "at limit"))
         ids(MetadataFilter.ContainsAll("tags", Set("tag1", "tag100000"))) shouldBe Right(Set("long"))
         ids(MetadataFilter.Not(MetadataFilter.ContainsAny("tags", Set("tag7")))) shouldBe Right(values.keySet - "long")
+      } finally {
+        store.close()
+        PgSuiteCleanup.dropOwnTables(testUrl.get, user, password, Seq(table))
+      }
+    }
+
+    "read a value of at most 10,000,000 characters, and not fail the query on a longer one (#4284)" in {
+      requirePg()
+      val table = s"filter_long_lists_$suffix"
+      val store = PgVectorStore(testUrl.get, user, password, table).toOption.get
+      // The server builds the values. `flat` has one bracket and 17 million elements, which `pg_input_is_valid` cannot
+      // read: it fails with "invalid memory alloc request size". `rpad` counts characters, and an `é` takes two bytes.
+      val list = "'[\"scala\",\"' || repeat('é', 1000) || '\"]'"
+      val values = Map(
+        "short"    -> list,
+        "at limit" -> s"rpad($list, 10000000)",
+        "over"     -> s"rpad($list, 10000001)",
+        "flat"     -> "'[\"scala\",' || repeat('1,', 17000000) || '1]'"
+      )
+      try {
+        store.upsertBatch(values.keys.map(VectorRecord(_, Array(1f, 0f), None, Map.empty)).toSeq) shouldBe Right(())
+        Using.resource(DriverManager.getConnection(testUrl.get, user, password.reveal)) { connection =>
+          Using.resource(connection.createStatement()) { statement =>
+            values.foreach { case (id, value) =>
+              statement.executeUpdate(
+                s"UPDATE $table SET metadata = jsonb_build_object('tags', $value) WHERE id = '$id'"
+              ) shouldBe 1
+            }
+          }
+        }
+        val any = MetadataFilter.ContainsAny("tags", Set("scala"))
+        // `count`, not `list`, which would bring the long values here
+        Seq(any, MetadataFilter.ContainsAll("tags", Set("scala")), MetadataFilter.ContainsAll("tags", Set.empty))
+          .foreach { f =>
+            withClue(f) {
+              store.count(Some(f)) shouldBe Right(2L)
+              store.count(Some(MetadataFilter.Not(f))) shouldBe Right(2L)
+            }
+          }
+        store.deleteByFilter(MetadataFilter.Not(any)) shouldBe Right(2L)
+        store.get("short").map(_.isDefined) shouldBe Right(true)
+        store.get("at limit").map(_.isDefined) shouldBe Right(true)
       } finally {
         store.close()
         PgSuiteCleanup.dropOwnTables(testUrl.get, user, password, Seq(table))

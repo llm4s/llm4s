@@ -137,6 +137,13 @@ secrets store and refer to it with a placeholder, as above; do not commit it.
 | `llm4s.health.probe` | `false` | opt in to a real provider call per health check |
 | `llm4s.health.probe-ttl` | `60s` | how long a probe result is reused |
 | `llm4s.health.probe-timeout` | `10s` | a slower probe is cancelled and reports `DOWN` |
+| `llm4s.reliability.retry.max-attempts` | `1` | the most attempts one call makes, the first included; `1` never sends a call again |
+| `llm4s.reliability.retry.base-delay` | `1s` | the wait before the second attempt, doubled each time |
+| `llm4s.reliability.retry.max-delay` | `32s` | the longest wait between two attempts |
+| `llm4s.reliability.circuit-breaker.failure-threshold` | `0` | failed calls in a row that open the circuit; `0` is no circuit breaker |
+| `llm4s.reliability.circuit-breaker.recovery-timeout` | `30s` | how long the open circuit refuses calls |
+| `llm4s.reliability.circuit-breaker.success-threshold` | `2` | successful calls that close it again |
+| `llm4s.reliability.deadline` | empty | the time all attempts of one call may take together; no limit when empty |
 | `llm4s.agent.enabled` | `true` | `false` registers no `llm4sAgent` (the `llm4sTools` bean stays) |
 | `llm4s.agent.id` | `assistant` | the agent's id, as its runs and traces name it |
 | `llm4s.agent.system-prompt` | empty | sent first on every model call of the agent; none when empty |
@@ -282,6 +289,21 @@ LlmResult<String> result = llm.tryComplete("What is 2+2?");
 ```
 
 `LlmException` and `LlmResult` are in `org.llm4s.javaapi` and are described in the [Java guide](java#handling-a-failure).
+
+The client sends a call once. To have it try again after a rate limit, a timeout, a network error or a 5xx, set how many
+attempts a call may make; to stop calling a provider that keeps failing, set the circuit breaker's threshold:
+
+```properties
+llm4s.reliability.retry.max-attempts=4
+llm4s.reliability.circuit-breaker.failure-threshold=5
+llm4s.reliability.deadline=2m
+```
+
+They apply to the `JLlmClient` bean, so to the template, the agent and the AI services too, with either way of
+[naming the provider](#which-providers). They mean what the Java builders' settings of the same names mean
+([retrying a failed call](java#retrying-a-failed-call)): a provider's `Retry-After` is waited for, and the deadline
+starts no further attempt but does not stop one that is running. A value out of range fails startup. A `JLlmClient` bean
+of your own does not read them.
 
 ### Asynchronous calls
 

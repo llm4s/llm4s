@@ -36,6 +36,41 @@ class ImageGenerationClientsTest
   def createResponse(statusCode: Int, body: String): HttpResponse =
     HttpResponse(statusCode = statusCode, body = body)
 
+  // What each client makes of a 429 with these `Retry-After` headers: the server's delay, or none
+  private val retryAfterCases: Seq[(Map[String, Seq[String]], Option[FiniteDuration])] = Seq(
+    Map("retry-after" -> Seq("30"))   -> Some(30.seconds),
+    Map("Retry-After" -> Seq("30"))   -> Some(30.seconds),
+    Map("retry-after" -> Seq("soon")) -> None,
+    Map.empty                         -> None
+  )
+
+  private def shouldCarryRetryAfter(
+    client: HttpClient => ImageGenerationClient,
+    http: Map[String, Seq[String]] => HttpClient
+  ) =
+    retryAfterCases.foreach { case (headers, expected) =>
+      withClue(s"$headers: ") {
+        val error = client(http(headers)).generateImage(prompt).left.value
+        error shouldBe a[ImageRateLimitError]
+        error.retryAfter shouldBe expected
+        error.isRetryable shouldBe true
+      }
+    }
+
+  private def rateLimitedPost(headers: Map[String, Seq[String]]): HttpClient = {
+    val http = stub[HttpClient]
+    (http.post _).when(*, *, *, *).returns(Success(createResponse(429, "Rate limit").withHeaders(headers)))
+    http
+  }
+
+  private def rateLimitedPostRaw(headers: Map[String, Seq[String]]): HttpClient = {
+    val http = stub[HttpClient]
+    (http.postRaw _)
+      .when(*, *, *, *)
+      .returns(Success(HttpRawResponse(429, "Rate limit".getBytes).withHeaders(headers)))
+    http
+  }
+
   val mockSuccessResponse = createResponse(200, """{"data":[{"b64_json":"base64data"}],"created":1234567890}""")
   val mockErrorResponse   = createResponse(400, """{"error":{"message":"Invalid request"}}""")
 
@@ -133,6 +168,10 @@ class ImageGenerationClientsTest
     val result = client.generateImage(prompt)
     result.isLeft shouldBe true
     result.left.value shouldBe a[ImageRateLimitError]
+  }
+
+  test("OpenAIImageClient should carry a 429's Retry-After, and none when it is missing or invalid") {
+    shouldCarryRetryAfter(new OpenAIImageClient(OpenAIConfig(apiKey = Secret("test-key")), _), rateLimitedPost)
   }
 
   test("OpenAIImageClient should validate prompt") {
@@ -311,6 +350,10 @@ class ImageGenerationClientsTest
     result.left.value shouldBe a[ImageRateLimitError]
   }
 
+  test("HuggingFaceClient should carry a 429's Retry-After, and none when it is missing or invalid") {
+    shouldCarryRetryAfter(new HuggingFaceClient(HuggingFaceConfig(apiKey = Secret("test-key")), _), rateLimitedPostRaw)
+  }
+
   test("HuggingFaceClient health check should return healthy") {
     val mockHttpClient = stub[HttpClient]
     val config         = HuggingFaceConfig(apiKey = Secret("test-key"))
@@ -416,6 +459,13 @@ class ImageGenerationClientsTest
     result.left.value shouldBe a[ImageRateLimitError]
   }
 
+  test("StableDiffusionClient should carry a 429's Retry-After, and none when it is missing or invalid") {
+    shouldCarryRetryAfter(
+      new StableDiffusionClient(StableDiffusionConfig(baseUrl = "http://localhost:7860"), _),
+      rateLimitedPost
+    )
+  }
+
   test("StableDiffusionClient should handle malformed JSON response") {
     val mockHttpClient = stub[HttpClient]
     val config         = StableDiffusionConfig(baseUrl = "http://localhost:7860")
@@ -515,6 +565,10 @@ class ImageGenerationClientsTest
     val result = client.generateImage(prompt)
     result.isLeft shouldBe true
     result.left.value shouldBe a[ImageRateLimitError]
+  }
+
+  test("StabilityAIClient should carry a 429's Retry-After, and none when it is missing or invalid") {
+    shouldCarryRetryAfter(new StabilityAIClient(StabilityAIConfig(apiKey = Secret("test-key")), _), rateLimitedPost)
   }
 
   test("StabilityAIClient should handle 402 Payment Required") {

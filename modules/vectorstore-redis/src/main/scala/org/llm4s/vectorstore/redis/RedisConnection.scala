@@ -11,22 +11,32 @@ import org.llm4s.error.{
   TimeoutError
 }
 import org.llm4s.types.Result
+import org.apache.commons.pool2.PooledObject
 import redis.clients.jedis.commands.ProtocolCommand
 import redis.clients.jedis.exceptions.{ JedisAccessControlException, JedisConnectionException, JedisDataException }
 import redis.clients.jedis.{
   CommandArguments,
+  Connection,
+  ConnectionFactory,
+  ConnectionPool,
+  ConnectionPoolConfig,
   DefaultJedisClientConfig,
+  DefaultJedisSocketFactory,
   HostAndPort,
-  RedisClient,
+  JedisSocketFactory,
   RedisProtocol,
+  SSLSocketWrapper,
   SslOptions
 }
 
-import java.net.SocketTimeoutException
+import java.net.{ Socket, SocketTimeoutException }
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.{ ScheduledThreadPoolExecutor, TimeUnit }
+import java.util.concurrent.atomic.AtomicBoolean
+import javax.net.ssl.SSLSocket
 import scala.concurrent.duration.FiniteDuration
 import scala.jdk.CollectionConverters.*
-import scala.util.{ Try, Using }
+import scala.util.{ Failure, Try, Using }
 
 /** One RESP2 reply, as [[RedisVectorStore]] reads it. */
 private[redis] enum RedisReply {
@@ -82,14 +92,28 @@ private[redis] trait RedisConnection {
   def close(): Unit
 }
 
-/** A [[RedisConnection]] over a Jedis [[redis.clients.jedis.RedisClient]], which pools connections. */
-final private[redis] class JedisConnection(client: RedisClient, endpoint: String, timeout: FiniteDuration)
+/** A [[RedisConnection]] over a pool of Jedis connections. Each command or pipeline has `timeout`, sending included. */
+final private[redis] class JedisConnection(pool: ConnectionPool, endpoint: String, timeout: FiniteDuration)
     extends RedisConnection {
 
   import JedisConnection.*
 
+  // Ends the exchanges whose time is up. Its thread starts with the first exchange
+  private val deadlines = {
+    val executor = new ScheduledThreadPoolExecutor(
+      1,
+      (task: Runnable) => {
+        val thread = new Thread(task, "llm4s-redis-timeout")
+        thread.setDaemon(true)
+        thread
+      }
+    )
+    executor.setRemoveOnCancelPolicy(true)
+    executor
+  }
+
   override def execute(command: Seq[Array[Byte]]): Result[RedisReply] =
-    Try(client.executeCommand(arguments(command))).toEither match {
+    exchange(_.executeCommand(arguments(command))) match {
       case Right(reply) => Right(fromJedis(reply))
       case Left(e)      => toReplyOrError(e, endpoint, timeout)
     }
@@ -97,20 +121,50 @@ final private[redis] class JedisConnection(client: RedisClient, endpoint: String
   override def pipeline(commands: Seq[Seq[Array[Byte]]]): Result[Seq[RedisReply]] =
     if (commands.isEmpty) Right(Seq.empty)
     else
-      Try {
-        Using.resource(client.pipelined()) { p =>
-          commands.foreach(c => p.sendCommand(arguments(c)))
-          p.syncAndReturnAll().asScala.toSeq.map(fromJedis)
-        }
-      }.toEither.left.map(e => failure(e, endpoint, timeout))
+      exchange { connection =>
+        commands.foreach(c => connection.sendCommand(arguments(c)))
+        connection.getMany(commands.size).asScala.toSeq.map(fromJedis)
+      }.left.map(e => failure(e, endpoint, timeout))
 
-  override def close(): Unit = client.close()
+  /**
+   * Runs `run` on a pooled connection, and closes that connection when `timeout` is up, which ends a send or a read
+   * that is blocked. The socket's own timeout covers one read, and no send: without this, a call to a server that stops
+   * reading blocks until the operating system gives up on the connection (#4425).
+   */
+  private def exchange[A](run: Connection => A): Either[Throwable, A] =
+    Try(Using.resource(pool.getResource) { connection =>
+      // set by whichever is first, the exchange or its deadline, so a connection back in the pool is never closed
+      val ended = new AtomicBoolean(false)
+      val deadline = deadlines.schedule(
+        (() => if (ended.compareAndSet(false, true)) connection.forceDisconnect()): Runnable,
+        DurationRounding.ceilMillis(timeout),
+        TimeUnit.MILLISECONDS
+      )
+      val result = Try(run(connection))
+      deadline.cancel(false): Unit
+      if (ended.compareAndSet(false, true)) result.get
+      else {
+        connection.setBroken() // the deadline may only now be closing it
+        result.recoverWith { case e: JedisConnectionException =>
+          Failure(new JedisConnectionException(new SocketTimeoutException(e.getMessage)))
+        }.get
+      }
+    }).toEither
+
+  /** Closes the pool. An exchange that is still running keeps its deadline. */
+  override def close(): Unit = {
+    pool.close()
+    deadlines.shutdown()
+  }
 }
 
 private[redis] object JedisConnection {
 
   /** The Jedis client settings for `config`: timeouts, TLS, database, and the user and password it holds. */
-  private[redis] def clientConfig(config: RedisConfig): redis.clients.jedis.JedisClientConfig = {
+  private[redis] def clientConfig(
+    config: RedisConfig,
+    tls: SslOptions = SslOptions.defaults()
+  ): redis.clients.jedis.JedisClientConfig = {
     // rounded up: Jedis and the socket read 0 as no timeout, so a timeout under 1 ms must not become 0 (#3935)
     val millis = DurationRounding.ceilMillisInt(config.timeout)
     val base = DefaultJedisClientConfig
@@ -120,26 +174,71 @@ private[redis] object JedisConnection {
       .connectionTimeoutMillis(millis)
       .socketTimeoutMillis(millis)
       .clientName("llm4s-vectorstore")
-    val secured  = if (config.tls) base.sslOptions(SslOptions.defaults()) else base
+    val secured  = if (config.tls) base.sslOptions(tls) else base
     val withUser = config.username.fold(secured)(secured.user)
     config.password.fold(withUser)(p => withUser.password(p.reveal)).build()
   }
 
-  /** A Jedis client for `config`'s server, speaking RESP2. No connection is opened until the first command. */
-  def apply(config: RedisConfig): Result[JedisConnection] =
+  /** A pool of connections to `config`'s server, speaking RESP2. None is opened until the first command. */
+  def apply(config: RedisConfig, tls: SslOptions = SslOptions.defaults()): Result[JedisConnection] =
     Try {
-      RedisClient
-        .builder()
-        .hostAndPort(new HostAndPort(config.host, config.port))
-        .clientConfig(clientConfig(config))
-        .build()
+      val opener   = sockets(config, tls)
+      val settings = clientConfig(config, tls)
+      // a socket factory of its own for every connection, so that each opens one socket
+      val connections = new ConnectionFactory(opener, settings) {
+        override def makeObject(): PooledObject[Connection] = new ConnectionFactory(once(opener), settings).makeObject()
+      }
+      new ConnectionPool(connections, new ConnectionPoolConfig())
     }.toEither.left
       .map(e =>
         ConfigurationError(
           s"Cannot create a Redis client for ${config.host}:${config.port}: ${Redaction.scrubKnown(e.getMessage)}"
         )
       )
-      .map(client => new JedisConnection(client, s"${config.host}:${config.port}", config.timeout))
+      .map(pool => new JedisConnection(pool, s"${config.host}:${config.port}", config.timeout))
+
+  /** Opens the sockets as Jedis does by itself, but a TLS one as a [[TlsSocket]]. */
+  private def sockets(config: RedisConfig, tls: SslOptions): JedisSocketFactory = {
+    val server = new HostAndPort(config.host, config.port)
+    val tcp    = new DefaultJedisSocketFactory(server, clientConfig(config.withTls(false)))
+    if (config.tls) () => overTls(tcp.createSocket(), server, tls) else tcp
+  }
+
+  /**
+   * Opens one socket and no other. A Jedis connection whose socket was closed opens a new one for its next command, so a
+   * pipeline whose time is up between two commands would send the rest there: without a deadline, and before `AUTH` and
+   * `SELECT`, so to database 0.
+   */
+  private def once(sockets: JedisSocketFactory): JedisSocketFactory = {
+    val opened = new AtomicBoolean(false)
+    () =>
+      if (opened.compareAndSet(false, true)) sockets.createSocket()
+      else throw new JedisConnectionException("The connection is closed")
+  }
+
+  private def overTls(plain: Socket, server: HostAndPort, tls: SslOptions): Socket =
+    Try {
+      // creating the context also sets, in the parameters, that the certificate must name this server
+      val context = tls.createSslContext()
+      val secured = context.getSocketFactory.createSocket(plain, server.getHost, server.getPort, true)
+      val socket  = new TlsSocket(secured.asInstanceOf[SSLSocket], plain)
+      socket.setSSLParameters(tls.getSslParameters)
+      socket
+    }.recoverWith { case e =>
+      plain.close()
+      Failure(new JedisConnectionException("Failed to create socket.", e))
+    }.get
+
+  /**
+   * A TLS socket that closes the socket under it first. Closing only the TLS one would wait for the server's answer, up
+   * to the read timeout, and keep a blocked send, and every later deadline, waiting too.
+   */
+  final private class TlsSocket(secured: SSLSocket, plain: Socket) extends SSLSocketWrapper(secured, plain) {
+    override def close(): Unit = {
+      Try(plain.close()): Unit
+      super.close()
+    }
+  }
 
   /** A raw command: its name, then its arguments. */
   private def arguments(command: Seq[Array[Byte]]): CommandArguments = {

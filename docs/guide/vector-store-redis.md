@@ -87,7 +87,10 @@ How it maps onto Redis:
 
 - **Records**: each record is a hash at `<keyPrefix><id>`, holding the ID, the content, the metadata as a JSON object,
   the vector as little-endian `FLOAT32` bytes, a write sequence number, and the metadata again as encoded tags.
-  `upsert` and `upsertBatch` are one pipeline of `DEL` and `HSET` per record, so an upsert replaces the whole record.
+  `upsert` and `upsertBatch` send a `DEL` and an `HSET` per record, so an upsert replaces the whole record. A batch goes
+  in pipelines of at most 500 records and stops at the first pipeline that fails. The records before that pipeline stay
+  written, and some of the records in it may be written too. After a timeout an old record can even be gone, when its
+  `DEL` was done and its `HSET` was not. Send the batch again after a failure: that is safe, and writes every record.
   A record whose size differs from the index's is refused before anything is sent.
 - **Index**: created on the first upsert when it does not exist (`FT.CREATE ... ON HASH PREFIX 1 <keyPrefix>`), with
   the `VECTOR` field (`embedding`: the configured algorithm, distance and size), a sortable `NUMERIC` field for write
@@ -104,7 +107,10 @@ How it maps onto Redis:
   empty `In` matches nothing and is answered without a query.
 - **Deletes**: `delete` and `deleteBatch` are one `DEL`. `deleteByPrefix` walks the store's keys with `SCAN`;
   `deleteByFilter` deletes the matching records a page at a time. Both return the number deleted.
-- **Errors**: a connection failure is a `NetworkError` (a `TimeoutError` when the server does not answer in time),
+- **Timeout**: `timeout` limits each command or pipeline as a whole: sending it, waiting, and reading the reply. When the
+  time is up the store closes that connection, and the next call opens a new one. Waiting for a free connection is not
+  included: a store has at most 8, so with more calls at once a call can take longer.
+- **Errors**: a connection failure is a `NetworkError` (a `TimeoutError` when the time is up),
   refused credentials (`NOAUTH`, `WRONGPASS`, `NOPERM`) an `AuthenticationError`, and any other error reply a
   `ProcessingError` with the server's message.
 
@@ -115,7 +121,10 @@ index is created without `SORTABLE`, which it refuses), while `count` and `stats
 
 Limits to know: `Contains` needs the Redis Query Engine 2.6 or later. A wildcard expands to at most
 `search-max-prefix-expansions` distinct values (200 by default), so `Contains` over a key with more distinct values than that may miss records. A search reply holds at most
-`search-max-search-results` records (10,000 by default), which bounds `topK` and `list`'s `offset + limit`. The store
+`search-max-search-results` records (10,000 by default), which bounds `topK` and `list`'s `offset + limit`. `count`,
+`list` and `deleteByFilter` lift the server's query time limit (`search-timeout`, 500 ms by default) for their queries,
+since past it Redis answers with what it found so far and no error; they stay bounded by the store's `timeout`.
+`search` keeps the limit, so on a slow server a search may return fewer matches than `topK`. The store
 connects to one standalone server, not a cluster, and the Redis Query Engine indexes only database 0 on most
 deployments. `deleteByPrefix` and `clear()` scan the keyspace. Without `tls` the password crosses the network in clear
 text: keep that to a trusted network. `RedisVectorStoreSpec` and `ValkeyVectorStoreSpec` in `modules/it` (`@Docker`

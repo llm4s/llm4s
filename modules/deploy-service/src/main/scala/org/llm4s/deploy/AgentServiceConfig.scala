@@ -41,7 +41,7 @@ final case class ExampleSchedule(
  *   agent   { id = "assistant", model = "demo", toolDelay = 2 seconds }  # LLM4S_SERVICE_MODEL, LLM4S_SERVICE_TOOL_DELAY
  *   agent.approval = false                                                 # LLM4S_SERVICE_APPROVAL
  *   agui    { keepAlive = 15 seconds }
- *   a2a     { url = "http://localhost:8080/a2a" }                          # LLM4S_SERVICE_A2A_URL
+ *   a2a     { url = "http://localhost:8080/a2a", keepAlive = 3 seconds }   # LLM4S_SERVICE_A2A_URL
  *   maxBodyBytes = 10 MiB                                                  # LLM4S_SERVICE_MAX_BODY_BYTES
  *   events  { wait = 15 seconds, pageSize = 100 }
  *   relay   { mode = "off", key = ... }                                    # LLM4S_SERVICE_RELAY, LLM4S_SERVICE_RELAY_KEY
@@ -70,12 +70,13 @@ final case class ExampleSchedule(
  * @param schedule       the schedule the service creates at start; `None` when no `cron` is set
  * @param approval       whether each tool call waits for a person's approval, so a run suspends on it: the demo model's
  *                       `pause`, and a front end's own tools
- * @param aguiKeepAlive  how often an AG-UI response, or a streamed A2A one, sends a keep-alive comment, which also finds
- *                       a client that left
+ * @param aguiKeepAlive  how often an AG-UI response sends a keep-alive comment, which also finds a client that left
  * @param maxBodyBytes   the longest body a POST route reads; a longer one is answered `413` and is not parsed
  * @param relay          how the runs' live events are relayed between the instances that share the store, so that
  *                       `GET /agui/runs/{entryId}` brings a queued run's text as it is written; `None` for no relay
  * @param a2aUrl         the URL of `POST /a2a` as A2A clients reach it, which the agent card names
+ * @param a2aKeepAlive   how often a streamed A2A response sends a keep-alive comment, which also finds a client that
+ *                       left
  */
 final case class AgentServiceConfig(
   agentId: AgentId,
@@ -90,7 +91,8 @@ final case class AgentServiceConfig(
   aguiKeepAlive: FiniteDuration = 15.seconds,
   maxBodyBytes: Int = AgentServiceConfig.DefaultMaxBodyBytes,
   a2aUrl: String = AgentServiceConfig.DefaultA2aUrl,
-  relay: Option[RelayProtection] = None
+  relay: Option[RelayProtection] = None,
+  a2aKeepAlive: FiniteDuration = AgentServiceConfig.DefaultA2aKeepAlive
 ):
   // built in code too, not only by `load`: no event stream may stay silent long enough for the write timeout.
   // A thrown `require`, not a `Result`, deliberately: this is an unpublished example, `load` already returns these
@@ -103,6 +105,10 @@ final case class AgentServiceConfig(
   require(
     AgentServiceConfig.withinWriteTimeout(aguiKeepAlive),
     s"aguiKeepAlive must be at most ${AgentServiceConfig.MaxSilence}, was $aguiKeepAlive"
+  )
+  require(
+    AgentServiceConfig.withinWriteTimeout(a2aKeepAlive),
+    s"a2aKeepAlive must be at most ${AgentServiceConfig.MaxSilence}, was $a2aKeepAlive"
   )
   require(maxBodyBytes >= 1, s"maxBodyBytes must be at least 1, was $maxBodyBytes")
 
@@ -119,8 +125,9 @@ object AgentServiceConfig:
   val WriteTimeout: FiniteDuration = 30.seconds
 
   /**
-   * The longest `events.wait` and `agui.keepAlive`: half the write timeout. A keep-alive follows a wait plus a store
-   * read and its own write (`GET /runs/{entryId}/events`), so a wait just under the timeout could still exceed it.
+   * The longest `events.wait`, `agui.keepAlive` and `a2a.keepAlive`: half the write timeout. A keep-alive follows a
+   * wait plus a store read and its own write (`GET /runs/{entryId}/events`), so a wait just under the timeout could
+   * still exceed it.
    */
   val MaxSilence: FiniteDuration = WriteTimeout / 2
 
@@ -134,6 +141,13 @@ object AgentServiceConfig:
 
   /** `a2a.url` when the configuration does not set it. Defined before [[default]], which is built with it. */
   val DefaultA2aUrl: String = "http://localhost:8080/a2a"
+
+  /**
+   * `a2a.keepAlive` when the configuration does not set it: below the 5 seconds without data after which the official
+   * Python client (`a2a-sdk`, with `httpx`'s default timeout) gives up on a stream. Defined before [[default]], which is
+   * built with it.
+   */
+  val DefaultA2aKeepAlive: FiniteDuration = 3.seconds
 
   /** The defaults of `reference.conf`, for tests that build a service in code. */
   val default: AgentServiceConfig =
@@ -151,6 +165,14 @@ object AgentServiceConfig:
         field(name)(c.getDuration(name).toNanos.nanos).flatMap { d =>
           Either.cond(d >= Duration.Zero, d, invalid(s"$Path.$name", s"must not be negative, was $d"))
         }
+      def keepAlive(name: String, default: FiniteDuration): Result[FiniteDuration] =
+        if !c.hasPath(name) then Right(default)
+        else
+          for
+            every <- duration(name)
+            _     <- Either.cond(every > Duration.Zero, (), invalid(s"$Path.$name", s"must be positive, was $every"))
+            _     <- belowWriteTimeout(name, every)
+          yield every
       for
         rawId    <- field("agent.id")(c.getString("agent.id"))
         agentId  <- AgentId.of(rawId).left.map(e => invalid(s"$Path.agent.id", e.message))
@@ -171,12 +193,8 @@ object AgentServiceConfig:
         schedule <- scheduleOf(c)
         approval <-
           if c.hasPath("agent.approval") then field("agent.approval")(c.getBoolean("agent.approval")) else Right(false)
-        keepAlive <-
-          if !c.hasPath("agui.keepAlive") then Right(15.seconds)
-          else duration("agui.keepAlive")
-        _ <- Either
-          .cond(keepAlive > Duration.Zero, (), invalid(s"$Path.agui.keepAlive", s"must be positive, was $keepAlive"))
-        _ <- belowWriteTimeout("agui.keepAlive", keepAlive)
+        aguiKeepAlive <- keepAlive("agui.keepAlive", 15.seconds)
+        a2aKeepAlive  <- keepAlive("a2a.keepAlive", DefaultA2aKeepAlive)
         maxBody <-
           if !c.hasPath("maxBodyBytes") then Right(DefaultMaxBodyBytes.toLong)
           else field("maxBodyBytes")(c.getBytes("maxBodyBytes").longValue)
@@ -198,10 +216,11 @@ object AgentServiceConfig:
         webhook,
         schedule,
         approval,
-        keepAlive,
+        aguiKeepAlive,
         maxBody.toInt,
         a2aUrl,
-        relay
+        relay,
+        a2aKeepAlive
       )
     }
 
