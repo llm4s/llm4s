@@ -704,7 +704,7 @@ object TraceEvent {
    * @param provider the canonical id of the provider called (`openai`, `voyage`, ...), when known
    * @param duration how long the call took; the event's `timestamp` is its end
    * @param span where the call sits in a trace (#4416): an [[org.llm4s.llmconnect.EmbeddingClient]] called inside a
-   *             [[TraceScope]] - a RAG query's `rag.embedding` stage - places it under the scope's span
+   *             [[TraceScope]] places it under the scope's span
    */
   final case class EmbeddingUsageRecorded private (
     usage: EmbeddingUsage,
@@ -850,8 +850,8 @@ object TraceEvent {
    * @param totalCostUsd Optional accumulated cost in USD
    * @param stageDurations How long each stage took, by name (a RAG query's `rewrite`, `embedding`, `search`,
    *                       `rerank`, `answer`); empty when not measured
-   * @param span where the operation sits in a trace (#4416): a traced RAG query is the root of its own trace, or a
-   *             child of the caller's [[TraceScope]], and its stages and model calls are placed under it
+   * @param span where the operation sits in a trace (#4416), when whoever emits it places it; `None` leaves it on its
+   *             own
    */
   final case class RAGOperationCompleted private (
     operation: String,
