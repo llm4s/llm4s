@@ -38,6 +38,7 @@ import scala.util.{ Failure, Success, Try, Using }
  * restarted), or a stdio server's process has exited and been started again, the client runs the handshake again
  * and retries the request once (#3072). Only those requests are retried: the server refused them or never
  * received them, so none had run. A request that failed in any other way may have run and is never re-sent.
+ * When that handshake fails, the next request runs it again, and is sent only once one has succeeded (#4433).
  *
  * == Thread safety ==
  * The handshake and lost-session recovery are serialised, so concurrent requests that lose one session share one
@@ -61,7 +62,7 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
   private val closesEnded                = new AtomicLong(0)
   private val closeLock                  = new ReentrantLock // held while a transport is being closed
   private val sessionLock                = new ReentrantLock
-  private var sessionEpoch               = 0L                // guarded by sessionLock
+  @volatile private var sessionEpoch     = 0L                // written holding sessionLock
   private var lastRecovery: Result[Unit] = Right(())         // shared with waiters; guarded by sessionLock
   @volatile private var toolHints: Map[String, ToolHints] = Map.empty
   @volatile private var outputSchemas: Map[String, Value] = Map.empty
@@ -209,10 +210,13 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
     withSessionLock[Unit] {
       if (initialized) Right(())
       else if (closesDone < closesSeen || closesBegun.get != closesSeen) Left(wasClosed)
-      else
+      else {
+        // It may still name a transport closed since, and this handshake can fail and leave its own transport open
+        ready = None
         connect(closesSeen)
           .flatMap { case (transportImpl, response) => completeHandshake(transportImpl, response) }
           .map(_ => recovered(Right(())))
+      }
     }
   }
 
@@ -288,6 +292,9 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
    * handshake again on the same transport and sends a fresh request once more. Only an [[MCPSessionLost]] is
    * retried: the server refused that request or never received it, so it did not run. Any other failure, which a
    * request that may have run can end in, is returned as it is.
+   *
+   * After a handshake that failed or was interrupted the request waits for a new one (#4433): the transport may be open
+   * all the same, on a session the server does not count as initialised.
    */
   private def sendRecovering(
     transportImpl: MCPTransportImpl,
@@ -299,17 +306,26 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
     // If another call recovers, or initialize() runs, and the new session expires too before this request is sent,
     // recover() skips the handshake and this request's one retry fails. That needs two expiries within one
     // request's window, and MCPSessionLost means the server did not run the request, so nothing runs twice.
-    withSessionLock[Long](Right(sessionEpoch)).flatMap { epoch =>
-      sendCancelling(transportImpl, newRequest()) match {
-        case Left(lost: MCPSessionLost) =>
-          for {
-            _ <- recover(transportImpl, epoch, lost)
-            // the server that came back may declare less than the one that was lost
-            _        <- needs.fold[Result[Unit]](Right(()))(declared)
-            response <- sendCancelling(transportImpl, newRequest())
-          } yield response
-        case other => other
-      }
+    val asked = sessionEpoch
+    withSessionLock[(Long, Boolean)] {
+      val unfinished = ready.isEmpty
+      // A handshake that failed while this request waited for the lock is this request's too. Else each of many requests
+      // would run its own after the one before it
+      Right((if (unfinished && lastRecovery.isLeft) asked else sessionEpoch) -> unfinished)
+    }.flatMap { case (epoch, unfinished) =>
+      def sendAfterHandshake(reason: String) =
+        for {
+          _ <- recover(transportImpl, epoch, reason)
+          // the server that came back may declare less than the one that was lost
+          _        <- needs.fold[Result[Unit]](Right(()))(declared)
+          response <- sendCancelling(transportImpl, newRequest())
+        } yield response
+      if (unfinished) sendAfterHandshake("the last handshake did not finish")
+      else
+        sendCancelling(transportImpl, newRequest()) match {
+          case Left(lost: MCPSessionLost) => sendAfterHandshake(lost.message)
+          case other                      => other
+        }
     }
 
   /**
@@ -321,14 +337,14 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
    * that is no longer its transport, and one opened here for a call that is about to fail would never be closed. Nor is
    * a success on another transport shared then, but a failure is: one over the protocol version closes the transport.
    */
-  private def recover(transportImpl: MCPTransportImpl, seenEpoch: Long, lost: MCPSessionLost): Result[Unit] =
+  private def recover(transportImpl: MCPTransportImpl, seenEpoch: Long, reason: String): Result[Unit] =
     withSessionLock[Unit] {
       val current = transport.exists(_ eq transportImpl)
       if (sessionEpoch != seenEpoch && (current || lastRecovery.isLeft)) lastRecovery
       else if (!current)
         Left(SimpleError(s"MCP client for ${config.name} was closed during the call"))
       else {
-        logger.warn(s"MCP server ${config.name}: ${lost.message}; running the handshake again and retrying once")
+        logger.warn(s"MCP server ${config.name}: $reason; running the handshake again")
         ready = None
         val outcome = greet(transportImpl).flatMap(completeHandshake(transportImpl, _))
         outcome match {

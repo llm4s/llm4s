@@ -46,9 +46,9 @@ class A2aRoutesHttpSpec extends AnyFlatSpec with TestTimeLimit with Matchers wit
   private val MaxBody   = 1024
   private val plain     = new ServiceFixture(toolDelay = 20.millis, maxBodyBytes = MaxBody)
   private val approving = new ServiceFixture(toolDelay = 20.millis, approval = true)
-  private val slow      = new ServiceFixture(toolDelay = 1.second, aguiKeepAlive = 50.millis)
+  private val slow      = new ServiceFixture(toolDelay = 1.second, a2aKeepAlive = 50.millis)
   // its turn outlasts `eventually`, so only a cancelled turn ends in time
-  private val stuck    = new ServiceFixture(toolDelay = 30.seconds, aguiKeepAlive = 50.millis)
+  private val stuck    = new ServiceFixture(toolDelay = 30.seconds, a2aKeepAlive = 50.millis)
   private val fixtures = Seq(plain, approving, slow, stuck)
 
   private val plainAt     = new Instance(plain)

@@ -491,7 +491,8 @@ Every call that talks to a server returns a `Result`; none throws.
 - **Lost sessions.** When a server answers 404 for the client's session (it expired, or the server restarted), or a
   stdio server's process has exited and been started again, the client runs the handshake again and retries the
   request once. Only those requests are retried, since the server never ran them; a request that failed in any other
-  way may have run, and is never sent twice.
+  way may have run, and is never sent twice. If that handshake fails, so does the call; the next one runs the
+  handshake again before it is sent.
 - **Interrupts.** An interrupted `initialize()` or `getTools()` returns `Left(CancelledError)`, and an interrupted
   tool call is reported as `ToolCallError.Cancelled`, never as a failed tool. Either way the interrupt flag stays set.
 - **Giving up on a call.** When a request times out or its thread is interrupted, the client sends the server

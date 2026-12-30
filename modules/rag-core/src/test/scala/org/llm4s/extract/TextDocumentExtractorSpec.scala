@@ -28,6 +28,19 @@ class TextDocumentExtractorSpec extends AnyFlatSpec with Matchers {
     extractor.extract(html.getBytes(UTF_8), "page").value.text shouldBe "Visible"
   }
 
+  it should "detect the content after a UTF-8 byte-order mark" in {
+    def bom(text: String) = Array(0xef, 0xbb, 0xbf).map(_.toByte) ++ text.getBytes(UTF_8)
+    Seq(
+      "<!DOCTYPE html><html><body><p>Visible</p></body></html>",
+      "<html><body><script>x()</script><p>Visible</p></body></html>"
+    ).foreach { page =>
+      mime("page", bom(page)) shouldBe "text/html"
+      extractor.extract(bom(page), "page").value.text shouldBe "Visible"
+    }
+    mime("page", bom("%PDF-1.7")) shouldBe "application/pdf"
+    mime("page", bom("plain words")) shouldBe "text/plain"
+  }
+
   it should "read a text file whose extension it does not know, in UTF-8, Latin-1 or UTF-16" in {
     Seq("build.sbt", "run.sh", "Main.java", "conf.yaml", "LICENSE", "").foreach { name =>
       withClue(name)(mime(name, "val a = 1\n".getBytes(UTF_8)) shouldBe "text/plain")

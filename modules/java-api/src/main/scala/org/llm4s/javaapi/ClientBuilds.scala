@@ -35,8 +35,8 @@ import scala.jdk.DurationConverters.*
  * the descriptor itself, which also infers the catalogue's provider from the base URL's host - so the same values give
  * the same config either way (`ClientBuildersSpec` compares them). Sizes and timeouts the caller set are then applied
  * with the config's `with` setters.
- * The client then comes from [[Llm4s.createClient]], with the collector the builder was given, as for a config a
- * caller made.
+ * The client then comes from what [[Llm4s.createClient]] calls, with the collector the builder was given, as for a
+ * config a caller made, and with the retries, circuit breaker and deadline the builder was given (#4502).
  *
  * Every check of the caller's values is a [[org.llm4s.error.ValidationError ValidationError]] naming the builder's field, so a Java caller reads one
  * kind, `VALIDATION`, for anything it set wrong or left out.
@@ -205,7 +205,16 @@ private[javaapi] object ClientBuilds {
 
   /** The client for `config`, reporting to the builder's collector, or the first thing wrong with what it was told. */
   private def client(config: Result[ProviderConfig], s: ClientSettings): LlmResult[JLlmClient] =
-    config.flatMap(c => network(s.network).map(c.withNetwork)).fold(LlmResult.failure, Llm4s.createClient(_, s.metrics))
+    (for {
+      c       <- config
+      network <- network(s.network)
+      reliability <- FacadeInternals.reliability(
+        s.reliability.retry,
+        s.reliability.circuitBreaker,
+        s.reliability.deadline
+      )
+    } yield FacadeInternals.createClient(c.withNetwork(network), s.metrics, reliability))
+      .fold(LlmResult.failure, identity)
 
   /**
    * The proxy and TLS settings the builder was given, as `llm4s.http` gives them to a configured provider: a proxy URL
@@ -291,10 +300,24 @@ private[javaapi] object ClientBuilds {
   /** The longest duration a `FiniteDuration` holds: `Long.MaxValue` nanoseconds, about 292 years. */
   private val Longest: Duration = Duration.ofNanos(Long.MaxValue)
 
-  private def positive(field: String, value: Duration): Result[Option[FiniteDuration]] =
+  /** `value`, if set, which must be more than zero. */
+  private[javaapi] def positive(field: String, value: Duration): Result[Option[FiniteDuration]] =
     Option(value) match {
       case Some(d) if d.isNegative || d.isZero => invalid(field, s"must be more than zero, got $d")
       case Some(d) if d.compareTo(Longest) > 0 => invalid(field, s"must be at most $Longest, got $d")
       case other                               => Right(other.map(_.toScala))
     }
+
+  /** `value`, which must be set and may be zero. */
+  private[javaapi] def notNegative(field: String, value: Duration): Result[FiniteDuration] =
+    Option(value) match {
+      case None                                => Left(ValidationError.required(field))
+      case Some(d) if d.isNegative             => invalid(field, s"must not be negative, got $d")
+      case Some(d) if d.compareTo(Longest) > 0 => invalid(field, s"must be at most $Longest, got $d")
+      case Some(d)                             => Right(d.toScala)
+    }
+
+  /** `value`, which must be at least 1. */
+  private[javaapi] def atLeastOne(field: String, value: Int): Result[Int] =
+    if (value >= 1) Right(value) else invalid(field, s"must be at least 1, got $value")
 }

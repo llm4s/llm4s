@@ -107,7 +107,7 @@ llm4s/
 │   ├── openai-compatible/     # One SDK-free chat-completions client: DeepSeek, Z.ai, OpenRouter, Mistral, Cohere, xAI, generic (published)
 │   ├── providers/             # Community provider modules, one `llm4s-<name>` each (published)
 │   │   ├── voyage/            # Voyage AI embedding provider
-│   │   ├── bedrock/           # AWS Bedrock chat provider + AWS SDK bedrockruntime (Converse, ConverseStream)
+│   │   ├── bedrock/           # AWS Bedrock chat (Converse, ConverseStream) + embedding provider (Titan V2, Cohere) + AWS SDK bedrockruntime
 │   │   ├── jina/              # Jina AI embedding provider (typed JinaTask)
 │   │   ├── jev/               # Jev decision client (TypeSafe System One: typed Noul/Choice/Score questions); not an LLMClient
 │   │   ├── cohere/            # Cohere embedding provider, native /v2/embed (typed CohereInputType)

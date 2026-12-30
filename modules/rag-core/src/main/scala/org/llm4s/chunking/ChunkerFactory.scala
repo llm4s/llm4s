@@ -172,17 +172,23 @@ object ChunkerFactory {
 
   /**
    * Detect if text appears to be markdown.
+   *
+   * The patterns are CommonMark's, as [[MarkdownChunker]] reads them: a heading or a fence is indented by at most
+   * three spaces, a fence may be tildes as well as backticks, and an ordered-list marker may be `1)` as well as `1.`
+   * (#4453). Every one of them is anchored and takes its run of a single character possessively, so a long line of
+   * spaces or tildes cannot make it backtrack (#4275, #4302).
    */
   private def detectMarkdown(text: String): Boolean = {
     // Check for common markdown patterns
     val hasCodeBlock    = text.contains("```")
-    val hasHeading      = text.linesIterator.exists(_.matches("""^#{1,6}\s+\S.*"""))
+    val hasTildeFence   = text.linesIterator.exists(_.matches("""^ {0,3}~{3,}+.*"""))
+    val hasHeading      = text.linesIterator.exists(_.matches("""^ {0,3}#{1,6}\s+\S.*"""))
     val hasListItems    = text.linesIterator.exists(_.matches("""^[\s]*[-*+]\s+\S.*"""))
-    val hasNumberedList = text.linesIterator.exists(_.matches("""^[\s]*\d+\.\s+\S.*"""))
+    val hasNumberedList = text.linesIterator.exists(_.matches("""^[\s]*\d+[.)]\s+\S.*"""))
     val hasLinks        = text.contains("](")
     val hasImages       = text.contains("![")
 
-    hasCodeBlock || hasHeading || hasListItems || hasNumberedList || hasLinks || hasImages
+    hasCodeBlock || hasTildeFence || hasHeading || hasListItems || hasNumberedList || hasLinks || hasImages
   }
 
   /**

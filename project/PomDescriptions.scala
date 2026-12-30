@@ -40,7 +40,7 @@ object PomDescriptions {
     "llm4s-azure-identity" ->
       "Microsoft Entra ID for LLM4S's Azure OpenAI provider: keyless DefaultAzureCredential or any TokenCredential.",
     "llm4s-bedrock" ->
-      "AWS Bedrock chat provider for LLM4S, using the Converse and ConverseStream APIs.",
+      "AWS Bedrock chat and embedding provider for LLM4S, using the Converse, ConverseStream and InvokeModel APIs.",
     "llm4s-capabilities" ->
       "Capability-typed LLM4S clients: check a model's capabilities once, and passing a client not checked for one fails to compile.",
     "llm4s-cohere" ->

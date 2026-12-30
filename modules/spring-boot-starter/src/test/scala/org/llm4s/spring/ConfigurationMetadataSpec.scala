@@ -63,12 +63,12 @@ class ConfigurationMetadataSpec extends AnyFlatSpec with Matchers {
     }
   }
 
-  it should "give each property the default it binds to, and none for an empty string" in {
+  it should "give each property the default it binds to, and none for an empty string or an unset one" in {
     properties.foreach { case (name, (_, default)) =>
       withClue(name) {
         val listedDefault = listed(name).obj.get("defaultValue")
         default match {
-          case ""                                => listedDefault shouldBe None
+          case "" | null                         => listedDefault shouldBe None
           case b: Boolean                        => listedDefault shouldBe Some(ujson.Bool(b))
           case i: Int                            => listedDefault shouldBe Some(ujson.Num(i))
           case d: Duration                       => listedDefault.map(_.str) shouldBe Some(s"${d.getSeconds}s")
@@ -106,6 +106,9 @@ class ConfigurationMetadataSpec extends AnyFlatSpec with Matchers {
       "llm4s",
       "llm4s.async",
       "llm4s.health",
+      "llm4s.reliability",
+      "llm4s.reliability.retry",
+      "llm4s.reliability.circuit-breaker",
       "llm4s.agent",
       "llm4s.ai-services"
     )

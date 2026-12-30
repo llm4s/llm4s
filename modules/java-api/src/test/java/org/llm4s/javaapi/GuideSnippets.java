@@ -1,6 +1,7 @@
 package org.llm4s.javaapi;
 
 import java.util.Arrays;
+import java.time.Duration;
 
 import java.util.List;
 import java.util.Optional;
@@ -13,6 +14,7 @@ import java.util.concurrent.Flow;
 import org.llm4s.javaapi.CompletionStream;
 import org.llm4s.javaapi.ConversationBuilder;
 import org.llm4s.javaapi.FakeLlmClient;
+import org.llm4s.javaapi.JCircuitBreaker;
 import org.llm4s.javaapi.JCompletion;
 import org.llm4s.javaapi.JCompletionOptions;
 import org.llm4s.javaapi.JContextWindow;
@@ -22,6 +24,7 @@ import org.llm4s.javaapi.JEmbeddings;
 import org.llm4s.javaapi.JGuardrails;
 import org.llm4s.javaapi.JLlmClient;
 import org.llm4s.javaapi.JReasoningEffort;
+import org.llm4s.javaapi.JRetry;
 import org.llm4s.javaapi.JTool;
 import org.llm4s.javaapi.JToolArgs;
 import org.llm4s.javaapi.JToolCall;
@@ -84,6 +87,19 @@ final class GuideSnippets {
         LlmResult<JLlmClient> measured = Llm4s.createClient(OllamaConfig.apply("llama3.2", "http://localhost:11434"), metrics);
 
         return measured;
+    }
+
+    /** The "Retrying a failed call" block: a client that retries, breaks the circuit and keeps a deadline. */
+    static LlmResult<JLlmClient> patient(String apiKey) {
+        LlmResult<JLlmClient> patient = Llm4s.openAi()
+            .apiKey(apiKey)
+            .model("gpt-5.6-luna")
+            .retry(JRetry.exponential(4, Duration.ofSeconds(1), Duration.ofSeconds(20)))
+            .circuitBreaker(JCircuitBreaker.of(5, Duration.ofSeconds(30)))
+            .deadline(Duration.ofMinutes(2))
+            .build();
+
+        return patient;
     }
 
     /** The "Behind a proxy or a corporate CA" block: a client routed through a proxy, trusting a corporate CA. */

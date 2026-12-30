@@ -45,7 +45,15 @@ sealed trait ImageGenerationError extends LLMError {
 }
 
 case class ImageAuthenticationError(message: String) extends ImageGenerationError
-case class ImageRateLimitError(message: String) extends ImageGenerationError {
+
+/**
+ * The provider refused the call because of a rate limit (HTTP 429).
+ *
+ * @param retryAfter the delay the provider asked for in its `Retry-After` header, which the retry policies wait instead
+ *                   of their own backoff; `None` when it sent none, or one that cannot be read
+ */
+case class ImageRateLimitError(message: String, override val retryAfter: Option[FiniteDuration] = None)
+    extends ImageGenerationError {
   override def isRetryable: Boolean = true
 }
 

@@ -132,8 +132,8 @@ read it.
 |---|---|
 | context (`contextId`) | a thread, `scope.threadId(contextId)`: `a2a/<contextId>`, or `a2a/<digest of tenant and principal>/<contextId>`; a message without a `contextId`, or with an empty one, starts a new one |
 | task | one turn on the thread, from the user's message to its answer, across the runs that answer its interrupts |
-| `SendMessage` | runs the turn here and answers the task when it ends or needs input |
-| `SendStreamingMessage` | the task, then the answer's text as artifact updates, then the final status |
+| `SendMessage` | runs the turn here and answers the task when it ends or needs input; with `returnImmediately: true` it answers the working task at once, the turn goes on in this process, and `GetTask` and `CancelTask` follow it; input guardrails run before that answer, so a slow one delays it |
+| `SendStreamingMessage` | the task, then the answer's text as artifact updates, then the final status; it ignores `returnImmediately`, as A2A 3.2.2 has it |
 | `TASK_STATE_INPUT_REQUIRED` | the turn is `Suspended`: approvals, questions, breakpoints, a subagent's interrupts |
 | a message with the task's `taskId` | `Agent.resume` with the answers it carries; an empty `taskId` counts as none, and starts a new task |
 | `CancelTask` | `AgentRun.cancel`, then the turn is abandoned so the context takes its next message; on a task waiting for input, [see below](#answering-approvals-and-questions) |
@@ -183,6 +183,8 @@ A suspended turn's task is input-required. Its status message has a data part li
 A tool's question has an `answerSchema`, the JSON Schema of its answer, when the tool
 [declares one](agent-tools#give-the-answer-a-schema). Declare it where a client you do not write has to answer.
 
+The message's text part repeats a question that is a text or has a text `prompt`, for a client that shows only text.
+
 Answer with a message on the task (its `taskId`) carrying a data part:
 
 ```json
@@ -230,9 +232,19 @@ changed. A filter the server cannot read is refused with `InvalidParams`.
 
 ## What the server remembers
 
-Tasks are held in the `A2aServer`, up to `A2aOptions.maxTasks` (10,000): past that the oldest finished task is
-forgotten. A task working or waiting for input is never forgotten: when all 10,000 are, a message that would start
+Tasks are held in the `A2aServer`, up to `A2aOptions.maxTasks` (10,000): past that the task that finished longest ago
+is forgotten. A task working or waiting for input is never forgotten: when all 10,000 are, a message that would start
 another is refused (`InternalError`) until one finishes, is canceled or times out waiting for input.
+
+One tenant may have up to `A2aOptions.maxTasksPerTenant` (1,000) of them, its principals together, so that it cannot take
+every place. Past that its own oldest finished task is forgotten, and when none has finished only that tenant's message
+is refused. When the server is full, a tenant's own finished task is forgotten before another tenant's. `Unscoped`
+requests have `maxTasks` alone.
+
+A message with `returnImmediately` holds no server thread while its run goes on, so the server also bounds those:
+`A2aOptions.maxImmediateTasks` (100) may run at once, and a message past that is refused (`InternalError`) before its
+run starts, until one of them ends. The limit is one for the whole server, shared by every tenant and principal. A task started that way lives in this process: stopping the server cuts it short,
+and a restart forgets it.
 
 A restart forgets the tasks; the threads, in the agent's checkpointer, remain. A context that was at rest takes its
 next message as before. One whose turn was waiting for input or cut short takes none: its task id answers
@@ -253,16 +265,21 @@ curl -N localhost:8080/a2a -H 'Content-Type: application/json' -H 'A2A-Version: 
 ```
 
 An A2A 1.0 client pointed at `http://localhost:8080` works the same way: it reads the card and follows its `url`. Set
-`LLM4S_SERVICE_A2A_URL` when clients reach the service at another address. A streamed reply sends a keep-alive comment
-(`agui.keepAlive`, 15 seconds), which finds a client that left and cancels its turn. `X-Tenant-Id` names the tenant. It
-is **not authentication**, and every caller of a tenant is the same principal, so each can read the others' tasks: the
+`LLM4S_SERVICE_A2A_URL` when clients reach the service at another address. `X-Tenant-Id` names the tenant. It is
+**not authentication**, and every caller of a tenant is the same principal, so each can read the others' tasks: the
 example shows the wiring, not a production server. Tasks live in one process, so with several instances a client's
 requests must reach the one that holds its task.
 
+A streamed reply sends a keep-alive comment every 3 seconds (`llm4s.deploy-service.a2a.keepAlive`), which finds a client
+that left and cancels its turn. It also keeps a client from giving up while a tool works quietly: the official Python
+client (`a2a-sdk`) stops after 5 seconds without data unless its HTTP client is given a longer timeout. Send one in your
+own server too, more often than your clients' read timeout. A call that is not streamed sends nothing until the turn is
+over, so for a slow tool that client needs streaming or a longer timeout.
+
 ## Not yet supported
 
-This is the first slice of [#2450](https://github.com/llm4s/llm4s/issues/2450). `SubscribeToTask` and
-`returnImmediately` answer `UnsupportedOperation`; push notifications, the extended card, security requirements of a
+This is the first slice of [#2450](https://github.com/llm4s/llm4s/issues/2450). `SubscribeToTask` answers
+`UnsupportedOperation`; push notifications, the extended card, security requirements of a
 single skill, file parts and the REST and gRPC bindings are not supported; and calling a remote A2A agent from an llm4s
 agent is a later slice. The
 [design](https://github.com/llm4s/llm4s/blob/main/docs/superpowers/specs/2026-12-05-a2a-protocol-design.md) has the

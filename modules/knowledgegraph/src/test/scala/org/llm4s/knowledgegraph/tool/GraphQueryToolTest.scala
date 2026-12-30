@@ -9,7 +9,7 @@ import org.llm4s.knowledgegraph.query.GraphQAConfig
 import org.llm4s.knowledgegraph.storage.InMemoryGraphStore
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model.{ AssistantMessage, Completion }
-import org.llm4s.toolapi.{ ToolCallRequest, ToolRegistry }
+import org.llm4s.toolapi.{ ToolCallError, ToolCallRequest, ToolRegistry }
 import java.time.Instant
 
 class GraphQueryToolTest extends AnyFunSuite with Matchers with MockFactory {
@@ -138,5 +138,81 @@ class GraphQueryToolTest extends AnyFunSuite with Matchers with MockFactory {
       .toOption
       .get
     json("answer").str shouldBe "a" * 9 + "... [6 more chars]"
+  }
+
+  private def buildChainStore(): InMemoryGraphStore = {
+    val store = new InMemoryGraphStore()
+    store.upsertNode(Node("alice", "Person", Map("name" -> ujson.Str("Alice"))))
+    store.upsertNode(Node("bob", "Person", Map("name" -> ujson.Str("Bob"))))
+    store.upsertNode(Node("carol", "Person", Map("name" -> ujson.Str("Carol"))))
+    store.upsertNode(Node("dave", "Person", Map("name" -> ujson.Str("Dave"))))
+    store.upsertEdge(Edge("alice", "bob", "KNOWS"))
+    store.upsertEdge(Edge("bob", "carol", "KNOWS"))
+    store.upsertEdge(Edge("carol", "dave", "KNOWS"))
+    store
+  }
+
+  private def executeWithChain(config: GraphQAConfig, args: ujson.Obj): ujson.Value = {
+    val llm = new org.llm4s.knowledgegraph.query.ScriptedLLM(
+      """[{"mention": "Alice", "label": "Person"}]""",
+      """{"type": "describe_node", "node_id": "alice", "include_neighbors": false}""",
+      "Alice has connections."
+    )
+    val tool     = GraphQueryTool.toolSafe(llm, buildChainStore(), config).toOption.get
+    val registry = ToolRegistry.of(Seq(tool)).toOption.get
+    registry.execute(ToolCallRequest("graph_query", args)) match {
+      case Right(json) => json
+      case Left(err)   => fail(s"Expected Right, got $err")
+    }
+  }
+
+  test("tool fails with max_hops error and makes no model call when max_hops has wrong type") {
+    val llmClient = mock[LLMClient]
+    val store     = buildTestStore()
+    val tool      = GraphQueryTool.toolSafe(llmClient, store).toOption.get
+    val registry  = ToolRegistry.of(Seq(tool)).toOption.get
+
+    Seq(ujson.Str("two"), ujson.Num(2.5), ujson.Str("2")).foreach { badMaxHops =>
+      val args = ujson.Obj("question" -> ujson.Str("Who does Alice know?"), "max_hops" -> badMaxHops)
+      val res  = registry.execute(ToolCallRequest("graph_query", args))
+      res match {
+        case Left(err: ToolCallError.InvalidArguments) =>
+          err.parameterErrors.map(_.parameterName) should contain("max_hops")
+          err.message should include("max_hops")
+        case other =>
+          fail(s"Expected InvalidArguments for max_hops=$badMaxHops, got $other")
+      }
+    }
+  }
+
+  test("tool clamps max_hops to config.maxQueryDepth when executing via ToolRegistry") {
+    val config = GraphQAConfig(useRanking = false).withMaxHops(1).withMaxQueryDepth(2)
+    val json = executeWithChain(
+      config,
+      ujson.Obj("question" -> ujson.Str("Who does Alice know?"), "max_hops" -> ujson.Num(100))
+    )
+    val citations = json("citations").arr.map(_.str)
+    citations.exists(_.contains("carol")) shouldBe true
+    citations.exists(_.contains("dave")) shouldBe false
+  }
+
+  test("tool uses config.maxHops when max_hops is absent") {
+    val config    = GraphQAConfig(useRanking = false).withMaxHops(1).withMaxQueryDepth(3)
+    val json      = executeWithChain(config, ujson.Obj("question" -> ujson.Str("Who does Alice know?")))
+    val citations = json("citations").arr.map(_.str)
+    citations.exists(_.contains("bob")) shouldBe true
+    citations.exists(_.contains("carol")) shouldBe false
+  }
+
+  test("tool schema max_hops description reflects configured maxHops default") {
+    val llmClient = mock[LLMClient]
+    val store     = buildTestStore()
+    val config    = GraphQAConfig().withMaxHops(1)
+
+    val tool   = GraphQueryTool.toolSafe(llmClient, store, config).toOption.get
+    val schema = tool.toolDefinition(strict = true)
+    val desc   = schema("function")("parameters")("properties")("max_hops")("description").str
+
+    desc should include("default: 1")
   }
 }

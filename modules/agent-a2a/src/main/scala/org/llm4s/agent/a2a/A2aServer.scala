@@ -9,7 +9,8 @@ import org.llm4s.syntax.toResult
 import org.llm4s.types.Result
 
 import java.util.concurrent.atomic.AtomicReference
-import scala.util.Try
+import scala.util.{ Failure, Try }
+import scala.util.control.Exception.allCatch
 
 /**
  * An llm4s [[org.llm4s.agent.Agent Agent]] as an A2A 1.0 agent over the JSON-RPC binding, with no transport: a server
@@ -21,7 +22,9 @@ import scala.util.Try
  *  - an A2A **context** is an llm4s thread (its `ThreadId` is [[A2aScope.threadId]] of the `contextId`, so it belongs
  *    to the scope that named it; a message without a `contextId` starts a new one), and an A2A **task** is one turn
  *    on it, from the user's message to its end: one run, or several when it waits for input and is resumed;
- *  - `SendMessage` runs the turn in this process and answers the task when it ends or waits for input;
+ *  - `SendMessage` runs the turn in this process and answers the task when it ends or waits for input; with
+ *    `configuration.returnImmediately` it answers the working task at once and the turn goes on, up to
+ *    [[A2aOptions.maxImmediateTasks]] at a time (`GetTask` and `CancelTask` follow it);
  *    `SendStreamingMessage` answers the task at once, then streams the answer's text as artifact updates and the
  *    final status;
  *  - a suspended turn (approvals, questions, breakpoints, a subagent's interrupts) is `TASK_STATE_INPUT_REQUIRED`,
@@ -41,7 +44,10 @@ import scala.util.Try
 @Experimental
 final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2aOptions):
 
-  private val tasks = new TaskStore(options.maxTasks, options.inputTimeout)
+  private val tasks = new TaskStore(options.maxTasks, options.maxTasksPerTenant, options.inputTimeout)
+
+  // one permit for each running task that was started with `returnImmediately`; it comes back when the task is settled
+  private val immediate = new java.util.concurrent.Semaphore(options.maxImmediateTasks)
 
   /**
    * The reply to one JSON-RPC request `body`, made in `scope` by a client that names `version`: the value of the
@@ -86,11 +92,62 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
   // ---- SendMessage and SendStreamingMessage ----
 
   private def send(request: Request, scope: A2aScope): String =
-    begin(request.params, scope, None) match
-      case Left(error) => Wire.error(request.id, error)
-      case Right((task, run)) =>
-        settle(task, run, outcome(run))
-        Wire.result(request.id, ujson.Obj("task" -> tasks.json(task)))
+    if returnsImmediately(request.params) then sendImmediately(request, scope)
+    else
+      begin(request.params, scope, None) match
+        case Left(error) => Wire.error(request.id, error)
+        case Right((task, run)) =>
+          settle(task, run, outcome(run))
+          Wire.result(request.id, ujson.Obj("task" -> tasks.json(task)))
+
+  /**
+   * `SendMessage` with `returnImmediately`: the task as it starts, and a thread of its own settles it, so `GetTask` and
+   * `CancelTask` follow the run. Past [[A2aOptions.maxImmediateTasks]] it is refused before its run starts. Whatever
+   * ends the run, even a throw from the store, settles the task, and the permit comes back.
+   */
+  private def sendImmediately(request: Request, scope: A2aScope): String =
+    if !immediate.tryAcquire() then
+      Wire.error(
+        request.id,
+        RpcError.internal(
+          s"the server runs as many tasks with returnImmediately as it keeps (${options.maxImmediateTasks}); send the message again later"
+        )
+      )
+    else
+      // the permit is this call's until the settling thread has it: a guardrail that throws here must not keep it
+      var handedOver = false
+      // scalafix:off DisableSyntax.NoKeywordFinally
+      try
+        begin(request.params, scope, None) match
+          case Left(error) => Wire.error(request.id, error)
+          case Right((task, run)) =>
+            val answer = Wire.result(request.id, ujson.Obj("task" -> tasks.json(task)))
+            val _ = Thread.ofVirtual().name(s"a2a-task-${task.id}").start { () =>
+              // every throw, not Try's: a LinkageError or an InterruptedException would leave the task working
+              val ended = caught(outcome(run)).fold(t => Failure(t).toResult, identity)
+              val _     = caught(settle(task, run, ended))
+              immediate.release()
+            }
+            handedOver = true
+            answer
+      finally if !handedOver then immediate.release()
+      // scalafix:on DisableSyntax.NoKeywordFinally
+
+  private def caught[A](body: => A): Either[Throwable, A] =
+    CancelledError.catchInterrupt(allCatch.either(body)).fold(Left(_), identity)
+
+  /**
+   * Whether `configuration.returnImmediately` is true: `SendMessage` then answers the task as it starts and the run
+   * goes on. `SendStreamingMessage` ignores it, as A2A has it (specification 3.2.2). Read before
+   * [[configuration]] checks its type: a value that is not a boolean is false here and is refused there.
+   */
+  private def returnsImmediately(params: ujson.Obj): Boolean =
+    params.value
+      .get("configuration")
+      .collect { case config: ujson.Obj => config }
+      .flatMap(_.value.get("returnImmediately"))
+      .flatMap(_.boolOpt)
+      .contains(true)
 
   /**
    * How `run` ended. An interrupt of this thread (the transport giving up on the request) ends the wait and not the
@@ -138,15 +195,13 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
         case _                   => None
       }
       config = settings.getOrElse(ujson.Obj())
-      _         <- Field.historyLength(config)
-      immediate <- Field(config, "returnImmediately", "a boolean")(_.boolOpt)
+      _ <- Field.historyLength(config)
+      _ <- Field(config, "returnImmediately", "a boolean")(_.boolOpt)
       modes <- Field(config, "acceptedOutputModes", "an array of strings")(
         _.arrOpt.map(_.toVector.map(_.strOpt)).filter(_.forall(_.isDefined)).map(_.flatten.map(A2aServer.mediaType))
       )
       _ <-
-        if immediate.contains(true) then
-          Left(RpcError.unsupported("returnImmediately is not supported: use SendStreamingMessage for an early reply"))
-        else if modes.exists(m => m.nonEmpty && !m.exists(A2aServer.TextModes.contains)) then
+        if modes.exists(m => m.nonEmpty && !m.exists(A2aServer.TextModes.contains)) then
           Left(RpcError.contentType("the agent answers in text/plain, which acceptedOutputModes leaves out"))
         else Right(())
     yield ()
@@ -168,7 +223,7 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
         )
       )
     else if !tasks.reserve(task) then
-      Left(RpcError.internal("the server holds as many unfinished tasks as it keeps; send the message again later"))
+      Left(RpcError.internal("too many tasks are unfinished; send the message again when one has ended"))
     else
       val config = scope.runConfig
       val run = started(out match
@@ -383,7 +438,7 @@ object A2aServer:
 
   /**
    * A server for `agent`, refused when `card` is not valid ([[A2aAgentCard.validated]]) or one of `options.maxTasks`,
-   * `inputTimeout` and `maxRequestChars` is not positive.
+   * `maxTasksPerTenant`, `inputTimeout`, `maxRequestChars` and `maxImmediateTasks` is not positive.
    */
   @Experimental
   def apply(agent: Agent, card: A2aAgentCard, options: A2aOptions = A2aOptions.default): Result[A2aServer] =
@@ -391,7 +446,9 @@ object A2aServer:
       Either.cond(value > 0, (), ValidationError(s"a2a.$name", s"must be positive, was $value"))
     for
       _     <- positive("maxTasks", options.maxTasks)
+      _     <- positive("maxTasksPerTenant", options.maxTasksPerTenant)
       _     <- positive("inputTimeout", options.inputTimeout.toNanos)
       _     <- positive("maxRequestChars", options.maxRequestChars)
+      _     <- positive("maxImmediateTasks", options.maxImmediateTasks)
       valid <- card.validated
     yield new A2aServer(agent, valid, options)

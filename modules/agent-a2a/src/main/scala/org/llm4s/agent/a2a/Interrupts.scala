@@ -78,11 +78,24 @@ private[a2a] object Interrupts:
         entry(id, InterruptKind.Delegated, Seq("agent" -> r.child.agent.value, "request" -> request), Some(kind))
       }
 
-  /** The status message's parts for a task waiting on `pending`: a line of text and the interrupts as data. */
+  /**
+   * What an interrupt asks, for a client that shows text only: a question that is a text or has a text `prompt`.
+   * A subagent's interrupt asks what its `request` asks. `None` for any other question, an approval or a breakpoint.
+   */
+  private def questionText(description: ujson.Obj): Option[String] =
+    val asked = description.value.get("question") match
+      case Some(ujson.Str(text)) => Some(text)
+      case Some(q: ujson.Obj)    => q.value.get("prompt").flatMap(_.strOpt)
+      case _ => description.value.get("request").flatMap(_.objOpt).flatMap(r => questionText(ujson.Obj(r)))
+    asked.map(_.trim).filter(_.nonEmpty)
+
+  /** The status message's parts for a task waiting on `pending`: text with the questions, and the interrupts as data. */
   def parts(pending: Vector[PendingInterrupt]): Vector[ujson.Obj] =
-    val noun = if pending.size == 1 then "interrupt" else "interrupts"
+    val noun      = if pending.size == 1 then "interrupt" else "interrupts"
+    val summary   = s"The agent needs input: answer ${pending.size} pending $noun."
+    val questions = pending.flatMap(p => questionText(p.description))
     Vector(
-      Wire.text(s"The agent needs input: answer ${pending.size} pending $noun."),
+      Wire.text((summary +: questions).mkString("\n")),
       Wire.data(ujson.Obj("interrupts" -> ujson.Arr.from(pending.map(_.description))))
     )
 
