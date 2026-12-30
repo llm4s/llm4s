@@ -5,6 +5,9 @@ import org.llm4s.agent.guardrails.builtin.{ JSONValidator, LengthCheck, Profanit
 import org.llm4s.error.{ CancelledError, LLMError, Safety, UnknownError, ValidationError }
 import org.llm4s.types.Result
 
+import java.util.Objects
+import java.util.concurrent.{ CompletionException, ExecutionException }
+
 /**
  * A guardrail that checks an agent's final answer, for [[JAgentBuilder.outputGuardrails]] (#2476). Obtain one
  * from [[JGuardrails]]. A [[JGuardrail]] checks the answer too, and the query as well.
@@ -104,18 +107,34 @@ object JGuardrails {
       with OutputGuardrail {
 
     override def validate(value: String): Result[String] =
-      CancelledError.attempt(s"guardrail $name")(Safety.safely(decided(value)).left.map(carried)).flatMap { result =>
+      CancelledError.attempt(s"guardrail $name")(decided(value).left.map(carried)).flatMap { result =>
         if (result.reason.isPresent) Left(ValidationError.invalid("value", result.reason.get))
         else Right(result.replacement.orElse(value))
       }
 
-    private def decided(value: String): JGuardrailResult =
-      java.util.Objects.requireNonNull(check.check(value), s"guardrail '$name' returned null")
+    // Java's regex engine recurses for some patterns and overflows the stack on a long text, whose length is up to the
+    // end user. `Safety` does not catch that fatal error, so it is caught here: the check's frames have unwound by
+    // then. Every other fatal error still propagates.
+    // scalafix:off DisableSyntax.NoKeywordCatch
+    private def decided(value: String): Result[JGuardrailResult] =
+      try Safety.safely(Objects.requireNonNull(check.check(value), s"guardrail '$name' returned null"))
+      catch {
+        case e: StackOverflowError => Left(UnknownError(s"guardrail '$name' overflowed the stack", e))
+      }
+    // scalafix:on DisableSyntax.NoKeywordCatch
 
-    /** The error an [[LlmException]] carries - a judge's `client.complete(...).get()` throws one - or `error`. */
+    /**
+     * The error an [[LlmException]] carries - a judge's `client.complete(...).get()` throws one, and a future's `join()`
+     * or `get()` wraps it - or `error`.
+     */
     private def carried(error: LLMError): LLMError = error match {
       case UnknownError(_, e: LlmException) => e.error
-      case other                            => other
+      case UnknownError(_, e @ (_: CompletionException | _: ExecutionException)) =>
+        e.getCause match {
+          case cause: LlmException => cause.error
+          case _                   => error
+        }
+      case other => other
     }
 
     // both traits define it

@@ -39,8 +39,8 @@ public final class JGuardrailResult {
   /**
    * The text goes on as {@code text}: the next guardrail checks it, and it is what the model is sent, for a query, or
    * what the turn answers, for an answer. A replaced query's original is never stored. A replaced answer's stays in the
-   * thread's earlier checkpoints, written before output guardrails run, though not in the conversation. A blank
-   * {@code text} ends the turn without an answer.
+   * thread's earlier checkpoints, written before output guardrails run, though not in the conversation. With a
+   * blank {@code text} the turn is a failed result, of kind {@code VALIDATION}.
    *
    * @throws NullPointerException when {@code text} is {@code null}
    */

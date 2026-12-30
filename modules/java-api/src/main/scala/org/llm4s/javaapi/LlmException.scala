@@ -20,7 +20,7 @@ import scala.jdk.DurationConverters.*
  * report what the provider said.
  *
  * A provider's failure inside an agent run arrives wrapped by the graph runtime (`GraphError.NodeFailed`,
- * `ToolFailed`, `StateUpdateFailed`). [[getKind]], [[getRetryAfter]], [[getStatusCode]], [[getRequestId]] and
+ * `ToolFailed`, `StateUpdateFailed`), and a judge's inside a guardrail by `GuardrailUnavailable`. [[getKind]], [[getRetryAfter]], [[getStatusCode]], [[getRequestId]] and
  * `getCause` then describe the provider's answer, the wrapped error; `error`, `getMessage` and [[isRetryable]] stay
  * the graph error's own. So an agent's failure on a 429 is `RATE_LIMIT` with the provider's retry-after and is not
  * retryable: the run's thread is continued with `recover`, not by making the call again.

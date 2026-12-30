@@ -486,8 +486,8 @@ class JavaInteropSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
       "postgres(String,String,String,String)"
     ),
     classOf[JGuardrailResult] -> Set("pass()", "block(String)", "replace(String)"),
-    classOf[JRetry]          -> Set("exponential(int)", "exponential(int,Duration,Duration)", "fixed(int,Duration)"),
-    classOf[JCircuitBreaker] -> Set("of(int,Duration)", "of(int,Duration,int)")
+    classOf[JRetry]           -> Set("exponential(int)", "exponential(int,Duration,Duration)", "fixed(int,Duration)"),
+    classOf[JCircuitBreaker]  -> Set("of(int,Duration)", "of(int,Duration,int)")
   )
 
   /** A method name the compiler made up - an expanded private name or a lambda - rather than one a caller is offered. */

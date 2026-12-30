@@ -868,7 +868,7 @@ JAgent guarded = Llm4s.agentBuilder("support", client)
 
 - **Blocked or replaced.** `block` ends the turn `BLOCKED`, as a built-in guardrail does, with the name you gave in
   `status().guardrail()`. `replace` goes on with the new text, which the next guardrail checks and which the
-  conversation keeps; a blank one ends the turn without an answer.
+  conversation keeps; with a blank one the turn is a failed result, of kind `VALIDATION`.
 - **What is stored.** A replaced query's original is never stored. A replaced answer's is: the model's answer is
   checkpointed before output guardrails run, so the thread's
   [checkpoint history](agents/checkpoint-history) still holds it, though `messages()` and later turns do not. To keep
@@ -876,7 +876,9 @@ JAgent guarded = Llm4s.agentBuilder("support", client)
 - **A check that cannot decide.** One that throws, or returns `null`, lets nothing through, and the turn is a failed
   result rather than `BLOCKED`. So `judge.complete(...).get()` is enough: a judge's rate limit fails the turn with that
   error. The exceptions are a validation or content-filter error, such as a judge's reply that does not fit the record,
-  which count as a refusal and block.
+  which count as a refusal and block. When it is an answer that could not be checked, the conversation keeps the
+  unfinished turn and refuses the next one until `recover(threadId)`, which runs the check again, or
+  `abandon(threadId)`.
 - **A judge is a filter, not a security boundary.** The text it reads can try to sway it. Its calls are not in the
   agent's `usage()`.
 - **Threads.** A check runs on the turn's thread, and one agent may run several turns at once: keep it thread-safe.
