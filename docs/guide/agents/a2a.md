@@ -302,8 +302,8 @@ and on the card's own origin. `withAllowedOrigins` allows another, `withAllowIns
 header with a credential's name, such as `Authorization`, is masked in the errors the client returns.
 
 `http` must not follow redirects: one would take your headers past these checks. The client of `Llm4sHttpClient.create()`
-follows none. `SttpLlm4sHttpClient` over sttp's default backend does follow them
-([#3712](https://github.com/llm4s/llm4s/issues/3712)), so do not use it here as it is.
+and `SttpLlm4sHttpClient` follow none. An sttp backend built over an HTTP client that follows redirects itself still
+would, so leave that client's redirect policy at `NEVER`.
 
 `client.stream(text)(onUpdate)` tells you what the agent does meanwhile: first `Started` with the task's id, when the
 agent streams, then text and statuses. Pass an answer's `contextId` with the next message to go on with the
