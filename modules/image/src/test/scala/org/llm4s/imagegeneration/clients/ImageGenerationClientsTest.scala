@@ -660,12 +660,15 @@ class ImageGenerationClientsTest
     }
 
     val tempFile = File.createTempFile("test", ".png")
-    try
+    try {
+      val image = new BufferedImage(16, 16, BufferedImage.TYPE_INT_ARGB)
+      ImageIO.write(image, "png", tempFile): Unit
+      (mockHttpClient.postMultipart _).when(*, *, *, *).returns(Success(createResponse(200, responseBody)))
       whenReady(client.editImageAsync(tempFile.toPath, "edit")) { result =>
-        result.isLeft shouldBe true
-        result.left.value shouldBe a[UnsupportedOperation]
+        result.isRight shouldBe true
+        result.value.head.data shouldBe "img1"
       }
-    finally tempFile.delete()
+    } finally tempFile.delete()
   }
 
   test("StabilityAIClient should handle negative prompts") {
