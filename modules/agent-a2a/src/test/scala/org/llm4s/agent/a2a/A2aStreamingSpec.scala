@@ -235,7 +235,7 @@ class A2aStreamingSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
   }
 
   "The end of a run" should "be one caller's to close, and the others wait for it even when interrupted" in {
-    val store = new TaskStore(10, 1.minute)
+    val store = new TaskStore(10, 10, 1.minute)
     val task  = new TaskRecord("t", "c", ThreadId("a2a/c"), A2aScope.Unscoped)
     val run = AgentFixture
       .plain(ScriptedLLMClient.of(CompletionFixture.simple("done")))

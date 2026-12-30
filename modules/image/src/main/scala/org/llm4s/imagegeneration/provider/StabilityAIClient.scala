@@ -1,9 +1,10 @@
 package org.llm4s.imagegeneration.provider
 
+import org.llm4s.http.HttpHeaders
 import org.llm4s.imagegeneration._
 import org.llm4s.security.Secret
 import org.slf4j.LoggerFactory
-import java.time.Instant
+import java.time.{ Clock, Instant }
 import java.nio.file.Path
 import scala.util.Try
 import scala.concurrent.duration.*
@@ -283,22 +284,27 @@ class StabilityAIClient(config: StabilityAIConfig, httpClient: HttpClient) exten
         if (response.statusCode == 200) {
           parseResponseBody(response.body, prompt, options, dimensions)
         } else {
-          handleErrorStatus(response.statusCode, response.body)
+          handleErrorStatus(response.statusCode, response.body, response.headers)
         }
       }
   }
 
   /**
    * The error a non-200 answer is. The provider's `message` (or the whole body when it has none) is kept, redacted
-   * and capped, so a 400 says what was wrong with the request.
+   * and capped, so a 400 says what was wrong with the request. A rate limit carries the `Retry-After` in `headers`.
    */
-  private def handleErrorStatus(statusCode: Int, body: String): Either[LLMError, Nothing] = {
+  private def handleErrorStatus(
+    statusCode: Int,
+    body: String,
+    headers: Map[String, Seq[String]]
+  ): Either[LLMError, Nothing] = {
     val detail = Redaction.safeBody(
       Try(ujson.read(body)("message").str).toOption.filter(_.trim.nonEmpty).getOrElse(body)
     )
     statusCode match {
       case 401 => Left(ImageAuthenticationError(s"Invalid API key: $detail"))
-      case 429 => Left(ImageRateLimitError(s"Rate limit exceeded: $detail"))
+      case 429 =>
+        Left(ImageRateLimitError(s"Rate limit exceeded: $detail", HttpHeaders.retryAfter(headers, Clock.systemUTC())))
       case 400 => Left(ImageValidationError(s"Invalid request: $detail"))
       case 402 => Left(InsufficientResourcesError(s"Payment required or insufficient credits: $detail"))
       case code =>

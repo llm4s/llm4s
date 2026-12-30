@@ -394,6 +394,46 @@ class ChunkerFactorySpec extends AnyFlatSpec with Matchers {
     chunker1.getClass shouldBe chunker2.getClass
   }
 
+  it should "detect markdown with a tilde fence" in {
+    val text    = "Intro\n\n~~~scala\nval a = 1\n~~~\n"
+    val chunker = ChunkerFactory.auto(text)
+
+    chunker shouldBe a[MarkdownChunker]
+  }
+
+  it should "detect markdown headings indented by up to three spaces" in {
+    ChunkerFactory.auto("  ## Install\n\nRun the script.") shouldBe a[MarkdownChunker]
+    ChunkerFactory.auto("   ## Install\n\nRun the script.") shouldBe a[MarkdownChunker]
+  }
+
+  it should "detect markdown with a parenthesis numbered list" in {
+    val text    = "Some text\n1) First\n2) Second"
+    val chunker = ChunkerFactory.auto(text)
+
+    chunker shouldBe a[MarkdownChunker]
+  }
+
+  it should "return SentenceChunker for a heading indented by four spaces" in {
+    val text    = "    ## Install\n\nRun the script."
+    val chunker = ChunkerFactory.auto(text)
+
+    chunker shouldBe a[SentenceChunker]
+  }
+
+  it should "return SentenceChunker for a tilde fence indented by four spaces" in {
+    val text    = "    ~~~\nval a = 1\n    ~~~"
+    val chunker = ChunkerFactory.auto(text)
+
+    chunker shouldBe a[SentenceChunker]
+  }
+
+  it should "return SentenceChunker for prose that mentions a tilde" in {
+    val text    = "The build takes about ~5 minutes. Then the tests run."
+    val chunker = ChunkerFactory.auto(text)
+
+    chunker shouldBe a[SentenceChunker]
+  }
+
   it should "return independent instances for each call" in {
     val text     = "# Heading\n\nText"
     val chunker1 = ChunkerFactory.auto(text)

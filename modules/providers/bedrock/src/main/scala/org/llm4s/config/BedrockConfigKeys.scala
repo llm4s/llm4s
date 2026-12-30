@@ -26,6 +26,12 @@ object BedrockConfigKeys {
   /** Section key for the session token that goes with temporary credentials. */
   val SESSION_TOKEN_KEY = "sessionToken"
 
+  /** Key of `llm4s.embeddings.bedrock` for the size of the vectors, for a model that offers several. */
+  val DIMENSIONS_KEY = "dimensions"
+
+  /** Key of `llm4s.embeddings.bedrock` for whether Titan Text Embeddings V2 returns vectors of length 1. */
+  val NORMALIZE_KEY = "normalize"
+
   /** The AWS region variable. */
   val AWS_REGION = "AWS_REGION"
 

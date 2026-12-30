@@ -1,6 +1,6 @@
 package org.llm4s.rag.loader.internal
 
-import org.llm4s.http.UrlAuthority
+import org.llm4s.http.{ UrlAuthority, UrlReference }
 
 import java.net.URI
 import scala.util.Try
@@ -57,7 +57,7 @@ object UrlNormalizer {
   def resolve(baseUrl: String, href: String, includeQueryParams: Boolean = false): Option[String] =
     Try {
       val base     = new URI(baseUrl)
-      val resolved = base.resolve(href)
+      val resolved = UrlReference.resolve(base, href)
       normalize(resolved.toString, includeQueryParams)
     }.toOption
 

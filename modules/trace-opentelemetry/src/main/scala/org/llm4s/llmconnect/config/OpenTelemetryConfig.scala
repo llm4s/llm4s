@@ -47,8 +47,8 @@ object OpenTelemetryConfig {
   /**
    * Builds the config from the `llm4s.tracing.opentelemetry` block, as
    * `TracingSettings.extras` carries it: `serviceName`, `endpoint`, `captureContent`
-   * (`true` turns it on), and one `headers.<name>` entry per header. Unset values take
-   * the defaults.
+   * (`true` turns it on), and one `headers.<name>` entry per header. `serviceName` and
+   * `endpoint` are trimmed. Unset or blank values take the defaults.
    */
   def fromExtras(extras: Map[String, String]): OpenTelemetryConfig = {
     // An extras key is a HOCON path, quoted where a header name needs it
@@ -59,9 +59,10 @@ object OpenTelemetryConfig {
         case _                              => None
       }
     }
+    def value(key: String) = extras.get(key).map(_.trim).filter(_.nonEmpty)
     OpenTelemetryConfig(
-      serviceName = extras.get("serviceName").getOrElse(DEFAULT_SERVICE_NAME),
-      endpoint = extras.get("endpoint").getOrElse(DEFAULT_ENDPOINT),
+      serviceName = value("serviceName").getOrElse(DEFAULT_SERVICE_NAME),
+      endpoint = value("endpoint").getOrElse(DEFAULT_ENDPOINT),
       headers = headers,
       captureContent = extras.get("captureContent").exists(_.trim.equalsIgnoreCase("true"))
     )

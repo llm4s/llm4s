@@ -59,7 +59,7 @@ Every lookup returns an `Option`: an unknown name is `None`, never a guess.
 |---|---|---|
 | `MediaType.fromExtension(extension)` | A file extension | With or without the leading dot, any case. Also `jpeg`, `tif`, `wave`, `oga`, `markdown` and `htm` |
 | `MediaType.fromPath(path)` | The extension of a file path or URL | A URL's query string and fragment are ignored |
-| `MediaType.fromMimeType(mimeType)` | A MIME string | Any case, parameters such as `; charset=utf-8` ignored. Also `image/jpg`, `audio/x-wav`, `audio/mp3`, `audio/x-flac` and `text/x-markdown` |
+| `MediaType.fromMimeType(mimeType)` | A MIME string | Any case, parameters such as `; charset=utf-8` ignored. Also `image/jpg`, `image/x-bmp`, `image/x-ms-bmp`, `audio/x-wav`, `audio/wave`, `audio/vnd.wave`, `audio/mp3`, `audio/x-mpeg`, `audio/x-flac` and `text/x-markdown` |
 | `MediaType.imageFromExtension`, `imageFromPath`, `imageFromMimeType` | The same | `Some` only for an `ImageMediaType` |
 
 ```scala

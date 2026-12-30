@@ -1,7 +1,7 @@
 package org.llm4s.config
 
 import org.llm4s.llmconnect.config.OpenTelemetryConfig
-import org.llm4s.trace.TracingMode
+import org.llm4s.trace.{ Tracing, TracingMode }
 import org.scalatest.EitherValues
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
@@ -82,6 +82,26 @@ class OpenTelemetryTracingConfigSpec extends AnyWordSpec with Matchers with Eith
       config.serviceName shouldBe "svc-from-env"
       config.endpoint shouldBe "http://collector:4317"
       config.headers shouldBe empty
+    }
+
+    "take the defaults, and start, when OTEL_SERVICE_NAME and OTEL_EXPORTER_OTLP_ENDPOINT are empty (#4478)" in {
+      val env = Map("TRACING_MODE" -> "otel", "OTEL_SERVICE_NAME" -> "", "OTEL_EXPORTER_OTLP_ENDPOINT" -> "")
+
+      otel("", env) shouldBe OpenTelemetryConfig()
+      Tracing.fromSettings(TracingConfigLoader.load(ReferenceConfig.withEnv("", env)).value).value.close()
+    }
+  }
+
+  "OpenTelemetryConfig.fromExtras" should {
+
+    "take the defaults for blank values (#4478)" in {
+      OpenTelemetryConfig.fromExtras(Map("serviceName" -> " ", "endpoint" -> "")) shouldBe OpenTelemetryConfig()
+    }
+
+    "trim a value with surrounding spaces (#4478)" in {
+      OpenTelemetryConfig.fromExtras(
+        Map("serviceName" -> " svc ", "endpoint" -> " http://collector:4317 ")
+      ) shouldBe OpenTelemetryConfig("svc", "http://collector:4317")
     }
   }
 }

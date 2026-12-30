@@ -483,7 +483,8 @@ readiness, Prometheus metrics and SIGTERM draining. `deploy/overlays/postgres` r
 Postgres, with a PodDisruptionBudget. [`deploy/README.md`](https://github.com/llm4s/llm4s/blob/main/deploy/README.md)
 has the endpoints, the environment variables and the `kubectl` steps.
 Its event streams have a 30-second write timeout, so the service does not start with
-`llm4s.deploy-service.events.wait` or `agui.keepAlive` above 15 seconds: a longer silence would end the connection.
+`llm4s.deploy-service.events.wait`, `agui.keepAlive` or `a2a.keepAlive` above 15 seconds: a longer silence would end the
+connection.
 
 Its exit test, `MultiMachineExitSpec` in `modules/it` (`sbt testIntegration`), starts three processes of it on one
 schema and checks, through their HTTP endpoints: a run submitted through one instance, executed by another, streamed

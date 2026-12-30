@@ -171,6 +171,23 @@ class RedisVectorStoreSpec extends AnyFlatSpec with Matchers with EitherValues {
     second("seq").toLong should be > fields("seq").toLong
   }
 
+  it should "write a large batch in pipelines of at most 500 records, each record whole and in order (#4425)" in {
+    val (fake, store) = fresh()
+    val ids           = (1 to 1001).map(i => s"doc-$i")
+    store.upsertBatch(ids.map(id => rec1.copy(id = id))) shouldBe Right(())
+    fake.pipelineSizes shouldBe Seq(1000, 1000, 2)
+    fake.named("HSET").map(_(1)) shouldBe ids.map(id => s"llm4s-vectors:$id")
+    fake.names.drop(2).grouped(2).toSet shouldBe Set(Seq("DEL", "HSET"))
+  }
+
+  it should "send no more of a large batch after a pipeline that fails (#4425)" in {
+    val refused       = RedisReply.Error("OOM command not allowed")
+    val (fake, store) = fresh()
+    fake.respond { case Seq("HSET", "llm4s-vectors:doc-501", _*) => refused }
+    store.upsertBatch((1 to 1001).map(i => rec1.copy(id = s"doc-$i"))).left.value.message should include("OOM")
+    fake.pipelineSizes shouldBe Seq(1000, 1000)
+  }
+
   it should "ask for the index on every write, and create it again once another process has dropped it (#3025)" in {
     // FT.INFO: missing, then present, then missing again (dropped elsewhere)
     val missing = RedisReply.Error("Unknown index name")
@@ -323,6 +340,8 @@ class RedisVectorStoreSpec extends AnyFlatSpec with Matchers with EitherValues {
       "LIMIT",
       "0",
       "1000",
+      "TIMEOUT",
+      "0",
       "DIALECT",
       "2"
     )
@@ -537,6 +556,17 @@ class RedisVectorStoreSpec extends AnyFlatSpec with Matchers with EitherValues {
     fake.pipelines shouldBe 1
   }
 
+  it should "get a large batch in pipelines of at most 500 ids, in order (#4425)" in {
+    val (fake, store) = fresh()
+    val ids           = (1 to 1001).map(i => s"doc-$i")
+    fake.respond {
+      case Seq("HGETALL", key) if key != "llm4s-vectors:doc-700" =>
+        fields(recordFields(key.stripPrefix("llm4s-vectors:"), rec1.embedding)*)
+    }
+    store.getBatch(ids).value.map(_.id) shouldBe ids.filterNot(_ == "doc-700")
+    fake.pipelineSizes shouldBe Seq(500, 500, 1)
+  }
+
   it should "report a batch get the server refuses" in {
     val fake = new FakeRedis().enqueue("HGETALL", RedisReply.Error("WRONGTYPE"))
     processingMessage(storeWith(fake).getBatch(Seq("a"))) should include("WRONGTYPE")
@@ -546,14 +576,27 @@ class RedisVectorStoreSpec extends AnyFlatSpec with Matchers with EitherValues {
   // Count, list, stats
   // ============================================================
 
+  // A count, list page or delete page must be complete: past the server's query time limit, its default
+  // ON_TIMEOUT return answers with what it found so far and no error, so each is sent with TIMEOUT 0 (#4444).
   it should "count with a filter query" in {
     val fake  = new FakeRedis().enqueue("FT.SEARCH", keys(7), keys(2))
     val store = storeWith(fake)
     store.count() shouldBe Right(7L)
     store.count(Some(MetadataFilter.Equals("lang", "en"))) shouldBe Right(2L)
     fake.named("FT.SEARCH") shouldBe Seq(
-      Seq("FT.SEARCH", "llm4s-vectors", "*", "LIMIT", "0", "0", "DIALECT", "2"),
-      Seq("FT.SEARCH", "llm4s-vectors", s"@meta_tags:{${entryTag("lang", "en")}}", "LIMIT", "0", "0", "DIALECT", "2")
+      Seq("FT.SEARCH", "llm4s-vectors", "*", "LIMIT", "0", "0", "TIMEOUT", "0", "DIALECT", "2"),
+      Seq(
+        "FT.SEARCH",
+        "llm4s-vectors",
+        s"@meta_tags:{${entryTag("lang", "en")}}",
+        "LIMIT",
+        "0",
+        "0",
+        "TIMEOUT",
+        "0",
+        "DIALECT",
+        "2"
+      )
     )
   }
 
@@ -595,6 +638,8 @@ class RedisVectorStoreSpec extends AnyFlatSpec with Matchers with EitherValues {
       "LIMIT",
       "2",
       "1",
+      "TIMEOUT",
+      "0",
       "DIALECT",
       "2"
     )

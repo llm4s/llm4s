@@ -360,9 +360,9 @@ object MetadataFilter {
    * an object, `null` or a list inside it is not one. Elements are compared whole and case-sensitively, whereas
    * [[Contains]] looks for a substring of the stored text: `Contains("tags", "java")` also matches `["javascript"]`.
    *
-   * Any other text and a missing key are not lists, and nor is an array with more than 500 `[` and `{` in its text. No
-   * list filter matches them, so `Not(ContainsAny(...))` keeps the record, as `Not(Equals(...))` keeps one without the
-   * key.
+   * Any other text and a missing key are not lists, and nor is an array with more than 500 `[` and `{` in its text, or
+   * one longer than 10,000,000 characters. No list filter matches them, so `Not(ContainsAny(...))` keeps the record, as
+   * `Not(Equals(...))` keeps one without the key.
    *
    * The SQLite stores run it, and the PostgreSQL ones on PostgreSQL 16 or later. Any other store or server refuses it
    * with a [[org.llm4s.error.ValidationError]].

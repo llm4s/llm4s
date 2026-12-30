@@ -106,8 +106,12 @@ private[llm4s] object TextDocumentExtractor extends BytesDocumentExtractor {
     }
 
   override def detectMimeType(content: Array[Byte], filename: String): String = {
-    val head    = content.take(8192)
-    val start   = new String(head.take(256), java.nio.charset.StandardCharsets.ISO_8859_1).trim.toLowerCase(Locale.ROOT)
+    val head = content.take(8192)
+    // a UTF-8 byte-order mark, as ISO-8859-1 reads it, would hide what the content starts with
+    val start = new String(head.take(256), java.nio.charset.StandardCharsets.ISO_8859_1)
+      .stripPrefix("\u00ef\u00bb\u00bf")
+      .trim
+      .toLowerCase(Locale.ROOT)
     val guessed = Try(Option(URLConnection.guessContentTypeFromName(filename))).toOption.flatten
     val isMedia = guessed.exists(g => g.startsWith("image/") || g.startsWith("audio/") || g.startsWith("video/"))
     DocumentFormat.fromExtension(filename) match {

@@ -1,8 +1,8 @@
 # llm4s-bedrock
 
-AWS Bedrock chat provider for llm4s, built on the AWS SDK for Java v2 Bedrock Runtime (`bedrockruntime`).
+AWS Bedrock chat and embedding provider for llm4s, built on the AWS SDK for Java v2 Bedrock Runtime (`bedrockruntime`).
 Reaches models hosted on Bedrock (Anthropic Claude, Meta Llama, Mistral, Amazon Nova, Amazon Titan, and others)
-through Bedrock's Converse and ConverseStream APIs. Beta (see
+through Bedrock's Converse and ConverseStream APIs, and embeds text with Titan Text Embeddings V2 and Cohere Embed. Beta (see
 [`docs/reference/v1-scope.md`](../../../docs/reference/v1-scope.md)).
 
 ## Install
@@ -21,8 +21,7 @@ describes `main`.
 | Kind | Id | Default base URL | Credentials |
 |---|---|---|---|
 | Chat | `bedrock` | AWS regional endpoint (override with `baseUrl`) | AWS SDK default credential chain, profile, or explicit access keys |
-
-`Llm4sBedrockModule` contributes chat only; it provides no embedding provider.
+| Embeddings | `bedrock` | AWS regional endpoint (override with `baseUrl`) | the same as for chat |
 
 ## Configuration
 
@@ -91,6 +90,18 @@ llm4s.providers.bedrock-sts {
 }
 ```
 
+### Embeddings
+
+```hocon
+llm4s.embeddings {
+  model = "bedrock/amazon.titan-embed-text-v2:0"   # or EMBEDDING_MODEL
+  bedrock.region = "eu-west-1"                     # or AWS_REGION
+}
+```
+
+The models, `dimensions` and `normalize` are in the
+[Bedrock provider reference](../../../docs/reference/providers/bedrock.md#embeddings).
+
 ## Minimal example
 
 ```scala
@@ -130,7 +141,7 @@ val reply = for {
 
 ```bash
 sbt bedrock/test   # unit tests, incl. Llm4sBedrockModuleSpec, BedrockConfigSpec, BedrockConfiguredTimeoutsSpec
-sbt testSmoke      # the @Cloud tier in modules/it, incl. BedrockSmokeSpec: needs AWS credentials
+sbt testSmoke      # the @Cloud tier in modules/it, incl. BedrockSmokeSpec and BedrockEmbeddingsSmokeSpec: needs AWS credentials
 ```
 
 ## See also

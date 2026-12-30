@@ -65,8 +65,8 @@ import scala.util.{ Failure, Success, Try }
  * `Llm4sHttpClient.create(HttpClientOptions(settings.network))`, with the application's `llm4s.http` proxy and trust
  * store when the settings came from `WebhookConfigLoader`. That client, the JDK's, follows no redirect, so a 3xx is
  * settled dead and never bounces a delivery past the address check. No public constructor takes a caller's client: one
- * that follows redirects, such as an `SttpLlm4sHttpClient` over a default sttp backend, would undo the check. A client
- * parameter comes back when [[https://github.com/llm4s/llm4s/issues/3712 #3712]] gives `Llm4sHttpClient` a
+ * that follows redirects, such as an `SttpLlm4sHttpClient` over a client that follows them, would undo the check. A
+ * client parameter comes back when [[https://github.com/llm4s/llm4s/issues/3712 #3712]] gives `Llm4sHttpClient` a
  * no-redirect option the dispatcher can set.
  *
  * @param http the client deliveries are sent with; `private[service]`, for tests' scripted clients. `OwnClient` means

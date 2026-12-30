@@ -2,8 +2,10 @@ package org.llm4s.kotlin
 
 import kotlinx.coroutines.runBlocking
 import org.llm4s.error.LLMError
+import org.llm4s.javaapi.JCircuitBreaker
 import org.llm4s.javaapi.JCompletionOptions
 import org.llm4s.javaapi.JReasoningEffort
+import org.llm4s.javaapi.JRetry
 import org.llm4s.javaapi.JServiceTier
 import org.llm4s.javaapi.JThinking
 import org.llm4s.llmconnect.LLMClient
@@ -159,6 +161,45 @@ class OptionsAndClientDslTest {
                 .contextWindow(5).reserveCompletion(4).toString(),
             azure.toBuilder().toString(),
         )
+    }
+
+    @Test
+    fun `every client block passes its retries, circuit breaker and deadline to the Java builder`() {
+        val settings: ClientSpec.() -> Unit = {
+            retry(4, baseDelay = 2.seconds, maxDelay = 20.seconds)
+            circuitBreaker(3, recoveryTimeout = 10.seconds, successThreshold = 1)
+            deadline = 60.seconds
+        }
+        val expected = JLlm4s.ollama()
+            .retry(JRetry.exponential(4, 2.seconds.toJavaDuration(), 20.seconds.toJavaDuration()))
+            .circuitBreaker(JCircuitBreaker.of(3, 10.seconds.toJavaDuration(), 1))
+            .deadline(60.seconds.toJavaDuration())
+            .toString().substringAfter("(")
+
+        listOf(
+            OpenAiSpec().apply(settings).toBuilder(),
+            AnthropicSpec().apply(settings).toBuilder(),
+            GeminiSpec().apply(settings).toBuilder(),
+            OllamaSpec().apply(settings).toBuilder(),
+            OpenAiCompatibleSpec().apply(settings).toBuilder(),
+            AzureOpenAiSpec().apply(settings).toBuilder(),
+        ).forEach { assertEquals(expected, it.toString().substringAfter("(")) }
+    }
+
+    @Test
+    fun `retry and circuitBreaker have the Java facade's defaults`() {
+        val spec = OllamaSpec().apply { retry(4); circuitBreaker(5) }
+        assertEquals(
+            JLlm4s.ollama().retry(JRetry.exponential(4))
+                .circuitBreaker(JCircuitBreaker.of(5, 30.seconds.toJavaDuration())).toString(),
+            spec.toBuilder().toString(),
+        )
+    }
+
+    @Test
+    fun `a retry out of range throws LLMException naming the value`() {
+        val error = assertFailsWith<LLMException> { Llm4s.ollama { model = "llama3.2"; retry(0) } }
+        assertTrue(error.message!!.contains("retry.maxAttempts"), error.message)
     }
 
     @Test
