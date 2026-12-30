@@ -485,9 +485,9 @@ A component can be a `String`, an `int`, `long`, `short` or `byte` (boxed or not
 `boolean`, an enum (the model answers with a constant's name), another record, a `java.util.List` of any of these, or an
 `Optional` of any of these. `Optional` is the only way to let the model answer `null` or leave a field out; every other
 field is required. A `Map`, an array, a raw `List`, an interface or a record that contains itself is refused before
-any call, and an answer that does not fit - a missing field, the wrong JSON type, a fraction for an `int`, an unknown
-enum name - is a failed result whose message names the field, such as `field 'previous[0].city': expected a string,
-got a number`. Numbers pass through a `double`, so ask for an identifier above 2^53 as a `String`.
+any call, and an answer that does not fit - a missing field, the wrong JSON type, a fraction or an out-of-range
+number for an integer, a number too large for a `float`, an unknown enum name - is a failed result whose message names
+the field, such as `field 'previous[0].city': expected a string, got a number`. Numbers pass through a `double`, so ask for an identifier above 2^53 as a `String`.
 
 How firmly the schema binds the model is the provider's: OpenAI-style providers send it as a native JSON Schema,
 Anthropic adds it to the system prompt, and watsonx and Bedrock ignore it, so the answer is still checked when it comes
@@ -715,8 +715,9 @@ JAgentResult result = agent.run("What is the weather in Paris?").get();
 A parameter is a `String`, an `int`, `long`, `short` or `byte` (boxed or not), a `double` or `float`, a `boolean`, or an
 enum (the model passes a constant's name); its JSON Schema is derived from the type, and `optionalParam` (or
 `@Param(required = false)`, with a boxed type) lets the model leave it out. The model's arguments are read into those Java
-values before your code runs, with no JSON library: a missing or mistyped argument is a tool error the model sees, and so
-is an exception your method or lambda throws - the agent keeps running and the model can try again. A result is passed to
+values before your code runs, with no JSON library: a missing or mistyped argument, or a number outside the range of
+the parameter it was given for, is a tool error the model sees, and so is an exception your method or lambda throws -
+the agent keeps running and the model can try again. A result is passed to
 the model as text if it is a `String`; a number, boolean, enum, `Map` or `Collection` becomes JSON. A tool that cannot be
 built (no handler, an unsupported parameter type, a parameter declared twice) and an agent given two tools with one name
 are failed results, not exceptions.
