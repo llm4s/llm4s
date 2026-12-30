@@ -338,6 +338,11 @@ class AguiInputSpec extends AnyFlatSpec with Matchers with EitherValues with Opt
     ) shouldBe None
   }
 
+  it should "not take a link to a website as a document because its host ends in .md" in {
+    val part = ujson.Obj("type" -> "document", "source" -> ujson.Obj("type" -> "url", "value" -> "https://example.md"))
+    parsed(body(ujson.Obj("id" -> "u", "role" -> "user", "content" -> ujson.Arr(part)))()).message shouldBe None
+  }
+
   "AguiInput.apply" should "build an input with defaults, and each setter set its field" in {
     val in = AguiInput(ThreadId("t"), "r")
     in shouldBe AguiInput.parse(ujson.Obj("threadId" -> "t", "runId" -> "r", "messages" -> ujson.Arr())).value
