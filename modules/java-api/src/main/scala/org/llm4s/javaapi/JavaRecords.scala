@@ -128,8 +128,10 @@ private[javaapi] object JavaRecords {
 
   /** Each integer type, primitive and boxed: its range, and how a whole `double` becomes one. */
   private val Integers: Map[Class[?], (Double, Double, Double => Any)] = {
-    val int: (Double, Double, Double => Any)   = (Int.MinValue.toDouble, Int.MaxValue.toDouble, _.toInt)
-    val long: (Double, Double, Double => Any)  = (Long.MinValue.toDouble, Long.MaxValue.toDouble, _.toLong)
+    val int: (Double, Double, Double => Any) = (Int.MinValue.toDouble, Int.MaxValue.toDouble, _.toInt)
+    // `Long.MaxValue.toDouble` is 2^63, one past the largest `Long`, so the top is the double below it
+    val long: (Double, Double, Double => Any) =
+      (Long.MinValue.toDouble, Math.nextDown(-Long.MinValue.toDouble), _.toLong)
     val short: (Double, Double, Double => Any) = (Short.MinValue.toDouble, Short.MaxValue.toDouble, _.toShort)
     val byte: (Double, Double, Double => Any)  = (Byte.MinValue.toDouble, Byte.MaxValue.toDouble, _.toByte)
     Map(

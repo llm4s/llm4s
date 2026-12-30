@@ -161,6 +161,16 @@ class JStructuredOutputSpec extends AnyFlatSpec with TestTimeLimit with Matchers
     )
   }
 
+  it should "refuse a long field above Long.MaxValue instead of changing it" in {
+    def withId(id: String) = ask(customerJson.replace("\"id\":7", s"\"id\":$id"), classOf[Customer])
+
+    // Long.MaxValue + 1, then Long.MaxValue itself: both arrive as the double 2^63, so both are refused
+    failure(withId("9223372036854775808")) should include("is not an integer of type long")
+    failure(withId("9223372036854775807")) should include("is not an integer of type long")
+    withId("9223372036854774784").get().id() shouldBe 9223372036854774784L
+    withId("-9223372036854775808").get().id() shouldBe Long.MinValue
+  }
+
   it should "refuse a reply that is not JSON as a structured-output failure" in {
     failure(ask("sorry, no", classOf[Address])) should include("structured_output")
   }
