@@ -167,6 +167,12 @@ class JToolSpec extends AnyFlatSpec with TestTimeLimit with Matchers with Before
       .left
       .getOrElse("") should include("fits a short")
     tool.function
+      .execute(ujson.Obj("s" -> "a", "i" -> 1, "bi" -> 2, "sh" -> 1, "by" -> 4, "f" -> 1e300, "u" -> "CELSIUS"))
+      .left
+      .map(_.message)
+      .left
+      .getOrElse("") should include("parameter 'f': 1.0E300 is not a number that fits a float")
+    tool.function
       .execute(ujson.Obj("s" -> "a", "i" -> 1, "bi" -> 2, "sh" -> 1, "by" -> 400, "f" -> 1, "u" -> "CELSIUS"))
       .left
       .map(_.message)

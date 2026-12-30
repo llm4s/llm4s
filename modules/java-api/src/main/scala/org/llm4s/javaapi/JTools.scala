@@ -113,10 +113,13 @@ private[javaapi] object JTools {
     else if (Numbers.contains(c))
       v.numOpt
         .toRight(expected("a number"))
-        .map(d =>
-          if (c == classOf[Float] || c == classOf[java.lang.Float]) java.lang.Float.valueOf(d.toFloat)
-          else java.lang.Double.valueOf(d)
-        )
+        .flatMap { d =>
+          if (c == classOf[Float] || c == classOf[java.lang.Float]) {
+            val f = d.toFloat
+            if (f.isInfinite) Left(s"parameter '${p.name}': $d is not a number that fits a float")
+            else Right(java.lang.Float.valueOf(f))
+          } else Right(java.lang.Double.valueOf(d))
+        }
     else if (Booleans.contains(c)) v.boolOpt.toRight(expected("a boolean")).map(java.lang.Boolean.valueOf)
     else
       v.strOpt
