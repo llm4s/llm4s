@@ -341,6 +341,7 @@ object PositionalPatternsGainFields {
       "org/llm4s/agent/agui/AguiInput"              -> 8,
       "org/llm4s/agent/agui/AguiOptions"            -> 10,
       "org/llm4s/mcp/MCPServerOptions"              -> 10,
+      "org/llm4s/rag/RAGConfig"                     -> 34,
       "org/llm4s/vectorstore/PgKeywordIndex.Config" -> 9
     )
   )
