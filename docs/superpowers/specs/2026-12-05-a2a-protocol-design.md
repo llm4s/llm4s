@@ -120,7 +120,9 @@ task* (the issue's "task ↔ queue entry/run"): see decision 3.
 
 **Decision.** `SendMessage` starts the turn (`Agent.start` / `startResume`) and blocks until it ends or suspends,
 then answers the task. `SendStreamingMessage` streams it (`Agent.stream` / `streamResume`). `returnImmediately: true`
-is refused with `UnsupportedOperation`, rather than ignored, because a client that sets it expects to poll.
+answers `SendMessage` with the working task at once and settles it on a thread of its own, so `GetTask` and `CancelTask`
+follow it; `SendStreamingMessage` ignores it (A2A 3.2.2). It was refused with `UnsupportedOperation` until slice A2's
+first step; that step runs the turn in this process, and the queue below takes it over with the durable store.
 
 **Reasoning.** This is AG-UI's settled point 1: live events never cross runtimes, so a streamed answer needs the run
 in the receiving process. A queued run (`RunSubmitter`) can be followed only at durable fidelity, which is enough for
@@ -295,7 +297,7 @@ object A2aSse:
 | Slice | Delivers |
 |---|---|
 | **A1** (this) | The module and its checklist; the card; JSON-RPC handling; `SendMessage`, `SendStreamingMessage`, `GetTask`, `CancelTask`; input-required and resume; tenancy; offline specs. |
-| **A2** queue and durability | `returnImmediately` and `SubscribeToTask` over `RunSubmitter` (a task as a queue entry, cancel as `RunSubmitter.cancel`, durable-fidelity streaming); a durable task store (task id to thread and entry), which `ListTasks` (built on the in-memory store, paged by the time of a task's last status) then reads; `historyLength` read from the thread. |
+| **A2** queue and durability | `returnImmediately` (in process first, built; the queue later: decision 3) and `SubscribeToTask` over `RunSubmitter` (a task as a queue entry, cancel as `RunSubmitter.cancel`, durable-fidelity streaming); a durable task store (task id to thread and entry), which `ListTasks` (built on the in-memory store, paged by the time of a task's last status) then reads; `historyLength` read from the thread. |
 | **A3** client side | A remote A2A agent as a tool (`A2aTool`: a message in, the artifact's text out) and as a subagent; its card fetched and validated; its failures as `GraphError`s (unreachable and `FAILED` a tool error the model sees, `REJECTED` a refusal, `INPUT_REQUIRED` a question raised in the calling thread, cancel propagated as `CancelTask`); the wire model made public. |
 | **A4** example and auth | `POST /a2a` and the well-known card in `modules/deploy-service` (built); the card's `securitySchemes` and `securityRequirements` (built); the `A2A-Version` header (`VersionNotSupported` for anything but 1.0; built); the parity row moved to *Supported*. |
 | **A5** the rest | Push notifications; file parts (`raw`, `url`) as media content parts; extensions; the REST binding. |

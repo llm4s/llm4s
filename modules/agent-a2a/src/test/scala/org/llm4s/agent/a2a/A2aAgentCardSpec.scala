@@ -105,6 +105,7 @@ class A2aAgentCardSpec extends AnyFlatSpec with Matchers:
     A2aServer(agent, card, A2aOptions(maxTasks = 0)).isLeft shouldBe true
     A2aServer(agent, card, A2aOptions(inputTimeout = 0.seconds)).isLeft shouldBe true
     A2aServer(agent, card, A2aOptions(maxRequestChars = 0)).isLeft shouldBe true
+    A2aServer(agent, card, A2aOptions.default.withMaxImmediateTasks(0)).isLeft shouldBe true
     A2aServer(agent, card).map(_.card) shouldBe Right(card)
     val options =
       A2aOptions.default.withExposeErrors(true).withMaxTasks(5).withInputTimeout(1.hour).withMaxRequestChars(9)

@@ -119,30 +119,28 @@ final class PgSearchIndex private (
     topK: Int,
     additionalFilter: Option[MetadataFilter]
   ): Result[Seq[ScoredRecord]] =
-    for {
-      // Step 1: Get accessible collection IDs. Not only leaves: a collection made a non-leaf while it held documents
-      // (before #2991, creating a child did that) still has them, and they stay searchable.
-      accessibleCollections <- _collections.findAccessible(auth, collectionPattern)
-      collectionIds = accessibleCollections.map(_.id)
-
-      // Step 2: Perform vector search with permission filter
-      results <-
-        if (collectionIds.isEmpty) {
-          Right(Seq.empty[ScoredRecord])
-        } else {
-          searchWithPermissions(auth, collectionIds, queryVector, topK, additionalFilter)
-        }
-    } yield results
+    Try {
+      inSnapshot { conn =>
+        // Not only leaves: a collection made a non-leaf while it held documents (before #2991, creating a child did
+        // that) still has them, and they stay searchable.
+        val collectionIds = _collections.accessibleOn(conn, auth, collectionPattern).map(_.id)
+        if (collectionIds.isEmpty) Right(Seq.empty[ScoredRecord])
+        else searchWithPermissions(conn, auth, collectionIds, queryVector, topK, additionalFilter)
+      }
+    }.toEither.left
+      .map[LLMError](e => ProcessingError("pg-search-index-query", Redaction.scrubKnown(e.getMessage)))
+      .flatMap(identity)
 
   /** Runs `f` with [[permissionFilter]], once `filter` is known to run on this server; if it cannot, it is refused. */
-  private def withPermissionFilter[A](auth: UserAuthorization, collectionIds: Seq[Int], filter: Option[MetadataFilter])(
-    f: (Connection, String, (Connection, PreparedStatement, Int) => Int) => A
-  ): Result[A] =
-    withConnection { conn =>
-      PgMetadataFilterSql.forServer(conn, filter).map { sql =>
-        val (whereClause, bind) = permissionFilter(auth, collectionIds, filter.map(_ => sql))
-        f(conn, whereClause, bind)
-      }
+  private def withPermissionFilter[A](
+    conn: Connection,
+    auth: UserAuthorization,
+    collectionIds: Seq[Int],
+    filter: Option[MetadataFilter]
+  )(f: (String, (Connection, PreparedStatement, Int) => Int) => A): Result[A] =
+    PgMetadataFilterSql.forServer(conn, filter).map { sql =>
+      val (whereClause, bind) = permissionFilter(auth, collectionIds, filter.map(_ => sql))
+      f(whereClause, bind)
     }
 
   /**
@@ -193,13 +191,14 @@ final class PgSearchIndex private (
   }
 
   private def searchWithPermissions(
+    conn: Connection,
     auth: UserAuthorization,
     collectionIds: Seq[Int],
     queryVector: Array[Float],
     topK: Int,
     additionalFilter: Option[MetadataFilter]
-  ): Result[Seq[ScoredRecord]] = Try {
-    withPermissionFilter(auth, collectionIds, additionalFilter) { (conn, whereClause, bind) =>
+  ): Result[Seq[ScoredRecord]] =
+    withPermissionFilter(conn, auth, collectionIds, additionalFilter) { (whereClause, bind) =>
       val vectorStr = embeddingToString(queryVector)
 
       // only rows of the query's dimension compare; the distance becomes (1 + cos) / 2, as in PgVectorStore (#3006)
@@ -245,9 +244,6 @@ final class PgSearchIndex private (
         PgHnswSearch.exact(conn)(run(s"vector($dim)"))
       else found
     }
-  }.toEither.left
-    .map[LLMError](e => ProcessingError("pg-search-index-query", Redaction.scrubKnown(e.getMessage)))
-    .flatMap(identity)
 
   /**
    * Full-text search over the vectors table's `content`, with the permission filter of [[query]].
@@ -267,27 +263,18 @@ final class PgSearchIndex private (
     topK: Int,
     additionalFilter: Option[MetadataFilter]
   ): Result[Seq[KeywordSearchResult]] =
-    for {
-      accessibleCollections <- _collections.findAccessible(auth, collectionPattern)
-      collectionIds = accessibleCollections.map(_.id)
-      results <-
+    Try {
+      inSnapshot { conn =>
+        val collectionIds = _collections.accessibleOn(conn, auth, collectionPattern).map(_.id)
         if (collectionIds.isEmpty || queryText.trim.isEmpty) Right(Seq.empty[KeywordSearchResult])
-        else keywordSearchWithPermissions(auth, collectionIds, queryText, topK, additionalFilter)
-    } yield results
-
-  private def keywordSearchWithPermissions(
-    auth: UserAuthorization,
-    collectionIds: Seq[Int],
-    queryText: String,
-    topK: Int,
-    additionalFilter: Option[MetadataFilter]
-  ): Result[Seq[KeywordSearchResult]] = Try {
-    withPermissionFilter(auth, collectionIds, additionalFilter) { (conn, whereClause, bind) =>
-      keywordBackend.search(conn, vectorTableName, whereClause, bind, queryText, topK)
-    }
-  }.toEither.left
-    .map[LLMError](e => ProcessingError("pg-search-index-keyword-query", Redaction.scrubKnown(e.getMessage)))
-    .flatMap(identity)
+        else
+          withPermissionFilter(conn, auth, collectionIds, additionalFilter) { (whereClause, bind) =>
+            keywordBackend.search(conn, vectorTableName, whereClause, bind, queryText, topK)
+          }
+      }
+    }.toEither.left
+      .map[LLMError](e => ProcessingError("pg-search-index-keyword-query", Redaction.scrubKnown(e.getMessage)))
+      .flatMap(identity)
 
   /**
    * Replaces the document's chunks in `collectionPath` in one transaction: the chunks it had there before are deleted,
@@ -618,6 +605,30 @@ final class PgSearchIndex private (
 
   private def withConnection[A](f: Connection => A): A =
     Using.resource(dataSource.getConnection)(f)
+
+  /**
+   * Runs `f` in one `REPEATABLE READ` transaction, so every statement in it sees the same committed data: a search
+   * cannot read rows committed after its permission check (#4434). A connection already in a transaction is left to
+   * its owner, who chooses the isolation level.
+   */
+  private def inSnapshot[A](f: Connection => A): A =
+    withConnection { conn =>
+      if (!conn.getAutoCommit) f(conn)
+      else {
+        conn.setAutoCommit(false)
+        Using.resource(new AutoCloseable {
+          override def close(): Unit = conn.setAutoCommit(true)
+        }) { _ =>
+          Try {
+            // for this transaction only, so the pooled connection keeps its own level
+            Using.resource(conn.createStatement())(_.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"))
+            val result = f(conn)
+            conn.commit()
+            result
+          }.recoverWith { case e: Exception => Try(conn.rollback()).flatMap(_ => scala.util.Failure(e)) }.get
+        }
+      }
+    }
 }
 
 object PgSearchIndex {

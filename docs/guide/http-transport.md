@@ -44,6 +44,10 @@ It depends on `llm4s-core` and sttp client 4's `core` only. `SttpLlm4sHttpClient
   as they arrive. Each request's `responseTimeout` becomes its sttp `readTimeout`, and its `idleTimeout` bounds every read of the
   body whatever the backend. A transport contract runs against both
   clients to keep it so.
+- **It follows no redirect**, as the default client follows none: a 3xx is an error response, so set the provider's
+  final URL in `baseUrl`. If your backend is built over your own `java.net.http.HttpClient`, leave its redirect policy
+  at `NEVER`: a client that follows redirects itself does so before sttp sees them
+  ([#3712](https://github.com/llm4s/llm4s/issues/3712)).
 
 ## Reuse your backend and its middleware
 
@@ -83,7 +87,7 @@ val client: Result[LLMClient] = for {
 
 OpenTelemetry works the same way: sttp's `opentelemetry-backend` module wraps a backend with
 `OpenTelemetryTracingBackend(backend, openTelemetry)`, which starts a client span for every provider request and
-propagates the trace context in its headers. Metrics, retries and redirects are sttp backend wrappers too.
+propagates the trace context in its headers. Metrics and retries are sttp backend wrappers too.
 
 ## Test a provider call against a stub backend
 

@@ -241,6 +241,41 @@ the application has a `MeterRegistry`.
 
 A [client builder](#configure-in-code) takes the collector too: `Llm4s.ollama().model("llama3.2").metrics(metrics).build()`.
 
+### Retrying a failed call
+
+A client sends a call once, unless you tell it to try again. Every client builder takes three settings for that, and one
+you leave out does not apply:
+
+```java
+LlmResult<JLlmClient> patient = Llm4s.openAi()
+    .apiKey(apiKey)
+    .model("gpt-5.6-luna")
+    .retry(JRetry.exponential(4, Duration.ofSeconds(1), Duration.ofSeconds(20)))
+    .circuitBreaker(JCircuitBreaker.of(5, Duration.ofSeconds(30)))
+    .deadline(Duration.ofMinutes(2))
+    .build();
+```
+
+- **`retry`** sends a call again after a failure that may pass: a rate limit, a timeout, a network error, a 5xx (what
+  [`isRetryable()`](#handling-a-failure) says). `JRetry.exponential(4, ...)` makes at most 4 attempts, the first
+  included, and waits 1 second, then 2, then 4; `JRetry.exponential(4)` does the same with waits of up to 32 seconds, and
+  `JRetry.fixed(4, delay)` waits the same time each time. When the provider sends a `Retry-After`, the client waits that
+  long instead; a rate limit without one waits 30 seconds. A `Retry-After` of more than two minutes (or more than the
+  longest delay you set, when that is longer) is not waited for: you get the error, with its `getRetryAfter()`.
+- **`circuitBreaker`** stops calling a provider that keeps failing. After 5 failed calls in a row, every call fails at
+  once for 30 seconds and no request is sent: the error has kind `OTHER` and is not retryable. Then one call at a time
+  is let through, and after 2 of them succeeded the circuit closes. A call and its retries count as one, and a request the
+  provider refused as wrong does not count. The circuit belongs to the client, so keep the client and share it.
+- **`deadline`** limits the time all the attempts of one call and the waits between them may take. No attempt starts and
+  no wait begins that would pass it. It does not stop an attempt that is running: `requestTimeout` does that.
+
+The thread that made the call waits. Interrupt it and the call ends as `CANCELLED`. A streamed call is sent again only
+when it failed before its first chunk, so you never receive the start of a reply twice. With `metrics` set, the retries
+and the circuit's changes are counted too.
+
+In Spring Boot, set [`llm4s.reliability.*`](spring-boot#when-a-call-fails). For a client from `createClient`, wrap a Scala
+client in core's `ReliableClient` ([error handling](error-handling)) and pass it to `Llm4s.wrapClient`.
+
 ### Behind a proxy or a corporate CA
 
 Every client builder takes the proxy and TLS settings that `llm4s.http` gives a configured provider
@@ -314,6 +349,7 @@ complete Gradle project.
 The snippets below leave out their imports. Together they use these:
 
 ```java
+import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
@@ -325,6 +361,7 @@ import java.util.concurrent.Flow;
 import org.llm4s.javaapi.CompletionStream;
 import org.llm4s.javaapi.ConversationBuilder;
 import org.llm4s.javaapi.FakeLlmClient;
+import org.llm4s.javaapi.JCircuitBreaker;
 import org.llm4s.javaapi.JCompletion;
 import org.llm4s.javaapi.JCompletionOptions;
 import org.llm4s.javaapi.JContextWindow;
@@ -334,6 +371,7 @@ import org.llm4s.javaapi.JEmbeddings;
 import org.llm4s.javaapi.JGuardrails;
 import org.llm4s.javaapi.JLlmClient;
 import org.llm4s.javaapi.JReasoningEffort;
+import org.llm4s.javaapi.JRetry;
 import org.llm4s.javaapi.JTool;
 import org.llm4s.javaapi.JToolArgs;
 import org.llm4s.javaapi.JToolCall;
@@ -611,7 +649,8 @@ whether to try again, call `isRetryable()` rather than infer it from the kind.
 Every error class in `org.llm4s.error` has a kind, and a test fails when a new one is added without one.
 An [embedding](#embeddings) provider's error response has the kind of its HTTP status in the same way.
 
-`isRetryable()` says whether sending the same request again may succeed: the one rule llm4s's own retries apply.
+`isRetryable()` says whether sending the same request again may succeed: the one rule llm4s's own retries apply. A
+client builder's [`retry`](#retrying-a-failed-call) does that for you.
 `getRetryAfter()` is the `Optional<Duration>` the provider asked you
 to wait (its `Retry-After` header), empty when it did not say, `getStatusCode()` the `OptionalInt` HTTP status of a
 provider's error response, and `getRequestId()` the `Optional<String>` id the provider gave the request. If the error carries a `Throwable`, it is the exception's `getCause()`.
@@ -830,7 +869,7 @@ val result = agent.run("What is 2 + 3?")   // a suspend function: call it in a c
 ```
 
 A client block takes the fields of its Java builder (see [Configure in code](#configure-in-code)), with a
-`kotlin.time.Duration` for each timeout; `completionOptions(base) { ... }` starts from existing options. `tool` declares
+`kotlin.time.Duration` for each timeout, and `retry(...)` and `circuitBreaker(...)` as functions; `completionOptions(base) { ... }` starts from existing options. `tool` declares
 one tool and `tools` a list of them, to which `add` appends one built with `JTool.builder` or `JTool.fromAnnotated`.
 `param<T>` and `optionalParam<T>` take the types `JTool.builder` does - `String`, `Int`, `Long`, `Short`, `Byte`,
 `Double`, `Float`, `Boolean` or an enum - and the handler reads them with `args.get<T>(name)`, or `args.getOrNull<T>(name)`

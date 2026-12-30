@@ -125,24 +125,25 @@ class PgMetadataFilterSqlSpec extends AnyWordSpec with Matchers {
       PgMetadataFilterSql(Not(CompareInteger("n", Comparison.Gt, 1)))._1 should startWith("NOT (COALESCE(CASE WHEN")
     }
 
-    "read a list only after counting its brackets and asking the server whether it is JSON" in {
-      val list = "COALESCE(CASE WHEN length(metadata->>?) - length(translate(metadata->>?, '[{', '')) <= 500 THEN " +
+    "read a list only after checking its length, counting its brackets and asking the server whether it is JSON" in {
+      val list = "COALESCE(CASE WHEN length(metadata->>?) <= 10000000 THEN " +
+        "CASE WHEN length(metadata->>?) - length(translate(metadata->>?, '[{', '')) <= 500 THEN " +
         "CASE WHEN pg_input_is_valid(metadata->>?, 'jsonb') THEN " +
         "CASE WHEN jsonb_typeof(CAST(metadata->>? AS jsonb)) = 'array' THEN "
       val (anySql, anyParams) = PgMetadataFilterSql(ContainsAny("t", Set("a", "b")))
-      anySql shouldBe s"${list}jsonb_exists_any(CAST(metadata->>? AS jsonb), CAST(ARRAY[?,?] AS text[])) END END END, FALSE)"
-      anyParams shouldBe Seq("t", "t", "t", "t", "t", "a", "b")
+      anySql shouldBe s"${list}jsonb_exists_any(CAST(metadata->>? AS jsonb), CAST(ARRAY[?,?] AS text[])) END END END END, FALSE)"
+      anyParams shouldBe Seq.fill(6)("t") ++ Seq("a", "b")
 
       val (allSql, allParams) = PgMetadataFilterSql(ContainsAll("t", Set("a")))
-      allSql shouldBe s"${list}jsonb_exists_all(CAST(metadata->>? AS jsonb), CAST(ARRAY[?] AS text[])) END END END, FALSE)"
-      allParams shouldBe Seq("t", "t", "t", "t", "t", "a")
+      allSql shouldBe s"${list}jsonb_exists_all(CAST(metadata->>? AS jsonb), CAST(ARRAY[?] AS text[])) END END END END, FALSE)"
+      allParams shouldBe Seq.fill(6)("t") :+ "a"
     }
 
     "need no element for an empty set: any of none is nothing, all of none is every list" in {
       PgMetadataFilterSql(ContainsAny("t", Set.empty)) shouldBe (("FALSE", Seq.empty))
       val (sql, params) = PgMetadataFilterSql(ContainsAll("t", Set.empty))
-      sql should endWith("= 'array' THEN TRUE END END END, FALSE)")
-      params shouldBe Seq.fill(4)("t")
+      sql should endWith("= 'array' THEN TRUE END END END END, FALSE)")
+      params shouldBe Seq.fill(5)("t")
     }
 
     "bind exactly as many parameters as the SQL has placeholders" in {

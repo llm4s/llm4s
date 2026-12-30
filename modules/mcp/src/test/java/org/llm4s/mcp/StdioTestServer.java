@@ -46,6 +46,8 @@ import java.util.regex.Pattern;
  *   <li>{@code --exit=N} - exit N at once.</li>
  *   <li>{@code --require-init} - answer any request before the first {@code initialize} with a JSON-RPC error, as
  *       a server that has not been through the handshake does.</li>
+ *   <li>{@code --fail-init-while=PATH} - answer {@code initialize} with a JSON-RPC error for as long as PATH exists;
+ *       with {@code --require-init} it does not count then.</li>
  *   <li>{@code --record=PATH} - append {@code started} to PATH at start, then every line read, as it is read.</li>
  *   <li>{@code --exit-after-reply} - exit 0 straight after writing the first reply.</li>
  *   <li>{@code --spawn-child=PATH} - first start a child JVM of this class that writes its process id to PATH and
@@ -69,12 +71,14 @@ public final class StdioTestServer {
     boolean dieAfterStderr = false, secretLine = false, endless = false, requireInit = false;
     boolean exitAfterReply = false, sleep = false;
     String pidFile = null, gotFile = null, recordFile = null, childPidFile = null, holderPidFile = null;
+    String failInitFile = null;
     for (String a : args) {
       if (a.equals("--ready")) ready = true;
       else if (a.equals("--require-init")) requireInit = true;
       else if (a.equals("--exit-after-reply")) exitAfterReply = true;
       else if (a.equals("--sleep")) sleep = true;
       else if (a.startsWith("--record=")) recordFile = a.substring(9);
+      else if (a.startsWith("--fail-init-while=")) failInitFile = a.substring(18);
       else if (a.startsWith("--spawn-child=")) childPidFile = a.substring(14);
       else if (a.startsWith("--spawn-holder=")) holderPidFile = a.substring(15);
       else if (a.equals("--hello")) hello = true;
@@ -182,6 +186,12 @@ public final class StdioTestServer {
       }
       Matcher method = METHOD.matcher(line);
       String m = method.find() ? method.group(1) : "";
+      if (m.equals("initialize") && failInitFile != null && Files.exists(Paths.get(failInitFile))) {
+        out.print("{\"jsonrpc\":\"2.0\",\"id\":\"" + id.group(1)
+            + "\",\"error\":{\"code\":-32603,\"message\":\"Still starting\"}}\n");
+        out.flush();
+        continue;
+      }
       if (m.equals("initialize")) initialized = true;
       else if (requireInit && !initialized) {
         out.print("{\"jsonrpc\":\"2.0\",\"id\":\"" + id.group(1)

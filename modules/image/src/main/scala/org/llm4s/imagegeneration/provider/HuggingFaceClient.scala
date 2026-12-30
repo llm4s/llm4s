@@ -1,9 +1,10 @@
 package org.llm4s.imagegeneration.provider
 
+import org.llm4s.http.HttpHeaders
 import org.llm4s.imagegeneration._
 import org.llm4s.security.Secret
 
-import java.time.Instant
+import java.time.{ Clock, Instant }
 import java.nio.file.Path
 import java.util.Base64
 import scala.util.Try
@@ -320,7 +321,8 @@ class HuggingFaceClient(config: HuggingFaceConfig, httpClient: HttpClient) exten
           Left(
             HuggingFaceClient.errorFor(
               response.statusCode,
-              new String(response.body, java.nio.charset.StandardCharsets.UTF_8)
+              new String(response.body, java.nio.charset.StandardCharsets.UTF_8),
+              response.headers
             )
           )
       }
@@ -343,17 +345,19 @@ private[provider] object HuggingFaceClient {
   /**
    * The error a non-200 answer is, with its real status: a rejected token or permission (401, 403), a bad request
    * (400, 422), no credits (402) and a rate limit (429) as their own cases; anything else an [[ImageServiceError]]
-   * with the status, retryable only when the status is transient. The body is redacted and capped.
+   * with the status, retryable only when the status is transient. The body is redacted and capped. A rate limit
+   * carries the `Retry-After` in `headers`.
    */
-  def errorFor(statusCode: Int, body: String): LLMError = {
+  def errorFor(statusCode: Int, body: String, headers: Map[String, Seq[String]]): LLMError = {
     val detail = Redaction.safeBody(body)
     statusCode match {
       case 401       => ImageAuthenticationError(s"Hugging Face rejected the token (401): $detail")
       case 403       => ImageAuthenticationError(s"The token lacks the permission for this call (403): $detail")
       case 400 | 422 => ImageValidationError(s"Hugging Face rejected the request ($statusCode): $detail")
       case 402       => InsufficientResourcesError(s"Payment required or no credits left (402): $detail")
-      case 429       => ImageRateLimitError(s"Rate limit exceeded (429): $detail")
-      case code      => ImageServiceError(s"Hugging Face answered $code: $detail", code)
+      case 429 =>
+        ImageRateLimitError(s"Rate limit exceeded (429): $detail", HttpHeaders.retryAfter(headers, Clock.systemUTC()))
+      case code => ImageServiceError(s"Hugging Face answered $code: $detail", code)
     }
   }
 

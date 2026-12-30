@@ -31,6 +31,7 @@ import org.llm4s.llmconnect.model.{
   UserMessage
 }
 import org.llm4s.metrics.MetricsCollector
+import org.llm4s.reliability.{ CircuitBreakerConfig, ReliabilityConfig, ReliableClient, RetryPolicy }
 import org.llm4s.types.Result
 
 import java.util.{ Optional, OptionalInt }
@@ -78,18 +79,46 @@ private[llm4s] object FacadeInternals {
 
   /**
    * What both public `Llm4s.createClient` overloads do: the client for `config`, reporting every call to `metrics` (a
-   * null `metrics` records nothing; a null `config` is a failed result).
+   * null `metrics` records nothing; a null `config` is a failed result). With `reliability`, which a client builder or
+   * the Spring Boot starter gives (#4502), the client is wrapped in a [[org.llm4s.reliability.ReliableClient
+   * ReliableClient]] that reports its retries to `metrics` too.
    */
-  def createClient(config: ProviderConfig, metrics: MetricsCollector): LlmResult[JLlmClient] =
+  def createClient(
+    config: ProviderConfig,
+    metrics: MetricsCollector,
+    reliability: Option[ReliabilityConfig] = None
+  ): LlmResult[JLlmClient] =
     if (config == null) LlmResult.failure(ValidationError.required("config"))
-    else
-      result(for {
-        registry <- Llm4sConfig.modelRegistryService()
-        client <- LLMConnect.getClient(
-          config,
-          LlmClientOptions(metrics = Option(metrics).getOrElse(MetricsCollector.noop))
-        )(using registry)
-      } yield Llm4s.wrapClient(client))
+    else {
+      val collector = Option(metrics).getOrElse(MetricsCollector.noop)
+      result(
+        for {
+          registry <- Llm4sConfig.modelRegistryService()
+          client   <- LLMConnect.getClient(config, LlmClientOptions(metrics = collector))(using registry)
+        } yield Llm4s.wrapClient(
+          reliability.fold(client)(ReliableClient(client, config.providerId.asString, _).withMetrics(collector))
+        )
+      )
+    }
+
+  /**
+   * The retries, circuit breaker and deadline a client was given, each `null` when not set, or the first value out of
+   * range. One that is not set does not apply, so a client given none of them is not wrapped at all (#4502).
+   */
+  def reliability(
+    retry: JRetry,
+    circuitBreaker: JCircuitBreaker,
+    deadline: java.time.Duration
+  ): Result[Option[ReliabilityConfig]] =
+    for {
+      policy <- Option(retry).fold[Result[RetryPolicy]](Right(RetryPolicy.noRetry))(_.policy)
+      breaker <- Option(circuitBreaker).fold[Result[CircuitBreakerConfig]](Right(CircuitBreakerConfig.disabled))(
+        _.config
+      )
+      within <- ClientBuilds.positive("deadline", deadline)
+    } yield Option.when(retry != null || circuitBreaker != null || within.isDefined)(
+      ReliabilityConfig(retryPolicy = policy, circuitBreaker = breaker, deadline = within)
+    )
 
   /** `agentResult` as Java and Kotlin callers read it. */
   def agentResult(agentResult: AgentResult): JAgentResult =

@@ -531,7 +531,7 @@ Use these loaders to convert flat keys and HOCON paths into typed, validated set
 
 - Embeddings: provider configuration
   - Key: `EMBEDDING_MODEL` / `llm4s.embeddings.model` as `provider/model`
-  - Supported providers: `openai` (`llm4s-openai`), `voyage` (`llm4s-voyage`), `jina` (`llm4s-jina`), `cohere` (`llm4s-cohere`), `ollama` (`llm4s-ollama`); each registered by its module
+  - Supported providers: `openai` (`llm4s-openai`), `voyage` (`llm4s-voyage`), `jina` (`llm4s-jina`), `cohere` (`llm4s-cohere`), `bedrock` (`llm4s-bedrock`), `ollama` (`llm4s-ollama`); each registered by its module
   - Type: `(String, EmbeddingProviderConfig)`
   - Loader: `Llm4sConfig.embeddings()`
   - Provider-specific keys:
@@ -594,11 +594,6 @@ Our unified CI workflow runs on every push and pull request to main/master branc
 - **Cross-Platform Testing**: The full suite runs on Ubuntu with Scala 3.7.1; on pull requests and nightly, a
   Windows job runs the platform-sensitive tests (`sbt testPlatform`: paths, files, processes, SQLite)
 - **Caching**: Optimized caching strategy with Coursier for faster builds
-
-#### Claude (`claude.yml`, `claude-external-pr-comment.yml`)
-
-AI assistance on issues and pull requests, started by an `@claude` comment or review; a pull request from a fork
-gets a comment from a separate workflow explaining how a maintainer can run it.
 
 #### Release Pipeline (`release.yml`)
 

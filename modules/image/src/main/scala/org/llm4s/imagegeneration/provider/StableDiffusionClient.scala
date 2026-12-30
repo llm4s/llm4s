@@ -1,11 +1,12 @@
 package org.llm4s.imagegeneration.provider
 
 import org.llm4s.imagegeneration._
-import org.llm4s.http.HttpResponse
+import org.llm4s.http.{ HttpHeaders, HttpResponse }
 import org.llm4s.media.MediaType
 import org.slf4j.LoggerFactory
 import upickle.default._
 import java.nio.file.Path
+import java.time.Clock
 import java.util.Base64
 import scala.util.Try
 import scala.concurrent.duration.*
@@ -296,7 +297,9 @@ class StableDiffusionClient(config: StableDiffusionConfig, httpClient: HttpClien
     response.statusCode match {
       case 200 => // succeed
       case 401 => return Left(ImageAuthenticationError("API request failed with status 401: Unauthorized"))
-      case 429 => return Left(ImageRateLimitError("API request failed with status 429: Rate limit"))
+      case 429 =>
+        val retryAfter = HttpHeaders.retryAfter(response.headers, Clock.systemUTC())
+        return Left(ImageRateLimitError("API request failed with status 429: Rate limit", retryAfter))
       case _ =>
         val errorMsg =
           s"API request failed with status ${response.statusCode}: ${Redaction.safeBody(response.body)}"

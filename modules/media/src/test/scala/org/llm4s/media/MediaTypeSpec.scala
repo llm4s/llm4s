@@ -49,6 +49,29 @@ class MediaTypeSpec extends AnyFlatSpec with Matchers {
     MediaType.fromMimeType("text/html; charset=utf-8") shouldBe Some(MediaType.Html)
   }
 
+  "fromMimeType" should "resolve the alternates Apache Tika and older browsers use, in any case and with parameters" in {
+    Seq(
+      "audio/vnd.wave" -> MediaType.Wav,
+      "audio/wave"     -> MediaType.Wav,
+      "image/x-bmp"    -> MediaType.Bmp,
+      "image/x-ms-bmp" -> MediaType.Bmp,
+      "audio/x-mpeg"   -> MediaType.Mp3
+    ).foreach { case (alternate, expected) =>
+      withClue(alternate) {
+        MediaType.fromMimeType(alternate) shouldBe Some(expected)
+        MediaType.fromMimeType(alternate.toUpperCase(java.util.Locale.ROOT)) shouldBe Some(expected)
+        MediaType.fromMimeType(s"$alternate; charset=binary") shouldBe Some(expected)
+      }
+    }
+    MediaType.imageFromMimeType("image/x-ms-bmp") shouldBe Some(MediaType.Bmp)
+  }
+
+  it should "leave the canonical MIME strings as they are" in {
+    MediaType.Wav.mimeType shouldBe "audio/wav"
+    MediaType.Bmp.mimeType shouldBe "image/bmp"
+    MediaType.Mp3.mimeType shouldBe "audio/mpeg"
+  }
+
   "fromExtension" should "be case insensitive and tolerate a leading dot" in {
     MediaType.fromExtension("PNG") shouldBe Some(MediaType.Png)
     MediaType.fromExtension(".Png") shouldBe Some(MediaType.Png)

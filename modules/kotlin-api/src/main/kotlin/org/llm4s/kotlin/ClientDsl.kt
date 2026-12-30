@@ -3,11 +3,14 @@ package org.llm4s.kotlin
 import org.llm4s.javaapi.AnthropicClientBuilder
 import org.llm4s.javaapi.AzureOpenAiClientBuilder
 import org.llm4s.javaapi.GeminiClientBuilder
+import org.llm4s.javaapi.JCircuitBreaker
+import org.llm4s.javaapi.JRetry
 import org.llm4s.javaapi.OllamaClientBuilder
 import org.llm4s.javaapi.OpenAiClientBuilder
 import org.llm4s.javaapi.OpenAiCompatibleClientBuilder
 import org.llm4s.metrics.MetricsCollector
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.toJavaDuration
 import org.llm4s.javaapi.Llm4s as JLlm4s
 
@@ -37,6 +40,37 @@ sealed class ClientSpec {
     /** Where the client reports every call - outcome, duration, tokens and cost; `null` records nothing. */
     var metrics: MetricsCollector? = null
 
+    /**
+     * How long the attempts of one call and the waits between them may take together, more than zero; `null` for no
+     * limit. It starts no further attempt but does not stop one that is running, so it matters only with [retry].
+     */
+    var deadline: Duration? = null
+
+    internal var retryJava: JRetry? = null
+        private set
+
+    internal var circuitBreakerJava: JCircuitBreaker? = null
+        private set
+
+    /**
+     * Sends a call again after a failure that may pass, such as a rate limit, a timeout or a 5xx (#4502): at most
+     * [maxAttempts] attempts, the first included, waiting [baseDelay], then twice as long each time, up to [maxDelay].
+     * A provider's `Retry-After` is waited for instead. Without this a call is sent once. See the Java facade's `JRetry`.
+     */
+    fun retry(maxAttempts: Int, baseDelay: Duration = 1.seconds, maxDelay: Duration = 32.seconds) {
+        retryJava = JRetry.exponential(maxAttempts, baseDelay.toJavaDuration(), maxDelay.toJavaDuration())
+    }
+
+    /**
+     * Stops calling a provider that keeps failing (#4502): after [failureThreshold] failed calls in a row, every call
+     * fails at once for [recoveryTimeout] and no request is sent; then one call at a time is let through, until
+     * [successThreshold] of them succeeded. See the Java facade's `JCircuitBreaker`.
+     */
+    fun circuitBreaker(failureThreshold: Int, recoveryTimeout: Duration = 30.seconds, successThreshold: Int = 2) {
+        circuitBreakerJava = JCircuitBreaker.of(failureThreshold, recoveryTimeout.toJavaDuration(), successThreshold)
+    }
+
+    internal val deadlineJava: java.time.Duration? get() = deadline?.toJavaDuration()
     internal val requestTimeoutJava: java.time.Duration? get() = requestTimeout?.toJavaDuration()
     internal val streamTimeoutJava: java.time.Duration? get() = streamTimeout?.toJavaDuration()
 }
@@ -67,6 +101,7 @@ class OpenAiSpec internal constructor() : ClientSpec() {
     internal fun toBuilder(): OpenAiClientBuilder {
         var builder = JLlm4s.openAi().apiKey(apiKey).model(model).baseUrl(baseUrl).organization(organization)
             .requestTimeout(requestTimeoutJava).streamTimeout(streamTimeoutJava).metrics(metrics)
+            .retry(retryJava).circuitBreaker(circuitBreakerJava).deadline(deadlineJava)
         contextWindow?.let { builder = builder.contextWindow(it) }
         reserveCompletion?.let { builder = builder.reserveCompletion(it) }
         api?.let { builder = builder.api(it) }
@@ -87,6 +122,7 @@ class AnthropicSpec internal constructor() : ClientSpec() {
     internal fun toBuilder(): AnthropicClientBuilder {
         var builder = JLlm4s.anthropic().apiKey(apiKey).model(model).baseUrl(baseUrl)
             .requestTimeout(requestTimeoutJava).streamTimeout(streamTimeoutJava).metrics(metrics)
+            .retry(retryJava).circuitBreaker(circuitBreakerJava).deadline(deadlineJava)
         contextWindow?.let { builder = builder.contextWindow(it) }
         reserveCompletion?.let { builder = builder.reserveCompletion(it) }
         return builder
@@ -104,6 +140,7 @@ class GeminiSpec internal constructor() : ClientSpec() {
     internal fun toBuilder(): GeminiClientBuilder {
         var builder = JLlm4s.gemini().apiKey(apiKey).model(model).baseUrl(baseUrl)
             .requestTimeout(requestTimeoutJava).streamTimeout(streamTimeoutJava).metrics(metrics)
+            .retry(retryJava).circuitBreaker(circuitBreakerJava).deadline(deadlineJava)
         contextWindow?.let { builder = builder.contextWindow(it) }
         reserveCompletion?.let { builder = builder.reserveCompletion(it) }
         return builder
@@ -118,6 +155,7 @@ class OllamaSpec internal constructor() : ClientSpec() {
     internal fun toBuilder(): OllamaClientBuilder {
         var builder = JLlm4s.ollama().model(model).baseUrl(baseUrl)
             .requestTimeout(requestTimeoutJava).streamTimeout(streamTimeoutJava).metrics(metrics)
+            .retry(retryJava).circuitBreaker(circuitBreakerJava).deadline(deadlineJava)
         contextWindow?.let { builder = builder.contextWindow(it) }
         reserveCompletion?.let { builder = builder.reserveCompletion(it) }
         return builder
@@ -142,6 +180,7 @@ class OpenAiCompatibleSpec internal constructor() : ClientSpec() {
     internal fun toBuilder(): OpenAiCompatibleClientBuilder {
         var builder = JLlm4s.openAiCompatible().apiKey(apiKey).model(model).baseUrl(baseUrl)
             .requestTimeout(requestTimeoutJava).streamTimeout(streamTimeoutJava).metrics(metrics)
+            .retry(retryJava).circuitBreaker(circuitBreakerJava).deadline(deadlineJava)
         contextWindow?.let { builder = builder.contextWindow(it) }
         reserveCompletion?.let { builder = builder.reserveCompletion(it) }
         headers.forEach { (name, value) -> builder = builder.header(name, value) }
@@ -163,6 +202,7 @@ class AzureOpenAiSpec internal constructor() : ClientSpec() {
     internal fun toBuilder(): AzureOpenAiClientBuilder {
         var builder = JLlm4s.azureOpenAi().endpoint(endpoint).apiKey(apiKey).model(model).apiVersion(apiVersion)
             .requestTimeout(requestTimeoutJava).streamTimeout(streamTimeoutJava).metrics(metrics)
+            .retry(retryJava).circuitBreaker(circuitBreakerJava).deadline(deadlineJava)
         contextWindow?.let { builder = builder.contextWindow(it) }
         reserveCompletion?.let { builder = builder.reserveCompletion(it) }
         return builder
