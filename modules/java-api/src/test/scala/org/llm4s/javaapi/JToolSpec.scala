@@ -102,6 +102,24 @@ class JToolSpec extends AnyFlatSpec with TestTimeLimit with Matchers with Before
     error(ujson.Obj("a" -> 1, "b" -> 1, "round" -> "yes")) should include("parameter 'round': expected a boolean")
   }
 
+  it should "refuse a long argument of 2^63 or more instead of changing it to Long.MaxValue" in {
+    val add                  = ToolsCheck.calculator().get()
+    def call(a: Double)      = add.function.execute(ujson.Obj("a" -> a, "b" -> 1))
+    def error(a: Double)     = call(a).left.map(_.message).left.getOrElse("")
+    val twoToThe63           = 9.223372036854775808e18
+    val largestBelowTwoTo63  = 9223372036854774784L
+    val firstBelowTheMinimum = -9223372036854777856.0
+
+    error(twoToThe63) should include("an integer that fits a long")
+    error(firstBelowTheMinimum) should include("an integer that fits a long")
+    ToolsCheck.CALLS.asScala.toList shouldBe empty
+
+    call(largestBelowTwoTo63.toDouble).isRight shouldBe true
+    call(Long.MinValue.toDouble).isRight shouldBe true
+    ToolsCheck.CALLS.asScala.toList shouldBe
+      List(s"add:$largestBelowTwoTo63,1.0,false", s"add:${Long.MinValue},1.0,false")
+  }
+
   it should "turn its handler's exception into a tool error naming it" in {
     val tool = JTool.builder("boom", "Fails").handler(_ => throw new IllegalArgumentException("no luck")).build().get()
     tool.function.execute(ujson.Obj()).left.map(_.message).left.getOrElse("") should include(
