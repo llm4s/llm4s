@@ -2495,6 +2495,8 @@ lazy val samples = (project in file("modules//samples"))
     agentCheckpointPostgres % Test,
     // Test scope: docs/guide/knowledge-graph.md's PostgresGraphStore snippets are compiled (#2985).
     knowledgegraphPostgres % Test,
+    // Test scope: docs/guide/http4s-routes.md's snippets are compiled (#4517).
+    http4s % Test,
     // Test scope: docs/guide/zio-http-routes.md's snippets are compiled (#4518).
     zioHttp % Test
   )

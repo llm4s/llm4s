@@ -79,6 +79,7 @@ object DocSnippets {
     "guide/evaluation.md",
     "guide/for-python-developers.md",
     "guide/http-transport.md",
+    "guide/http4s-routes.md",
     "guide/hybrid-search.md",
     "guide/image-generation.md",
     "guide/image-processing.md",

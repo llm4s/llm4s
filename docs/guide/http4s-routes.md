@@ -25,7 +25,7 @@ copying them ([#4517](https://github.com/llm4s/llm4s/issues/4517)).
 
 ## Add the module
 
-```text
+```scala
 libraryDependencies += "org.llm4s" %% "llm4s-http4s" % llm4sVersion // same version as llm4s-core
 ```
 
@@ -35,17 +35,17 @@ It depends on `llm4s-core`, `llm4s-agent` and `llm4s-effect`, and brings http4s 
 
 `ChatRoutes` takes an `AgentIO[IO]` - an agent over your client - and gives you `HttpRoutes[IO]`:
 
-```text
+```scala
 import cats.effect.IO
 import cats.effect.unsafe.implicits.global
 import org.llm4s.effect.cats.LLMClientIO
 import org.llm4s.http4s.ChatRoutes
 import org.http4s.implicits.*
 
-val client = LLMClientIO[IO](myLlmClient)              // any org.llm4s.llmconnect.LLMClient
-val agent  = client.agent("chat")(_.withStreaming()).unsafeRunSync()
+val llm    = LLMClientIO[IO](client)                  // client: any org.llm4s.llmconnect.LLMClient
+val agent  = llm.agent("chat")(_.withStreaming()).unsafeRunSync()
 
-val httpApp = ChatRoutes(agent).routes.orNotFound      // mount it under any prefix you like
+val httpApp = new ChatRoutes(agent).routes.orNotFound  // mount it under any prefix you like
 ```
 
 `POST /chat` answers one turn as `{"threadId", "status", "answer"}`, or the mapped error status.
@@ -56,7 +56,25 @@ to. A comment is sent every `heartbeat` (15 seconds by default) so a proxy does 
 that has gone away cancels the run.
 
 Both take `{"message": "..."}`; a body that is not JSON, has no `message`, or has a blank one is a `400` without calling
-the model.
+the model. A body over `maxBodyBytes` (one megabyte by default) is a `413`.
+
+Every request starts a new thread: `/chat` and `/chat/stream` do not remember the last one, so a client that wants a
+conversation carries the thread id and continues it with its own agent. An error that is not about the request itself -
+a provider that refused the server's credentials, a connection that failed - reaches the caller as a fixed sentence for
+its status, never as the provider's own text; pass `onError` to `ChatRoutes` to log the error itself.
+
+The routes have no authentication of their own, and none of the above is a substitute for it. Mount them behind your
+application's own http4s middleware, so the same authentication, authorisation and rate limiting that guard your other
+routes guard these:
+
+```scala
+import org.http4s.HttpApp
+
+// your application's own authentication, authorisation and rate limiting
+def authMiddleware(app: HttpApp[IO]): HttpApp[IO] = ???
+
+val guarded: HttpApp[IO] = authMiddleware(new ChatRoutes(agent).routes.orNotFound)
+```
 
 ## Errors
 
@@ -71,7 +89,7 @@ status follows the cause rather than the wrapper.
 The routes are an `HttpRoutes[IO]`, so a test runs them in memory against a scripted client, with no server and no API
 key:
 
-```text
+```scala
 import cats.effect.IO
 import cats.effect.unsafe.implicits.global
 import org.http4s.{ Method, Request, Uri }
@@ -84,7 +102,7 @@ val agent = LLMClientIO[IO](ScriptedLLMClient.always(Reply.text("Hello")))
   .agent("chat")(_.withStreaming())
   .unsafeRunSync()
 
-val response = ChatRoutes(agent).routes.orNotFound
+val response = new ChatRoutes(agent).routes.orNotFound
   .run(Request[IO](Method.POST, Uri.unsafeFromString("/chat")).withEntity("""{"message": "hi"}"""))
   .unsafeRunSync()
 ```
