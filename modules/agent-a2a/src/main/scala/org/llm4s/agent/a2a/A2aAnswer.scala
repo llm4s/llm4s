@@ -2,6 +2,7 @@ package org.llm4s.agent.a2a
 
 import org.llm4s.annotation.Experimental
 import org.llm4s.error.LLMError
+import org.llm4s.util.Redaction
 
 /** The state of a remote A2A task. */
 @Experimental
@@ -59,9 +60,14 @@ enum A2aUpdate:
  * `TimeoutError`, `ServiceError`), and a reply that is not A2A a `ValidationError`.
  *
  * None is retryable: the agent may have acted on the message already.
+ *
+ * The remote agent chooses the ids. The fields hold them as they are, since [[A2aClient.cancel]] needs the task's; the
+ * text of an error (`formatted`, `context`, `toString`) shows the task's redacted and cut.
  */
 @Experimental
-sealed trait A2aError extends LLMError
+sealed trait A2aError extends LLMError:
+  // a case class's own would show every field, the remote agent's ids too
+  final override def toString: String = formatted
 
 @Experimental
 object A2aError:
@@ -79,7 +85,7 @@ object A2aError:
     def message: String =
       val what = if state == A2aTaskState.AuthRequired then "waits for a sign-in, which is not supported" else "ended"
       s"The remote task $what (${state.wire})${reason.fold("")(r => s": $r")}"
-    override def context: Map[String, String] = Map("taskId" -> taskId, "state" -> state.wire)
+    override def context: Map[String, String] = Map("taskId" -> Redaction.safeBody(taskId), "state" -> state.wire)
 
   /**
    * The answer was lost: the reply broke off, or could not be read, with the task in `state` when last heard of. The
@@ -94,7 +100,7 @@ object A2aError:
     def message: String =
       s"The remote task gave no answer (last state: ${state.fold("unknown")(_.wire)})" +
         cause.fold(": the reply ended early")(c => s": ${c.message}")
-    override def context: Map[String, String] = Map("taskId" -> taskId)
+    override def context: Map[String, String] = Map("taskId" -> Redaction.safeBody(taskId))
 
   /** The remote agent refused the request with the JSON-RPC error `rpcCode`. */
   final case class Refused(rpcCode: Int, reason: String) extends A2aError:

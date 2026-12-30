@@ -301,6 +301,10 @@ card is another party's text, and your headers go where it points, so its endpoi
 and on the card's own origin. `withAllowedOrigins` allows another, `withAllowInsecureHttp` plain `http`. The value of a
 header with a credential's name, such as `Authorization`, is masked in the errors the client returns.
 
+`http` must not follow redirects: one would take your headers past these checks. The client of `Llm4sHttpClient.create()`
+follows none. `SttpLlm4sHttpClient` over sttp's default backend does follow them
+([#3712](https://github.com/llm4s/llm4s/issues/3712)), so do not use it here as it is.
+
 `client.stream(text)(onUpdate)` tells you what the agent does meanwhile: first `Started` with the task's id, when the
 agent streams, then text and statuses. Pass an answer's `contextId` with the next message to go on with the
 conversation.

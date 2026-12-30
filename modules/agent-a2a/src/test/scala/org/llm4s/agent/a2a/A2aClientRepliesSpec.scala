@@ -203,6 +203,32 @@ class A2aClientRepliesSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
     }
   }
 
+  it should "not come back in the task's id, which the agent chooses, nor may that id be of any length" in {
+    val secret = "zx9-another-private-value"
+    val id     = s"id-$secret-" + "x" * 5000
+    def named(state: String) =
+      ujson.Obj("task" -> ujson.Obj("id" -> id, "contextId" -> s"c-$secret", "status" -> status(state)))
+    val options = A2aClientOptions(headers = Map("X-API-Key" -> secret))
+    val errors  = Map("FAILED" -> classOf[A2aError.NotCompleted], "WORKING" -> classOf[A2aError.NoAnswer])
+    for (state, kind) <- errors do
+      val error = failure(new Remote()({
+        case "GetTask" => Right(json(result(named(state)("task"))))
+        case _         => events(named(state))
+      }).client(options).send("hi"))
+      withClue(state) {
+        error.getClass shouldBe kind
+        for shown <- Seq(error.formatted, error.toString) do
+          shown should (include("id-").and(not).include(secret))
+          shown.length should be < 3000
+        // `cancel` needs the id as it is
+        (error match
+          case e: A2aError.NotCompleted => e.taskId
+          case e: A2aError.NoAnswer     => e.taskId
+          case other                    => fail(s"unexpected $other")
+        ) shouldBe id
+      }
+  }
+
   // ---- what comes back ----
 
   "An answer" should "join the pieces of each artifact, and start one again when it is replaced" in {
