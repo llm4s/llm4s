@@ -268,7 +268,7 @@ class A2aClientRepliesSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
         "parts"     -> ujson.Arr(text("hello"))
       )
     )
-    val expected = A2aAnswer(A2aTaskState.Completed, "hello", Some("hello"), None, Some("c9"), Vector.empty)
+    val expected = A2aAnswer(A2aTaskState.Completed, "hello", Some("hello"), None, Some("c9"), Vector.empty, None)
     answer(new Remote()({ case _ => events(message) }).client().send("go")) shouldBe expected
     answer(
       new Remote(card(streaming = false))({ case _ => Right(json(result(message))) }).client().send("go")
@@ -289,16 +289,16 @@ class A2aClientRepliesSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
       Some("which one?"),
       Some("t1"),
       Some("c1"),
-      Vector.empty
+      Vector.empty,
+      Some(A2aQuestion(s"$Url/a2a", "t1", Some("c1"), Some("m"), "which one?", Vector.empty))
     )
   }
 
-  it should "not be made of a task that failed, was canceled or refused, or waits for a sign-in" in {
+  it should "not be made of a task that failed, was canceled or refused" in {
     val states = Map(
-      "FAILED"        -> A2aTaskState.Failed,
-      "CANCELED"      -> A2aTaskState.Canceled,
-      "REJECTED"      -> A2aTaskState.Rejected,
-      "AUTH_REQUIRED" -> A2aTaskState.AuthRequired
+      "FAILED"   -> A2aTaskState.Failed,
+      "CANCELED" -> A2aTaskState.Canceled,
+      "REJECTED" -> A2aTaskState.Rejected
     )
     for (wire, state) <- states do
       val remote = new Remote()({ case _ =>

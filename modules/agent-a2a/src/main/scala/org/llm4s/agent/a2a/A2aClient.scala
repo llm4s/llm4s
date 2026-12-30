@@ -1,7 +1,7 @@
 package org.llm4s.agent.a2a
 
 import org.llm4s.annotation.Experimental
-import org.llm4s.error.{ CancelledError, LLMError, NetworkError, TimeoutError }
+import org.llm4s.error.{ CancelledError, LLMError, NetworkError, TimeoutError, ValidationError }
 import org.llm4s.http.Llm4sHttpClient
 import org.llm4s.security.KnownSecrets
 import org.llm4s.syntax.toResult
@@ -10,6 +10,7 @@ import org.llm4s.types.Result
 import java.util.UUID
 import java.util.concurrent.FutureTask
 import scala.annotation.tailrec
+import scala.concurrent.duration.{ Duration, DurationInt, DurationLong, FiniteDuration }
 import scala.util.Try
 
 /**
@@ -54,9 +55,110 @@ final class A2aClient private (val agent: A2aRemoteAgent, rpc: RpcConnection, op
       "parts"     -> ujson.Arr(Wire.text(text))
     )
     contextId.foreach(id => message("contextId") = id)
+    deliver(message, new RemoteTask(onUpdate, agent.url))
+
+  /**
+   * Answers `question` and returns what comes of the task then: its answer, or the agent's next question.
+   *
+   * It asks for the task first, and sends `input` only when `question` is what the task waits for. So the same answer can
+   * be given again, after a crash for instance: when the task went on meanwhile, this waits for its end as [[await]]
+   * does, and when it waits on another question by now, that one is returned and `input` is not sent. That is a best
+   * effort: two calls at the same moment can both send. The agent may drop the second by its `messageId`, but A2A does
+   * not make it do so.
+   *
+   * Whoever gave the answer, it is sent with this client's credentials, so the application checks who may give it. A
+   * client of another agent than the one that asked refuses it.
+   *
+   * @param messageId the message's id, the same each time the same answer is given; a new one when `None`.
+   * @param onUpdate  hears what the agent does once `input` is sent, as in [[stream]].
+   */
+  def answer(
+    question: A2aQuestion,
+    input: A2aInput,
+    messageId: Option[String] = None,
+    onUpdate: A2aUpdate => Unit = _ => ()
+  ): Result[A2aAnswer] =
+    def message(part: ujson.Obj) =
+      val json = ujson.Obj(
+        "messageId" -> messageId.getOrElse(UUID.randomUUID().toString),
+        "role"      -> "ROLE_USER",
+        "parts"     -> ujson.Arr(part)
+      )
+      question.contextId.foreach(id => json("contextId") = id)
+      json("taskId") = question.taskId
+      json
+    for
+      _ <- mine(question.agent)
+      _ <- Either.cond(messageId.forall(!_.isBlank), (), ValidationError("messageId", "must not be blank"))
+      part <- input match
+        case A2aInput.Text(value) if value.isBlank => Left(ValidationError("input", "must not be blank"))
+        case A2aInput.Text(value)                  => Right(Wire.text(value))
+        case A2aInput.Data(value)                  => Right(Wire.data(value))
+      now <- poll(question.taskId)(task => !task.settled)
+      reply <-
+        if now.asks(question) then
+          val task = new RemoteTask(onUpdate, agent.url, Some(question.taskId), Some(question))
+          deliver(message(part), task).left.map(unavailable(question.taskId, _))
+        else now.answer
+    yield reply
+
+  /**
+   * Goes on with a task once somebody has signed in for it. Nothing is sent but `GetTask`: the agent learns of the
+   * sign-in by itself. When it has not after [[A2aClientOptions.requestTimeout]], or needs another one, the result is
+   * [[A2aError.SignInRequired]] again. Otherwise this is [[await]].
+   */
+  def signedIn(signIn: A2aSignIn): Result[A2aAnswer] =
+    val patience = System.nanoTime() + options.requestTimeout.toNanos
+    mine(signIn.agent)
+      .flatMap(_ =>
+        poll(signIn.taskId)(task => !task.settled || (task.waitsFor(signIn) && System.nanoTime() < patience))
+      )
+      .flatMap(_.answer)
+
+  /**
+   * Waits until the task `taskId` ends or waits for its caller, and returns what [[send]] would. It asks with `GetTask`,
+   * in growing steps up to 5 seconds, for as long as [[A2aClientOptions.callTimeout]]. As in the other calls, an
+   * interrupt of the thread cancels the remote task.
+   */
+  def await(taskId: String): Result[A2aAnswer] = poll(taskId)(task => !task.settled).flatMap(_.answer)
+
+  /** Asks for the task until it no longer `waits`. */
+  private def poll(taskId: String)(waits: RemoteTask => Boolean): Result[RemoteTask] =
+    val end = System.nanoTime() + options.callTimeout.toNanos
+    @tailrec def next(step: FiniteDuration): Result[RemoteTask] =
+      val task = new RemoteTask(_ => (), agent.url, Some(taskId))
+      short("GetTask", taskId, task) match
+        case Left(error)              => Left(unavailable(taskId, error))
+        case Right(_) if !waits(task) => Right(task)
+        case Right(_) =>
+          val left = (end - System.nanoTime()).nanos
+          if left <= Duration.Zero then
+            val limit = options.callTimeout
+            Left(task.lost(Some(TimeoutError(s"The remote task took longer than $limit", limit, "a2a.await"))))
+          else
+            CancelledError.attempt("a2a.await")(Right(Thread.sleep(step.min(left).toMillis.max(1)))) match
+              case Left(interrupted) => Left(interrupted)
+              case Right(_)          => next((step * 2).min(A2aClient.LongestStep))
+    next(A2aClient.FirstStep).left.map { error =>
+      if error.isInstanceOf[CancelledError] then cancel(taskId): Unit
+      error
+    }
+
+  private def mine(asker: String): Result[Unit] =
+    Either.cond(
+      asker == agent.url,
+      (),
+      ValidationError("agent", "another agent asked for this than the one this client calls")
+    )
+
+  private def unavailable(taskId: String, error: LLMError): LLMError = error match
+    case A2aError.Refused(A2aClient.TaskNotFound, _) => A2aError.TaskUnavailable(taskId)
+    case other                                       => other
+
+  /** Sends `message`, and follows the reply in `task` to its answer. */
+  private def deliver(message: ujson.Obj, task: RemoteTask): Result[A2aAnswer] =
     val (method, head) =
       if agent.streaming then ("SendStreamingMessage", options.idleTimeout) else ("SendMessage", options.callTimeout)
-    val task   = new RemoteTask(onUpdate)
     val limits = Limits(head, options.idleTimeout, options.callTimeout, options.maxResponseBytes)
     val read =
       rpc.call(agent.url, method, ujson.Obj("message" -> message), limits)(task.receive(_).map(_ => !task.settled))
@@ -69,6 +171,8 @@ final class A2aClient private (val agent: A2aRemoteAgent, rpc: RpcConnection, op
       case Left(error: CancelledError) =>
         task.id.foreach(cancel)
         Left(error)
+      // the agent did not take the message, so there is no answer that was lost
+      case Left(refused: A2aError.Refused) if task.state.isEmpty => Left(refused)
       case _ => Left(task.lost(read.left.toOption.orElse(ended.left.toOption)))
 
   /**
@@ -77,7 +181,7 @@ final class A2aClient private (val agent: A2aRemoteAgent, rpc: RpcConnection, op
    * interrupt, but for no longer than the short [[A2aClientOptions.requestTimeout]] allows.
    */
   def cancel(taskId: String): Result[A2aTaskState] =
-    val task = new RemoteTask(_ => ())
+    val task = new RemoteTask(_ => (), agent.url)
     // core's client sends nothing from an interrupted thread, so the request has a thread of its own
     val request = new FutureTask(() => Try(short("CancelTask", taskId, task)).toResult.flatten)
     Thread.ofVirtual().name("a2a-cancel").start(request)
@@ -96,6 +200,13 @@ final class A2aClient private (val agent: A2aRemoteAgent, rpc: RpcConnection, op
 
 @Experimental
 object A2aClient:
+
+  /** The JSON-RPC code of A2A's `TaskNotFoundError`. */
+  private val TaskNotFound = -32001
+
+  // how long [[A2aClient.await]] waits before it asks again, at first and at most
+  private val FirstStep   = 250.millis
+  private val LongestStep = 5.seconds
 
   /**
    * Fetches the card of the agent at `url`, from [[A2aAgentCard.WellKnownPath]] under it, and checks it: the agent must

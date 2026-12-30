@@ -130,6 +130,8 @@ final private[a2a] class Json(fields: collection.Map[String, ujson.Value], what:
       all.filter(_.forall(_.isDefined)).map(_.flatten.map(new Json(_, s"$what's $name")))
     }.map(_.getOrElse(Vector.empty))
 
+  def value(name: String): Option[ujson.Value] = fields.get(name).filterNot(_.isNull)
+
   def has(name: String): Boolean = fields.get(name).exists(!_.isNull)
 
 private[a2a] object Json:
