@@ -1,5 +1,7 @@
 package org.llm4s.agent.guardrails.patterns
 
+import java.text.Normalizer
+
 import org.llm4s.annotation.Experimental
 import scala.util.matching.Regex
 
@@ -15,6 +17,7 @@ import scala.util.matching.Regex
  * - IP Addresses
  * - Passport Numbers
  * - Bank Account Numbers
+ * - International Bank Account Numbers (IBAN)
  * - Dates of Birth
  *
  * There is no driver's licence or medical record number type: their formats differ by issuer (#4192).
@@ -189,6 +192,59 @@ object PIIPatterns {
     }
 
     /**
+     * International Bank Account Numbers (ISO 13616)
+     *
+     * Two letters of country code, two check digits and then up to 30 letters and digits: 15 to 34 characters in
+     * all, written as one run (`DE89370400440532013000`) or in groups of four separated by single horizontal
+     * spaces (`DE89 3704 0044 0532 0130 00`), never across a line break, as for an SSN.
+     *
+     * The check digits are validated, so unlike [[BankAccount]] a bare run of letters and digits is not enough: a
+     * match is reported only when moving the first four characters to the end, reading each letter as 10 to 35, and
+     * taking the number mod 97 leaves 1. The remainder is computed a piece at a time, so no `BigInt` is built.
+     */
+    case object Iban extends PIIType {
+      val name = "IBAN"
+      // The compact form, then the grouped one: groups of four separated by a single `\h`, as for a card number,
+      // and a last group of one to three. Both are bounded, so a scan is linear in the length of the text.
+      val pattern =
+        ("""(?<![A-Za-z0-9])[A-Z]{2}\d{2}[A-Z0-9]{11,30}(?![A-Za-z0-9])""" +
+          """|(?<![A-Za-z0-9])[A-Z]{2}\d{2}(?:\h[A-Z0-9]{4}){2,7}(?:\h[A-Z0-9]{1,3})?(?![A-Za-z0-9])""").r
+      def mask(value: String): String = "[REDACTED_IBAN]"
+
+      /**
+       * Every match the trait finds whose check digits pass. The pattern cannot tell a grouped number from the word
+       * after it (`DE89 3704 0044 0532 0130 00 ABCD` is one match), so a match that fails is cut back to the longest
+       * prefix that ends at a group boundary and passes, and dropped when there is none.
+       */
+      override def findAll(text: String): Seq[PIIMatch] =
+        super
+          .findAll(text)
+          .flatMap(m => validated(text, m.startIndex, m.endIndex))
+
+      private def validated(text: String, start: Int, end: Int): Option[PIIMatch] =
+        (end to (start + 15) by -1)
+          .find(e => (e == end || !text.charAt(e).isLetterOrDigit) && isValid(text.substring(start, e)))
+          .map(e => PIIMatch(this, text.substring(start, e), start, e))
+
+      /** `true` when `value` is 15 to 34 characters and its mod-97 check leaves 1. */
+      private def isValid(value: String): Boolean = {
+        val iban = compact(value)
+        iban.length >= 15 && iban.length <= 34 && remainder(iban) == 1
+      }
+
+      /** The IBAN's characters with the separators, and any look-alike spelling, taken out. */
+      private def compact(value: String): String =
+        Normalizer.normalize(value, Normalizer.Form.NFKC).filter(_.isLetterOrDigit)
+
+      /** The check digits' remainder: the first four characters moved to the end, each letter read as 10 to 35. */
+      private def remainder(iban: String): Int =
+        (iban.substring(4) + iban.substring(0, 4)).foldLeft(0) { (rem, ch) =>
+          val digit = if (ch.isDigit) ch - '0' else ch - 'A' + 10
+          if (digit < 10) (rem * 10 + digit) % 97 else (rem * 100 + digit) % 97
+        }
+    }
+
+    /**
      * Date of Birth (common formats: MM/DD/YYYY, YYYY-MM-DD)
      */
     case object DateOfBirth extends PIIType {
@@ -202,7 +258,7 @@ object PIIPatterns {
      * Every PII type but [[BankAccount]], whose bare run of 8 to 17 digits matches most long numbers: add it, or use
      * [[sensitive]], to scan for account numbers too (#4192).
      */
-    val all: Seq[PIIType] = Seq(SSN, CreditCard, Email, Phone, IPAddress, Passport, DateOfBirth)
+    val all: Seq[PIIType] = Seq(SSN, CreditCard, Email, Phone, IPAddress, Passport, DateOfBirth, Iban)
 
     /**
      * Default set of high-confidence PII types (lower false positive rate).
@@ -213,7 +269,7 @@ object PIIPatterns {
     /**
      * Sensitive set including financial information.
      */
-    val sensitive: Seq[PIIType] = Seq(SSN, CreditCard, Email, Phone, BankAccount)
+    val sensitive: Seq[PIIType] = Seq(SSN, CreditCard, Email, Phone, BankAccount, Iban)
   }
 
   /**
