@@ -95,7 +95,8 @@ class StabilityAIClient(config: StabilityAIConfig, httpClient: HttpClient) exten
    * Posts a multipart form to `/v1/generation/{model}/image-to-image` when no mask is provided,
    * or to `/v1/generation/{model}/image-to-image/masking` with `mask_source=MASK_IMAGE_WHITE`
    * when a mask is provided (white mask areas are redrawn, matching the other image clients).
-   * The output size cannot be changed (`options.size`, if set, must match the source image),
+   * The output size cannot be changed (`options.size`, if set to anything other than `ImageSize.Auto`,
+   * must match the source image; `ImageSize.Auto` keeps the source image's size),
    * and `imageStrength` applies to unmasked edits only (cannot be combined with a mask).
    */
   override def editImage(
@@ -343,6 +344,7 @@ class StabilityAIClient(config: StabilityAIConfig, httpClient: HttpClient) exten
 
   private def validateEditSize(sourceSize: ImageSize, requested: Option[ImageSize]): Either[LLMError, Unit] =
     requested match {
+      case None | Some(ImageSize.Auto) => Right(())
       case Some(size) if size.width != sourceSize.width || size.height != sourceSize.height =>
         Left(
           ImageValidationError(
@@ -363,8 +365,9 @@ class StabilityAIClient(config: StabilityAIConfig, httpClient: HttpClient) exten
     sourceSize: ImageSize,
     apiKey: Secret
   ): Either[LLMError, Seq[GeneratedImage]] = {
+    val resolvedSize = options.size.filterNot(_ == ImageSize.Auto).getOrElse(sourceSize)
     val genOptions = ImageGenerationOptions(
-      size = options.size.getOrElse(sourceSize),
+      size = resolvedSize,
       format = MediaType.Png
     )
     val commonParts = Seq(
