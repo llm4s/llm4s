@@ -20,8 +20,9 @@ import scala.concurrent.duration.{ FiniteDuration, NANOSECONDS }
  * Embeds text through an [[org.llm4s.llmconnect.provider.EmbeddingProvider]]. With a tracer, each call is traced: a completed call as one
  * [[org.llm4s.trace.TraceEvent.EmbeddingUsageRecorded]] (with the call's provider and duration) and, when its model's
  * pricing is known, a cost; a failed call as one [[org.llm4s.trace.TraceEvent.ErrorOccurred]] naming the `embeddings`
- * operation (#2275). Called inside a [[org.llm4s.trace.TraceScope]], each event is placed in the scope's trace, as a
- * child of its span, and the cost as a child of the call (#4416); inside an agent's model step, under the run's span.
+ * operation (#2275). Called inside a [[org.llm4s.trace.TraceScope]] - a traced RAG query runs its embedding stage in
+ * one - each event is placed in the scope's trace, as a child of its span, and the cost as a child of the call (#4416);
+ * inside an agent's model step, under the run's span.
  *
  * It is an [[org.llm4s.llmconnect.provider.EmbeddingProvider]] itself, so a decorator over one (such as
  * [[org.llm4s.llmconnect.caching.CachedEmbeddingClient]]) takes either, and an `EmbeddingClient` can wrap a decorator.
