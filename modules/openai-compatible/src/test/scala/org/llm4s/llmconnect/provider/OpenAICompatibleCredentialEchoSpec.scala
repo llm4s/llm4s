@@ -34,6 +34,17 @@ final class OpenAICompatibleCredentialEchoSpec extends AnyFlatSpec with Matchers
       }
     }
 
+  it should "keep an echoed X-Proxy-Token header out of the generic client's error" in KnownSecrets.isolated {
+    CredentialEchoChecks.assertNotEchoed(echoKey) { baseUrl =>
+      val config = OpenAICompatibleConfig(
+        model = ModelName("local-model"),
+        baseUrl = BaseUrl(baseUrl),
+        headers = Map("X-Proxy-Token" -> echoKey)
+      )
+      OpenAICompatibleClient(config).value.complete(hello, opts)
+    }
+  }
+
   it should "keep an echoed key out of DeepSeek's error" in KnownSecrets.isolated {
     CredentialEchoChecks.assertNotEchoed(echoKey) { baseUrl =>
       val config =
