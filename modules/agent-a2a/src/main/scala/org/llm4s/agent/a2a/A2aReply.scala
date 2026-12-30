@@ -19,7 +19,8 @@ enum A2aReply:
   /**
    * A streamed reply (`text/event-stream`, framed with [[A2aSse.frame]]): calling `write` runs the task and passes
    * each JSON-RPC response to its argument, in order, on one thread at a time, returning once the last has been
-   * passed. If the argument throws (the client went away), the task's run is cancelled and nothing more is written.
+   * passed. If the argument throws (the client went away), the task's run is cancelled and nothing more is written;
+   * for `SubscribeToTask` the run is not the caller's, so only its stream ends.
    */
   case Events(write: (String => Unit) => Unit)
 

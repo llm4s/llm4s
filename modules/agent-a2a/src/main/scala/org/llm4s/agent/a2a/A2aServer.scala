@@ -171,17 +171,17 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
     begin(request.params, scope, Some(out)) match
       case Left(error) => out.direct(Wire.error(request.id, error))
       case Right((task, run)) =>
+        val turn = tasks.read(task)(_.turn) // before the client knows the task, so no resume has replaced it
         out.started(run, Wire.result(request.id, ujson.Obj("task" -> tasks.json(task))))
         settle(task, run, outcome(run))
-        val (answer, status) = closing(request.id, task)
+        val (answer, status) = closing(request.id, task, turn.join())
         out.finish(answer, status)
 
   /** How a task's turn ended, as the last responses of a stream: the whole answer, if it has one, then the status. */
-  private def closing(id: ujson.Value, task: TaskRecord): (Option[String], String) =
-    val (answer, status) = tasks.read(task)(t => (t.answer, Wire.status(t.state, t.message, t.updated)))
+  private def closing(id: ujson.Value, task: TaskRecord, end: TurnEnd): (Option[String], String) =
     (
-      answer.map(text => Wire.result(id, Wire.artifactUpdate(task.id, task.contextId, text, false, true))),
-      Wire.result(id, Wire.statusUpdate(task.id, task.contextId, status))
+      end.answer.map(text => Wire.result(id, Wire.artifactUpdate(task.id, task.contextId, text, false, true))),
+      Wire.result(id, Wire.statusUpdate(task.id, task.contextId, end.status))
     )
 
   // ---- SubscribeToTask ----
@@ -199,17 +199,22 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
       // read once, under the store's lock: the snapshot sent and whether to wait for more agree
       now <- tasks.read(task)(t =>
         if t.state.terminal then Left(RpcError.unsupported(s"task '$id' is ${t.state.wire}; read it with GetTask"))
-        else Right((t.state == TaskState.Working, tasks.json(t)))
+        else Right((Option.when(t.state == TaskState.Working)(t.turn), tasks.json(t)))
       )
     yield (task, now)
     found match
       case Left(error) => write(Wire.error(request.id, error))
-      case Right((task, (working, snapshot))) =>
+      case Right((task, (turn, snapshot))) =>
         write(Wire.result(request.id, ujson.Obj("task" -> snapshot)))
-        if working && tasks.awaitTurn(task) then
-          val (answer, status) = closing(request.id, task)
-          answer.foreach(write)
-          write(status)
+        // waited for outside the store's lock: inside it, a virtual thread would keep its carrier (JDK 21)
+        turn.foreach { future =>
+          CancelledError.catchInterrupt(future.get()) match
+            case Left(_) => Thread.currentThread().interrupt()
+            case Right(end) =>
+              val (answer, status) = closing(request.id, task, end)
+              answer.foreach(write)
+              write(status)
+        }
 
   /** The task a message starts or resumes, and its run, started; `out` hears the run's text, when streaming. */
   private def begin(params: ujson.Obj, scope: A2aScope, out: Option[Out]): Either[RpcError, (TaskRecord, AgentRun)] =

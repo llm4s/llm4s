@@ -2,6 +2,7 @@ package org.llm4s.agent.a2a
 
 import org.llm4s.agent.{ Agent, AgentFixture, CompletionFixture, ScriptedLLMClient, SpecTools }
 import org.llm4s.agent.SpecTools.{ call, calling }
+import org.llm4s.agent.graph.{ Principal, TenantId }
 import org.llm4s.agent.graph.middleware.ApprovalMiddleware
 import org.llm4s.agent.graph.tool.{ ToolContent, ToolOutcome }
 import org.llm4s.testutil.TestTimeLimit
@@ -72,6 +73,66 @@ class A2aSubscribeSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
     }
   }
 
+  it should "not hold a carrier thread for each waiting virtual subscriber" in {
+    val held        = new Held
+    val subscribers = Vector.fill(300)(new Subscriber(held.s, held.id))
+    subscribers.foreach(_.opened())
+
+    // JDK 21 adds at most 256 carriers: subscribers that pinned theirs would leave this thread none to run on
+    val other = Thread.ofVirtual().start(() => ())
+    other.join(10_000)
+    other.isAlive shouldBe false
+    held.release.countDown()
+    subscribers.foreach(_.results().size shouldBe 3)
+  }
+
+  it should "not cancel the run of a subscriber whose write throws" in {
+    val held = new Held
+    held.s.handle(rpc("SubscribeToTask", ujson.Obj("id" -> held.id)), A2aScope.Unscoped) match
+      case A2aReply.Events(write) =>
+        an[IllegalStateException] shouldBe thrownBy(write(_ => throw new IllegalStateException("gone")))
+      case other => fail(s"not a stream: $other")
+    state(held.s.rpcCall("GetTask", ujson.Obj("id" -> held.id))("result")) shouldBe "TASK_STATE_WORKING"
+    held.release.countDown()
+  }
+
+  it should "end with the status its turn ended with, though a client answers it at once" in {
+    (1 to 150).foreach { _ =>
+      val release = new CountDownLatch(1)
+      val deploy  = SpecTools.tool("deploy")((_, _) => ToolOutcome.success(ToolContent.Json(ujson.Str("done"))))
+      val slow = SpecTools.tool("slow") { (_, _) =>
+        release.await(60, TimeUnit.SECONDS)
+        ToolOutcome.success(ToolContent.Json(ujson.Str("done")))
+      }
+      val s = server(
+        AgentFixture.built(
+          Agent
+            .builder(
+              "assistant",
+              ScriptedLLMClient.of(calling(call("c1", "slow")), calling(call("c2", "deploy", "prod")))
+            )
+            .withToolSet(SpecTools.set(slow, deploy))
+            .withMiddleware(new ApprovalMiddleware(r => Option.when(r.call.name == "deploy")("review")))
+        )
+      )
+      val id = task(
+        s.rpcCall(
+          "SendMessage",
+          ujson.Obj(
+            "message"       -> userMessage(Seq(text("go")), Some("c")),
+            "configuration" -> ujson.Obj("returnImmediately" -> true)
+          )
+        )
+      )("id")
+      val subscribers = Vector.fill(20)(new Subscriber(s, id))
+      subscribers.foreach(_.opened())
+      release.countDown()
+      while state(s.rpcCall("GetTask", ujson.Obj("id" -> id))("result")) == "TASK_STATE_WORKING" do Thread.`yield`()
+      s.send(userMessage(Seq(text("yes")), taskId = Some(id.str)))
+      subscribers.foreach(_.results().last("statusUpdate")("status")("state").str should not be "TASK_STATE_WORKING")
+    }
+  }
+
   it should "end with the canceled status when the task is canceled" in {
     val held       = new Held
     val subscriber = new Subscriber(held.s, held.id)
@@ -111,6 +172,17 @@ class A2aSubscribeSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
     val out = events(s.handle(rpc("SubscribeToTask", ujson.Obj("id" -> parked("id"))), A2aScope.Unscoped))
     out.size shouldBe 1
     state(out.head("result")("task")) shouldBe "TASK_STATE_INPUT_REQUIRED"
+  }
+
+  it should "not find the task of another tenant or principal" in {
+    val held = new Held
+    Seq(A2aScope.Tenant(TenantId("acme"), Principal("ada")), A2aScope.Tenant(TenantId("acme"), Principal("bob")))
+      .foreach { scope =>
+        val out = events(held.s.handle(rpc("SubscribeToTask", ujson.Obj("id" -> held.id)), scope))
+        out.size shouldBe 1
+        errorCode(out.head) shouldBe -32001
+      }
+    held.release.countDown()
   }
 
   it should "refuse a finished task, an unknown one and a missing id" in {
