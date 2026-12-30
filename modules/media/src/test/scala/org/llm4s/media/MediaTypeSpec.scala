@@ -92,6 +92,18 @@ class MediaTypeSpec extends AnyFlatSpec with Matchers {
     MediaType.fromPath("file:///tmp/photo.png") shouldBe Some(MediaType.Png)
   }
 
+  it should "not read the host of a URL with no scheme as a file name" in {
+    MediaType.fromPath("//example.md") shouldBe None
+    MediaType.fromPath("//cdn.example.com/a.png?v=1") shouldBe Some(MediaType.Png)
+  }
+
+  it should "not take a URL inside a path or query for the URL's own host" in {
+    MediaType.fromPath("/img/photo.png?src=https://cdn.x.com/raw") shouldBe Some(MediaType.Png)
+    MediaType.fromPath("/img/photo.png?next=https://x.com/b.gif") shouldBe Some(MediaType.Png)
+    MediaType.fromPath("/img/photo.png#https://x.com/b.gif") shouldBe Some(MediaType.Png)
+    MediaType.fromPath("/proxy/https://example.md") shouldBe Some(MediaType.Markdown)
+  }
+
   it should "preserve literal query and fragment characters in a local path" in {
     MediaType.fromPath("/tmp/photo#1.png") shouldBe Some(MediaType.Png)
   }

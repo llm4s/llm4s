@@ -163,6 +163,9 @@ object MediaType {
   def fromExtension(extension: String): Option[MediaType] =
     byExtension.get(extension.trim.toLowerCase(Locale.ROOT).stripPrefix("."))
 
+  // An optional scheme, then `//` and the host, only at the start (RFC 3986): a `://` further on is not the URL's own.
+  private val UrlHost = "^([A-Za-z][A-Za-z0-9+.-]*:)?//[^/]*"
+
   /**
    * The media type named by the extension of a file path or URL.
    *
@@ -170,10 +173,10 @@ object MediaType {
    */
   def fromPath(path: String): Option[MediaType] = {
     val trimmed = path.trim
-    val scheme  = trimmed.indexOf("://")
+    val isUrl   = trimmed.contains("://") || trimmed.startsWith("//")
     val pathOnly =
-      if (scheme < 0) trimmed
-      else trimmed.substring(scheme + 3).takeWhile(char => char != '?' && char != '#').dropWhile(_ != '/')
+      if (isUrl) trimmed.takeWhile(char => char != '?' && char != '#').replaceFirst(UrlHost, "")
+      else trimmed
     val name = pathOnly.substring(pathOnly.lastIndexOf('/') + 1)
     if (name.contains('.')) fromExtension(name.substring(name.lastIndexOf('.') + 1)) else None
   }
