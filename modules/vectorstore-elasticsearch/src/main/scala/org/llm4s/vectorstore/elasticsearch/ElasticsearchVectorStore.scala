@@ -4,8 +4,6 @@ import org.llm4s.http.Llm4sHttpClient
 import org.llm4s.types.Result
 import org.llm4s.vectorstore.{ MetadataFilter, ScoredRecord, VectorRecord, VectorStore, VectorStoreStats }
 
-import scala.concurrent.duration.FiniteDuration
-
 /**
  * A [[org.llm4s.vectorstore.VectorStore]] over one Elasticsearch index, through its REST API and
  * [[org.llm4s.http.Llm4sHttpClient]]: no Elasticsearch client library is involved.
@@ -72,18 +70,12 @@ final class ElasticsearchVectorStore private (
 object ElasticsearchVectorStore {
 
   /** Elasticsearch's side of the shared store: a `dense_vector` field, the top-level `knn` search, ApiKey auth. */
-  final private case class Backend(config: ElasticsearchConfig) extends SearchBackend {
-    def product: String                  = "Elasticsearch"
-    def errorId: String                  = "elasticsearch"
-    def root: String                     = config.root
-    def index: String                    = config.index
-    def timeout: FiniteDuration          = config.timeout
-    def refreshOnWrite: Boolean          = config.refreshOnWrite
-    def dimensions: Option[Int]          = config.dimensions
-    def authHeaders: Map[String, String] = config.auth.headers
-    def secrets: Seq[String]             = config.auth.secrets
-    def maxTopK: Int                     = ElasticsearchConfig.MaxCandidates
-    def dimensionsKey: String            = "dims"
+  final private case class Backend(config: ElasticsearchConfig)
+      extends ElasticsearchEndpoint(config)
+      with SearchBackend {
+    def dimensions: Option[Int] = config.dimensions
+    def maxTopK: Int            = ElasticsearchConfig.MaxCandidates
+    def dimensionsKey: String   = "dims"
     def indexDefinition(dimensions: Int): ujson.Obj =
       ElasticsearchQueries.indexDefinition(dimensions, config.similarity)
 
