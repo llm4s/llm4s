@@ -158,7 +158,7 @@ class ChatRoutesSpec extends AnyFlatSpec with Matchers {
     val routes = new ChatRoutes(agentOver(client), maxBodyBytes = 64)
     val under  = """{"message": "hi"}"""
     post(routes, "/chat", under).status shouldBe Status.Ok
-    val over = """{"message": """" + ("x" * 64) + """"}"""
+    val over     = """{"message": """" + ("x" * 64) + """"}"""
     val response = post(routes, "/chat", over)
     response.status shouldBe Status.PayloadTooLarge
     json(response)("error")("type").str shouldBe "PayloadTooLarge"
@@ -172,5 +172,38 @@ class ChatRoutesSpec extends AnyFlatSpec with Matchers {
       .withEntity("""{"message": "hi"}""")
       .putHeaders(org.http4s.headers.`Content-Length`(1000L))
     routes.routes.orNotFound.run(request).unsafeRunSync().status shouldBe Status.PayloadTooLarge
+  }
+
+  it should "keep an internal error's text from the caller but give it to onError" in {
+    val seen = scala.collection.mutable.ListBuffer.empty[String]
+    val client = ScriptedLLMClient.always(
+      Reply.failure(ConfigurationError("Missing llm4s.credentials.openai.apiKey (OPENAI_API_KEY)"))
+    )
+    val routes   = new ChatRoutes(agentOver(client), onError = error => IO.delay(seen += error.message))
+    val response = post(routes, "/chat", """{"message": "hi"}""")
+    response.status shouldBe Status.InternalServerError
+    val body = json(response)("error")("message").str
+    body shouldBe "the server is misconfigured"
+    (body should not).include("apiKey")
+    seen.toList shouldBe List("Missing llm4s.credentials.openai.apiKey (OPENAI_API_KEY)")
+  }
+
+  it should "send a caller error's own text to the caller" in {
+    val response = post(agentOver(hello), "/chat", "not json")
+    response.status shouldBe Status.BadRequest
+    json(response)("error")("message").str should include("message")
+  }
+
+  it should "send the fixed sentence for a failed run's error event, and the error to onError" in {
+    val seen = scala.collection.mutable.ListBuffer.empty[String]
+    val client = ScriptedLLMClient.always(
+      Reply.failure(ConfigurationError("Missing llm4s.credentials.openai.apiKey (OPENAI_API_KEY)"))
+    )
+    val routes   = new ChatRoutes(agentOver(client), onError = error => IO.delay(seen += error.message))
+    val received = events(post(routes, "/chat/stream", """{"message": "hi"}"""))
+    val error    = received.collectFirst { case ("error", data) => data }.get
+    error("status").num shouldBe 500.0
+    error("error")("message").str shouldBe "the server is misconfigured"
+    seen.toList shouldBe List("Missing llm4s.credentials.openai.apiKey (OPENAI_API_KEY)")
   }
 }

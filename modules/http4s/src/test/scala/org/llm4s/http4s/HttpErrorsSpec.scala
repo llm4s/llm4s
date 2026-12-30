@@ -83,10 +83,16 @@ class HttpErrorsSpec extends AnyFlatSpec with Matchers {
     HttpFailure(429, None, error).retryAfterSeconds shouldBe None
   }
 
-  it should "describe the error in its body" in {
-    val body = HttpErrors.of(NetworkError("down", None, "http://x")).body
+  it should "describe the error in its body without its internal text" in {
+    val body = HttpErrors.of(NetworkError("Connection refused: http://10.0.3.7:11434/api/chat", None, "http://x")).body
     body("error")("type").str shouldBe "NetworkError"
-    body("error")("message").str should include("down")
+    body("error")("message").str shouldBe "the model provider is temporarily unavailable; try again later"
+    (body("error")("message").str should not).include("10.0.3.7")
     body("error")("retryable").bool shouldBe true
+  }
+
+  it should "give the caller a 400's own text, which is about their request" in {
+    val body = HttpErrors.of(ValidationError("message", "must not be blank")).body
+    body("error")("message").str should include("must not be blank")
   }
 }

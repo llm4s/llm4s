@@ -30,12 +30,19 @@ final case class HttpFailure(status: Int, retryAfter: Option[FiniteDuration], er
   def retryAfterSeconds: Option[Long] =
     retryAfter.map(d => math.max(1L, (d.toMillis + 999L) / 1000L))
 
-  /** The response body: `{"error": {"type", "message", "retryable"}}`. */
+  /**
+   * The response body: `{"error": {"type", "message", "retryable"}}`.
+   *
+   * `message` is the error's own text only when the caller can act on it, which is a `400` about their request. Any
+   * other status can carry an internal detail - a provider URL, the name of a missing credential, a connection
+   * refusal - so it gets a fixed sentence for its status instead, and the error itself goes to the `onError` callback
+   * of [[ChatRoutes]] for the operator to log.
+   */
   def body: ujson.Obj =
     ujson.Obj(
       "error" -> ujson.Obj(
         "type"      -> error.getClass.getSimpleName,
-        "message"   -> error.message,
+        "message"   -> HttpErrors.callerMessage(status, error),
         "retryable" -> error.isRetryable
       )
     )
@@ -43,6 +50,23 @@ final case class HttpFailure(status: Int, retryAfter: Option[FiniteDuration], er
 
 @Experimental
 object HttpErrors {
+
+  /** What the caller reads for a status whose error is not about their own request. */
+  private val FixedMessage: Map[Int, String] = Map(
+    413 -> "the request body is too large",
+    429 -> "the model provider is rate limiting this server; try again later",
+    500 -> "the server is misconfigured",
+    502 -> "the model provider failed the request",
+    503 -> "the model provider is temporarily unavailable; try again later",
+    504 -> "the model provider did not answer in time"
+  )
+
+  /**
+   * The `message` the caller reads: the error's own text for a `400`, which is about the request they sent, and a
+   * fixed sentence for every other status, so no internal detail reaches them.
+   */
+  def callerMessage(status: Int, error: LLMError): String =
+    if (status == 400) error.message else FixedMessage.getOrElse(status, "the request failed")
 
   /**
    * The error a run failed with, without the agent runtime's wrapping: a failed model call reaches the caller as

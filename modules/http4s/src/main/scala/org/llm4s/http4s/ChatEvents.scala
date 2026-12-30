@@ -20,9 +20,15 @@ private[http4s] object ChatEvents {
    * `AgentIO.stream` of `message` on a new thread as server-sent events (see
    * [[ChatProtocol ChatProtocol]]), with a `keep-alive` comment every `heartbeat` until the
    * run's own events end. Interrupting the stream - as a failed write to a client that has gone away does - cancels
-   * the run.
+   * the run. A failed run sends `onError` the error before it sends the `error` event, which carries the caller-facing
+   * body and not the error's own text (see [[HttpFailure.body]]).
    */
-  def apply(agent: AgentIO[IO], message: String, heartbeat: FiniteDuration): Stream[IO, ServerSentEvent] = {
+  def apply(
+    agent: AgentIO[IO],
+    message: String,
+    heartbeat: FiniteDuration,
+    onError: LLMError => IO[Unit]
+  ): Stream[IO, ServerSentEvent] = {
     val run = agent
       .stream(ThreadId(UUID.randomUUID().toString), message)
       .collect {
@@ -33,7 +39,10 @@ private[http4s] object ChatEvents {
         case AgentStreamItem.Done(result) =>
           event("done", ChatProtocol.result(result))
       }
-      .handleErrorWith(error => Stream.emit(event("error", ChatProtocol.streamError(HttpErrors.of(llmError(error))))))
+      .handleErrorWith { error =>
+        val failure = HttpErrors.of(llmError(error))
+        Stream.eval(onError(failure.error)) >> Stream.emit(event("error", ChatProtocol.streamError(failure)))
+      }
     val keepAlive = Stream.awakeEvery[IO](heartbeat).as(ServerSentEvent(comment = Some("keep-alive")))
     run.mergeHaltL(keepAlive)
   }

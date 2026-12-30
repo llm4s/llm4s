@@ -7,6 +7,7 @@ import org.http4s.headers.{ `Cache-Control`, `Content-Type`, `Retry-After` }
 import org.http4s.CacheDirective
 import org.llm4s.annotation.Experimental
 import org.llm4s.effect.cats.AgentIO
+import org.llm4s.error.LLMError
 
 import java.nio.charset.StandardCharsets.UTF_8
 import scala.concurrent.duration.*
@@ -29,12 +30,16 @@ import scala.concurrent.duration.*
  * @param agent        the agent a turn runs on
  * @param heartbeat    how often an idle stream sends a comment
  * @param maxBodyBytes the largest request body the routes read
+ * @param onError      called with every error a response or an `error` event reports, so an operator can log the
+ *                     error itself while the caller reads the fixed sentence of [[HttpFailure.body]]; the default
+ *                     writes it to standard error
  */
 @Experimental
 final class ChatRoutes(
   agent: AgentIO[IO],
   heartbeat: FiniteDuration = ChatRoutes.DefaultHeartbeat,
-  maxBodyBytes: Long = ChatRoutes.DefaultMaxBodyBytes
+  maxBodyBytes: Long = ChatRoutes.DefaultMaxBodyBytes,
+  onError: LLMError => IO[Unit] = ChatRoutes.logToStderr
 ) {
 
   val routes: HttpRoutes[IO] = HttpRoutes.of[IO] {
@@ -48,7 +53,7 @@ final class ChatRoutes(
 
     case request @ POST -> Root / "chat" / "stream" =>
       withMessage(request) { message =>
-        Ok(ChatEvents(agent, message, heartbeat))
+        Ok(ChatEvents(agent, message, heartbeat, onError))
           .map(_.putHeaders(`Cache-Control`(CacheDirective.`no-cache`())))
       }
   }
@@ -74,16 +79,15 @@ final class ChatRoutes(
           .take(maxBodyBytes + 1)
           .compile
           .to(Array)
-          .flatMap { bytes =>
-            if (bytes.length > maxBodyBytes) tooLarge else IO.pure(Right(new String(bytes, UTF_8)))
-          }
+          .flatMap(bytes => if (bytes.length > maxBodyBytes) tooLarge else IO.pure(Right(new String(bytes, UTF_8))))
     }
   }
 
   private def failed(failure: HttpFailure): IO[Response[IO]] =
-    json(Status.fromInt(failure.status).getOrElse(Status.BadGateway), failure.body).map { response =>
-      failure.retryAfterSeconds.fold(response)(s => response.putHeaders(`Retry-After`.unsafeFromLong(s)))
-    }
+    onError(failure.error) >>
+      json(Status.fromInt(failure.status).getOrElse(Status.BadGateway), failure.body).map { response =>
+        failure.retryAfterSeconds.fold(response)(s => response.putHeaders(`Retry-After`.unsafeFromLong(s)))
+      }
 
   private def json(status: Status, body: ujson.Value): IO[Response[IO]] =
     IO.pure(
@@ -102,4 +106,10 @@ object ChatRoutes {
   /** The largest request body the routes read: one megabyte, far more than a message needs. */
   val DefaultMaxBodyBytes: Long = 1024L * 1024L
 
+  /**
+   * The default `onError`: write the error to standard error, so an operator still sees the detail the caller does
+   * not. Pass your own to send it to a logger or a metrics system instead.
+   */
+  val logToStderr: LLMError => IO[Unit] = error =>
+    IO.delay(System.err.println(s"llm4s-http4s: ${error.getClass.getSimpleName}: ${error.message}"))
 }
