@@ -37,13 +37,13 @@ import scala.concurrent.duration.*
  * @param distanceMetric the distance the index is created with
  * @param dimensions     the vector size the index is created with; when unset, the size of the first record upserted.
  *                       A record of another size is refused before it is sent.
- * @param m              the HNSW graph's links per node. Applies only when the index is created and only with the HNSW
- *                       algorithm; unset means the server's default.
- * @param efConstruction the HNSW graph build effort. Applies only when the index is created and only with the HNSW
- *                       algorithm; unset means the server's default.
  * @param timeout        how long connecting and each command may take, sending included. A batch is sent in pipelines of
  *                       at most 500 records, and each pipeline may take this long. Waiting for a free connection is not
  *                       included: a store has at most 8, so with more calls at once a call can take longer.
+ * @param m              the HNSW graph's links per node; must be at least 2. Applies only when the index is created and
+ *                       only with the HNSW algorithm; unset means the server's default.
+ * @param efConstruction the HNSW graph build effort. Applies only when the index is created and only with the HNSW
+ *                       algorithm; unset means the server's default.
  */
 final case class RedisConfig private (
   host: String,
@@ -57,9 +57,9 @@ final case class RedisConfig private (
   algorithm: RedisVectorAlgorithm,
   distanceMetric: RedisDistanceMetric,
   dimensions: Option[Int],
+  timeout: FiniteDuration,
   m: Option[Int],
-  efConstruction: Option[Int],
-  timeout: FiniteDuration
+  efConstruction: Option[Int]
 ) {
 
   def withHost(host: String): RedisConfig                                  = copy(host = host)
@@ -100,7 +100,7 @@ final case class RedisConfig private (
     else if (keyPrefix.exists(p => p.isEmpty || p.exists(_.isControl))) bad("keyPrefix is empty")
     else if (dimensions.exists(d => d < 1 || d > RedisConfig.MaxDimensions))
       bad(s"dimensions must be between 1 and ${RedisConfig.MaxDimensions}, got ${dimensions.getOrElse(0)}")
-    else if (m.exists(_ < 1)) bad(s"m must be positive, got ${m.getOrElse(0)}")
+    else if (m.exists(_ < 2)) bad(s"m must be at least 2, got ${m.getOrElse(0)}")
     else if (efConstruction.exists(_ < 1)) bad(s"efConstruction must be positive, got ${efConstruction.getOrElse(0)}")
     else if (algorithm == RedisVectorAlgorithm.Flat && m.isDefined) bad("m applies only to HNSW, not FLAT")
     else if (algorithm == RedisVectorAlgorithm.Flat && efConstruction.isDefined)
@@ -149,9 +149,9 @@ object RedisConfig {
     algorithm: RedisVectorAlgorithm = RedisVectorAlgorithm.Hnsw,
     distanceMetric: RedisDistanceMetric = RedisDistanceMetric.Cosine,
     dimensions: Option[Int] = None,
+    timeout: FiniteDuration = DefaultTimeout,
     m: Option[Int] = None,
-    efConstruction: Option[Int] = None,
-    timeout: FiniteDuration = DefaultTimeout
+    efConstruction: Option[Int] = None
   ): RedisConfig =
     new RedisConfig(
       host,
@@ -165,8 +165,8 @@ object RedisConfig {
       algorithm,
       distanceMetric,
       dimensions,
+      timeout,
       m,
-      efConstruction,
-      timeout
+      efConstruction
     )
 }

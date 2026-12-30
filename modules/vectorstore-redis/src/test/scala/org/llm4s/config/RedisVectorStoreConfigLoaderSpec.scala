@@ -93,7 +93,7 @@ class RedisVectorStoreConfigLoaderSpec extends AnyFlatSpec with Matchers with Ei
     message should (include("llm4s.vectorstore.redis").and(include("port")))
     (message should not).include("sekrit")
     refused("llm4s.vectorstore.redis { algorithm = FLAT, m = 24 }") should
-      (include("llm4s.vectorstore.redis").and(include("m")))
+      (include("llm4s.vectorstore.redis").and(include("m applies only")))
   }
 
   it should "report an unreadable block with its path" in {

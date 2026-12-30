@@ -62,8 +62,6 @@ class RedisConfigSpec extends AnyFlatSpec with Matchers with EitherValues {
       RedisVectorAlgorithm.Flat,
       RedisDistanceMetric.InnerProduct,
       Some(8),
-      None,
-      None,
       2.seconds
     )
     config.effectivePrefix shouldBe "d:"
@@ -79,8 +77,6 @@ class RedisConfigSpec extends AnyFlatSpec with Matchers with EitherValues {
         None,
         RedisVectorAlgorithm.Flat,
         RedisDistanceMetric.InnerProduct,
-        None,
-        None,
         None,
         2.seconds
       )
@@ -124,10 +120,11 @@ class RedisConfigSpec extends AnyFlatSpec with Matchers with EitherValues {
     refused(RedisConfig(keyPrefix = Some(""))) should include("keyPrefix")
     refused(RedisConfig(dimensions = Some(0))) should include("dimensions")
     refused(RedisConfig(dimensions = Some(RedisConfig.MaxDimensions + 1))) should include("dimensions")
-    refused(RedisConfig(m = Some(0))) should include("m")
+    refused(RedisConfig(m = Some(0))) should include("m must be at least 2")
+    refused(RedisConfig(m = Some(1))) should include("m must be at least 2")
     refused(RedisConfig(efConstruction = Some(-1))) should include("efConstruction")
     refused(RedisConfig(algorithm = RedisVectorAlgorithm.Flat, m = Some(24))) should
-      (include("m").and(include("HNSW")).and(include("FLAT")))
+      (include("m applies only").and(include("HNSW")).and(include("FLAT")))
     refused(RedisConfig(algorithm = RedisVectorAlgorithm.Flat, efConstruction = Some(256))) should
       (include("efConstruction").and(include("HNSW")).and(include("FLAT")))
     refused(RedisConfig(timeout = Duration.Zero)) should include("timeout")
