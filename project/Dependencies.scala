@@ -124,7 +124,8 @@ object Versions {
   val jsoniterScala = "2.42.2"
 
   // fs2-kafka (Apache-2.0), for docs/guide/kafka.md (#2297): compile scope in the unpublished samples and test scope
-  // in modules/it only. 3.7.0 is built on cats-effect 3.5 and runs on the version above. kafka-clients (Apache-2.0) is pinned to 3.9.1 over the 3.9.0 it brings, for CVE-2025-27817.
+  // in modules/it only. 3.7.0 is built on cats-effect 3.5 and runs on the version above.
+  // kafka-clients (Apache-2.0) is pinned to 3.9.1 over the 3.9.0 it brings, for CVE-2025-27817.
   val fs2Kafka     = "3.7.0"
   val kafkaClients = "3.9.1"
 

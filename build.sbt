@@ -2277,8 +2277,8 @@ lazy val deployService = (project in file("modules/deploy-service"))
 // `llm4s-effect`, ZIO HTTP over `llm4s-zio`, Tapir endpoints served by tapir-http4s-server on the http4s app's
 // Ember server, and Play 3 over `llm4s-pekko` (#2339). One module for all four: they share the protocol, the error
 // mapping and the settings, and their dependencies do not conflict (ZIO HTTP's Netty is on no other classpath here,
-// its zio is `llm4s-zio`'s, Tapir 1.11.20 is built on the same cats-effect, fs2 and http4s, and Play runs on
-// `llm4s-pekko`'s Pekko, pinned below). Its own module, not part of `samples`, so the HTTP
+// its zio is `llm4s-zio`'s, Tapir 1.11.20 is built on cats-effect 3.5 and fs2 3.11 and runs on the upgraded
+// runtime, and Play runs on `llm4s-pekko`'s Pekko, pinned below). Its own module, not part of `samples`, so the HTTP
 // stacks stay off the examples' classpath. Unpublished: it is what a user copies, so it depends on the library as a user's
 // service would, and it is in neither the published artifacts nor the `docs` Scaladoc aggregate.
 lazy val examplesHttp = (project in file("modules/examples-http"))

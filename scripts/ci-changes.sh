@@ -203,10 +203,10 @@ MCP_REFERENCE=(
   '^modules/it/src/test/scala/org/llm4s/mcp/MCPReference'
 )
 # The consumers job builds the Java, Maven, Gradle, Quarkus, Micronaut, Helidon and Jakarta EE consumers of
-# llm4s-java-api, the BOM, the doctor and the REPL against the published library: a change it can see is one an
-# affected project of CONSUMER_ROOTS reaches (their dependencies, by the graph), or one of the files outside the sbt
-# build it reads.
-CONSUMER_ROOTS='javaApi javaRag reactor springBootStarter springAi bom doctor repl'
+# llm4s-java-api, the BOM, the doctor and the REPL, plus the Cats Effect and Tapir consumers, against the published
+# library: a change it can see is one an affected project of CONSUMER_ROOTS reaches (their dependencies, by the
+# graph), or one of the files outside the sbt build it reads.
+CONSUMER_ROOTS='javaApi javaRag reactor springBootStarter springAi bom doctor repl llm4sEffect llm4sTapir'
 CONSUMER_PATHS=(
   '^modules/(kotlin-api|quarkus)/'
   '^modules/samples/(gradle-java|maven-java|quarkus-java|micronaut-java|helidon-java|jakarta-ee-java)/'
@@ -214,7 +214,7 @@ CONSUMER_PATHS=(
   '^docs/guide/(quarkus|micronaut|helidon|jakarta-ee|spring-boot|spring-ai)\.md$'
   '^docs/getting-started/maven\.md$'
   '^docs/reference/doctor\.md$'
-  '^scripts/check-(kotlin-publication|bom-consumers|doctor-launch|repl-scripts|quarkus-guide-snippets|framework-guide-snippets)\.sh$'
+  '^scripts/check-(kotlin-publication|bom-consumers|effect-consumers|doctor-launch|repl-scripts|quarkus-guide-snippets|framework-guide-snippets)\.sh$'
 )
 # The @SearchEngines suites (#3188) test the Elasticsearch and OpenSearch stores, against rag-testkit's contracts: a
 # change that reaches neither project, and touches no modules/it file they could use, leaves both services and those

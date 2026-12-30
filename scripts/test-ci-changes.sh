@@ -208,6 +208,7 @@ expect 'a changelog fragment'  'none'                                    "touchp
 expect 'another script'        'none'                                    "touchp scripts/check-doc-seo.sh"
 expect 'the docs site v2'      'none'                                    "touchp site/convert/src/convert.ts"
 expect 'a consumer script'     'consumers'                               "touchp scripts/check-bom-consumers.sh"
+expect 'the effect consumer script' 'consumers'                          "touchp scripts/check-effect-consumers.sh"
 expect 'another workflow'      'none'                                    "touchp .github/workflows/pages.yml"
 expect 'an unknown kind of file: every module, so every module-based job' 'code windows consumers spring performance other' \
   "touchp codecov.yml"
@@ -449,6 +450,12 @@ owncase 'this repo: an agent change runs agent'"'"'s and rag-core'"'"'s performa
   "touchp modules/agent/src/main/scala/org/llm4s/agent/X.scala"
 owncase 'this repo: a java-api change runs the consumers and Spring jobs' 'kv["consumers"] == "true" && kv["spring"] == "true"' \
   "touchp modules/java-api/src/main/scala/org/llm4s/javaapi/X.scala"
+owncase 'this repo: an llm4s-effect change runs the consumers job' \
+  'kv["consumers"] == "true" && kv["full"] == "false" && kv["modules"].split.include?("llm4sEffect")' \
+  "touchp modules/llm4s-effect/src/main/scala/org/llm4s/effect/cats/LLMClientIO.scala"
+owncase 'this repo: a Tapir change runs the consumers job' \
+  'kv["consumers"] == "true" && kv["full"] == "false" && kv["modules"].split.include?("llm4sTapir")' \
+  "touchp modules/tapir/src/main/scala/org/llm4s/tapir/EndpointTools.scala"
 owncase 'this repo: a voyage change runs no consumer, Spring, Windows or performance job' \
   '%w[consumers spring windows performance].all? { |n| kv[n] == "false" }' \
   "touchp modules/providers/voyage/src/main/scala/org/llm4s/X.scala"
@@ -464,6 +471,9 @@ fp() { # fp <ruby on `g` (the parsed graph)>: rewrites .github/ci-graph.json
 NOTHING='kv["full"] == "false" && kv["modules"] == "" && kv["legs"] == "[]" && %w[windows consumers spring performance other integration].all? { |n| kv[n] == "false" }'
 owncase 'this repo: a comment in build.sbt selects nothing' "$NOTHING" "echo '// x' >> build.sbt"
 owncase 'this repo: Dependencies.scala with no setting changed selects nothing' "$NOTHING" "echo '// x' >> project/Dependencies.scala"
+owncase 'this repo: a cats-effect or fs2 bump runs the consumers job' \
+  'kv["consumers"] == "true" && kv["full"] == "false" && kv["modules"].split.include?("llm4sEffect")' \
+  "touchp project/Dependencies.scala; fp 'g[\"projects\"][\"llm4sEffect\"][\"fp\"][\"compile\"] = \"0\"; g[\"projects\"][\"examplesHttp\"][\"fp\"][\"compile\"] = \"0\"'"
 owncase 'this repo: a floor bump (memory fp.test) selects memory and its Windows suites, not core' \
   'm = kv["modules"].split; m.include?("memory") && !m.include?("core") && w == %w[memory] && kv["full"] == "false" && kv["legs"].scan(/"reports":\[([^\]]*)\]/).flatten == [%q("memory")]' \
   "echo '// x' >> build.sbt; fp 'g[\"projects\"][\"memory\"][\"fp\"][\"test\"] = \"0\"'"
