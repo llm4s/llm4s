@@ -1,6 +1,7 @@
 package org.llm4s.http4s
 
 import org.llm4s.agent.graph.GraphError
+import org.llm4s.annotation.Experimental
 import org.llm4s.error.{
   AuthenticationError,
   CircuitOpenError,
@@ -19,8 +20,10 @@ import scala.concurrent.duration.FiniteDuration
 
 /**
  * How an [[org.llm4s.error.LLMError LLMError]] becomes an HTTP response: the status, the `Retry-After` delay when
- * there is one, and the error that decided them. Framework-neutral, so every reference app maps errors the same way.
+ * there is one, and the error that decided them. Framework-neutral, so a route set, a controller or any other front
+ * end maps errors the same way.
  */
+@Experimental
 final case class HttpFailure(status: Int, retryAfter: Option[FiniteDuration], error: LLMError) {
 
   /** `Retry-After` in whole seconds, rounded up: the header has no smaller unit, and `0` would mean "now". */
@@ -38,6 +41,7 @@ final case class HttpFailure(status: Int, retryAfter: Option[FiniteDuration], er
     )
 }
 
+@Experimental
 object HttpErrors {
 
   /**

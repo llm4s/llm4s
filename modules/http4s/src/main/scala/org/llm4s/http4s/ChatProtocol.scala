@@ -6,7 +6,7 @@ import org.llm4s.error.ValidationError
 import scala.util.Try
 
 /**
- * The JSON of the two endpoints, shared by every reference app.
+ * The JSON of the two endpoints.
  *
  * Request (both endpoints): `{"message": "..."}`.
  *
@@ -14,7 +14,7 @@ import scala.util.Try
  * `POST /chat/stream` sends server-sent events: `delta` (`{"attempt", "text"}`, a piece of the answer), `tool_call`
  * (`{"id", "tool"}`), then one `done` (the `/chat` body) or one `error` (the error body with its `status`).
  */
-object ChatProtocol {
+private[http4s] object ChatProtocol {
 
   /** The `message` of a request body; a `ValidationError` for a body that is not JSON or has no non-blank message. */
   def message(body: String): Either[ValidationError, String] =

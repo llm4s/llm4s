@@ -5,6 +5,7 @@ import org.http4s.{ HttpRoutes, MediaType, Request, Response, Status }
 import org.http4s.dsl.io.*
 import org.http4s.headers.{ `Cache-Control`, `Content-Type`, `Retry-After` }
 import org.http4s.CacheDirective
+import org.llm4s.annotation.Experimental
 import org.llm4s.effect.cats.AgentIO
 
 import scala.concurrent.duration.*
@@ -21,6 +22,7 @@ import scala.concurrent.duration.*
  * write fails, the response stream is interrupted, and interrupting `AgentIO.stream` cancels the run, which
  * interrupts the provider call.
  */
+@Experimental
 final class ChatRoutes(agent: AgentIO[IO], heartbeat: FiniteDuration = ChatRoutes.DefaultHeartbeat) {
 
   val routes: HttpRoutes[IO] = HttpRoutes.of[IO] {
@@ -59,6 +61,7 @@ final class ChatRoutes(agent: AgentIO[IO], heartbeat: FiniteDuration = ChatRoute
     )
 }
 
+@Experimental
 object ChatRoutes {
 
   /** How often an idle stream sends a comment. */

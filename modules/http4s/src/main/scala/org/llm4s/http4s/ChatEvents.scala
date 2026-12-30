@@ -14,7 +14,7 @@ import scala.concurrent.duration.FiniteDuration
 /**
  * The run of `POST /chat/stream` as server-sent events, used by [[ChatRoutes]].
  */
-object ChatEvents {
+private[http4s] object ChatEvents {
 
   /**
    * `AgentIO.stream` of `message` on a new thread as server-sent events (see
