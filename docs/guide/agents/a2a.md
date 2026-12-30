@@ -134,6 +134,7 @@ read it.
 | task | one turn on the thread, from the user's message to its answer, across the runs that answer its interrupts |
 | `SendMessage` | runs the turn here and answers the task when it ends or needs input; with `returnImmediately: true` it answers the working task at once, the turn goes on in this process, and `GetTask` and `CancelTask` follow it; input guardrails run before that answer, so a slow one delays it |
 | `SendStreamingMessage` | the task, then the answer's text as artifact updates, then the final status; it ignores `returnImmediately`, as A2A 3.2.2 has it |
+| `SubscribeToTask` | for a task that has not finished: the task, then, if it is working, its whole answer and final status when the turn ends (no text deltas); a task waiting for input is sent and the stream ends; a finished one is refused (`UnsupportedOperation`), so read it with `GetTask`; a client that leaves does not cancel the run. A lost `SendStreamingMessage` stream cancels its run, so this is mainly for `returnImmediately`. A subscriber gets no text deltas, so it does not yet receive the same events as the other streams of a task (specification 3.5.2) |
 | `TASK_STATE_INPUT_REQUIRED` | the turn is `Suspended`: approvals, questions, breakpoints, a subagent's interrupts |
 | a message with the task's `taskId` | `Agent.resume` with the answers it carries; an empty `taskId` counts as none, and starts a new task |
 | `CancelTask` | `AgentRun.cancel`, then the turn is abandoned so the context takes its next message; on a task waiting for input, [see below](#answering-approvals-and-questions) |
@@ -271,15 +272,14 @@ example shows the wiring, not a production server. Tasks live in one process, so
 requests must reach the one that holds its task.
 
 A streamed reply sends a keep-alive comment every 3 seconds (`llm4s.deploy-service.a2a.keepAlive`), which finds a client
-that left and cancels its turn. It also keeps a client from giving up while a tool works quietly: the official Python
+that left and cancels its turn (for `SubscribeToTask` it only ends the stream). It also keeps a client from giving up while a tool works quietly: the official Python
 client (`a2a-sdk`) stops after 5 seconds without data unless its HTTP client is given a longer timeout. Send one in your
 own server too, more often than your clients' read timeout. A call that is not streamed sends nothing until the turn is
 over, so for a slow tool that client needs streaming or a longer timeout.
 
 ## Not yet supported
 
-This is the first slice of [#2450](https://github.com/llm4s/llm4s/issues/2450). `SubscribeToTask` answers
-`UnsupportedOperation`; push notifications, the extended card, security requirements of a
+This is the first slice of [#2450](https://github.com/llm4s/llm4s/issues/2450). Push notifications, the extended card, security requirements of a
 single skill, file parts and the REST and gRPC bindings are not supported; and calling a remote A2A agent from an llm4s
 agent is a later slice. The
 [design](https://github.com/llm4s/llm4s/blob/main/docs/superpowers/specs/2026-12-05-a2a-protocol-design.md) has the
