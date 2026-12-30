@@ -152,10 +152,12 @@ touchp() { mkdir -p "$(dirname "$1")" && echo x >> "$1"; }
 graph_pass() {
   change "$3"
   local got
-  got="$(cd "$repo" && scripts/ci-changes.sh HEAD^1 HEAD 2>/dev/null | grep '^graph_determinism=' || true)"
+  got="$(cd "$repo" && CI_FULL="${4:-}" scripts/ci-changes.sh HEAD^1 HEAD 2>/dev/null | grep '^graph_determinism=' || true)"
   if [ "$got" = "graph_determinism=$2" ]; then ok "$1"; else bad "$1" "got: $got"; fi
 }
 graph_pass 'source changes skip the second graph pass' false "touchp modules/core/src/main/scala/Graph.scala"
+graph_pass 'the ci:full label runs the second graph pass for source changes' true "touchp modules/core/src/main/scala/Graph.scala" label
+graph_pass 'unreadable merge-group labels run the second graph pass' true "touchp modules/core/src/main/scala/Graph.scala" unknown
 graph_pass 'docs and changelog skip the second graph pass' false "touchp docs/guide/x.md; touchp changelog.d/core/1.md"
 graph_pass 'build.sbt runs the second graph pass' true "echo '// change' >> build.sbt"
 graph_pass 'project files run the second graph pass' true "touchp project/NewPlugin.scala"
