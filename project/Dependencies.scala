@@ -80,8 +80,9 @@ object Versions {
   val zioConfig = "4.0.8"
 
   // http4s, for the published llm4s-http4s module (#4517) and the unpublished reference app in
-  // modules/examples-http (#1459). 0.23.30 is built on cats-effect 3.5 and runs on the version above.
-  val http4s = "0.23.30"
+  // modules/examples-http (#1459). 0.23.35 is built on cats-effect 3.5 and runs on the version above, and is the
+  // first release that fixes the WebSocket decoder loop of GHSA-3j86-pj9g-jchr, which the dependency scan fails on.
+  val http4s = "0.23.35"
 
   // Tapir (Apache 2.0), for the unpublished reference app in modules/examples-http (#1459) and for llm4s-tapir
   // (#2299), whose tapir-core needs none of these. 1.11.20 is built on cats-effect 3.5 and runs on the version above;
