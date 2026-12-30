@@ -48,7 +48,8 @@ class EntityExtractionReplySpec extends AnyFlatSpec with Matchers with EitherVal
     "a citation after the JSON"        -> s"$json\nSource: [1]",
     "an empty array before the JSON"   -> s"The list is not empty ([]), it is: $json",
     "a Markdown link before the JSON"  -> s"From [the chat](https://example.com): $json",
-    "a fence that is never closed"     -> s"```json\n$json"
+    "a fence that is never closed"     -> s"```json\n$json",
+    "another array of objects first"   -> s"""From [{"role":"user"}]: $json"""
   ).foreach { case (shape, reply) =>
     s"extractEntities given $shape" should "store the fact" in {
       extracted(reply).value.map(_.contains(fact)) shouldBe Seq(true)
@@ -72,6 +73,18 @@ class EntityExtractionReplySpec extends AnyFlatSpec with Matchers with EitherVal
       s"Per [1]: ${json.dropRight(5)}"
     )
       .foreach(reply => withClue(reply)(extracted(reply).isLeft shouldBe true))
+  }
+
+  "extractEntities given entities it cannot read" should "return an error, not take an array inside them" in {
+    val alice = """{"entity_name":"Alice","entity_type":"person","fact":"Alice likes tea""""
+    val cut   = """,{"entity_name":"Bo"""
+    Seq(
+      """[{"entity_name":"Alice","entity_type":"person","fact":"Alice writes int[] arrays"}""" + cut,
+      s"""[$alice,"aliases":[]}$cut""",
+      s"""[$alice,"related":[{"name":"Bob"}]}$cut""",
+      s"""Here is the entity: $alice,"aliases":[]}""",
+      s"""The list is not empty ([]), it is: [$alice}$cut"""
+    ).foreach(reply => withClue(reply)(extracted(reply).isLeft shouldBe true))
   }
 
   "extractEntities given an array of plain values" should "store nothing, as before" in {

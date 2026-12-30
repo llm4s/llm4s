@@ -361,21 +361,23 @@ final case class LLMMemoryManager(
 
   /**
    * The JSON array of entities in a model's reply, found as `JsonReply` finds JSON: a reply that is an array is read as
-   * it is, and otherwise the first array holding an object is taken, passing over a code fence, the text around it and
-   * other arrays, such as the citation `[1]`. Failing that, an empty array says there are no entities. When there is
+   * it is, and otherwise the first array holding an object with an `entity_name` is taken, passing over a code fence,
+   * the text around it and other arrays, such as the citation `[1]`. Failing that, an empty array says there are no
+   * entities, unless the reply names one: the array may then come from inside entities that were cut off. When there is
    * none of these, text that is no array, so the caller reports it.
    */
   private def entityPayload(raw: String): String = {
     def arrayIn(json: String) = BoundedJson.read(json).toOption.flatMap(_.arrOpt)
+    val namesEntity           = raw.contains("\"entity_name\"")
 
     @scala.annotation.tailrec
     def loop(text: String, passOver: Int, empty: Option[String]): String = {
       val json = JsonReply.extractOf(text, '[')
       arrayIn(json) match {
-        case Some(values) if values.exists(_.objOpt.isDefined) => json
+        case Some(values) if values.exists(_.objOpt.exists(_.contains("entity_name"))) => json
         case Some(values) if passOver > 0 =>
           val rest = text.substring(text.indexOf(json) + json.length)
-          loop(rest, passOver - 1, empty.orElse(Option.when(values.isEmpty)(json)))
+          loop(rest, passOver - 1, empty.orElse(Option.when(values.isEmpty && !namesEntity)(json)))
         case Some(_) => empty.getOrElse("")
         case None    => empty.getOrElse(json)
       }
