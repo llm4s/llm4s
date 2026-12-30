@@ -29,6 +29,8 @@ class RedisConfigSpec extends AnyFlatSpec with Matchers with EitherValues {
     config.algorithm shouldBe RedisVectorAlgorithm.Hnsw
     config.distanceMetric shouldBe RedisDistanceMetric.Cosine
     config.dimensions shouldBe None
+    config.m shouldBe None
+    config.efConstruction shouldBe None
     config.timeout shouldBe 10.seconds
     config.validate.value shouldBe config
   }
@@ -60,6 +62,8 @@ class RedisConfigSpec extends AnyFlatSpec with Matchers with EitherValues {
       RedisVectorAlgorithm.Flat,
       RedisDistanceMetric.InnerProduct,
       Some(8),
+      None,
+      None,
       2.seconds
     )
     config.effectivePrefix shouldBe "d:"
@@ -76,17 +80,34 @@ class RedisConfigSpec extends AnyFlatSpec with Matchers with EitherValues {
         RedisVectorAlgorithm.Flat,
         RedisDistanceMetric.InnerProduct,
         None,
+        None,
+        None,
         2.seconds
       )
     config.validate.isRight shouldBe true
+  }
+
+  it should "set and clear HNSW m and efConstruction with their with* setters" in {
+    val config = RedisConfig().withM(24).withEfConstruction(256)
+    config.m shouldBe Some(24)
+    config.efConstruction shouldBe Some(256)
+    config.validate.isRight shouldBe true
+
+    val cleared = config.withM(None).withEfConstruction(None)
+    cleared.m shouldBe None
+    cleared.efConstruction shouldBe None
   }
 
   it should "never print the password" in {
     val shown = RedisConfig(username = Some("app"), password = Some(Secret("sekrit"))).toString
     (shown should not).include("sekrit")
     shown should (include("***").and(include("app")))
-    RedisConfig().toString should (include("password=none").and(include("dimensions=auto")))
-    RedisConfig(dimensions = Some(3)).toString should include("dimensions=3")
+    RedisConfig().toString should (include("password=none")
+      .and(include("dimensions=auto"))
+      .and(include("m=auto"))
+      .and(include("efConstruction=auto")))
+    RedisConfig(dimensions = Some(3), m = Some(24), efConstruction = Some(256)).toString should
+      (include("dimensions=3").and(include("m=24")).and(include("efConstruction=256")))
   }
 
   it should "refuse each invalid setting, naming it" in {
@@ -103,6 +124,12 @@ class RedisConfigSpec extends AnyFlatSpec with Matchers with EitherValues {
     refused(RedisConfig(keyPrefix = Some(""))) should include("keyPrefix")
     refused(RedisConfig(dimensions = Some(0))) should include("dimensions")
     refused(RedisConfig(dimensions = Some(RedisConfig.MaxDimensions + 1))) should include("dimensions")
+    refused(RedisConfig(m = Some(0))) should include("m")
+    refused(RedisConfig(efConstruction = Some(-1))) should include("efConstruction")
+    refused(RedisConfig(algorithm = RedisVectorAlgorithm.Flat, m = Some(24))) should
+      (include("m").and(include("HNSW")).and(include("FLAT")))
+    refused(RedisConfig(algorithm = RedisVectorAlgorithm.Flat, efConstruction = Some(256))) should
+      (include("efConstruction").and(include("HNSW")).and(include("FLAT")))
     refused(RedisConfig(timeout = Duration.Zero)) should include("timeout")
     refused(RedisConfig(timeout = 30.days)) should include("timeout")
   }

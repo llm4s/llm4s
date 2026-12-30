@@ -68,6 +68,8 @@ llm4s.vectorstore.redis {
   distanceMetric = COSINE                # COSINE | IP | L2
   algorithm      = HNSW                  # HNSW | FLAT
   dimensions     = 1536
+  # m              = 24                  # HNSW links per node; unset: the server's default (index creation and HNSW only)
+  # efConstruction = 256                 # HNSW build effort; unset: the server's default (index creation and HNSW only)
   # keyPrefix    = "my-vectors:"         # default "<index>:"
   # database     = 0
   # timeout      = 10 seconds

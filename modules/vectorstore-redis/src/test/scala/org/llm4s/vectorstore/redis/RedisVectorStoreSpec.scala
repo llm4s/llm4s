@@ -124,6 +124,43 @@ class RedisVectorStoreSpec extends AnyFlatSpec with Matchers with EitherValues {
     )
   }
 
+  it should "create the index with HNSW m and efConstruction when both are configured" in {
+    val (fake, store) = fresh(RedisConfig(m = Some(24), efConstruction = Some(256)))
+    store.upsert(rec1) shouldBe Right(())
+
+    fake.named("FT.CREATE").head.takeRight(14) shouldBe Seq(
+      "embedding",
+      "VECTOR",
+      "HNSW",
+      "10",
+      "TYPE",
+      "FLOAT32",
+      "DIM",
+      "3",
+      "DISTANCE_METRIC",
+      "COSINE",
+      "M",
+      "24",
+      "EF_CONSTRUCTION",
+      "256"
+    )
+  }
+
+  it should "append only the set HNSW attribute when just one of m or efConstruction is configured" in {
+    Seq(
+      (RedisConfig(m = Some(24)), Seq("M", "24")),
+      (RedisConfig(efConstruction = Some(256)), Seq("EF_CONSTRUCTION", "256"))
+    ).foreach { case (config, expectedAttr) =>
+      val (fake, store) = fresh(config)
+      store.upsert(rec1) shouldBe Right(())
+
+      fake.named("FT.CREATE").head.takeRight(12) shouldBe (
+        Seq("embedding", "VECTOR", "HNSW", "8", "TYPE", "FLOAT32", "DIM", "3", "DISTANCE_METRIC", "COSINE") ++
+          expectedAttr
+      )
+    }
+  }
+
   it should "create the index with the configured dimensions, algorithm, metric, index and prefix" in {
     val config = RedisConfig(
       index = "docs",
