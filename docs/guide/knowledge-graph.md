@@ -155,7 +155,7 @@ flowchart LR
   n1 -->|"WORKS_FOR"| n0
 ```
 
-Both formats are deterministic: nodes come out in id order, so two graphs with the same nodes and the same edge list give the same text, and edges come out in the order they were added. Node properties are not rendered - they may be large or sensitive. In Mermaid each node is aliased `n0`, `n1`, ... and the characters that could break a quoted label - `#`, `&`, `"`, `<` and `>` - are written as Mermaid entity codes, with line breaks turned into spaces; in DOT every quoted string has `\` and `"` escaped and line breaks turned into `\n`. An edge whose source or target is not a node of the graph is skipped rather than drawn to a made-up node.
+Both formats are deterministic: nodes come out in id order, so two graphs with the same nodes and the same edge list give the same text, and edges come out in the order they were added. Node properties are not rendered - they may be large or sensitive. Each node is aliased `n0`, `n1`, ... in both formats, so an id never has to be a legal identifier of either. In Mermaid the characters that could break a quoted label - a backtick, `%`, `#`, `&`, `"`, `<` and `>` - are written as Mermaid entity codes, with line breaks turned into spaces, and a relationship that is empty is drawn without a label; in DOT every quoted string has `\` and `"` escaped and line breaks turned into `\n`. An edge whose source or target is not a node of the graph is skipped rather than drawn to a made-up node.
 
 ### Write and read a large graph
 
