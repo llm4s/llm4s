@@ -149,6 +149,50 @@ class ContextWindowsSpec extends AnyFlatSpec with Matchers with EitherValues wit
     ContextWindows.join(Seq.empty) shouldBe ""
   }
 
+  it should "drop an overlap the chunker wrote with other spacing than the document, once" in {
+    // SentenceChunker writes its overlap words with single spaces; the document has a paragraph break and two spaces
+    val doc   = "alpha beta.\n\ngamma  delta. epsilon zeta."
+    val start = doc.indexOf("gamma")
+    val first = Piece(0, doc.take(start + 13), Some(0), Some(start + 13))
+    ContextWindows.join(Seq(first, Piece(1, "gamma delta. epsilon zeta.", Some(start), Some(doc.length)))) shouldBe
+      doc.take(start + 13) + " epsilon zeta."
+  }
+
+  it should "keep a chunk whose text is shorter than the span it shares with the text so far" in {
+    // the span holds runs of spaces the chunk's text does not: the chunk goes on past the text so far
+    val joined = ContextWindows.join(
+      Seq(Piece(0, "one two three four", Some(0), Some(100)), Piece(1, "three four Total 4,310", Some(10), Some(120)))
+    )
+    joined shouldBe "one two three four Total 4,310"
+  }
+
+  it should "keep both whole where only a few characters match without whitespace" in {
+    // the stored overlap ("de ") is not how the text so far ends; "de" alone is too little to count as the overlap
+    ContextWindows.join(Seq(Piece(0, "abc de", Some(0), Some(6)), Piece(1, "de fgh", Some(3), Some(9)))) shouldBe
+      "abc de\n\nde fgh"
+    // an overlap as stored needs no minimum
+    ContextWindows.join(
+      Seq(Piece(0, "It is here.", Some(0), Some(11)), Piece(1, "here. Next", Some(6), Some(16)))
+    ) shouldBe
+      "It is here. Next"
+  }
+
+  "balanced" should "nest the documents' filters by the log of their number" in {
+    def depth(f: MetadataFilter): Int = f match {
+      case MetadataFilter.Or(l, r)  => 1 + math.max(depth(l), depth(r))
+      case MetadataFilter.And(l, r) => 1 + math.max(depth(l), depth(r))
+      case _                        => 0
+    }
+    val filters = (1 to 1000).map(i => MetadataFilter.Equals("docId", s"d$i"): MetadataFilter)
+    depth(ContextWindows.balanced(filters)) shouldBe 10
+    ContextWindows.balanced(filters.take(1)) shouldBe filters.head
+    def leaves(f: MetadataFilter): Seq[MetadataFilter] = f match {
+      case MetadataFilter.Or(l, r) => leaves(l) ++ leaves(r)
+      case other                   => Seq(other)
+    }
+    leaves(ContextWindows.balanced(filters)) shouldBe filters
+  }
+
   "checked" should "refuse a count out of range and a pipeline with a SearchIndex" in {
     def config(e: ContextExpansion) = RAGConfig.default.withAnswerContext(RAGAnswerContext.default.withExpansion(e))
     ContextWindows.checked(config(ContextExpansion.Off)) shouldBe Right(())

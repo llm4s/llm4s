@@ -2529,11 +2529,10 @@ final class RAG private (
 
   /**
    * The system prompt, the conversation so far, and the question with the numbered, fenced contexts that an answer is
-   * generated from: repeats dropped, and the lowest-ranked dropped until the prompt fits its budget (#3024).
-   */
-  /**
-   * The contexts the prompt holds: widened to their neighbours when [[RAGAnswerContext.expansion]] is on (#4641),
-   * read with the query's `filter`, then deduplicated and budgeted (#3024).
+   * generated from: widened to their neighbours when [[RAGAnswerContext.expansion]] is on (#4641), read with the
+   * query's `filter`, then with repeats dropped, and the lowest-ranked dropped until the prompt fits its budget (#3024).
+   * Expansion never fails an answer: when the neighbours cannot be read, or the widened passages leave not even the
+   * first inside the budget, the chunks as found are used, with a warning.
    */
   private def answerSelection(
     client: LLMClient,
@@ -2542,30 +2541,35 @@ final class RAG private (
     contexts: Seq[RAGSearchResult],
     options: CompletionOptions,
     filter: Option[MetadataFilter]
-  ): Result[AnswerContexts.Selection] =
-    ContextWindows
+  ): Result[AnswerContexts.Selection] = {
+    def selectFrom(candidates: Seq[RAGSearchResult]) =
+      AnswerContexts.select(
+        config.answerContext,
+        config.systemPrompt.getOrElse(AnswerContexts.DefaultSystemPrompt),
+        history,
+        question,
+        candidates,
+        client,
+        options
+      )
+    val widened = ContextWindows
       .expand(contexts, config.answerContext.expansion, filter, hybridSearcher.vectorStore)
-      .flatMap { widened =>
-        def selectFrom(candidates: Seq[RAGSearchResult]) =
-          AnswerContexts.select(
-            config.answerContext,
-            config.systemPrompt.getOrElse(AnswerContexts.DefaultSystemPrompt),
-            history,
-            question,
-            candidates,
-            client,
-            options
-          )
-        selectFrom(widened) match {
-          // a budget the widened passages overrun, but the chunks as found may fit: expansion never fails an answer
-          case Left(_: ContextError) if widened != contexts =>
-            RAG.logger.warn(
-              "context expansion: the widened passages exceed the token budget; using the chunks as found"
-            )
-            selectFrom(contexts)
-          case other => other
-        }
-      }
+      .fold(
+        error => {
+          RAG.logger
+            .warn(s"context expansion: the neighbours could not be read; using the chunks as found: ${error.message}")
+          contexts
+        },
+        identity
+      )
+    selectFrom(widened) match {
+      // a budget the widened passages overrun, but the chunks as found may fit
+      case Left(_: ContextError) if widened != contexts =>
+        RAG.logger.warn("context expansion: the widened passages exceed the token budget; using the chunks as found")
+        selectFrom(contexts)
+      case other => other
+    }
+  }
 
   /**
    * The question to search with: `question` itself, or, with a non-empty history and a question condenser configured,

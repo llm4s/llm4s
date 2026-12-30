@@ -1,7 +1,7 @@
 package org.llm4s.rag
 
 import org.llm4s.chunking.ChunkerFactory
-import org.llm4s.error.{ ConfigurationError, ContextError, ValidationError }
+import org.llm4s.error.{ ConfigurationError, ContextError, ProcessingError, ValidationError }
 import org.llm4s.llmconnect.{ EmbeddingClient, LLMClient }
 import org.llm4s.llmconnect.model._
 import org.llm4s.model.{ ModelRegistryService, ModelRegistryTestSupport }
@@ -9,7 +9,14 @@ import org.llm4s.rag.permissions._
 import org.llm4s.testutil.MockEmbeddingProviders
 import org.llm4s.types.ProviderModelTypes.ModelName
 import org.llm4s.types.Result
-import org.llm4s.vectorstore.{ MetadataFilter, ScoredRecord }
+import org.llm4s.vectorstore.{
+  MetadataFilter,
+  ScoredRecord,
+  VectorRecord,
+  VectorStore,
+  VectorStoreFactory,
+  VectorStoreStats
+}
 import org.scalatest.{ EitherValues, LoneElement }
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -139,6 +146,62 @@ class RAGContextExpansionSpec extends AnyFlatSpec with Matchers with EitherValue
       val answer = r.queryWithAnswer("iris juniper", Some(2)).value
       answer.contexts.loneElement.content should (include("iris").and(include("juniper")))
     }
+
+  private def sentenceExpanding(n: Int): RAGConfig =
+    RAGConfig.default.vectorOnly
+      .withAnswerContext(RAGAnswerContext.default.withExpansion(ContextExpansion.neighbours(n)))
+
+  it should "keep the text of the chunk found, with the default chunker and a document full of spaces" in {
+    // a table taken from a PDF: the overlap words are written with single spaces, far shorter than their span
+    val table = (1 to 14).map(i => s"Item $i" + " " * 40 + s"price $i.").mkString("\n") +
+      "\n\nTotal due is 4,310 euros by Friday."
+    withRag(sentenceExpanding(1), ("table", table, Map.empty)) { (r, _) =>
+      r.query("Total due euros Friday", Some(1)).value.loneElement.content should include("4,310")
+      r.queryWithAnswer("Total due euros Friday", Some(1)).value.contexts.loneElement.content should include("4,310")
+    }
+  }
+
+  it should "send the overlap once with the default chunker, across paragraphs" in {
+    val sentences = words.map(w => s"The $w grows by the river in summer.")
+    val prose     = sentences.grouped(3).map(_.mkString("  ")).mkString("\n\n")
+    withRag(sentenceExpanding(2), ("prose", prose, Map.empty)) { (r, _) =>
+      val context = r.queryWithAnswer("juniper", Some(1)).value.contexts.loneElement.content
+      context should include("juniper")
+      sentences.foreach(s => context.sliding(s.length).count(_ == s) should be <= 1)
+      context.length should be > sentences.head.length * 2
+    }
+  }
+
+  /** A store that keeps records in memory but cannot list them, as a store does when its list query fails. */
+  private class Unlistable(inner: VectorStore) extends VectorStore {
+    def search(queryVector: Array[Float], topK: Int, filter: Option[MetadataFilter]): Result[Seq[ScoredRecord]] =
+      inner.search(queryVector, topK, filter)
+    def upsert(record: VectorRecord): Result[Unit]            = inner.upsert(record)
+    def upsertBatch(records: Seq[VectorRecord]): Result[Unit] = inner.upsertBatch(records)
+    def get(id: String): Result[Option[VectorRecord]]         = inner.get(id)
+    def getBatch(ids: Seq[String]): Result[Seq[VectorRecord]] = inner.getBatch(ids)
+    def delete(id: String): Result[Unit]                      = inner.delete(id)
+    def deleteBatch(ids: Seq[String]): Result[Unit]           = inner.deleteBatch(ids)
+    def deleteByPrefix(prefix: String): Result[Long]          = inner.deleteByPrefix(prefix)
+    def deleteByFilter(filter: MetadataFilter): Result[Long]  = inner.deleteByFilter(filter)
+    def count(filter: Option[MetadataFilter]): Result[Long]   = inner.count(filter)
+    def list(limit: Int, offset: Int, filter: Option[MetadataFilter]): Result[Seq[VectorRecord]] =
+      Left(ProcessingError("list", "the store is down"))
+    def clear(): Result[Unit]             = inner.clear()
+    def stats(): Result[VectorStoreStats] = inner.stats()
+    def close(): Unit                     = inner.close()
+  }
+
+  it should "answer from the chunks as found when the neighbours cannot be read" in {
+    val store = new Unlistable(VectorStoreFactory.inMemory().fold(e => fail(e.message), identity))
+    withRag(expanding(1).withVectorStore(store), ("doc", text, Map.empty)) { (r, client) =>
+      val hit     = r.query("juniper", Some(1)).value.loneElement
+      val context = r.queryWithAnswer("juniper", Some(1)).value.contexts.loneElement
+      context.content shouldBe hit.content
+      context.metadata.keySet should not contain ContextExpansion.FirstChunkKey
+      client.lastUserText should include(hit.content)
+    }
+  }
 
   it should "answer from the chunks as found when the widened passages exceed the token budget" in {
     def budgeted(config: RAGConfig, tokens: Int) =

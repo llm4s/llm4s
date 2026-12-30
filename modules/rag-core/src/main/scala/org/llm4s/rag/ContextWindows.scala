@@ -132,7 +132,7 @@ private[rag] object ContextWindows {
           MetadataFilter.In(ChunkIndexKey, ps.map(_.index.toString).toSet)
         ): MetadataFilter
       }
-      val selected = byDoc.reduceLeft[MetadataFilter](MetadataFilter.Or(_, _))
+      val selected = balanced(byDoc)
       val scoped   = filter.fold(selected)(MetadataFilter.And(selected, _))
       val asked    = wanted.toSet
       fetch(scoped, asked.size).map { records =>
@@ -163,10 +163,55 @@ private[rag] object ContextWindows {
       )
 
   /**
+   * `filters` ORed as a balanced tree, so the nesting grows with the log of their number: a store that writes each
+   * level as a nested query (Elasticsearch allows 30 levels) takes an answer from many documents.
+   */
+  private[rag] def balanced(filters: Seq[MetadataFilter]): MetadataFilter =
+    if (filters.size == 1) filters.head
+    else {
+      val (left, right) = filters.splitAt(filters.size / 2)
+      MetadataFilter.Or(balanced(left), balanced(right))
+    }
+
+  /**
+   * The fewest non-whitespace characters an overlap compared without whitespace must match to be dropped, unless it is
+   * the whole next chunk. An overlap the text so far ends with exactly, as its offsets say, needs no minimum.
+   */
+  private val MinOverlap = 8
+
+  /** `text` without its whitespace, and for each character kept, the index in `text` just past it. */
+  private def squeezed(text: String): (String, Array[Int]) = {
+    val kept = new StringBuilder
+    val ends = Array.newBuilder[Int]
+    text.indices.foreach { i =>
+      if (!Character.isWhitespace(text.charAt(i))) {
+        kept += text.charAt(i)
+        ends += i + 1
+      }
+    }
+    (kept.toString, ends.result())
+  }
+
+  /**
+   * The characters of `next` that repeat the end of `text`, comparing without whitespace: a chunker may write the
+   * overlap with other spacing than the document (`SentenceChunker` joins its words with single spaces). At most
+   * `overlap` non-whitespace characters, the span the two chunks share in the document; at least [[MinOverlap]], or all
+   * of `next`.
+   */
+  private def repeated(text: String, next: String, overlap: Int): Int = {
+    val (tail, _)    = squeezed(text.takeRight(overlap))
+    val (head, ends) = squeezed(next)
+    val longest      = math.min(math.min(tail.length, head.length), overlap)
+    val matched      = (longest to 1 by -1).find(k => tail.regionMatches(tail.length - k, head, 0, k))
+    matched.filter(k => k >= MinOverlap || k == head.length).fold(0)(k => ends(k - 1))
+  }
+
+  /**
    * The pieces' texts, in order, each once: where the next chunk's stored offsets start inside the text so far, the
-   * overlap is dropped, if the text so far ends with it. Pieces that are not consecutive, or that have no offsets, or
-   * whose overlap does not match, are joined with a blank line; consecutive pieces with text between them in the
-   * document, with a line break.
+   * part of it that repeats the end of the text so far, compared without whitespace, is dropped, and a chunk that lies
+   * within the text so far is left out. Nothing is dropped that the text so far does not hold. Pieces that are not
+   * consecutive, or that have no offsets, or whose overlap does not match, are joined with a blank line; consecutive
+   * pieces with text between them in the document, with a line break.
    */
   def join(pieces: Seq[Piece]): String =
     pieces.headOption.fold("") { first =>
@@ -175,9 +220,13 @@ private[rag] object ContextWindows {
           val consecutive = next.index == previous.index + 1
           val joined = (previous.end, next.start) match {
             case (Some(end), Some(start)) if consecutive && start < end =>
-              val overlap = end - start
-              if (overlap >= next.text.length) text // the next chunk lies within the text so far
-              else if (text.endsWith(next.text.take(overlap))) text + next.text.drop(overlap)
+              val overlap      = end - start
+              lazy val dropped = repeated(text, next.text, overlap)
+              // the overlap exactly as stored, which the text so far ends with; else the same without whitespace
+              if (text.endsWith(next.text.take(overlap))) text + next.text.drop(overlap)
+              else if (dropped > 0) text + next.text.drop(dropped)
+              else if (next.end.exists(_ <= end) && squeezed(text)._1.contains(squeezed(next.text)._1))
+                text // the next chunk lies within the text so far
               else s"$text\n\n${next.text}"
             case (Some(end), Some(start)) if consecutive =>
               if (start == end) text + next.text else s"$text\n${next.text}"

@@ -159,7 +159,8 @@ Before an answer is generated, the retrieved passages are prepared in three step
   passage, at the best one's rank; it keeps that hit's id and score, and `contextFirstChunk` and `contextLastChunk`
   in its metadata name the chunks it spans. Only chunks the pipeline ingested are widened, and a pipeline with a
   `SearchIndex` refuses expansion when it is built. `query` still returns the chunks as found, and so does the
-  answer when the widened passages leave not even the first inside the token budget, so expansion never fails one.
+  answer, with a warning, when the neighbours cannot be read or the widened passages leave not even the first inside
+  the token budget: expansion never fails an answer.
 - **Repeats are dropped.** A passage whose text, ignoring case and spacing, is the same as a higher-ranked one's, or is
   contained in one (a chunk's overlap with its neighbour, the same paragraph in two documents), is left out. The result
   lists them as `droppedAsDuplicates`.
@@ -195,7 +196,8 @@ Small chunks rank precisely, and the sentences around them often hold the answer
 budget, which then drops whole passages:
 
 ```scala
-import org.llm4s.rag.{ ContextExpansion, RAGAnswerContext, RAGConfig }
+import org.llm4s.rag.{ ContextExpansion, RAGAnswerContext }
+import org.llm4s.rag.RAGConfig
 
 def widenedConfig: RAGConfig =
   RAGConfig.default.withAnswerContext(
