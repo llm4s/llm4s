@@ -11,7 +11,9 @@ import java.nio.{ ByteBuffer, ByteOrder }
  *
  * A record is a hash at `<keyPrefix><id>` with these fields:
  *
- *  - `id`, `content` (absent when the record has none) and `metadata` (a JSON object), which the store reads back;
+ *  - `id`, `content` and `metadata` (a JSON object), which the store reads back;
+ *  - `has_content`, `1` or `0`: a record without content has an empty `content`, so that every write sets the same
+ *    fields and one `HSET` replaces the whole record. A hash written before this field existed has no `content` then;
  *  - `embedding`, the vector as little-endian FLOAT32 bytes, indexed as a `VECTOR` field;
  *  - `seq`, a write sequence number indexed as a sortable `NUMERIC` field, so `list` returns insertion order;
  *  - `meta_tags` and `meta_keys`, indexed as `TAG` fields: one tag per metadata entry and one per metadata key.
@@ -27,6 +29,7 @@ private[redis] object RedisQueries {
 
   val IdField: String        = "id"
   val ContentField: String   = "content"
+  val HasContent: String     = "has_content"
   val MetadataField: String  = "metadata"
   val EmbeddingField: String = "embedding"
   val SeqField: String       = "seq"

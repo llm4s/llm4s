@@ -87,10 +87,10 @@ How it maps onto Redis:
 
 - **Records**: each record is a hash at `<keyPrefix><id>`, holding the ID, the content, the metadata as a JSON object,
   the vector as little-endian `FLOAT32` bytes, a write sequence number, and the metadata again as encoded tags.
-  `upsert` and `upsertBatch` send a `DEL` and an `HSET` per record, so an upsert replaces the whole record. A batch goes
-  in pipelines of at most 500 records and stops at the first pipeline that fails. The records before that pipeline stay
-  written, and some of the records in it may be written too. After a timeout an old record can even be gone, when its
-  `DEL` was done and its `HSET` was not. Send the batch again after a failure: that is safe, and writes every record.
+  `upsert` and `upsertBatch` send one `HSET` per record that sets every field, so an upsert replaces the whole record,
+  and a reader finds the old record or the new one, never none. A batch goes in pipelines of at most 500 records and
+  stops at the first pipeline that fails. The records before that pipeline stay written, and some of the records in it
+  may be written too. Send the batch again after a failure: that is safe, and writes every record.
   A record whose size differs from the index's is refused before anything is sent.
 - **Index**: created on the first upsert when it does not exist (`FT.CREATE ... ON HASH PREFIX 1 <keyPrefix>`), with
   the `VECTOR` field (`embedding`: the configured algorithm, distance and size), a sortable `NUMERIC` field for write
