@@ -150,8 +150,15 @@ def askTheEnglishDocs(rag: RAG, question: String): Result[RAGAnswerResult] =
 
 ## What the model is sent
 
-Before an answer is generated, the retrieved passages are prepared in three steps (#3024):
+Before an answer is generated, the retrieved passages are prepared in three steps (#3024), four with expansion on:
 
+- **Passages can be widened** (off by default, #4641). With `ContextExpansion.neighbours(n)`, each chunk the search
+  found is sent with the `n` chunks before and after it in its document, so the model reads the passage a precise hit
+  sits in. The neighbours are read from the vector store in one call, inside the query's metadata filter, and joined
+  at their stored offsets, so the chunker's overlap appears once. Hits of one document whose windows meet become one
+  passage, at the best one's rank; it keeps that hit's id and score, and `contextFirstChunk` and `contextLastChunk`
+  in its metadata name the chunks it spans. Only chunks the pipeline ingested are widened, and a pipeline with a
+  `SearchIndex` refuses expansion when it is built. `query` still returns the chunks as found.
 - **Repeats are dropped.** A passage whose text, ignoring case and spacing, is the same as a higher-ranked one's, or is
   contained in one (a chunk's overlap with its neighbour, the same paragraph in two documents), is left out. The result
   lists them as `droppedAsDuplicates`.
@@ -181,6 +188,18 @@ def budgetedConfig(client: LLMClient): RAGConfig =
         .withTokenBudget(ContextTokenBudget.Tokens(6000))
         .withDeduplication(ContextDeduplication.ExactText)
     )
+```
+
+Small chunks rank precisely, and the sentences around them often hold the answer; a wider passage costs more of the
+budget, which then drops whole passages:
+
+```scala
+import org.llm4s.rag.{ ContextExpansion, RAGAnswerContext, RAGConfig }
+
+def widenedConfig: RAGConfig =
+  RAGConfig.default.withAnswerContext(
+    RAGAnswerContext.default.withExpansion(ContextExpansion.neighbours(1))
+  )
 ```
 
 `ContextTokenBudget.Unlimited` sends every passage, `ContextDeduplication.Off` keeps every repeat, and

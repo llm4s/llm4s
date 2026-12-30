@@ -2462,7 +2462,7 @@ final class RAG private (
     if (contexts.isEmpty) Right(noContextResult(question, queryOptions, meter))
     else
       for {
-        selection  <- answerSelection(client, question, history, contexts, options)
+        selection  <- answerSelection(client, question, history, contexts, options, queryOptions.filter)
         completion <- meter.answering(client.complete(selection.conversation, options))
       } yield answerResult(question, selection, meter)(completion)
 
@@ -2491,7 +2491,7 @@ final class RAG private (
       } yield noContextResult(question, queryOptions, meter)
     else
       for {
-        selection  <- answerSelection(client, question, history, contexts, options)
+        selection  <- answerSelection(client, question, history, contexts, options, queryOptions.filter)
         _          <- Safety.safely(onContexts(selection.sent))
         completion <- meter.answering(client.streamComplete(selection.conversation, options)(onChunk))
       } yield answerResult(question, selection, meter)(completion)
@@ -2531,22 +2531,31 @@ final class RAG private (
    * The system prompt, the conversation so far, and the question with the numbered, fenced contexts that an answer is
    * generated from: repeats dropped, and the lowest-ranked dropped until the prompt fits its budget (#3024).
    */
+  /**
+   * The contexts the prompt holds: widened to their neighbours when [[RAGAnswerContext.expansion]] is on (#4641),
+   * read with the query's `filter`, then deduplicated and budgeted (#3024).
+   */
   private def answerSelection(
     client: LLMClient,
     question: String,
     history: Seq[Message],
     contexts: Seq[RAGSearchResult],
-    options: CompletionOptions
+    options: CompletionOptions,
+    filter: Option[MetadataFilter]
   ): Result[AnswerContexts.Selection] =
-    AnswerContexts.select(
-      config.answerContext,
-      config.systemPrompt.getOrElse(AnswerContexts.DefaultSystemPrompt),
-      history,
-      question,
-      contexts,
-      client,
-      options
-    )
+    ContextWindows
+      .expand(contexts, config.answerContext.expansion, filter, hybridSearcher.vectorStore)
+      .flatMap { widened =>
+        AnswerContexts.select(
+          config.answerContext,
+          config.systemPrompt.getOrElse(AnswerContexts.DefaultSystemPrompt),
+          history,
+          question,
+          widened,
+          client,
+          options
+        )
+      }
 
   /**
    * The question to search with: `question` itself, or, with a non-empty history and a question condenser configured,
@@ -2736,7 +2745,7 @@ object RAG {
     resolveRerankerConfig: () => Result[Option[RerankProviderConfig]],
     existingSearcher: Option[HybridSearcher],
     cohereReranker: RerankProviderConfig => Reranker = defaultCohereReranker
-  ): Result[RAG] = {
+  ): Result[RAG] = ContextWindows.checked(config).flatMap { _ =>
     val chunker = createChunker(config, embeddingClient, embeddingModelConfig)
     // a test's searcher is the pipeline's to close, as before
     existingSearcher.fold(createBackend(config))(s => Right(Backend(s, () => s.close()))).flatMap { backend =>

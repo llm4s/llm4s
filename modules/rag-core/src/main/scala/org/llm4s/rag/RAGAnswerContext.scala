@@ -16,6 +16,8 @@ import java.util.regex.Pattern
  * it drops, how many tokens the prompt may take, how many it counts with, and how each chunk is written.
  *
  * In order, for `queryWithAnswer`, `queryWithPermissionsAndAnswer` and their streaming forms:
+ *  1. [[ContextExpansion expansion]], when it is on, widens each retrieved chunk to the chunks around it in its
+ *     document, so the model reads the passage a precise hit sits in (#4641);
  *  1. [[ContextDeduplication deduplication]] drops a chunk whose text repeats a higher-ranked one's
  *     (`RAGAnswerResult.droppedAsDuplicates`);
  *  1. the [[ContextFormatter formatter]] writes each remaining chunk, and the pipeline fences what it writes as data;
@@ -37,13 +39,15 @@ import java.util.regex.Pattern
  *                      difference from the model's own count.
  * @param deduplication which repeated chunks are dropped before budgeting
  * @param formatter     how each chunk is written into the prompt
+ * @param expansion     which neighbouring chunks each retrieved chunk is widened to; none by default
  */
 @Experimental
 final case class RAGAnswerContext private (
   tokenBudget: ContextTokenBudget,
   tokenizer: TokenizerId,
   deduplication: ContextDeduplication,
-  formatter: ContextFormatter
+  formatter: ContextFormatter,
+  expansion: ContextExpansion
 ) {
 
   /** The prompt's token budget. */
@@ -57,21 +61,74 @@ final case class RAGAnswerContext private (
 
   /** How each chunk is written into the prompt; the pipeline fences what it returns. */
   def withFormatter(formatter: ContextFormatter): RAGAnswerContext = copy(formatter = formatter)
+
+  /** Which neighbouring chunks each retrieved chunk is widened to before it is deduplicated and budgeted. */
+  def withExpansion(expansion: ContextExpansion): RAGAnswerContext = copy(expansion = expansion)
 }
 
 @Experimental
 object RAGAnswerContext {
 
-  /** The model's context window, `cl100k_base` counts, containment deduplication and the default formatter. */
+  /**
+   * The model's context window, `cl100k_base` counts, containment deduplication, the default formatter and no
+   * expansion.
+   */
   val default: RAGAnswerContext = apply()
 
   def apply(
     tokenBudget: ContextTokenBudget = ContextTokenBudget.FromModel,
     tokenizer: TokenizerId = TokenizerId.CL100K_BASE,
     deduplication: ContextDeduplication = ContextDeduplication.Containment,
-    formatter: ContextFormatter = ContextFormatter.default
+    formatter: ContextFormatter = ContextFormatter.default,
+    expansion: ContextExpansion = ContextExpansion.Off
   ): RAGAnswerContext =
-    new RAGAnswerContext(tokenBudget, tokenizer, deduplication, formatter)
+    new RAGAnswerContext(tokenBudget, tokenizer, deduplication, formatter, expansion)
+}
+
+/**
+ * Which neighbouring chunks of its document [[RAG]] widens a retrieved chunk to before an answer's prompt is built
+ * (#4641): search finds the small chunk that matches the question best, and the model reads the passage around it.
+ * Small chunks rank precisely; the sentences before and after often hold what the answer needs.
+ *
+ * Only a chunk [[RAG]] ingested is widened: its id is `<docId>-chunk-<n>` and its metadata holds that `docId` and
+ * `chunkIndex`. Any other result, from a store you filled yourself, is sent as retrieved. The neighbours are read from
+ * the vector store in one `list`, with the query's metadata filter, so a neighbour the query could not have retrieved
+ * is never sent. Hits of one document whose windows overlap or touch become one passage, at the rank of the best of
+ * them. Neighbouring chunks are joined at their stored character offsets, so the overlap the chunker gave them
+ * appears once. The widened passage keeps the best hit's id, score and metadata, plus [[ContextExpansion.FirstChunkKey]]
+ * and [[ContextExpansion.LastChunkKey]], the chunk numbers it spans.
+ *
+ * A wider passage takes more of the prompt: the [[ContextTokenBudget token budget]] then drops whole passages,
+ * lowest-ranked first. A pipeline with a `SearchIndex` refuses expansion when it is built, since the neighbours would be
+ * read without the user's authorization.
+ */
+@Experimental
+enum ContextExpansion {
+
+  /** Each chunk is sent as retrieved. */
+  case Off
+
+  /**
+   * Each chunk is widened to `before` chunks before it and `after` after it in its document, each from 0 to
+   * [[ContextExpansion.MaxNeighbours]]; a value outside that fails the pipeline's build.
+   */
+  case Neighbours(before: Int, after: Int)
+}
+
+@Experimental
+object ContextExpansion {
+
+  /** `n` chunks on each side of every retrieved chunk. */
+  def neighbours(n: Int): ContextExpansion = Neighbours(n, n)
+
+  /** The most chunks a retrieved chunk is widened by on either side. */
+  val MaxNeighbours: Int = 10
+
+  /** The metadata key of a widened passage's first chunk number, `chunkIndex` of the chunk it starts with. */
+  val FirstChunkKey: String = "contextFirstChunk"
+
+  /** The metadata key of a widened passage's last chunk number. */
+  val LastChunkKey: String = "contextLastChunk"
 }
 
 /** How many tokens an answer's prompt may take (#3024): the system prompt, the history, the contexts and the question. */
