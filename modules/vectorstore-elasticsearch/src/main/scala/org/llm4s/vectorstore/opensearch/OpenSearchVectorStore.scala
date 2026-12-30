@@ -5,8 +5,6 @@ import org.llm4s.types.Result
 import org.llm4s.vectorstore.elasticsearch.{ SearchBackend, SearchIndexStore }
 import org.llm4s.vectorstore.{ MetadataFilter, ScoredRecord, VectorRecord, VectorStore, VectorStoreStats }
 
-import scala.concurrent.duration.FiniteDuration
-
 /**
  * A [[org.llm4s.vectorstore.VectorStore]] over one OpenSearch index with the k-NN plugin, through its REST API and
  * [[org.llm4s.http.Llm4sHttpClient]]: no OpenSearch client library is involved.
@@ -66,18 +64,10 @@ final class OpenSearchVectorStore private (
 object OpenSearchVectorStore {
 
   /** OpenSearch's side of the shared store: a `knn_vector` field, the `knn` query, its score scales. */
-  final private case class Backend(config: OpenSearchConfig) extends SearchBackend {
-    def product: String                  = "OpenSearch"
-    def errorId: String                  = "opensearch"
-    def root: String                     = config.root
-    def index: String                    = config.index
-    def timeout: FiniteDuration          = config.timeout
-    def refreshOnWrite: Boolean          = config.refreshOnWrite
-    def dimensions: Option[Int]          = config.dimensions
-    def authHeaders: Map[String, String] = config.auth.headers
-    def secrets: Seq[String]             = config.auth.secrets
-    def maxTopK: Int                     = OpenSearchConfig.MaxK
-    def dimensionsKey: String            = "dimension"
+  final private case class Backend(config: OpenSearchConfig) extends OpenSearchEndpoint(config) with SearchBackend {
+    def dimensions: Option[Int] = config.dimensions
+    def maxTopK: Int            = OpenSearchConfig.MaxK
+    def dimensionsKey: String   = "dimension"
 
     def indexDefinition(dimensions: Int): ujson.Obj = OpenSearchQueries.indexDefinition(dimensions, config)
 

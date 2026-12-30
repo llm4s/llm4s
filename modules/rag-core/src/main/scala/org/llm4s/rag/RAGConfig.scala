@@ -247,8 +247,9 @@ final case class RAGConfig(
     )
 
   /**
-   * Use a keyword index the caller built, such as a `PgKeywordIndex` or one over Elasticsearch, OpenSearch or
-   * Redis's full-text search, for the pipeline's keyword leg (#3023). It replaces the SQLite or Postgres keyword
+   * Use a keyword index the caller built, such as a `PgKeywordIndex`, or `ElasticsearchKeywordIndex` and
+   * `OpenSearchKeywordIndex` from `llm4s-vectorstore-elasticsearch` (#4421), for the pipeline's keyword leg (#3023).
+   * It replaces the SQLite or Postgres keyword
    * index this config named; the vector store is [[withVectorStore]]'s or the one the storage settings name.
    *
    * As with [[withVectorStore]], the caller owns the index: `RAG.close()` does not close it.
