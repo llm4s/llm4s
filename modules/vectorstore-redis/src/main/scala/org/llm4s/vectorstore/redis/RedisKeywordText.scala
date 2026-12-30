@@ -58,11 +58,13 @@ private[redis] object RedisKeywordText {
   def words(text: String): Seq[String] = runs(text, Kind.Word).filter(_.exists(Character.isLetterOrDigit))
 
   /**
-   * `word` in lower case, a code point at a time, as the server folds a document's words: `String.toLowerCase` would
-   * end `ΣΟΦΟΣ` with a final sigma, `σοφος`, which no document word folds to.
+   * `word` with its ASCII letters in lower case. The server leaves a word that reads as a number (`5E3`, `INF`) in its
+   * case, so the query must lower-case those, and folds every other letter itself, both in documents and in queries.
+   * Folding those here could give another form than the server's, which no document word folds to: Java lower-cases
+   * the Turkish `İ` (U+0130) to `i̇`, two code points, and would end `ΣΟΦΟΣ` with a final sigma.
    */
   def lowerCase(word: String): String = {
-    val lower = word.codePoints().map(Character.toLowerCase).toArray
+    val lower = word.codePoints().map(cp => if (cp < 128) Character.toLowerCase(cp) else cp).toArray
     new String(lower, 0, lower.length)
   }
 

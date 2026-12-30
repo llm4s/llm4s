@@ -60,6 +60,12 @@ class RedisKeywordIndexQuerySpec extends AnyFlatSpec with Matchers {
     Seq("5E3", "5e3", "INF", "inf", "NaN", "0X1F").foreach(q => withClue(q)(found(index, q) shouldBe Seq("codes")))
   }
 
+  it should "find a word with the Turkish capital İ, which Java lower-cases to another form than the server" in
+    withIndex { index =>
+      ok(index.index(KeywordDocument("city", "İstanbul")))
+      found(index, "İstanbul") should contain("city")
+    }
+
   it should "find Greek in capitals, whatever the sigma" in withIndex { index =>
     ok(index.index(KeywordDocument("caps", "ΣΟΦΟΣ")))
     ok(index.index(KeywordDocument("lower", "σοφος")))

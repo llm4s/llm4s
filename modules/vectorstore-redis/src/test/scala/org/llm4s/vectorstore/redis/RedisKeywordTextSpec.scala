@@ -63,12 +63,13 @@ class RedisKeywordTextSpec extends AnyFlatSpec with Matchers {
     query("title:scala +x -y (z) ^w *", "terms", "grams") shouldBe Some("@terms:(title | scala | x | y | z | w)")
   }
 
-  it should "lower-case its words, as the server does not for one that reads as a number" in {
+  it should "lower-case its ASCII letters, as the server does not for a word that reads as a number" in {
     query("Error 5E3 INF", "terms", "grams") shouldBe Some("@terms:(error | 5e3 | inf)")
-    // a code point at a time: never a final sigma, which no document word folds to
-    query("ΣΟΦΟΣ", "terms", "grams") shouldBe Some("@terms:(σοφοσ)")
-    lowerCase("ΣΟΦΟΣ") shouldBe "σοφοσ"
-    lowerCase("𐐀") shouldBe "𐐨"
+    // every other letter is left for the server to fold: Java's forms are not always the server's
+    query("ΣΟΦΟΣ", "terms", "grams") shouldBe Some("@terms:(ΣΟΦΟΣ)")
+    query("İstanbul ÉTÉ", "terms", "grams") shouldBe Some("@terms:(İstanbul | ÉtÉ)")
+    lowerCase("İstanbul") shouldBe "İstanbul"
+    lowerCase("𐐀") shouldBe "𐐀"
   }
 
   it should "leave out a word with no letter or digit, which the server reads as syntax" in {
