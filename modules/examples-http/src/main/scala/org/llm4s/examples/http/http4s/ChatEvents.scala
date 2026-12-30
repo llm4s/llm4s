@@ -13,7 +13,7 @@ import java.util.UUID
 import scala.concurrent.duration.FiniteDuration
 
 /**
- * The run of `POST /chat/stream` as server-sent events, shared by the http4s app ([[ChatRoutes]]) and the Tapir app
+ * The run of `POST /chat/stream` as server-sent events, shared by the http4s app ([[org.llm4s.http4s.ChatRoutes ChatRoutes]]) and the Tapir app
  * served on http4s ([[org.llm4s.examples.http.tapir.TapirChatRoutes TapirChatRoutes]]).
  */
 object ChatEvents {
