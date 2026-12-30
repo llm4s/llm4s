@@ -6,7 +6,7 @@ import ch.qos.logback.classic.{ Level, Logger => LBLogger }
 import org.llm4s.error.RateLimitError
 import org.llm4s.http.{ HttpResponse, MockHttpClient, StubbedHttpCalls }
 import org.llm4s.llmconnect.config.{ EmbeddingModelConfig, EmbeddingProviderConfig }
-import org.llm4s.llmconnect.model.EmbeddingRequest
+import org.llm4s.llmconnect.model.{ EmbeddingRequest, EmbeddingUsage }
 import org.scalamock.scalatest.MockFactory
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -191,6 +191,30 @@ class VoyageAIEmbeddingProviderSpec extends AnyFlatSpec with Matchers with MockF
       val error = VoyageAIEmbeddingProvider.forTest(cfg, mockHttp).embed(req).left.toOption.get
       error.message should include("[REDACTED]")
       EchoedCredentials.leaked(error.message) shouldBe empty
+    }
+  }
+
+  "usage" should "report total_tokens as both prompt and total tokens" in {
+    val body =
+      """{"data":[{"embedding":[0.1,0.2]},{"embedding":[0.3,0.4]}],"model":"voyage-3","usage":{"total_tokens":12}}"""
+    val resp = VoyageAIEmbeddingProvider.forTest(cfg, new MockHttpClient(httpOk(body))).embed(req).toOption.get
+    resp.embeddings shouldBe Seq(Vector(0.1, 0.2), Vector(0.3, 0.4))
+    resp.usage shouldBe Some(EmbeddingUsage(promptTokens = 12, totalTokens = 12))
+  }
+
+  it should "be None and still return vectors when usage is missing or malformed" in {
+    val bodies = Seq(
+      """{"data":[{"embedding":[0.1]},{"embedding":[0.2]}]}""",
+      """{"data":[{"embedding":[0.1]},{"embedding":[0.2]}],"usage":"x"}""",
+      """{"data":[{"embedding":[0.1]},{"embedding":[0.2]}],"usage":{"total_tokens":"x"}}""",
+      """{"data":[{"embedding":[0.1]},{"embedding":[0.2]}],"usage":{}}"""
+    )
+    bodies.foreach { body =>
+      val resp = VoyageAIEmbeddingProvider.forTest(cfg, new MockHttpClient(httpOk(body))).embed(req).toOption.get
+      withClue(body) {
+        resp.embeddings shouldBe Seq(Vector(0.1), Vector(0.2))
+        resp.usage shouldBe None
+      }
     }
   }
 }
