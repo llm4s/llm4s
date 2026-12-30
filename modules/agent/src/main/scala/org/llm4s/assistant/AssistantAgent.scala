@@ -28,6 +28,7 @@ private[assistant] object Command {
   /**
    * The command `input` names. Only the command word is matched without regard to case (`/LOAD`); a title keeps
    * its case, so `/load MyChat` finds the session `/save MyChat` wrote on a case-sensitive file system (#3277).
+   * `/save` and `/load` both drop one pair of double quotes around the title (#4454).
    */
   def parse(input: String): Either[AssistantError, Command] =
     input.trim.split("\\s+").toList match {
@@ -37,11 +38,11 @@ private[assistant] object Command {
           case "/help" :: _ => Right(Help)
           case "/new" :: _  => Right(New)
           case "/save" :: titleParts =>
-            val cleanTitle = titleParts.mkString(" ").trim
+            val cleanTitle = unquote(titleParts.mkString(" "))
             val finalTitle = if (cleanTitle.nonEmpty) cleanTitle else DefaultSaveTitle
             Right(Save(finalTitle))
           case "/load" :: titleParts =>
-            val cleanTitle = titleParts.mkString(" ").trim.stripPrefix("\"").stripSuffix("\"")
+            val cleanTitle = unquote(titleParts.mkString(" "))
             if (cleanTitle.nonEmpty) {
               Right(Load(cleanTitle))
             } else {
@@ -52,6 +53,12 @@ private[assistant] object Command {
           case _                => Left(AssistantError.unknownCommand(input))
         }
     }
+
+  /** `title` without the pair of double quotes around it; a lone quote is part of the title. */
+  private def unquote(title: String): String =
+    if (title.length >= 2 && title.startsWith("\"") && title.endsWith("\""))
+      title.substring(1, title.length - 1).trim
+    else title
 }
 
 /**
@@ -130,7 +137,7 @@ class AssistantAgent(
     input: String,
     state: SessionState
   ): Either[AssistantError, (SessionState, String)] =
-    if (input.startsWith("/")) {
+    if (input.trim.startsWith("/")) {
       handleCommand(input, state)
     } else if (input.nonEmpty) {
       processQuery(input, state)

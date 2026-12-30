@@ -64,6 +64,15 @@ class CommandSpec extends AnyFlatSpec with Matchers {
     Command.parse("/Save test") shouldBe Right(Command.Save("test"))
   }
 
+  it should "strip the quotes around a /save title" in {
+    Command.parse("/save \"My Chat\"") shouldBe Right(Command.Save("My Chat"))
+  }
+
+  it should "use the default title for /save with only quotes" in {
+    Command.parse("/save \"\"") shouldBe Right(Command.Save(Command.DefaultSaveTitle))
+    Command.parse("/save \"  \"") shouldBe Right(Command.Save(Command.DefaultSaveTitle))
+  }
+
   // ============ Command.Load ============
 
   it should "parse /load with title" in {
@@ -74,6 +83,11 @@ class CommandSpec extends AnyFlatSpec with Matchers {
   it should "parse /load with quoted title" in {
     // only the command word is matched without regard to case: the title keeps its case (#3277)
     Command.parse("/load \"My Session\"") shouldBe Right(Command.Load("My Session"))
+  }
+
+  it should "keep a quote that has no partner in a /load title" in {
+    Command.parse("/load \"abc") shouldBe Right(Command.Load("\"abc"))
+    Command.parse("/load \"") shouldBe Right(Command.Load("\""))
   }
 
   it should "parse /load with multi-word title" in {
