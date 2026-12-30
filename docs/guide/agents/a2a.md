@@ -234,6 +234,11 @@ Tasks are held in the `A2aServer`, up to `A2aOptions.maxTasks` (10,000): past th
 is forgotten. A task working or waiting for input is never forgotten: when all 10,000 are, a message that would start
 another is refused (`InternalError`) until one finishes, is canceled or times out waiting for input.
 
+One tenant may have up to `A2aOptions.maxTasksPerTenant` (1,000) of them, its principals together, so that it cannot take
+every place. Past that its own oldest finished task is forgotten, and when none has finished only that tenant's message
+is refused. When the server is full, a tenant's own finished task is forgotten before another tenant's. `Unscoped`
+requests have `maxTasks` alone.
+
 A message with `returnImmediately` holds no server thread while its run goes on, so the server also bounds those:
 `A2aOptions.maxImmediateTasks` (100) may run at once, and a message past that is refused (`InternalError`) before its
 run starts, until one of them ends. The limit is one for the whole server, shared by every tenant and principal. A task started that way lives in this process: stopping the server cuts it short,

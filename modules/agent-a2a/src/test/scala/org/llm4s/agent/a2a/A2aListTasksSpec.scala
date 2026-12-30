@@ -183,14 +183,14 @@ class A2aListTasksSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
   }
 
   "A task whose run has not started" should "not be listed" in {
-    val store = new TaskStore(10, 1.hour)
+    val store = new TaskStore(10, 10, 1.hour)
     val scope = A2aScope.Unscoped
     store.reserve(new TaskRecord("t", "c", scope.threadId("c"), scope)) shouldBe true
     TaskQuery.of(ujson.Obj()).map(store.list(_, scope)("totalSize").num) shouldBe Right(0)
   }
 
   "Tasks updated at the same moment" should "each have a time of their own, so that no page skips one" in {
-    val store = new TaskStore(1000, 1.hour)
+    val store = new TaskStore(1000, 1000, 1.hour)
     val scope = A2aScope.Unscoped
     val all   = (1 to 1000).map(n => new TaskRecord(s"t$n", "c", scope.threadId("c"), scope)).toVector
     all.foreach(t => store.reserve(t) shouldBe true)

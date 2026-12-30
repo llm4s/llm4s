@@ -44,7 +44,7 @@ import scala.util.control.Exception.allCatch
 @Experimental
 final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2aOptions):
 
-  private val tasks = new TaskStore(options.maxTasks, options.inputTimeout)
+  private val tasks = new TaskStore(options.maxTasks, options.maxTasksPerTenant, options.inputTimeout)
 
   // one permit for each running task that was started with `returnImmediately`; it comes back when the task is settled
   private val immediate = new java.util.concurrent.Semaphore(options.maxImmediateTasks)
@@ -223,7 +223,7 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
         )
       )
     else if !tasks.reserve(task) then
-      Left(RpcError.internal("the server holds as many unfinished tasks as it keeps; send the message again later"))
+      Left(RpcError.internal("too many tasks are unfinished; send the message again when one has ended"))
     else
       val config = scope.runConfig
       val run = started(out match
@@ -438,7 +438,7 @@ object A2aServer:
 
   /**
    * A server for `agent`, refused when `card` is not valid ([[A2aAgentCard.validated]]) or one of `options.maxTasks`,
-   * `inputTimeout`, `maxRequestChars` and `maxImmediateTasks` is not positive.
+   * `maxTasksPerTenant`, `inputTimeout`, `maxRequestChars` and `maxImmediateTasks` is not positive.
    */
   @Experimental
   def apply(agent: Agent, card: A2aAgentCard, options: A2aOptions = A2aOptions.default): Result[A2aServer] =
@@ -446,6 +446,7 @@ object A2aServer:
       Either.cond(value > 0, (), ValidationError(s"a2a.$name", s"must be positive, was $value"))
     for
       _     <- positive("maxTasks", options.maxTasks)
+      _     <- positive("maxTasksPerTenant", options.maxTasksPerTenant)
       _     <- positive("inputTimeout", options.inputTimeout.toNanos)
       _     <- positive("maxRequestChars", options.maxRequestChars)
       _     <- positive("maxImmediateTasks", options.maxImmediateTasks)
