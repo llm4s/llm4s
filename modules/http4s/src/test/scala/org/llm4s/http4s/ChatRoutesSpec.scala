@@ -2,9 +2,11 @@ package org.llm4s.http4s
 
 import cats.effect.IO
 import cats.effect.unsafe.implicits.global
+import fs2.Stream
 import org.http4s.{ MediaType, Method, Request, Response, ServerSentEvent, Status, Uri }
 import org.http4s.implicits.*
-import org.llm4s.effect.cats.{ AgentIO, LLMClientIO }
+import org.llm4s.agent.graph.{ RunConfig, ThreadId }
+import org.llm4s.effect.cats.{ AgentIO, AgentStreamItem, LLMClientIO }
 import org.llm4s.error.{ AuthenticationError, ConfigurationError, LLMError, NetworkError, RateLimitError, TimeoutError }
 import org.llm4s.testkit.{ Reply, ScriptedLLMClient }
 import org.llm4s.toolapi.{ Schema, ToolBuilder, ToolRegistry }
@@ -205,5 +207,19 @@ class ChatRoutesSpec extends AnyFlatSpec with Matchers {
     error("status").num shouldBe 500.0
     error("error")("message").str shouldBe "the server is misconfigured"
     seen.toList shouldBe List("Missing llm4s.credentials.openai.apiKey (OPENAI_API_KEY)")
+  }
+
+  it should "cancel the run when the client goes away mid-stream" in {
+    val finalised = new java.util.concurrent.atomic.AtomicBoolean(false)
+    val agent = new TestAgents.Unsupported {
+      // A run that has started and never ends on its own, as a provider call that is still waiting is.
+      override def stream(threadId: ThreadId, query: String, config: RunConfig): Stream[IO, AgentStreamItem] =
+        Stream.never[IO].onFinalize(IO.delay(finalised.set(true)))
+    }
+    val response = post(new ChatRoutes(agent), "/chat/stream", """{"message": "hi"}""")
+    val draining = response.body.compile.drain.start.unsafeRunSync()
+    Thread.sleep(200)
+    draining.cancel.unsafeRunSync()
+    finalised.get shouldBe true
   }
 }
