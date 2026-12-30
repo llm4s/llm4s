@@ -61,9 +61,20 @@ final class InProcessScalaCli(project: Path)
       _.iterator().asScala.filter(_.toString.endsWith(".scala")).toVector.sorted
     )
 
+  /** A temporary directory for the compiled classes, deleted with all it holds when it is closed. */
+  final private class ClassesDirectory extends AutoCloseable {
+    val path: Path = Files.createTempDirectory("llm4s-scala-fixer-classes")
+    override def close(): Unit =
+      Using.resource(Files.walk(path))(_.iterator().asScala.toVector.reverse.foreach(Files.delete))
+  }
+
   /** Compiles `sources`, then `next` on the directory of classes; the compiler's errors if there are any. */
-  private def compiling(sources: Vector[Path])(next: Path => ExecuteCommandResponse): ExecuteCommandResponse = {
-    val classes  = Files.createTempDirectory("llm4s-scala-fixer-classes")
+  private def compiling(sources: Vector[Path])(next: Path => ExecuteCommandResponse): ExecuteCommandResponse =
+    Using.resource(new ClassesDirectory)(directory => compiled(sources, directory.path)(next))
+
+  private def compiled(sources: Vector[Path], classes: Path)(
+    next: Path => ExecuteCommandResponse
+  ): ExecuteCommandResponse = {
     val output   = new StringWriter
     val reporter = new ConsoleReporter(writer = new PrintWriter(output, true))
     val options  = Array("-color:never", "-classpath", InProcessScalaCli.classpath, "-d", classes.toString)

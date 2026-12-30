@@ -105,15 +105,35 @@ object ScalaFixerOfflineExample {
   private def edit(id: String, before: String, after: String): Reply =
     Reply.toolCalls(call(id, "edit_file", "path" -> SourcePath, "old_string" -> before, "new_string" -> after))
 
-  /** What the reviewer is shown about `edit`: all it would do to the file. */
+  /**
+   * `text` from the model as the reviewer may safely be shown it. A terminal obeys control characters, so an edit could
+   * erase one of its own lines from the screen before it is approved: escape is shown as `\\^[`, and the others, and
+   * the invisible characters that reorder text, in the same way or by their code. A tab stays a tab.
+   */
+  private def visible(text: String): String =
+    text
+      .codePoints()
+      .toArray
+      .map {
+        case '\t'                                     => "\t"
+        case c if c < 0x20 || c == 0x7f               => s"\\^${(c ^ 0x40).toChar}"
+        case c if Hidden(Character.getType(c).toByte) => f"\\u{$c%x}"
+        case c                                        => Character.toString(c)
+      }
+      .mkString
+
+  private val Hidden: Set[Byte] =
+    Set(Character.CONTROL, Character.FORMAT, Character.LINE_SEPARATOR, Character.PARAGRAPH_SEPARATOR)
+
+  /** What the reviewer is shown about `edit`: all it would do to the file, with nothing hidden. */
   private[workspace] def describe(edit: ProposedEdit): String = {
     val what =
       if (edit.before.isEmpty) "write the whole of"
       else if (edit.everywhere) "change every occurrence in"
       else "change"
-    val removed = edit.before.toVector.flatMap(_.linesIterator).map(line => s"  - $line")
-    val added   = edit.after.linesIterator.toVector.map(line => s"  + $line")
-    (s"The agent wants to $what ${edit.path}:" +: (removed ++ added)).mkString("\n")
+    val removed = edit.before.toVector.flatMap(_.linesIterator).map(line => s"  - ${visible(line)}")
+    val added   = edit.after.linesIterator.toVector.map(line => s"  + ${visible(line)}")
+    (s"The agent wants to $what ${visible(edit.path)}:" +: (removed ++ added)).mkString("\n")
   }
 
   /** Asks at the keyboard about `edit`. */

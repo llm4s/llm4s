@@ -10,6 +10,8 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import java.nio.file.{ Files, Path }
+import scala.jdk.CollectionConverters._
+import scala.util.Using
 
 /** The Scala-fixing agent (#4524) on a scripted model, with the real compiler and the project's real tests. */
 class ScalaFixerOfflineExampleSpec extends AnyFlatSpec with Matchers with EitherValues {
@@ -96,6 +98,29 @@ class ScalaFixerOfflineExampleSpec extends AnyFlatSpec with Matchers with Either
       s"The agent wants to write the whole of $SourcePath:"
     )
     world.files shouldBe project
+  }
+
+  it should "show the reviewer control characters, which could hide part of an edit, instead of printing them" in {
+    val hiding = "//> using dep evil::evil:1\n\u001b[1A\u001b[2Kval a = 1\n\tval b\u202e = 2\u009b2K\u007f"
+    val shown  = describe(ProposedEdit("/src/\u001b[2KCart.scala", Some("old\b"), hiding))
+
+    shown.linesIterator.toVector shouldBe Vector(
+      "The agent wants to change /src/\\^[[2KCart.scala:",
+      "  - old\\^H",
+      "  + //> using dep evil::evil:1",
+      "  + \\^[[1A\\^[[2Kval a = 1",
+      "  + \tval b\\u{202e} = 2\\u{9b}2K\\^?"
+    )
+  }
+
+  it should "leave no compiled classes behind" in {
+    def left(): Set[String] =
+      Using.resource(Files.list(Path.of(System.getProperty("java.io.tmpdir"))))(
+        _.iterator().asScala.map(_.getFileName.toString).filter(_.startsWith("llm4s-scala-fixer-classes")).toSet
+      )
+    val before = left()
+    (new World).fixed(model())(_ => Review.Approve)
+    left() shouldBe before
   }
 
   it should "find and search the project's files without asking" in {

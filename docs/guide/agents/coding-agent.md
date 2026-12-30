@@ -94,6 +94,9 @@ The sample's own agent, [`ScalaFixer`](https://github.com/llm4s/llm4s/blob/main/
 adds instructions for the model and the loop that asks you: an edit that needs approval suspends the run, and your
 answer resumes it ([Human Review](human-review)).
 
+The model's text could contain control characters that make a terminal erase a line you should see, so the sample shows
+them as text: an escape character appears as `\^[`.
+
 When you review an edit, look for a `//> using` line. Scala CLI reads those in any source file, so an edit under `/src`
 can add a dependency.
 
@@ -109,6 +112,10 @@ network, so the image must already hold Scala CLI, the compiler and MUnit.
    sbt workspaceRunner/Docker/publishLocal
    docker build --build-arg RUNNER=llm4s/workspace-runner:TAG -t llm4s/workspace-scala-cli modules/workspace/workspaceSamples/src/main/docker/scala-cli
    ```
+
+   Scala CLI's image is published for amd64 only. On an Apple silicon Mac, run
+   `export DOCKER_DEFAULT_PLATFORM=linux/amd64` before these two builds and in the terminal that runs the agent, so that
+   Docker builds and runs everything for amd64. This has not been tried on such a Mac.
 
 2. Choose the model. The samples use a local [Ollama](../../getting-started/ollama-quickstart) by default. The model must
    support tools, and it needs room for the project's files and the compiler's output, so give it a larger context:
