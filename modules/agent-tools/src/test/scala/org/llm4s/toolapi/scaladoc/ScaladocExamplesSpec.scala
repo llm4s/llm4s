@@ -382,7 +382,7 @@ object ScaladocExamples {
       toolConfig <- ToolsConfigLoader.loadDuckDuckGoSearchTool()
       searchTool <- DuckDuckGoSearchTool.create(
         toolConfig = toolConfig,
-        config = DuckDuckGoSearchConfig(timeout = 5.seconds, maxResults = 5, safeSearch = true)
+        config = Some(DuckDuckGoSearchConfig(timeout = 5.seconds, maxResults = 5, safeSearch = true))
       )
     } yield searchTool
     // end-guide-block

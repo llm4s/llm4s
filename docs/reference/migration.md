@@ -48,6 +48,7 @@ On [Upgrading from 1.1 to 1.2](https://llm4s.org/migrations/1-1-to-1-2).
 - <a id="mcpserverconfig-gains-resourcetool-4224"></a>[`MCPServerConfig` gains `resourceTool`](https://llm4s.org/migrations/1-1-to-1-2#mcpserverconfig-gains-resourcetool-4224) ([#4224](https://github.com/llm4s/llm4s/issues/4224))
 - <a id="mcpserver-serves-resources-and-prompts-4224"></a>[`MCPServer` serves resources and prompts](https://llm4s.org/migrations/1-1-to-1-2#mcpserver-serves-resources-and-prompts-4224) ([#4224](https://github.com/llm4s/llm4s/issues/4224))
 - <a id="ollama-sends-a-sections-headers-4570"></a>[Ollama sends a section's `headers`](https://llm4s.org/migrations/1-1-to-1-2#ollama-sends-a-sections-headers-4570) ([#4570](https://github.com/llm4s/llm4s/issues/4570))
+- <a id="search-tools-read-their-timeout-from-configuration-4559"></a>[The search tools read their timeout from configuration](https://llm4s.org/migrations/1-1-to-1-2#search-tools-read-their-timeout-from-configuration-4559) ([#4559](https://github.com/llm4s/llm4s/issues/4559))
 
 ## From 1.0.0 to 1.1 {#from-100-to-11}
 

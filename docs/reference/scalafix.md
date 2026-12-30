@@ -134,7 +134,8 @@ to 17), `TraceEvent.ToolExecuted` (6 to 8), `AnthropicConfig` (10 to 11), `Ollam
 `PostgresCheckpointerConfig` (4 to 5), `JevConfig` (6 to 7), `AwsSecretsManagerSettings` (8 to 10), `VaultSettings` (9
 to 12), `GraphQAConfig` (7 to 15), `GraphRAGConfig` (7 to 10), `MCPTool` (4 to 5), `MCPServerConfig` (4 to 7),
 `MCPServerOptions` (6 to 11), `StdioTransport` (2 to 5), `SSETransport` (2 to 3), `StreamableHTTPTransport` (2 to 3),
-`GeneratedImage` (8 to 10), `ImageRateLimitError` (1 to 2), image generation's `OpenAIConfig`, `HuggingFaceConfig`,
+`GeneratedImage` (8 to 10), `ImageRateLimitError` (1 to 2), `BraveSearchToolConfig` (4 to 5),
+`DuckDuckGoSearchToolConfig` (1 to 4), `ExaSearchToolConfig` (5 to 6), image generation's `OpenAIConfig`, `HuggingFaceConfig`,
 `StabilityAIConfig` and `StableDiffusionConfig` (4 to 5 each), `OpenAIVisionConfig`, `AnthropicVisionConfig` and
 `GeminiVisionConfig` (5 to 7 each), `ImageAnalysisResult` (7 to 8), `STTConfig` (5 to 6), `TTSConfig` (6 to 7),
 `ExtractionConfig` (4 to 7),
@@ -143,7 +144,7 @@ to 12), `GraphQAConfig` (7 to 15), `GraphRAGConfig` (7 to 10), `MCPTool` (4 to 5
 `BenchmarkRunnerOptions` (4 to 6), `MigrationStats` (4 to 5), `PgKeywordIndex.Config` (8 to 10),
 `SearchIndex.PgConfig` (8 to 9),
 `SQLiteKeywordIndex.Config` (2 to 3), `LangfuseConfig` (7 to 8), `OpenTelemetryConfig` (4 to 5), and the workspace protocol's `ExecuteCommandResponse`
-(6 to 7), `GetWorkspaceInfoResponse` (4 to 6) and `WorkspaceSandboxConfig` (8 to 15): 79 types, every public case
+(6 to 7), `GetWorkspaceInfoResponse` (4 to 6) and `WorkspaceSandboxConfig` (8 to 15): 82 types, every public case
 class of a published module whose constructor is longer than in 1.0.0. A pattern with any other number of arguments is
 left alone.
 

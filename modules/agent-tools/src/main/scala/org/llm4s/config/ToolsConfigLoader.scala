@@ -5,7 +5,10 @@ import org.llm4s.security.Secret
 import org.llm4s.types.Result
 import org.llm4s.error.ConfigurationError
 import com.typesafe.config.Config
+import org.llm4s.toolapi.builtin.search.SearchHttp
 import pureconfig.{ ConfigReader => PureConfigReader, ConfigSource }
+
+import scala.concurrent.duration._
 
 /**
  * Configuration data for Brave Search tool.
@@ -17,12 +20,14 @@ import pureconfig.{ ConfigReader => PureConfigReader, ConfigSource }
  * @param apiUrl The base URL for the Brave Search API (default: https://api.search.brave.com/res/v1)
  * @param count The number of search results to return per request
  * @param safeSearch The safe search level (off, moderate, or strict)
+ * @param timeout How long one search may take
  */
 final case class BraveSearchToolConfig(
   apiKey: Secret,
   apiUrl: String,
   count: Int,
-  safeSearch: String
+  safeSearch: String,
+  timeout: FiniteDuration = 10.seconds
 )
 
 /**
@@ -32,9 +37,15 @@ final case class BraveSearchToolConfig(
  * and passed to DuckDuckGoSearchTool.create() when instantiating the tool.
  *
  * @param apiUrl The base URL for the DuckDuckGo API (default: https://api.duckduckgo.com)
+ * @param timeout How long one search may take
+ * @param maxResults The most related topics one search returns, at least 1
+ * @param safeSearch Whether to enable safe search
  */
 final case class DuckDuckGoSearchToolConfig(
-  apiUrl: String
+  apiUrl: String,
+  timeout: FiniteDuration = 10.seconds,
+  maxResults: Int = 10,
+  safeSearch: Boolean = true
 )
 
 /**
@@ -45,6 +56,7 @@ final case class DuckDuckGoSearchToolConfig(
  * @param numResults Number of results to return
  * @param searchType Search type (auto, neural, fast, deep)
  * @param maxCharacters Maximum characters for text content
+ * @param timeout How long one search may take, from 1 second to 5 minutes
  */
 final case class ExaSearchToolConfig(
   apiKey: Secret,
@@ -52,6 +64,7 @@ final case class ExaSearchToolConfig(
   numResults: Int,
   searchType: String,
   maxCharacters: Int,
+  timeout: FiniteDuration = 10.seconds
 )
 
 object ExaSearchToolConfig {
@@ -118,6 +131,14 @@ object ExaSearchToolConfig {
   }
 
   /**
+   * Validate the timeout is from 1 second to 5 minutes, which Exa's API accepts.
+   */
+  def validateTimeout(timeout: FiniteDuration): Result[FiniteDuration] =
+    if (timeout >= 1.second && timeout <= 5.minutes) Right(timeout)
+    else
+      Left(ConfigurationError(s"timeout must be between 1 second and 5 minutes, got: $timeout", List("timeout")))
+
+  /**
    * Validate entire ExaSearchToolConfig.
    * Used by both config loading (fail-fast) and tool creation (defensive).
    */
@@ -128,12 +149,14 @@ object ExaSearchToolConfig {
       validatedNumResults    <- validateNumResults(config.numResults)
       validatedSearchType    <- validateSearchType(config.searchType)
       validatedMaxCharacters <- validateMaxCharacters(config.maxCharacters)
+      validatedTimeout       <- validateTimeout(config.timeout)
     } yield config.copy(
       apiKey = validatedApiKey,
       apiUrl = validatedApiUrl,
       numResults = validatedNumResults,
       searchType = validatedSearchType,
-      maxCharacters = validatedMaxCharacters
+      maxCharacters = validatedMaxCharacters,
+      timeout = validatedTimeout
     )
 }
 
@@ -164,48 +187,94 @@ object ToolsConfigLoader {
   implicit private val secretReader: PureConfigReader[Secret] =
     PureConfigReader[String].map(Secret(_))
 
+  // A block that leaves out a key with a default still loads: those are read as `Option`s.
   implicit private val braveSectionReader: PureConfigReader[BraveSearchToolConfig] =
-    PureConfigReader.forProduct4("apiKey", "apiUrl", "count", "safeSearch")(BraveSearchToolConfig.apply)
+    PureConfigReader.forProduct5("apiKey", "apiUrl", "count", "safeSearch", "timeout") {
+      (apiKey: Secret, apiUrl: String, count: Int, safeSearch: String, timeout: Option[FiniteDuration]) =>
+        val config = BraveSearchToolConfig(apiKey, apiUrl, count, safeSearch)
+        config.copy(timeout = timeout.getOrElse(config.timeout))
+    }
 
   implicit private val duckDuckGoSectionReader: PureConfigReader[DuckDuckGoSearchToolConfig] =
-    PureConfigReader.forProduct1("apiUrl")(DuckDuckGoSearchToolConfig.apply)
+    PureConfigReader.forProduct4("apiUrl", "timeout", "maxResults", "safeSearch") {
+      (apiUrl: String, timeout: Option[FiniteDuration], maxResults: Option[Int], safeSearch: Option[Boolean]) =>
+        val config = DuckDuckGoSearchToolConfig(apiUrl)
+        config.copy(
+          timeout = timeout.getOrElse(config.timeout),
+          maxResults = maxResults.getOrElse(config.maxResults),
+          safeSearch = safeSearch.getOrElse(config.safeSearch)
+        )
+    }
 
   implicit private val exaSearchSectionReader: PureConfigReader[ExaSearchToolConfig] =
-    PureConfigReader.forProduct5(
+    PureConfigReader.forProduct6(
       "apiKey",
       "apiUrl",
       "numResults",
       "searchType",
-      "maxCharacters"
-    )(ExaSearchToolConfig.apply)
+      "maxCharacters",
+      "timeout"
+    ) {
+      (
+        apiKey: Secret,
+        apiUrl: String,
+        numResults: Int,
+        searchType: String,
+        maxCharacters: Int,
+        timeout: Option[FiniteDuration]
+      ) =>
+        val config = ExaSearchToolConfig(apiKey, apiUrl, numResults, searchType, maxCharacters)
+        config.copy(timeout = timeout.getOrElse(config.timeout))
+    }
 
   /**
    * Load Brave Search tool configuration from `llm4s.tools.brave`.
+   * Refuses a timeout that is not positive.
    *
    * @param source The configuration source
    * @return BraveSearchToolConfig or error
    */
   def loadBraveSearchTool(source: ConfigSource): Result[BraveSearchToolConfig] =
-    source.at("llm4s.tools.brave").load[BraveSearchToolConfig].left.map { failures =>
-      val msg = failures.toList.map(_.description).mkString("; ")
-      ConfigurationError(s"Failed to load llm4s tools config via PureConfig: $msg")
-    }
+    source
+      .at("llm4s.tools.brave")
+      .load[BraveSearchToolConfig]
+      .left
+      .map { failures =>
+        val msg = failures.toList.map(_.description).mkString("; ")
+        ConfigurationError(s"Failed to load llm4s tools config via PureConfig: $msg")
+      }
+      .flatMap(config => SearchHttp.positiveTimeout(config.timeout).map(_ => config))
 
   /**
    * Load DuckDuckGo Search tool configuration from `llm4s.tools.duckduckgo`.
+   * Refuses a timeout or a `maxResults` that is not positive.
    *
    * @param source The configuration source
    * @return DuckDuckGoSearchToolConfig or error
    */
   def loadDuckDuckGoSearchTool(source: ConfigSource): Result[DuckDuckGoSearchToolConfig] =
-    source.at("llm4s.tools.duckduckgo").load[DuckDuckGoSearchToolConfig].left.map { failures =>
-      val msg = failures.toList.map(_.description).mkString("; ")
-      ConfigurationError(s"Failed to load llm4s tools config via PureConfig: $msg")
-    }
+    source
+      .at("llm4s.tools.duckduckgo")
+      .load[DuckDuckGoSearchToolConfig]
+      .left
+      .map { failures =>
+        val msg = failures.toList.map(_.description).mkString("; ")
+        ConfigurationError(s"Failed to load llm4s tools config via PureConfig: $msg")
+      }
+      .flatMap { config =>
+        for {
+          _ <- SearchHttp.positiveTimeout(config.timeout)
+          _ <- positiveMaxResults(config.maxResults)
+        } yield config
+      }
+
+  private def positiveMaxResults(n: Int): Result[Int] =
+    if (n > 0) Right(n)
+    else Left(ConfigurationError(s"maxResults must be greater than 0, got: $n", List("maxResults")))
 
   /**
    * Load Exa Search tool configuration from `llm4s.tools.exa`.
-   * Validates config-specific fields: numResults, maxCharacters, searchType.
+   * Validates config-specific fields: numResults, maxCharacters, searchType, timeout.
    *
    * @param source The configuration source
    * @return ExaSearchToolConfig or error

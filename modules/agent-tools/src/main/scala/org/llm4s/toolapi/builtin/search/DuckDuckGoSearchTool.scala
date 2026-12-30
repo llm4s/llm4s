@@ -117,8 +117,8 @@ object DuckDuckGoSearchTool {
    * This method follows the "config at the edge" pattern where configuration is loaded
    * at the application boundary and passed in as a parameter.
    *
-   * @param toolConfig The tool configuration containing API URL (loaded via ToolsConfigLoader.loadDuckDuckGoSearchTool())
-   * @param config Optional runtime configuration for timeout, maxResults, and safeSearch settings
+   * @param toolConfig The tool configuration: API URL, timeout, maxResults and safeSearch (loaded via ToolsConfigLoader.loadDuckDuckGoSearchTool())
+   * @param config Optional runtime configuration, used in place of `toolConfig`'s timeout, maxResults and safeSearch
    * @return A configured ToolFunction ready to be registered with the agent
    *
    * @example
@@ -132,23 +132,31 @@ object DuckDuckGoSearchTool {
    *   toolConfig <- ToolsConfigLoader.loadDuckDuckGoSearchTool()
    *   searchTool <- DuckDuckGoSearchTool.create(
    *     toolConfig = toolConfig,
-   *     config = DuckDuckGoSearchConfig(timeout = 5.seconds, maxResults = 5, safeSearch = true)
+   *     config = Some(DuckDuckGoSearchConfig(timeout = 5.seconds, maxResults = 5, safeSearch = true))
    *   )
    * } yield searchTool
    * }}}
    */
   def create(
     toolConfig: DuckDuckGoSearchToolConfig,
-    config: DuckDuckGoSearchConfig = DuckDuckGoSearchConfig(),
+    config: Option[DuckDuckGoSearchConfig] = None,
     httpClient: Llm4sHttpClient = Llm4sHttpClient.create(),
     restoreInterrupt: () => Unit = () => Thread.currentThread().interrupt()
-  ): Result[ToolFunction[DuckDuckGoSearchResult]] =
+  ): Result[ToolFunction[DuckDuckGoSearchResult]] = {
+    val finalConfig = config.getOrElse(
+      DuckDuckGoSearchConfig(
+        timeout = toolConfig.timeout,
+        maxResults = toolConfig.maxResults,
+        safeSearch = toolConfig.safeSearch
+      )
+    )
     for {
       // checked when the tool is built, as Brave's and Exa's are (#3058)
       apiUrl <- SearchHttp.https(toolConfig.apiUrl)
-      _      <- SearchHttp.positiveTimeout(config.timeout)
-      tool   <- build(apiUrl, config, httpClient, restoreInterrupt)
+      _      <- SearchHttp.positiveTimeout(finalConfig.timeout)
+      tool   <- build(apiUrl, finalConfig, httpClient, restoreInterrupt)
     } yield tool
+  }
 
   private def build(
     apiUrl: String,
