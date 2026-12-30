@@ -160,7 +160,8 @@ trait MemoryManager {
    * related memories into summaries.
    *
    * @param olderThan Only consolidate memories older than this
-   * @param minCount Minimum memories to trigger consolidation
+   * @param minCount Minimum memories to trigger consolidation (must be at least 1 and at most
+   *                 `ConsolidationConfig.maxMemoriesPerGroup`)
    * @return Updated manager or error
    */
   def consolidateMemories(
@@ -294,7 +295,7 @@ final case class MemoryManagerConfig private (
  * Read by `consolidateMemories` whenever it is called. Nothing consolidates on its own: call
  * `consolidateMemories` when your application decides to.
  *
- * @param maxMemoriesPerGroup Maximum memories per consolidation group (prevents unbounded context)
+ * @param maxMemoriesPerGroup Maximum memories per consolidation group (prevents unbounded context); must be at least 1
  * @param strictMode If true, fail fast on any consolidation error. If false, log and continue (best-effort)
  * @param maxMemoriesScanned The most old memories one call reads to group (#3040): the newest of those older than the
  *                           cutoff. `LLMMemoryManager.consolidatePage` takes and returns a cursor, so repeated calls
@@ -305,6 +306,10 @@ final case class ConsolidationConfig(
   strictMode: Boolean = false,
   maxMemoriesScanned: Int = 1000
 ) {
+  require(
+    maxMemoriesPerGroup >= 1,
+    s"ConsolidationConfig: maxMemoriesPerGroup must be at least 1, was $maxMemoriesPerGroup"
+  )
   require(
     maxMemoriesScanned >= 1,
     s"ConsolidationConfig: maxMemoriesScanned must be at least 1, was $maxMemoriesScanned"

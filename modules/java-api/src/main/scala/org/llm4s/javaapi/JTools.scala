@@ -113,10 +113,13 @@ private[javaapi] object JTools {
     else if (Numbers.contains(c))
       v.numOpt
         .toRight(expected("a number"))
-        .map(d =>
-          if (c == classOf[Float] || c == classOf[java.lang.Float]) java.lang.Float.valueOf(d.toFloat)
-          else java.lang.Double.valueOf(d)
-        )
+        .flatMap { d =>
+          if (c == classOf[Float] || c == classOf[java.lang.Float]) {
+            val f = d.toFloat
+            if (f.isInfinite) Left(s"parameter '${p.name}': $d is not a number that fits a float")
+            else Right(java.lang.Float.valueOf(f))
+          } else Right(java.lang.Double.valueOf(d))
+        }
     else if (Booleans.contains(c)) v.boolOpt.toRight(expected("a boolean")).map(java.lang.Boolean.valueOf)
     else
       v.strOpt
@@ -132,8 +135,9 @@ private[javaapi] object JTools {
   private val Integers: Map[Class[?], Double => Option[AnyRef]] = {
     def in(min: Double, max: Double)(box: Double => AnyRef): Double => Option[AnyRef] =
       d => Option.when(d >= min && d <= max)(box(d))
-    val int   = in(Int.MinValue, Int.MaxValue)(d => Integer.valueOf(d.toInt))
-    val long  = in(Long.MinValue.toDouble, Long.MaxValue.toDouble)(d => java.lang.Long.valueOf(d.toLong))
+    val int = in(Int.MinValue, Int.MaxValue)(d => Integer.valueOf(d.toInt))
+    // `Long.MaxValue.toDouble` is 2^63, one past the largest `Long`, so the top is the double below it
+    val long = in(Long.MinValue.toDouble, Math.nextDown(-Long.MinValue.toDouble))(d => java.lang.Long.valueOf(d.toLong))
     val short = in(Short.MinValue, Short.MaxValue)(d => java.lang.Short.valueOf(d.toShort))
     val byte  = in(Byte.MinValue, Byte.MaxValue)(d => java.lang.Byte.valueOf(d.toByte))
     Map(

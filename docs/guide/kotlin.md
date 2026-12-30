@@ -215,6 +215,10 @@ agent.forget(second)
 
 *From the `AgentKt` KDoc.*
 
+`agent.run(threadId, query)` starts the conversation with an id of yours, or continues it. With a store from
+`JCheckpointers` in the `agent` block's `checkpointer(...)`, it continues one after a restart too
+([Java guide](java#a-conversation-that-survives-a-restart)).
+
 ### The `agent` block
 
 To set a system prompt, guardrails, a context window or streaming, build the agent with `agent(id, client) { ... }`. It

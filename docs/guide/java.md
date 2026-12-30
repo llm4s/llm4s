@@ -349,6 +349,7 @@ complete Gradle project.
 The snippets below leave out their imports. Together they use these:
 
 ```java
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
@@ -361,6 +362,8 @@ import java.util.concurrent.Flow;
 import org.llm4s.javaapi.CompletionStream;
 import org.llm4s.javaapi.ConversationBuilder;
 import org.llm4s.javaapi.FakeLlmClient;
+import org.llm4s.javaapi.JCheckpointStore;
+import org.llm4s.javaapi.JCheckpointers;
 import org.llm4s.javaapi.JCircuitBreaker;
 import org.llm4s.javaapi.JCompletion;
 import org.llm4s.javaapi.JCompletionOptions;
@@ -523,9 +526,9 @@ A component can be a `String`, an `int`, `long`, `short` or `byte` (boxed or not
 `boolean`, an enum (the model answers with a constant's name), another record, a `java.util.List` of any of these, or an
 `Optional` of any of these. `Optional` is the only way to let the model answer `null` or leave a field out; every other
 field is required. A `Map`, an array, a raw `List`, an interface or a record that contains itself is refused before
-any call, and an answer that does not fit - a missing field, the wrong JSON type, a fraction for an `int`, an unknown
-enum name - is a failed result whose message names the field, such as `field 'previous[0].city': expected a string,
-got a number`. Numbers pass through a `double`, so ask for an identifier above 2^53 as a `String`.
+any call, and an answer that does not fit - a missing field, the wrong JSON type, a fraction or an out-of-range
+number for an integer, a number too large for a `float`, an unknown enum name - is a failed result whose message names
+the field, such as `field 'previous[0].city': expected a string, got a number`. Numbers pass through a `double`, so ask for an identifier above 2^53 as a `String`.
 
 How firmly the schema binds the model is the provider's: OpenAI-style providers send it as a native JSON Schema,
 Anthropic adds it to the system prompt, and watsonx and Bedrock ignore it, so the answer is still checked when it comes
@@ -754,8 +757,9 @@ JAgentResult result = agent.run("What is the weather in Paris?").get();
 A parameter is a `String`, an `int`, `long`, `short` or `byte` (boxed or not), a `double` or `float`, a `boolean`, or an
 enum (the model passes a constant's name); its JSON Schema is derived from the type, and `optionalParam` (or
 `@Param(required = false)`, with a boxed type) lets the model leave it out. The model's arguments are read into those Java
-values before your code runs, with no JSON library: a missing or mistyped argument is a tool error the model sees, and so
-is an exception your method or lambda throws - the agent keeps running and the model can try again. A result is passed to
+values before your code runs, with no JSON library: a missing or mistyped argument, or a number outside the range of
+the parameter it was given for, is a tool error the model sees, and so is an exception your method or lambda throws -
+the agent keeps running and the model can try again. A result is passed to
 the model as text if it is a `String`; a number, boolean, enum, `Map` or `Collection` becomes JSON. A tool that cannot be
 built (no handler, an unsupported parameter type, a parameter declared twice) and an agent given two tools with one name
 are failed results, not exceptions.
@@ -827,6 +831,46 @@ throws: a `null` argument, an invalid guardrail or window (`length(5, 1)`, `last
 with one name is a failed result of `build()`. For what it does not set - approvals, handoffs, subagents, another
 runtime - build the agent with the Scala `Agent.builder` and wrap it with `Llm4s.wrapAgent`. From Kotlin, the
 [`agent { ... }` block](#an-agent-block) sets the same, `maxSteps`, `checkpointer` and `tracing` included.
+
+## A conversation that survives a restart
+
+An agent keeps its conversations in memory, so they are gone when the process stops. `JCheckpointers` opens a store that
+keeps them ([#4499](https://github.com/llm4s/llm4s/issues/4499)), and `run(threadId, query)` continues one by its id.
+Here `file` is the `Path` of a SQLite file, created the first time:
+
+```java
+try (JCheckpointStore store = JCheckpointers.sqlite(file).get()) {
+    JAgent agent = Llm4s.agentBuilder("support", client)
+        .checkpointer(store.checkpointer())
+        .build()
+        .get();
+    JAgentResult result = agent.run("customer-42", "What did I ask you before?").get();
+    System.out.println(result.answer().orElseThrow());
+}
+```
+
+The id is yours to choose. The first `run` with it starts the conversation and every later one continues it, in this
+process or the next; `forget("customer-42")` deletes it. A service opens the store once, when it starts, and closes it
+when it stops.
+
+| Store | Dependency to add | Shared by |
+|---|---|---|
+| `JCheckpointers.sqlite(file)` | `org.llm4s:llm4s-agent-checkpoint-sqlite_3` | the processes of one machine |
+| `JCheckpointers.postgres(jdbcUrl, user, password)`, or with a `schema` too | `org.llm4s:llm4s-agent-checkpoint-postgres_3` | several machines |
+
+- **One turn at a time.** A second turn on a conversation that is still running one is refused (`GraphError.ThreadBusy`).
+- **A turn that did not finish** - its model call failed, or the process was stopped - is kept too, and a new turn is
+  refused until you settle it (`GraphError.IncompleteRun`): `recover(threadId)` finishes it, `abandon(threadId)` closes
+  it. After a process was killed, `recover` is refused as busy for up to 30 seconds, until the dead process's
+  [claim](agents/checkpointer-claims) on the conversation expires.
+- **A turn that waits** for an approval or an answer is kept as well, also over a restart. `resume(threadId, answers)`
+  continues it; until then a new turn and `recover` are refused (`GraphError.PendingInterrupts`).
+- **The files and tables** are the ones the agent guide describes: [SQLite](agents/sqlite-checkpointer),
+  [PostgreSQL](agents/postgres-checkpointer). They hold the messages as they are, unless you
+  [encrypt them](agents/checkpoint-encryption).
+
+An AI service keeps the conversations of its `@MemoryId` methods apart from these, in a `ChatMemoryStore`
+([Java AI services](java-ai-services#memory)).
 
 ## The Kotlin DSL
 

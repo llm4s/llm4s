@@ -288,6 +288,32 @@ class JavaGuideSpec extends AnyWordSpec with TestTimeLimit with Matchers {
     }
   }
 
+  "The restart block" should {
+
+    "continue the conversation of an earlier run over the same file (#4499)" in {
+      val directory = java.nio.file.Files.createTempDirectory("java-guide")
+      val file      = directory.resolve("chats.db")
+      captured(
+        GuideSnippets.keptConversation(client(new SimpleMock("Nothing yet")), file)
+      ) shouldBe Printed("Nothing yet\n", "")
+      val again = FakeLlmClient.replying("The same thing")
+      captured(GuideSnippets.keptConversation(again.client(), file)) shouldBe Printed("The same thing\n", "")
+      val store = JCheckpointers.sqlite(file).get()
+      try {
+        val agent = Llm4s.agentBuilder("support", client(new SimpleMock("ok"))).checkpointer(store.checkpointer())
+        agent.build().get().run("customer-42", "Bye").get().messages.asScala.map(_.content) shouldBe Seq(
+          "What did I ask you before?",
+          "Nothing yet",
+          "What did I ask you before?",
+          "The same thing",
+          "Bye",
+          "ok"
+        )
+      } finally store.close()
+      TempFiles.delete(directory)
+    }
+  }
+
   "The asynchronous-calls blocks" should {
 
     "run two calls and a turn together, print their answers, then return the time-limited answer" in {

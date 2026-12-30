@@ -1,5 +1,6 @@
 package org.llm4s.agent.memory
 
+import org.llm4s.error.ValidationError
 import org.llm4s.llmconnect.{ JsonReply, LLMClient }
 import org.llm4s.llmconnect.model._
 import org.llm4s.types.Result
@@ -60,11 +61,20 @@ final case class LLMMemoryManager(
     minCount: Int,
     from: Option[ConsolidationCursor]
   ): Result[(MemoryManager, Option[ConsolidationCursor])] = {
-    val limit = config.consolidationConfig.maxMemoriesScanned
+    val maxPerGroup = config.consolidationConfig.maxMemoriesPerGroup
+    val limit       = config.consolidationConfig.maxMemoriesScanned
     val window = from.fold(MemoryFilter.before(olderThan))(c =>
       MemoryFilter.And(MemoryFilter.before(olderThan), MemoryFilter.Preceding(c.timestamp, c.id))
     )
     for {
+      _ <- Either.cond(
+        minCount >= 1 && minCount <= maxPerGroup,
+        (),
+        ValidationError(
+          "minCount",
+          s"minCount must be between 1 and maxMemoriesPerGroup ($maxPerGroup), was $minCount"
+        )
+      )
       page <- store.recall(window, limit)
       // the members carried from earlier pages, if they are still there, old enough, and not on this page
       onPage = page.map(_.id).toSet

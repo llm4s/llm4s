@@ -79,8 +79,8 @@ final class MigrationSnippets {
     /** "A conversation with memory": an agent thread that keeps the history for you. */
     static JAgentResult thread(JLlmClient client) {
         JAgent agent = Llm4s.createAgent(client);
-        JAgentResult first = agent.run("My name is Ada.").get();
-        JAgentResult second = agent.continueConversation(first, "What is my name?").get();   // same thread
+        JAgentResult first = agent.run("user-42", "My name is Ada.").get();
+        JAgentResult second = agent.run("user-42", "What is my name?").get();   // the same conversation
 
         return second;
     }

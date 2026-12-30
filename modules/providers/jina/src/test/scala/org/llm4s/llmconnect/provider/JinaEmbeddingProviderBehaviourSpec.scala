@@ -5,7 +5,7 @@ import org.llm4s.security.Secret
 import org.llm4s.error.{ NetworkError, RateLimitError }
 import org.llm4s.http.{ HttpRequest, HttpResponse, Llm4sHttpClient, MockHttpClient }
 import org.llm4s.llmconnect.config.{ EmbeddingModelConfig, EmbeddingProviderConfig }
-import org.llm4s.llmconnect.model.EmbeddingRequest
+import org.llm4s.llmconnect.model.{ EmbeddingRequest, EmbeddingUsage }
 import org.llm4s.testkit.LocalProviderTestServer
 import org.llm4s.testutil.EchoedCredentials
 import org.scalatest.flatspec.AnyFlatSpec
@@ -293,5 +293,41 @@ class JinaEmbeddingProviderBehaviourSpec extends AnyFlatSpec with Matchers {
   "dimension handling" should "pass vectors through even when their length differs from the requested config (documented gap, as Voyage)" in {
     val r = embed(new MockHttpClient(ok(Seq(Seq(1.0, 2.0)))), Seq("a"))
     r.toOption.get.embeddings.head should have size 2 // modelCfg says 1024
+  }
+
+  "usage" should "report prompt_tokens and total_tokens when both are present, or total_tokens for both when prompt_tokens is absent" in {
+    val withBoth = HttpResponse(
+      200,
+      """{"data":[{"object":"embedding","index":0,"embedding":[1.0,2.0]}],"usage":{"total_tokens":9,"prompt_tokens":7}}""",
+      Map.empty
+    )
+    val r1 = embed(new MockHttpClient(withBoth), Seq("a")).toOption.get
+    r1.embeddings shouldBe Seq(Vector(1.0, 2.0))
+    r1.usage shouldBe Some(EmbeddingUsage(promptTokens = 7, totalTokens = 9))
+
+    val onlyTotal = HttpResponse(
+      200,
+      """{"data":[{"object":"embedding","index":0,"embedding":[1.0,2.0]}],"usage":{"total_tokens":9}}""",
+      Map.empty
+    )
+    val r2 = embed(new MockHttpClient(onlyTotal), Seq("a")).toOption.get
+    r2.embeddings shouldBe Seq(Vector(1.0, 2.0))
+    r2.usage shouldBe Some(EmbeddingUsage(promptTokens = 9, totalTokens = 9))
+  }
+
+  it should "be None and still return vectors when usage is missing or malformed" in {
+    val bodies = Seq(
+      """{"data":[{"object":"embedding","index":0,"embedding":[1.0]}]}""",
+      """{"data":[{"object":"embedding","index":0,"embedding":[1.0]}],"usage":"x"}""",
+      """{"data":[{"object":"embedding","index":0,"embedding":[1.0]}],"usage":{"total_tokens":"x"}}""",
+      """{"data":[{"object":"embedding","index":0,"embedding":[1.0]}],"usage":{"total_tokens":9,"prompt_tokens":"x"}}"""
+    )
+    bodies.foreach { body =>
+      val r = embed(new MockHttpClient(HttpResponse(200, body, Map.empty)), Seq("a")).toOption.get
+      withClue(body) {
+        r.embeddings shouldBe Seq(Vector(1.0))
+        r.usage shouldBe None
+      }
+    }
   }
 }

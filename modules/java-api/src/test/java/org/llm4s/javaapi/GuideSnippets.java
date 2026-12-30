@@ -1,6 +1,7 @@
 package org.llm4s.javaapi;
 
 import java.util.Arrays;
+import java.nio.file.Path;
 import java.time.Duration;
 
 import java.util.List;
@@ -14,6 +15,8 @@ import java.util.concurrent.Flow;
 import org.llm4s.javaapi.CompletionStream;
 import org.llm4s.javaapi.ConversationBuilder;
 import org.llm4s.javaapi.FakeLlmClient;
+import org.llm4s.javaapi.JCheckpointStore;
+import org.llm4s.javaapi.JCheckpointers;
 import org.llm4s.javaapi.JCircuitBreaker;
 import org.llm4s.javaapi.JCompletion;
 import org.llm4s.javaapi.JCompletionOptions;
@@ -359,6 +362,18 @@ final class GuideSnippets {
             if (e.isRetryable()) {
                 System.err.println("a retry may succeed");
             }
+        }
+    }
+
+    /** The "A conversation that survives a restart" block (#4499). */
+    static void keptConversation(JLlmClient client, Path file) {
+        try (JCheckpointStore store = JCheckpointers.sqlite(file).get()) {
+            JAgent agent = Llm4s.agentBuilder("support", client)
+                .checkpointer(store.checkpointer())
+                .build()
+                .get();
+            JAgentResult result = agent.run("customer-42", "What did I ask you before?").get();
+            System.out.println(result.answer().orElseThrow());
         }
     }
 
