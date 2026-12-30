@@ -32,7 +32,12 @@ object EnvCheckPolicies {
 
   private val Usage = "Usage: --env=<name> --preset=<preset> [--verbose] (or --env <name> --preset <preset>)"
 
-  private def normalize(value: String): String = value.trim.toLowerCase(Locale.ROOT)
+  private def parseValue(flag: String, raw: String): Either[String, String] = {
+    val trimmed = raw.trim
+    if (trimmed.isEmpty) Left(s"Missing value for $flag. $Usage")
+    else if (trimmed.startsWith("--")) Left(s"Invalid value '$trimmed' for $flag. $Usage")
+    else Right(trimmed.toLowerCase(Locale.ROOT))
+  }
 
   def parseArgs(args: Array[String]): Either[String, Options] = {
     @tailrec
@@ -41,15 +46,29 @@ object EnvCheckPolicies {
       else
         args(i) match {
           case "--env" =>
-            if (i + 1 < args.length) loop(i + 2, acc.copy(env = normalize(args(i + 1))))
+            if (i + 1 < args.length)
+              parseValue("--env", args(i + 1)) match {
+                case Left(error)  => Left(error)
+                case Right(value) => loop(i + 2, acc.copy(env = value))
+              }
             else Left(s"Missing value for --env. $Usage")
           case arg if arg.startsWith("--env=") =>
-            loop(i + 1, acc.copy(env = normalize(arg.stripPrefix("--env="))))
+            parseValue("--env", arg.stripPrefix("--env=")) match {
+              case Left(error)  => Left(error)
+              case Right(value) => loop(i + 1, acc.copy(env = value))
+            }
           case "--preset" =>
-            if (i + 1 < args.length) loop(i + 2, acc.copy(preset = normalize(args(i + 1))))
+            if (i + 1 < args.length)
+              parseValue("--preset", args(i + 1)) match {
+                case Left(error)  => Left(error)
+                case Right(value) => loop(i + 2, acc.copy(preset = value))
+              }
             else Left(s"Missing value for --preset. $Usage")
           case arg if arg.startsWith("--preset=") =>
-            loop(i + 1, acc.copy(preset = normalize(arg.stripPrefix("--preset="))))
+            parseValue("--preset", arg.stripPrefix("--preset=")) match {
+              case Left(error)  => Left(error)
+              case Right(value) => loop(i + 1, acc.copy(preset = value))
+            }
           case "--verbose" =>
             loop(i + 1, acc.copy(verbose = true))
           case unknown =>

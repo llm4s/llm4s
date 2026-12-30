@@ -44,6 +44,30 @@ class EnvCheckPoliciesSpec extends AnyFunSpec with Matchers {
       missingPreset.left.getOrElse(fail("Expected Left for missing --preset value")) should include("Usage:")
     }
 
+    it("should reject empty, whitespace-only, and flag-like values for --env and --preset") {
+      val usage = "Usage: --env=<name> --preset=<preset> [--verbose] (or --env <name> --preset <preset>)"
+
+      EnvCheckPolicies.parseArgs(Array("--env", "--verbose")) shouldBe
+        Left(s"Invalid value '--verbose' for --env. $usage")
+      EnvCheckPolicies.parseArgs(Array("--env=--verbose")) shouldBe
+        Left(s"Invalid value '--verbose' for --env. $usage")
+      EnvCheckPolicies.parseArgs(Array("--env=")) shouldBe
+        Left(s"Missing value for --env. $usage")
+      EnvCheckPolicies.parseArgs(Array("--env", "")) shouldBe
+        Left(s"Missing value for --env. $usage")
+      EnvCheckPolicies.parseArgs(Array("--env", "  ")) shouldBe
+        Left(s"Missing value for --env. $usage")
+
+      EnvCheckPolicies.parseArgs(Array("--preset", "--verbose")) shouldBe
+        Left(s"Invalid value '--verbose' for --preset. $usage")
+      EnvCheckPolicies.parseArgs(Array("--preset=--other")) shouldBe
+        Left(s"Invalid value '--other' for --preset. $usage")
+      EnvCheckPolicies.parseArgs(Array("--preset=")) shouldBe
+        Left(s"Missing value for --preset. $usage")
+      EnvCheckPolicies.parseArgs(Array("--preset", "  ")) shouldBe
+        Left(s"Missing value for --preset. $usage")
+    }
+
     it("should have valid preset definitions") {
       DefaultPolicies.listPresets should contain("prod-safe")
       DefaultPolicies.listPresets should contain("dev-sandbox")
