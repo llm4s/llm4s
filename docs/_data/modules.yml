@@ -218,6 +218,16 @@ areas:
         since: "1.2.0"
         released: false
         guide: "/guide/providers"
+      - artifact: "llm4s-http4s"
+        maven: "llm4s-http4s_3"
+        tier: "Experimental"
+        other_tiers: []
+        usage: "library"
+        purpose: "Mountable http4s routes for a chat completion, a streamed completion and an agent run, with the HTTP status and Retry-After of every LLMError."
+        depends_on: ["llm4s-core", "llm4s-agent", "llm4s-effect"]
+        optional: []
+        since: "1.2.0"
+        released: false
       - artifact: "llm4s-sttp"
         maven: "llm4s-sttp_3"
         tier: "Experimental"

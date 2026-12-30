@@ -1,0 +1,92 @@
+---
+layout: page
+title: http4s Routes
+description: "Mount a chat endpoint over http4s: llm4s-http4s serves a completion as JSON and a streamed one as server-sent events, with the status and Retry-After of every LLMError."
+search_title: "Serve an LLM4S agent over http4s routes"
+parent: Frameworks and Runtimes
+nav_order: 507
+grand_parent: User Guide
+type: guide
+module: llm4s-http4s
+since: 1.2.0
+---
+
+# http4s routes
+{: .no_toc }
+
+A Typelevel service already has its http4s stack: a server, middleware, its own routes and its own tests. `llm4s-http4s`
+adds the two chat endpoints the reference app used to carry as `HttpRoutes[IO]`, so a service mounts them instead of
+copying them ([#4517](https://github.com/llm4s/llm4s/issues/4517)).
+
+1. TOC
+{:toc}
+
+---
+
+## Add the module
+
+```text
+libraryDependencies += "org.llm4s" %% "llm4s-http4s" % llm4sVersion // same version as llm4s-core
+```
+
+It depends on `llm4s-core`, `llm4s-agent` and `llm4s-effect`, and brings http4s DSL, cats-effect and fs2.
+
+## Mount the routes
+
+`ChatRoutes` takes an `AgentIO[IO]` - an agent over your client - and gives you `HttpRoutes[IO]`:
+
+```text
+import cats.effect.IO
+import cats.effect.unsafe.implicits.global
+import org.llm4s.effect.cats.LLMClientIO
+import org.llm4s.http4s.ChatRoutes
+import org.http4s.implicits.*
+
+val client = LLMClientIO[IO](myLlmClient)              // any org.llm4s.llmconnect.LLMClient
+val agent  = client.agent("chat")(_.withStreaming()).unsafeRunSync()
+
+val httpApp = ChatRoutes(agent).routes.orNotFound      // mount it under any prefix you like
+```
+
+`POST /chat` answers one turn as `{"threadId", "status", "answer"}`, or the mapped error status.
+
+`POST /chat/stream` runs the turn as `AgentIO.stream` and answers `text/event-stream`: `delta` events as the answer is
+generated, `tool_call` events, then one `done` with the `/chat` body, or one `error` carrying the status the error maps
+to. A comment is sent every `heartbeat` (15 seconds by default) so a proxy does not close a quiet stream, and a client
+that has gone away cancels the run.
+
+Both take `{"message": "..."}`; a body that is not JSON, has no `message`, or has a blank one is a `400` without calling
+the model.
+
+## Errors
+
+`HttpErrors.of(error)` is what the routes use, and you can use it in your own routes: `400` for a request the caller
+must change, `429` with `Retry-After` for a provider rate limit, `504` for a timeout, `502` for refused credentials or
+anything unexpected, `500` for a misconfigured server, and `503` for anything retryable. The body is
+`{"error": {"type", "message", "retryable"}}`. The agent runtime's `GraphError` wrappers are unwrapped first, so the
+status follows the cause rather than the wrapper.
+
+## Test it without a server
+
+The routes are an `HttpRoutes[IO]`, so a test runs them in memory against a scripted client, with no server and no API
+key:
+
+```text
+import cats.effect.IO
+import cats.effect.unsafe.implicits.global
+import org.http4s.{ Method, Request, Uri }
+import org.http4s.implicits.*
+import org.llm4s.effect.cats.LLMClientIO
+import org.llm4s.http4s.ChatRoutes
+import org.llm4s.testkit.{ Reply, ScriptedLLMClient }
+
+val agent = LLMClientIO[IO](ScriptedLLMClient.always(Reply.text("Hello")))
+  .agent("chat")(_.withStreaming())
+  .unsafeRunSync()
+
+val response = ChatRoutes(agent).routes.orNotFound
+  .run(Request[IO](Method.POST, Uri.unsafeFromString("/chat")).withEntity("""{"message": "hi"}"""))
+  .unsafeRunSync()
+```
+
+`llm4s-testkit` is the module that provides `ScriptedLLMClient`; it is a test dependency.

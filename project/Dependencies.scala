@@ -79,8 +79,8 @@ object Versions {
   val ciris     = "3.7.0"
   val zioConfig = "4.0.8"
 
-  // http4s, for the unpublished reference app in modules/examples-http (#1459) only. 0.23.30 is built on
-  // cats-effect 3.5 and runs on the version above.
+  // http4s, for the published llm4s-http4s module (#4517) and the unpublished reference app in
+  // modules/examples-http (#1459). 0.23.30 is built on cats-effect 3.5 and runs on the version above.
   val http4s = "0.23.30"
 
   // Tapir (Apache 2.0), for the unpublished reference app in modules/examples-http (#1459) and for llm4s-tapir
