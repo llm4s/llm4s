@@ -38,7 +38,8 @@ import scala.util.control.Exception.allCatch
  * `GetTask` reads what this server remembers ([[A2aOptions.maxTasks]]); the thread itself, its history included, is
  * the agent's, so a task carries no history and `historyLength` has nothing to limit. Tasks are in memory: after a
  * restart a context whose turn was suspended or cut short takes no further message, and its client starts another.
- * `ListTasks` pages through the tasks remembered for the request's scope. `SubscribeToTask`, push notifications and the
+ * `ListTasks` pages through the tasks remembered for the request's scope. `SubscribeToTask` streams a task that has not
+ * finished: the task, then its answer and final status (no text deltas). Push notifications and the
  * extended card are refused with the A2A error for an unsupported operation. Thread-safe.
  */
 @Experimental
@@ -79,7 +80,8 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
           case "CancelTask"           => A2aReply.Single(reply(request.id, cancelTask(request.params, scope)))
           case "ListTasks" =>
             A2aReply.Single(reply(request.id, TaskQuery.of(request.params).map(tasks.list(_, scope))))
-          case "SubscribeToTask" | "GetExtendedAgentCard" =>
+          case "SubscribeToTask" => A2aReply.Events(write => subscribe(request, scope, write))
+          case "GetExtendedAgentCard" =>
             A2aReply.Single(Wire.error(request.id, RpcError.unsupported(s"${request.method} is not supported")))
           case "CreateTaskPushNotificationConfig" | "GetTaskPushNotificationConfig" |
               "ListTaskPushNotificationConfigs" | "DeleteTaskPushNotificationConfig" =>
@@ -171,11 +173,43 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
       case Right((task, run)) =>
         out.started(run, Wire.result(request.id, ujson.Obj("task" -> tasks.json(task))))
         settle(task, run, outcome(run))
-        val (answer, status) = tasks.read(task)(t => (t.answer, Wire.status(t.state, t.message, t.updated)))
-        out.finish(
-          answer.map(text => Wire.result(request.id, Wire.artifactUpdate(task.id, task.contextId, text, false, true))),
-          Wire.result(request.id, Wire.statusUpdate(task.id, task.contextId, status))
-        )
+        val (answer, status) = closing(request.id, task)
+        out.finish(answer, status)
+
+  /** How a task's turn ended, as the last responses of a stream: the whole answer, if it has one, then the status. */
+  private def closing(id: ujson.Value, task: TaskRecord): (Option[String], String) =
+    val (answer, status) = tasks.read(task)(t => (t.answer, Wire.status(t.state, t.message, t.updated)))
+    (
+      answer.map(text => Wire.result(id, Wire.artifactUpdate(task.id, task.contextId, text, false, true))),
+      Wire.result(id, Wire.statusUpdate(task.id, task.contextId, status))
+    )
+
+  // ---- SubscribeToTask ----
+
+  /**
+   * `SubscribeToTask`: the task as it is, then, for one that is working, how its turn ends; a task waiting for input is
+   * sent and the stream ends, as `SendStreamingMessage` ends there. A finished task is refused (specification 3.1.6).
+   * The run is not the subscriber's: one that leaves, by a failed write or an interrupt of this thread, only ends its
+   * own stream.
+   */
+  private def subscribe(request: Request, scope: A2aScope, write: String => Unit): Unit =
+    val found = for
+      id   <- taskId(request.params)
+      task <- tasks.get(id, scope).toRight(RpcError.taskNotFound(id))
+      // read once, under the store's lock: the snapshot sent and whether to wait for more agree
+      now <- tasks.read(task)(t =>
+        if t.state.terminal then Left(RpcError.unsupported(s"task '$id' is ${t.state.wire}; read it with GetTask"))
+        else Right((t.state == TaskState.Working, tasks.json(t)))
+      )
+    yield (task, now)
+    found match
+      case Left(error) => write(Wire.error(request.id, error))
+      case Right((task, (working, snapshot))) =>
+        write(Wire.result(request.id, ujson.Obj("task" -> snapshot)))
+        if working && tasks.awaitTurn(task) then
+          val (answer, status) = closing(request.id, task)
+          answer.foreach(write)
+          write(status)
 
   /** The task a message starts or resumes, and its run, started; `out` hears the run's text, when streaming. */
   private def begin(params: ujson.Obj, scope: A2aScope, out: Option[Out]): Either[RpcError, (TaskRecord, AgentRun)] =

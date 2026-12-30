@@ -175,6 +175,13 @@ final private[a2a] class TaskStore(maxTasks: Int, maxTasksPerTenant: Int, inputT
     (task.state, task.run)
   }
 
+  /** Waits until `task` is not working; `false`, with the flag set, when the wait was interrupted. */
+  def awaitTurn(task: TaskRecord): Boolean = synchronized {
+    val ended = CancelledError.catchInterrupt(while task.state == TaskState.Working do wait()).isRight
+    if !ended then Thread.currentThread().interrupt()
+    ended
+  }
+
   /** Cancels a task that waits for input; `false` when it no longer does. Its thread stays suspended. */
   def cancelWaiting(task: TaskRecord): Boolean = synchronized {
     val waiting = task.state == TaskState.InputRequired

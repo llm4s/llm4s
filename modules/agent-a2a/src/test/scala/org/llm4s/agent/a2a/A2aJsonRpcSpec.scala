@@ -121,7 +121,6 @@ class A2aJsonRpcSpec extends AnyFlatSpec with Matchers:
   "A method" should "be refused with the A2A error that says why" in {
     val s = fresh
     errorCode(s.rpcCall("Nope", ujson.Obj())) shouldBe -32601
-    errorCode(s.rpcCall("SubscribeToTask", ujson.Obj("id" -> "t"))) shouldBe -32004
     Seq(
       "CreateTaskPushNotificationConfig",
       "GetTaskPushNotificationConfig",
