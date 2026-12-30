@@ -2429,12 +2429,21 @@ final class RAG private (
     minScore: Option[Double],
     meter: QueryMeter
   ): Result[Seq[HybridSearchResult]] = {
+    // the results are picked from `pool`: topK, or the more that diversification picks from (#4643)
+    val pool = Diversify.pool(config.diversification, topK)
     // never fewer candidates than the caller asked for: a topK above rerankTopK returned at most rerankTopK (#3003)
-    val candidates = if (reranker.isDefined) math.max(config.rerankTopK, topK) else topK
+    val candidates = if (reranker.isDefined) math.max(config.rerankTopK, pool) else pool
     meter
       .search(hybridSearcher.search(queryEmbedding, queryText, candidates, config.fusionStrategy, filter))
-      .flatMap(rerankOrTake(queryText, _, topK, minScore, meter))
+      .flatMap(rerankOrTake(queryText, _, pool, minScore, meter))
+      .flatMap(diversified(_, topK))
   }
+
+  /** `topK` of `ranked`, as the configured [[Diversification]] picks them, reading the embeddings it needs once. */
+  private def diversified(ranked: Seq[HybridSearchResult], topK: Int): Result[Seq[HybridSearchResult]] =
+    Diversify.select(ranked, topK, config.diversification) { ids =>
+      hybridSearcher.vectorStore.getBatch(ids).map(_.map(record => record.id -> record.embedding).toMap)
+    }
 
   private def toSearchResult(hsr: HybridSearchResult): RAGSearchResult =
     RAGSearchResult(
@@ -2784,6 +2793,7 @@ object RAG {
     reranker: Option[Reranker]
   ): Result[RAG] =
     for {
+      _           <- Diversify.checked(config)
       registry    <- createRegistry(config)
       newGraphRAG <- createGraphRAG(config)
       rag = new RAG(
