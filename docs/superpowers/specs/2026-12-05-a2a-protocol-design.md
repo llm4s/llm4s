@@ -308,7 +308,7 @@ object A2aSse:
 
 ## Slice A3, first step: the client
 
-`A2aClient` (built) is what `A2aTool` will stand on: card, send, stream, cancel. It answers no question of the remote
+`A2aClient` (built) is what `A2aTool` stands on: card, send, stream, cancel. It answers no question of the remote
 agent, signs in nowhere (`AUTH_REQUIRED` is an error) and refuses an endpoint for one tenant.
 
 - **The card is untrusted, and credentials follow it.** The endpoint it names must be https (or loopback) and on the
@@ -324,6 +324,21 @@ agent, signs in nowhere (`AUTH_REQUIRED` is an error) and refuses an endpoint fo
   `CancelTask` has a thread of its own and a short limit.
 - **The wire model stays `private[a2a]`.** `A2aAnswer`, `A2aUpdate`, `A2aTaskState` and `A2aError` are what a caller
   needs of it.
+
+## Slice A3, second step: the tool
+
+`A2aTool` (built) is a remote agent as an `AgentTool`: a message in, the answer's text out.
+
+- **The application writes the tool's name and description.** The card's would be another party's words in the place
+  where a model looks for instructions.
+- **A failure is an error the model sees,** a refused task too: the run can go on without the remote agent. `Fatal` is
+  only for a cancellation. Nothing is sent again, since the agent may have acted on the message.
+- **No task is left behind.** Cancelling the run or passing the tool's timeout interrupts the call, and the client sends
+  `CancelTask`. The tool sends it for a task that broke off, or waits for input or a sign-in, as well.
+- **`INPUT_REQUIRED` is an error for now,** with the question in it. Raising it as a question in the calling thread is the
+  next step; until then a task that nobody can answer must not wait.
+- **Each call is a conversation of its own.** Keeping one across calls needs the `contextId` in the thread's state, and a
+  choice of who may continue it.
 
 ## Prior art
 
