@@ -306,6 +306,25 @@ object A2aSse:
 | **A4** example and auth | `POST /a2a` and the well-known card in `modules/deploy-service` (built); the card's `securitySchemes` and `securityRequirements` (built); the `A2A-Version` header (`VersionNotSupported` for anything but 1.0; built); the parity row moved to *Supported*. |
 | **A5** the rest | Push notifications; file parts (`raw`, `url`) as media content parts; extensions; the REST binding. |
 
+## Slice A3, first step: the client
+
+`A2aClient` (built) is what `A2aTool` will stand on: card, send, stream, cancel. It answers no question of the remote
+agent, signs in nowhere (`AUTH_REQUIRED` is an error) and refuses an endpoint for one tenant.
+
+- **The card is untrusted, and credentials follow it.** The endpoint it names must be https (or loopback) and on the
+  origin the card came from, unless the application allows another. This is Google ADK's rule; the A2A SDKs use the URL
+  as it is.
+- **Limits of its own.** Core's client gives up after 10 seconds without a byte, less than the 15 seconds between a
+  server's keep-alives. There is a short limit for the card, `GetTask` and `CancelTask`, one for the silence in a stream,
+  and one for the call.
+- **A lost stream is never an answer.** The client asks for the task once with `GetTask`; an unfinished one is an error
+  that names its state and id, not retryable, since the message was received. Following it further needs
+  `SubscribeToTask` (A2).
+- **An interrupt cancels.** That is how llm4s cancels work. Core's client sends nothing from an interrupted thread, so
+  `CancelTask` has a thread of its own and a short limit.
+- **The wire model stays `private[a2a]`.** `A2aAnswer`, `A2aUpdate`, `A2aTaskState` and `A2aError` are what a caller
+  needs of it.
+
 ## Prior art
 
 - **LangGraph Platform** serves A2A at `/a2a/{assistant_id}`
