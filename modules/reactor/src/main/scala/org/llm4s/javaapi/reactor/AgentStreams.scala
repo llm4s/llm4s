@@ -4,6 +4,7 @@ import org.llm4s.agent.graph.StreamEvent
 import org.llm4s.error.{ CancelledError, ValidationError }
 import org.llm4s.javaapi.{ AgentStream, AgentStreamListener, JAgent, JAgentResult, JMessage, LlmException, LlmResult }
 import reactor.core.publisher.{ Flux, FluxSink }
+import reactor.core.scheduler.Schedulers
 
 import java.util.concurrent.atomic.{ AtomicBoolean, AtomicReference }
 import java.util.concurrent.locks.LockSupport
@@ -27,6 +28,13 @@ object AgentStreams {
   private def adapt(
     agent: JAgent
   )(start: (JAgent, AgentStreamListener) => LlmResult[AgentStream]): Flux[AgentTurnEvent] =
+    createSource(agent, start).subscribeOn(Schedulers.boundedElastic(), false)
+
+  /** Builds the per-subscription source separately from the scheduler that runs it. */
+  private[reactor] def createSource(
+    agent: JAgent,
+    start: (JAgent, AgentStreamListener) => LlmResult[AgentStream]
+  ): Flux[AgentTurnEvent] =
     if (agent == null) Flux.error(new LlmException(ValidationError.required("agent")))
     else
       Flux.create[AgentTurnEvent] { sink =>
@@ -60,7 +68,7 @@ object AgentStreams {
     }
 
     private def cancelStream(): Unit =
-      stream.get().filter(_ => cancelled.get()).foreach(_.cancel())
+      stream.get().filter(_ => cancelled.get()).foreach(_.stop())
 
     private def emit(event: AgentTurnEvent): Boolean = {
       val thread = Thread.currentThread()

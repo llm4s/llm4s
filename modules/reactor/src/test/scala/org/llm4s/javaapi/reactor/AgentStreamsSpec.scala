@@ -2,8 +2,9 @@ package org.llm4s.javaapi.reactor
 
 import org.llm4s.agent.events.AgentEvents
 import org.llm4s.agent.graph.StreamEvent
-import org.llm4s.error.RateLimitError
-import org.llm4s.javaapi.{ AgentStreamListener, JMessage, LlmErrorKind, LlmException }
+import org.llm4s.agent.guardrails.InputGuardrail
+import org.llm4s.error.{ RateLimitError, ValidationError }
+import org.llm4s.javaapi.{ AgentStream, AgentStreamListener, JAgent, JMessage, LlmErrorKind, LlmException, LlmResult }
 import org.llm4s.javaapi.StreamFixtures.*
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model.{ Completion, CompletionOptions, Conversation, StreamedChunk }
@@ -18,11 +19,35 @@ import reactor.test.StepVerifier
 import java.time.Duration
 import java.util.concurrent.{ CopyOnWriteArrayList, CountDownLatch, TimeUnit }
 import java.util.concurrent.atomic.{ AtomicInteger, AtomicReference }
+import java.util.concurrent.locks.LockSupport
 import scala.jdk.CollectionConverters.*
 
 class AgentStreamsSpec extends AnyFlatSpec with Matchers {
 
   private val Deadline = Duration.ofSeconds(DeadlineSeconds)
+
+  private def recoverEventually(agent: JAgent, threadId: String): AgentStream = {
+    val deadline                       = System.nanoTime() + Deadline.toNanos
+    var recovered: Option[AgentStream] = None
+    while (recovered.isEmpty && System.nanoTime() < deadline) {
+      if (Thread.currentThread().isInterrupted) fail("interrupted while waiting to recover the agent turn")
+      val attempt = agent.streamRecover(threadId, _ => ())
+      if (attempt.isSuccess) recovered = Some(attempt.get())
+      else {
+        val error = attempt.getError()
+        if (!error.isRetryable) fail(s"streamRecover failed with a non-retryable error: $error")
+        val remaining = deadline - System.nanoTime()
+        if (remaining > 0) LockSupport.parkNanos(math.min(TimeUnit.MILLISECONDS.toNanos(10), remaining))
+      }
+    }
+    recovered.getOrElse(fail(s"streamRecover did not admit recovery for $threadId before the test deadline"))
+  }
+
+  // OneAtATime captures this thread inside hookOnNext; its only wait afterward is the emitter's demand park.
+  private def waitingForDemand(thread: Thread): Boolean = thread != null && thread.getState == Thread.State.WAITING
+
+  private def awaitDemandWait(thread: AtomicReference[Thread]): Boolean =
+    awaitCondition(waitingForDemand(thread.get()))
 
   private def expectFailure(flux: reactor.core.publisher.Flux[AgentTurnEvent], kind: LlmErrorKind): Unit =
     StepVerifier
@@ -114,40 +139,207 @@ class AgentStreamsSpec extends AnyFlatSpec with Matchers {
         }
       )
       .get()
-    model.parked.await(DeadlineSeconds, TimeUnit.SECONDS) shouldBe true
 
     val subscriber = new BaseSubscriber[AgentTurnEvent] {
       override def hookOnSubscribe(value: Subscription): Unit = ()
     }
     val subscribeReturned = new CountDownLatch(1)
-    val subscribeThread = Thread.ofPlatform().start { () =>
-      AgentStreams.toFlux(agent, "reactor-startup-race", "second", history).subscribe(subscriber)
-      subscribeReturned.countDown()
+    val subscribeFailure  = new AtomicReference[Throwable]()
+    val subscribeThread   = new AtomicReference[Thread]()
+    try {
+      model.parked.await(DeadlineSeconds, TimeUnit.SECONDS) shouldBe true
+      subscribeThread.set(Thread.ofPlatform().start { () =>
+        try AgentStreams.toFlux(agent, "reactor-startup-race", "second", history).subscribe(subscriber)
+        catch { case error: Throwable => subscribeFailure.set(error) }
+        finally subscribeReturned.countDown()
+      })
+      subscribeReturned.await(DeadlineSeconds, TimeUnit.SECONDS) shouldBe true
+      startEntered.await(DeadlineSeconds, TimeUnit.SECONDS) shouldBe true
+      subscriber.isDisposed shouldBe false
+      subscriber.dispose()
+      subscriber.isDisposed shouldBe true
+      releaseStart.countDown()
+      subscribeThread.get().join(Duration.ofSeconds(DeadlineSeconds)) shouldBe true
+      subscriber.isDisposed shouldBe true
+      subscribeFailure.get() shouldBe null
+    } finally {
+      releaseStart.countDown()
+      Option(subscribeThread.get()).foreach(_.join(Duration.ofSeconds(DeadlineSeconds)) shouldBe true)
+      first.cancel()
     }
-    startEntered.await(DeadlineSeconds, TimeUnit.SECONDS) shouldBe true
-    subscriber.isDisposed shouldBe false
-    subscriber.dispose()
-    subscriber.isDisposed shouldBe true
-    releaseStart.countDown()
-    subscribeReturned.await(DeadlineSeconds, TimeUnit.SECONDS) shouldBe true
-    subscribeThread.join()
-    subscriber.isDisposed shouldBe true
-    first.cancel()
   }
 
-  it should "skip agent startup when downstream is already cancelled" in {
-    val calls = new AtomicInteger(0)
-    val model = new Scripted(
-      _ => { calls.incrementAndGet(); Right(completion("answer")) },
-      () => { calls.incrementAndGet(); Right(completion("answer")) }
+  it should "run input guardrails away from the subscribing thread" in {
+    val entered           = new CountDownLatch(1)
+    val release           = new CountDownLatch(1)
+    val returned          = new CountDownLatch(1)
+    val done              = new CountDownLatch(1)
+    val guardrailThread   = new AtomicReference[Thread]()
+    val subscribingThread = new AtomicReference[Thread]()
+    val subscribeFailure  = new AtomicReference[Throwable]()
+    val failure           = new AtomicReference[Throwable]()
+    val events            = new AtomicReference[java.util.List[AgentTurnEvent]]()
+    val guardrail = new InputGuardrail {
+      override def validate(value: String): Result[String] = {
+        guardrailThread.set(Thread.currentThread())
+        entered.countDown()
+        release.await(DeadlineSeconds, TimeUnit.SECONDS) shouldBe true
+        Right(value)
+      }
+      override val name: String = "blocking-test-guardrail"
+    }
+    val agent = jAgentOf(answering("answer"))(_.withInputGuardrails(guardrail))
+    val thread = Thread.ofPlatform().start { () =>
+      subscribingThread.set(Thread.currentThread())
+      try
+        AgentStreams
+          .toFlux(agent, "reactor-guardrail-thread", "question")
+          .collectList()
+          .subscribe(
+            value => { events.set(value); () },
+            error => { failure.set(error); done.countDown() },
+            () => done.countDown()
+          )
+      catch { case error: Throwable => subscribeFailure.set(error) }
+      finally returned.countDown()
+    }
+    try {
+      entered.await(DeadlineSeconds, TimeUnit.SECONDS) shouldBe true
+      returned.await(DeadlineSeconds, TimeUnit.SECONDS) shouldBe true
+      subscribeFailure.get() shouldBe null
+      (guardrailThread.get() eq subscribingThread.get()) shouldBe false
+      done.getCount shouldBe 1
+    } finally {
+      release.countDown()
+      thread.join(Duration.ofSeconds(DeadlineSeconds)) shouldBe true
+    }
+    done.await(DeadlineSeconds, TimeUnit.SECONDS) shouldBe true
+    failure.get() shouldBe null
+    events.get().asScala.last shouldBe a[AgentTurnEvent.Complete]
+  }
+
+  it should "dispose before the scheduled source starts" in {
+    val agent         = jAgentOf(answering("answer"))()
+    val subscribed    = new CountDownLatch(1)
+    val release       = new CountDownLatch(1)
+    val returned      = new CountDownLatch(1)
+    val threadFailure = new AtomicReference[Throwable]()
+    val subscriber = new BaseSubscriber[AgentTurnEvent] {
+      override def hookOnSubscribe(value: Subscription): Unit = {
+        subscribed.countDown()
+        release.await(DeadlineSeconds, TimeUnit.SECONDS) shouldBe true
+        dispose()
+      }
+    }
+    val thread = Thread.ofPlatform().start { () =>
+      try AgentStreams.toFlux(agent, "reactor-cancel-before-start", "question").subscribe(subscriber)
+      catch { case error: Throwable => threadFailure.set(error) }
+      finally returned.countDown()
+    }
+    try subscribed.await(DeadlineSeconds, TimeUnit.SECONDS) shouldBe true
+    finally {
+      release.countDown()
+      thread.join(Duration.ofSeconds(DeadlineSeconds)) shouldBe true
+    }
+    returned.await(DeadlineSeconds, TimeUnit.SECONDS) shouldBe true
+    threadFailure.get() shouldBe null
+    subscriber.isDisposed shouldBe true
+  }
+
+  it should "skip source startup when its sink is already cancelled" in {
+    val starts = new AtomicInteger(0)
+    val agent  = jAgentOf(answering("answer"))()
+    val source = AgentStreams.createSource(
+      agent,
+      (_: JAgent, _: AgentStreamListener) => {
+        starts.incrementAndGet()
+        LlmResult.failure(ValidationError.required("unused startup"))
+      }
     )
-    val agent = jAgentOf(model)()
     val subscriber = new BaseSubscriber[AgentTurnEvent] {
       override def hookOnSubscribe(value: Subscription): Unit = dispose()
     }
-    AgentStreams.toFlux(agent, "reactor-cancel-before-start", "question").subscribe(subscriber)
+
+    source.subscribe(subscriber)
+
     subscriber.isDisposed shouldBe true
-    calls.get() shouldBe 0
+    starts.get() shouldBe 0
+  }
+
+  it should "suppress startup failure when cancellation wins while source startup is blocked" in {
+    val entered  = new CountDownLatch(1)
+    val release  = new CountDownLatch(1)
+    val returned = new CountDownLatch(1)
+    val failure  = new AtomicReference[Throwable]()
+    val agent    = jAgentOf(answering("answer"))()
+    val source = AgentStreams.createSource(
+      agent,
+      (_: JAgent, _: AgentStreamListener) => {
+        entered.countDown()
+        release.await(DeadlineSeconds, TimeUnit.SECONDS) shouldBe true
+        LlmResult.failure(ValidationError.required("controlled startup failure"))
+      }
+    )
+    val subscriber = new BaseSubscriber[AgentTurnEvent] {
+      override def hookOnSubscribe(value: Subscription): Unit = ()
+      override def hookOnError(error: Throwable): Unit        = failure.set(error)
+    }
+    val sourceThread = Thread.ofPlatform().start { () =>
+      try source.subscribe(subscriber)
+      catch { case error: Throwable => failure.compareAndSet(null, error): Unit }
+      finally returned.countDown()
+    }
+    try {
+      entered.await(DeadlineSeconds, TimeUnit.SECONDS) shouldBe true
+      subscriber.dispose()
+      release.countDown()
+      returned.await(DeadlineSeconds, TimeUnit.SECONDS) shouldBe true
+      failure.get() shouldBe null
+      subscriber.isDisposed shouldBe true
+    } finally {
+      release.countDown()
+      subscriber.dispose()
+      sourceThread.join(Duration.ofSeconds(DeadlineSeconds)) shouldBe true
+    }
+  }
+
+  it should "signal cancellation when an interrupted completion cannot be delivered" in {
+    val listener = new AtomicReference[AgentStreamListener]()
+    val failed   = new CountDownLatch(1)
+    val events   = new CopyOnWriteArrayList[AgentTurnEvent]()
+    val failure  = new AtomicReference[Throwable]()
+    val agent    = jAgentOf(answering("answer"))()
+    val result   = agent.run("question").get()
+    val source = AgentStreams.createSource(
+      agent,
+      (_: JAgent, value: AgentStreamListener) => {
+        listener.set(value)
+        LlmResult.success(null)
+      }
+    )
+    val subscriber = new BaseSubscriber[AgentTurnEvent] {
+      override def hookOnSubscribe(value: Subscription): Unit = request(Long.MaxValue)
+      override def hookOnNext(event: AgentTurnEvent): Unit    = { events.add(event); () }
+      override def hookOnError(error: Throwable): Unit        = { failure.set(error); failed.countDown() }
+    }
+    source.subscribe(subscriber)
+    val callbackFailure = new AtomicReference[Throwable]()
+    val callbackThread = Thread.ofPlatform().start { () =>
+      Thread.currentThread().interrupt()
+      try listener.get().onComplete(result)
+      catch { case error: Throwable => callbackFailure.set(error) }
+    }
+    try {
+      failed.await(DeadlineSeconds, TimeUnit.SECONDS) shouldBe true
+      failure.get() shouldBe a[LlmException]
+      failure.get().asInstanceOf[LlmException].getKind shouldBe LlmErrorKind.CANCELLED
+      events shouldBe empty
+      callbackThread.join(Duration.ofSeconds(DeadlineSeconds)) shouldBe true
+      callbackFailure.get() shouldBe null
+    } finally {
+      subscriber.dispose()
+      callbackThread.join(Duration.ofSeconds(DeadlineSeconds)) shouldBe true
+    }
   }
 
   it should "cancel a turn on take and leave it recoverable" in {
@@ -170,7 +362,7 @@ class AgentStreamsSpec extends AnyFlatSpec with Matchers {
       .expectComplete()
       .verify(Deadline)
     model.unparked.await(DeadlineSeconds, TimeUnit.SECONDS) shouldBe true
-    agent.streamRecover("reactor-cancel", _ => ()).get().await().get().answer().orElse("") shouldBe "recovered"
+    recoverEventually(agent, "reactor-cancel").await().get().answer().orElse("") shouldBe "recovered"
   }
 
   it should "complete when downstream takes the final result" in {
@@ -187,8 +379,8 @@ class AgentStreamsSpec extends AnyFlatSpec with Matchers {
   it should "honour one-at-a-time demand and wait for demand before the final result" in {
     val model = new Scripted(
       onChunk => {
-        onChunk(chunk(0))
-        onChunk(chunk(1))
+        onChunk(StreamedChunk(id = "c0", contentDelta = Some("Hello")))
+        onChunk(StreamedChunk(id = "c1", contentDelta = Some(" world")))
         Right(completion("answer"))
       },
       () => Right(completion("answer"))
@@ -209,31 +401,30 @@ class AgentStreamsSpec extends AnyFlatSpec with Matchers {
 
     val subscriber = new OneAtATime(reference.size())
     AgentStreams.toFlux(agent, "reactor-demand", "question").subscribe(subscriber)
-    subscriber.eventsDelivered.await(DeadlineSeconds, TimeUnit.SECONDS) shouldBe true
-    awaitCondition {
-      val thread = subscriber.deliveryThread.get()
-      thread.getState == Thread.State.WAITING &&
-      thread.getStackTrace.exists(frame => frame.getMethodName == "emit" && frame.getClassName.contains("AgentStreams"))
-    } shouldBe true
-    subscriber.done.getCount shouldBe 1
-    subscriber.events.asScala.last shouldBe a[AgentTurnEvent.Event]
-    subscriber.more()
-    subscriber.done.await(DeadlineSeconds, TimeUnit.SECONDS) shouldBe true
-    subscriber.events.asScala.last shouldBe a[AgentTurnEvent.Complete]
-    subscriber.events.asScala.count(_.isInstanceOf[AgentTurnEvent.Complete]) shouldBe 1
-    val adapted = subscriber.events.asScala.collect { case e: AgentTurnEvent.Event => e.event }.toVector
-    adapted.map(eventShape) shouldBe reference.asScala.toVector.map(eventShape)
-    val durableSeqs = adapted.collect { case StreamEvent.Durable(record) => record.seq }
-    durableSeqs shouldBe durableSeqs.sorted
-    adapted.count {
-      case StreamEvent.Live(live) if live.name == AgentEvents.TextDelta.name => true; case _ => false
-    } shouldBe 2
-    adapted.collect {
-      case StreamEvent.Live(live) if live.name == AgentEvents.TextDelta.name => live.payload("text").str
-    } shouldBe
-      List("x", "x")
-    adapted.collect { case StreamEvent.LiveGap(count) => count } shouldBe empty
-    subscriber.done.getCount shouldBe 0
+    try {
+      subscriber.eventsDelivered.await(DeadlineSeconds, TimeUnit.SECONDS) shouldBe true
+      awaitDemandWait(subscriber.deliveryThread) shouldBe true
+      subscriber.done.getCount shouldBe 1
+      subscriber.events.asScala.last shouldBe a[AgentTurnEvent.Event]
+      subscriber.more()
+      subscriber.done.await(DeadlineSeconds, TimeUnit.SECONDS) shouldBe true
+      subscriber.events.asScala.last shouldBe a[AgentTurnEvent.Complete]
+      subscriber.events.asScala.count(_.isInstanceOf[AgentTurnEvent.Complete]) shouldBe 1
+      val adapted = subscriber.events.asScala.collect { case e: AgentTurnEvent.Event => e.event }.toVector
+      adapted.map(eventShape) shouldBe reference.asScala.toVector.map(eventShape)
+      val durableSeqs = adapted.collect { case StreamEvent.Durable(record) => record.seq }
+      durableSeqs should not be empty
+      durableSeqs shouldBe durableSeqs.sorted
+      adapted.count {
+        case StreamEvent.Live(live) if live.name == AgentEvents.TextDelta.name => true; case _ => false
+      } shouldBe 2
+      adapted.collect {
+        case StreamEvent.Live(live) if live.name == AgentEvents.TextDelta.name => live.payload("text").str
+      } shouldBe
+        List("Hello", " world")
+      adapted.collect { case StreamEvent.LiveGap(count) => count } shouldBe empty
+      subscriber.done.getCount shouldBe 0
+    } finally subscriber.dispose()
   }
 
   it should "wake a demand wait on disposal and permit recovery" in {
@@ -241,63 +432,64 @@ class AgentStreamsSpec extends AnyFlatSpec with Matchers {
     val agent      = jAgentOf(model.client)(_.withStreaming())
     val subscriber = new OneAtATime(1)
     AgentStreams.toFlux(agent, "reactor-dispose", "question").subscribe(subscriber)
-    model.parked.await(DeadlineSeconds, TimeUnit.SECONDS) shouldBe true
-    subscriber.firstEvent.await(DeadlineSeconds, TimeUnit.SECONDS) shouldBe true
-    awaitCondition {
-      val thread = subscriber.deliveryThread.get()
-      thread.getState == Thread.State.WAITING &&
-      thread.getStackTrace.exists(frame => frame.getMethodName == "emit" && frame.getClassName.contains("AgentStreams"))
-    } shouldBe true
-    subscriber.dispose()
-    model.unparked.await(DeadlineSeconds, TimeUnit.SECONDS) shouldBe true
-    agent.streamRecover("reactor-dispose", _ => ()).get().await().get().answer().orElse("") shouldBe "recovered"
+    try {
+      model.parked.await(DeadlineSeconds, TimeUnit.SECONDS) shouldBe true
+      subscriber.firstEvent.await(DeadlineSeconds, TimeUnit.SECONDS) shouldBe true
+      awaitDemandWait(subscriber.deliveryThread) shouldBe true
+      subscriber.dispose()
+      model.unparked.await(DeadlineSeconds, TimeUnit.SECONDS) shouldBe true
+      recoverEventually(agent, "reactor-dispose").await().get().answer().orElse("") shouldBe "recovered"
+    } finally subscriber.dispose()
   }
 
-  it should "wait for the agent run to end on the thread that cancels the subscription" in {
+  it should "return from disposal without waiting for the agent run to end" in {
     val linger = new CountDownLatch(1)
     val model  = parksOnce(deltas = 1, linger = linger)
+    val agent  = jAgentOf(model.client)(_.withStreaming())
     val subscriber = new BaseSubscriber[AgentTurnEvent] {
       override def hookOnSubscribe(subscription: Subscription): Unit = ()
     }
-    AgentStreams
-      .toFlux(jAgentOf(model.client)(_.withStreaming()), "reactor-blocking-cancel", "question")
-      .subscribe(subscriber)
-    model.parked.await(DeadlineSeconds, TimeUnit.SECONDS) shouldBe true
-
-    val cancelReturned = new CountDownLatch(1)
-    val cancelThread = Thread.ofPlatform().start { () =>
+    AgentStreams.toFlux(agent, "reactor-nonblocking-cancel", "question").subscribe(subscriber)
+    try {
+      model.parked.await(DeadlineSeconds, TimeUnit.SECONDS) shouldBe true
+      val cancelReturned = new CountDownLatch(1)
+      val cancelFailure  = new AtomicReference[Throwable]()
+      val cancelThread = Thread.ofPlatform().start { () =>
+        try subscriber.dispose()
+        catch { case error: Throwable => cancelFailure.set(error) }
+        finally cancelReturned.countDown()
+      }
+      try {
+        model.unparked.await(DeadlineSeconds, TimeUnit.SECONDS) shouldBe true
+        cancelReturned.await(2, TimeUnit.SECONDS) shouldBe true
+        cancelFailure.get() shouldBe null
+        linger.getCount shouldBe 1
+      } finally {
+        linger.countDown()
+        cancelThread.join(Duration.ofSeconds(DeadlineSeconds)) shouldBe true
+      }
+      subscriber.isDisposed shouldBe true
+      recoverEventually(agent, "reactor-nonblocking-cancel").await().get().answer().orElse("") shouldBe "recovered"
+    } finally {
+      linger.countDown()
       subscriber.dispose()
-      cancelReturned.countDown()
     }
-    model.unparked.await(DeadlineSeconds, TimeUnit.SECONDS) shouldBe true
-    cancelReturned.getCount shouldBe 1
-    linger.countDown()
-    cancelReturned.await(DeadlineSeconds, TimeUnit.SECONDS) shouldBe true
-    cancelThread.join()
-    subscriber.isDisposed shouldBe true
   }
 
   it should "report cancellation when the delivery thread is interrupted while awaiting final demand" in {
-    val agent = jAgentOf(answering("answer"))()
-    val eventCount = AgentStreams
-      .toFlux(agent, "reactor-interrupt-count", "question")
-      .filter(_.isInstanceOf[AgentTurnEvent.Event])
-      .count()
-      .block(Deadline)
-      .intValue
-    val subscriber = new OneAtATime(eventCount)
+    val agent      = jAgentOf(answering("answer"))()
+    val subscriber = new OneAtATime(1)
     AgentStreams.toFlux(agent, "reactor-interrupt", "question").subscribe(subscriber)
-    subscriber.eventsDelivered.await(DeadlineSeconds, TimeUnit.SECONDS) shouldBe true
-    awaitCondition {
-      val thread = subscriber.deliveryThread.get()
-      thread.getState == Thread.State.WAITING &&
-      thread.getStackTrace.exists(frame => frame.getMethodName == "emit" && frame.getClassName.contains("AgentStreams"))
-    } shouldBe true
-    subscriber.deliveryThread.get().interrupt()
-    subscriber.failed.await(DeadlineSeconds, TimeUnit.SECONDS) shouldBe true
-    subscriber.failure.get() shouldBe a[LlmException]
-    subscriber.failure.get().asInstanceOf[LlmException].getKind shouldBe LlmErrorKind.CANCELLED
-    subscriber.done.getCount shouldBe 1
+    try {
+      subscriber.firstEvent.await(DeadlineSeconds, TimeUnit.SECONDS) shouldBe true
+      awaitDemandWait(subscriber.deliveryThread) shouldBe true
+      subscriber.deliveryThread.get().interrupt()
+      subscriber.failed.await(DeadlineSeconds, TimeUnit.SECONDS) shouldBe true
+      subscriber.failure.get() shouldBe a[LlmException]
+      subscriber.failure.get().asInstanceOf[LlmException].getKind shouldBe LlmErrorKind.CANCELLED
+      subscriber.events.size() shouldBe 1
+      subscriber.done.getCount shouldBe 1
+    } finally subscriber.dispose()
   }
 
   final private class OneAtATime(eventCount: Int) extends BaseSubscriber[AgentTurnEvent] {
@@ -307,7 +499,6 @@ class AgentStreamsSpec extends AnyFlatSpec with Matchers {
     val done            = new CountDownLatch(1)
     val failed          = new CountDownLatch(1)
     val failure         = new AtomicReference[Throwable]()
-    val requested       = new AtomicInteger(0)
     val delivered       = new AtomicInteger(0)
     val deliveryThread  = new AtomicReference[Thread]()
 
@@ -334,10 +525,7 @@ class AgentStreamsSpec extends AnyFlatSpec with Matchers {
 
     def more(): Unit = requestOne()
 
-    private def requestOne(): Unit = {
-      requested.incrementAndGet()
-      request(1)
-    }
+    private def requestOne(): Unit = request(1)
   }
 
   private def eventShape(event: StreamEvent): String = event match {
