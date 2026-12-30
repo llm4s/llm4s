@@ -1,7 +1,7 @@
 package org.llm4s.agent.a2a
 
 import org.llm4s.agent.AgentRun
-import org.llm4s.agent.graph.ThreadId
+import org.llm4s.agent.graph.{ TenantId, ThreadId }
 import org.llm4s.error.CancelledError
 
 import java.time.Instant
@@ -23,12 +23,13 @@ final private[a2a] class TaskRecord(val id: String, val contextId: String, val t
   var updated: Instant                  = Instant.EPOCH // when its status was recorded, by TaskStore's own clock
 
 /**
- * The tasks a server remembers, in the order they were created, at most `maxTasks`: keeping one past that forgets the
- * oldest finished task, and is refused when none has finished. A task that has waited for input longer than
- * `inputTimeout` is canceled when it is next looked at. Every read and write of a [[TaskRecord]] takes this store's
- * lock.
+ * The tasks a server remembers, in the order they were created: at most `maxTasks`, and at most `maxTasksPerTenant` of
+ * one tenant. Keeping one past the tenant's limit forgets that tenant's oldest finished task; past the server's, the
+ * tenant's own first, then any tenant's. It is refused when there is none to forget. A task that has
+ * waited for input longer than `inputTimeout` is canceled when it is next looked at. Every read and write of a
+ * [[TaskRecord]] takes this store's lock.
  */
-final private[a2a] class TaskStore(maxTasks: Int, inputTimeout: FiniteDuration):
+final private[a2a] class TaskStore(maxTasks: Int, maxTasksPerTenant: Int, inputTimeout: FiniteDuration):
 
   private val tasks = scala.collection.mutable.LinkedHashMap.empty[String, TaskRecord]
 
@@ -44,18 +45,28 @@ final private[a2a] class TaskStore(maxTasks: Int, inputTimeout: FiniteDuration):
     lastUpdate = if now.isAfter(lastUpdate) then now else lastUpdate.plus(1, ChronoUnit.MICROS)
     task.updated = lastUpdate
 
-  /** Keeps a new task, not yet started; `false`, keeping nothing, when every task remembered is still in progress. */
+  /** Keeps a new task, not yet started; `false`, keeping nothing, when it has no room ([[TaskStore]]). */
   def reserve(task: TaskRecord): Boolean = synchronized {
     tasks.valuesIterator.foreach(expire)
-    // the task that finished longest ago: by creation order, a long task would be the first forgotten once it ends
+    val tenant                         = tenantOf(task)
+    def ownTasks: Iterator[TaskRecord] = tasks.valuesIterator.filter(tenantOf(_) == tenant)
     val room =
-      tasks.size < maxTasks || tasks.valuesIterator.filter(_.state.terminal).minByOption(_.updated).exists { oldest =>
-        tasks.remove(oldest.id)
-        true
-      }
+      if tenant.nonEmpty && ownTasks.size >= maxTasksPerTenant then forgetOldest(ownTasks)
+      else tasks.size < maxTasks || forgetOldest(ownTasks) || forgetOldest(tasks.valuesIterator)
     if room then tasks.update(task.id, task)
     room
   }
+
+  private def tenantOf(task: TaskRecord): Option[TenantId] = task.scope match
+    case A2aScope.Tenant(id, _) => Some(id)
+    case A2aScope.Unscoped      => None
+
+  /**
+   * Forgets the one of `candidates` that finished longest ago; `false` when none has finished. By creation order, a long
+   * task would be the first forgotten once it ends.
+   */
+  private def forgetOldest(candidates: Iterator[TaskRecord]): Boolean =
+    candidates.filter(_.state.terminal).minByOption(_.updated).flatMap(oldest => tasks.remove(oldest.id)).nonEmpty
 
   /** A reserved task's run has started. */
   def started(task: TaskRecord, run: AgentRun): Unit = synchronized {

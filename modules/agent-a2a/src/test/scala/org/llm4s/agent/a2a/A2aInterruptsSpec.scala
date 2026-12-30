@@ -79,7 +79,7 @@ class A2aInterruptsSpec extends AnyFlatSpec with Matchers:
   }
 
   "CancelTask's read of a task" should "wait while a resume is being started, then see how it began" in {
-    val store = new TaskStore(10, 1.hour)
+    val store = new TaskStore(10, 10, 1.hour)
     val task  = new TaskRecord("t1", "c1", ThreadId("a2a/c1"), A2aScope.Unscoped)
     store.reserve(task) shouldBe true
     task.state = TaskState.InputRequired

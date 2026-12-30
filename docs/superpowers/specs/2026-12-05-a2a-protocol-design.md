@@ -229,7 +229,11 @@ still enforces them.
 
 Tasks live in the `A2aServer`, at most `A2aOptions.maxTasks` (10,000 by default): past that the oldest finished task
 is forgotten; a task that is working or waits for input never is, and when every task is one of those a new task is
-refused (`InternalError`) until one ends or times out (section 7). A restart forgets every task, while the threads
+refused (`InternalError`) until one ends or times out (section 7). At most `A2aOptions.maxTasksPerTenant` (1,000) of
+them belong to one tenant, its principals together: past that its own oldest finished task is forgotten, and only its
+own new task is refused when none has finished. A full server forgets a task of the tenant that adds one first.
+
+A restart forgets every task, while the threads
 stay in the agent's checkpointer: a client keeps a context that was at rest, but one whose turn was suspended or cut
 short takes no further message (section 8). A durable task store is slice
 A2's, with the queue.
@@ -255,7 +259,7 @@ enum A2aScope:
   def threadId(contextId: String): ThreadId
 
 final case class A2aOptions private (exposeErrors: Boolean, maxTasks: Int, inputTimeout: FiniteDuration,
-  maxRequestChars: Int)                                                                    // growth-prone
+  maxRequestChars: Int, maxImmediateTasks: Int, maxTasksPerTenant: Int)                         // growth-prone
 final case class A2aAgentCard private (name: String, description: String, url: String, version: String,
   skills: Vector[A2aSkill], provider: Option[A2aProvider], documentationUrl: Option[String],
   iconUrl: Option[String], securitySchemes: Map[String, A2aSecurityScheme],                   // slice A4
