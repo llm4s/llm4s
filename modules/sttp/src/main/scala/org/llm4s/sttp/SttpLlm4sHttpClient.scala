@@ -29,6 +29,10 @@ import scala.concurrent.duration.FiniteDuration
  * every backend (`StreamingHttpResponse.withIdleTimeout`). A multipart body is sent as sttp's own multipart body,
  * its field and file names escaped as the default client escapes them.
  *
+ * It follows no redirect: a 3xx is returned as the response, whatever a redirect wrapper on `backend` is set to. It
+ * cannot stop an HTTP client under the backend that follows redirects itself, such as a `java.net.http.HttpClient`
+ * built with `Redirect.NORMAL`: leave that at `NEVER`.
+ *
  * The caller owns `backend`: closing this client does not close it.
  *
  * @param backend any sttp 4 synchronous backend, such as `DefaultSyncBackend()` wrapped in your middleware, or a
@@ -53,6 +57,7 @@ final class SttpLlm4sHttpClient(backend: SyncBackend) extends Llm4sHttpClient {
           val base = basicRequest
             .headers(request.headers)
             .readTimeout(request.responseTimeout)
+            .followRedirects(false)
             .response(asInputStreamAlwaysUnsafe)
           val withBody = request.body match {
             case HttpBody.Text(text)   => base.body(text)

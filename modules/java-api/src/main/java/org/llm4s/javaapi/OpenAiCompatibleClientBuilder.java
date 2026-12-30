@@ -80,6 +80,32 @@ public final class OpenAiCompatibleClientBuilder {
   }
 
   /**
+   * Sends a call again after a failure that may pass, such as a rate limit, a timeout or a 5xx, as {@code retry} says;
+   * {@code null}, the default, never does. The provider's {@code Retry-After} is waited for (see {@link JRetry}). A
+   * streamed call is not sent again once its first chunk has arrived.
+   */
+  public OpenAiCompatibleClientBuilder retry(JRetry retry) {
+    return new OpenAiCompatibleClientBuilder(settings.reliability(settings.reliability.retry(retry)));
+  }
+
+  /**
+   * Stops calling a provider that keeps failing, as {@code circuitBreaker} says: while the circuit is open, a call fails
+   * at once and no request is sent. {@code null}, the default, calls it every time.
+   */
+  public OpenAiCompatibleClientBuilder circuitBreaker(JCircuitBreaker circuitBreaker) {
+    return new OpenAiCompatibleClientBuilder(settings.reliability(settings.reliability.circuitBreaker(circuitBreaker)));
+  }
+
+  /**
+   * How long the attempts of one call and the waits between them may take together, more than zero; {@code null}, the
+   * default, for no limit. No attempt starts, and no wait begins, that would pass it. It does not stop an attempt that is
+   * running, which {@link #requestTimeout} bounds, so it matters only with {@link #retry}.
+   */
+  public OpenAiCompatibleClientBuilder deadline(Duration deadline) {
+    return new OpenAiCompatibleClientBuilder(settings.reliability(settings.reliability.deadline(deadline)));
+  }
+
+  /**
    * A header sent with every request, such as a gateway's tenant id; a {@code null} value removes it, and a
    * {@code null} name changes nothing. Values are kept out of this builder's {@code toString}, which lists header
    * names only, since a header can carry a credential too.

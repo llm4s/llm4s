@@ -1,7 +1,9 @@
 package org.llm4s.samples.tapir
 
 import org.llm4s.agent.{ Agent, AgentResult, AgentStatus }
+import org.llm4s.agent.graph.toolloop.ApprovalRequest
 import org.llm4s.agent.graph.middleware.ApprovalMiddleware
+import org.llm4s.llmconnect.model.ToolMessage
 import org.llm4s.tapir.EndpointTools
 import org.llm4s.testkit.{ Reply, ScriptedLLMClient }
 import org.llm4s.types.Result
@@ -26,7 +28,14 @@ import sttp.tapir.server.stub.TapirStubInterpreter
  */
 object TapirEndpointToolsExample {
 
-  def main(args: Array[String]): Unit = {
+  final case class TapirRun(
+    result: AgentResult,
+    approvalRequests: Vector[ApprovalRequest],
+    modelCalls: Int,
+    getOrderResult: Option[String]
+  )
+
+  def run(): Result[TapirRun] = {
 
     val getOrder =
       endpoint.get
@@ -65,27 +74,36 @@ object TapirEndpointToolsExample {
     val gated    = EndpointTools.requiringApproval(tools*)
     val approval = new ApprovalMiddleware(call => Option.when(gated(call.spec.name))("this changes an order"))
 
-    def approveAll(agent: Agent, result: AgentResult): Result[AgentResult] = result.status match {
-      case AgentStatus.Suspended(suspension) =>
-        suspension.approvals.foreach((_, request) => println(s"Approving: $request"))
-        agent.resume(result.threadId, suspension.approvals.map((id, _) => result.approve(id)).toMap)
-      case _ => Right(result)
-    }
+    def approveAll(agent: Agent, result: AgentResult): Result[(AgentResult, Vector[ApprovalRequest])] =
+      result.status match {
+        case AgentStatus.Suspended(suspension) =>
+          val requests = suspension.approvals.map(_._2)
+          agent
+            .resume(result.threadId, suspension.approvals.map((id, _) => result.approve(id)).toMap)
+            .map(_ -> requests)
+        case _ => Right(result -> Vector.empty)
+      }
 
-    val outcome = for {
+    for {
       registry <- EndpointTools.registry(uri"http://orders.test", backend, tools*)
       agent    <- Agent.builder("orders", model).withTools(registry).withMiddleware(approval).build()
       first    <- agent.run("Cancel order 42 and tell me what it cost.")
-      done     <- approveAll(agent, first)
-    } yield done
+      approved <- approveAll(agent, first)
+    } yield TapirRun(
+      approved._1,
+      approved._2,
+      model.callCount,
+      model.calls.lift(1).flatMap(_.messages.collectFirst { case message: ToolMessage => message.content })
+    )
+  }
 
-    outcome match {
+  def main(args: Array[String]): Unit =
+    run() match {
       case Right(result) =>
-        println(s"Tool calls: ${model.calls.size - 1}")
-        println(s"Answer: ${result.answer.getOrElse("(none)")}")
+        result.approvalRequests.foreach(request => println(s"Approving: $request"))
+        println(s"Tool calls: ${result.modelCalls - 1}")
+        println(s"Answer: ${result.result.answer.getOrElse("(none)")}")
       case Left(error) =>
         println(s"Failed: ${error.message}")
     }
-
-  }
 }

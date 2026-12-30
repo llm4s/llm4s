@@ -15,7 +15,7 @@ source modules/agent-tools/src/main/resources/reference.conf 9cbae52a8d04b142a1e
 source modules/agent/src/main/resources/reference.conf 24864c40cf8a5372ba0cd985cb87ea66d1fe81a01344cc7876ee042a6e543d40
 source modules/anthropic/src/main/resources/reference.conf e686e73eab8f79586048b9c5c9c5ab26d8bcec3f3a47844f96b720f0980e2925
 source modules/core/src/main/resources/reference.conf 378b2a490ff4ef3567a07601b1f194875ff6047bf90e1e7336fa465c38353bf6
-source modules/deploy-service/src/main/resources/reference.conf 521b6d97bcbf6162e868107d1cd91d41461047e1e5cfed8f792aec93929c1c22
+source modules/deploy-service/src/main/resources/reference.conf 6ecf11e518b70c38e17e5ac4aa41d9256f2884174238cea68037b73df3e2614f
 source modules/gemini/src/main/resources/reference.conf 04f3d28ff8020605023b89659ce533936b0656bb1c29061f3acf55ab19d4dc6e
 source modules/mcp/src/main/resources/reference.conf d623b675417e02db0662b3f63e34f6ba481c971e136cb9ff74c1f5a5ffa23b3b
 source modules/observability-prometheus/src/main/resources/reference.conf ff1830a0a2624c84a35bc69f3c1e8951ef20169b1c9a5d39be4b26cc7c8bc815
@@ -23,7 +23,7 @@ source modules/observability/src/main/resources/reference.conf d08a57e39eb1f2d46
 source modules/ollama/src/main/resources/reference.conf dcee125f6b6ba9f163c85bfc6a57a21b6a1d7fdaed87a201bb56ed561a8c41c1
 source modules/openai-compatible/src/main/resources/reference.conf deb6fcd604d35138d16c4485264cd5fc1333a22e295bfa1b6c4bce6d2761d7c6
 source modules/openai/src/main/resources/reference.conf 96ca0342de55de317755870d01ad334d4e5f35ce1d0071fe873b68996033a4ac
-source modules/providers/bedrock/src/main/resources/reference.conf 6ac10619771864e3d576fe9859f01729e18b2945afcd69566f6bbbf73ebfa7f2
+source modules/providers/bedrock/src/main/resources/reference.conf 9061259c9abe5cea3311420e31b09cdf1805ab7eefbda0bba51b8590b70a1d92
 source modules/providers/cohere/src/main/resources/reference.conf 8fbf2fd8280f583cc5f75245224d931a2ec887fafe55c4f84e64a796620595d6
 source modules/providers/jev/src/main/resources/reference.conf 3b0d79f8bcc57f2ef014a9769b46bbd13cde53015bd200324502f01552647378
 source modules/providers/jina/src/main/resources/reference.conf 3d09f242ca8755b165a8cdd9cb7f7170c228d2a1331433e444010bd581c739ec
@@ -37,7 +37,7 @@ source modules/trace-opentelemetry/src/main/resources/reference.conf 0caaaaf2b78
 source modules/vectorstore-elasticsearch/src/main/resources/reference.conf a87eff0908a8fa705b01109e104768dd4da0f0f95eb8d91d779aa0bb11ad6469
 source modules/vectorstore-redis/src/main/resources/reference.conf e33a52da149c04730d536a2176975e9d775a9eb9509d2e48f2d45908759aa322
 source modules/workspace/workspaceClient/src/main/resources/reference.conf dbbe5a3723d9727c0b187ebecd876977952c1f7c2177fa6924232d8c8942680e
-page 3b1abba1e6c1f28ac24d93e6c48237e0187a9b8c54b2b5942e1ed7bf1a9c5b02
+page 1332b31c20d4b7e162505b9f510114c13c550d9cb220a924c47afc3e2a0fe05e
 -->
 
 # Configuration Keys
@@ -59,7 +59,7 @@ sections under `llm4s.providers`, which the application declares. Their keys are
 [configuration guide](../getting-started/configuration), and the same guide lists
 [every environment variable llm4s reads](../getting-started/configuration#environment-variables-llm4s-reads).
 
-215 keys from 28 `reference.conf` files.
+217 keys from 28 `reference.conf` files.
 
 1. TOC
 {:toc}
@@ -156,6 +156,7 @@ The embedding model and each embedding provider's block, keyed by provider id.
 
 | Key | Type | Default | Environment variable | Artifact | Meaning |
 |---|---|---|---|---|---|
+| `llm4s.embeddings.bedrock.region` | - | - | `AWS_REGION` | `llm4s-bedrock` | The AWS region that hosts the embedding model, e.g. us-east-1. |
 | `llm4s.embeddings.cohere.baseUrl` | - | - | `COHERE_EMBEDDING_BASE_URL` | `llm4s-cohere` | The Cohere embeddings API's base URL; default https://api.cohere.com. |
 | `llm4s.embeddings.jina.baseUrl` | - | - | `JINA_EMBEDDING_BASE_URL` | `llm4s-jina` | The Jina AI embeddings API's base URL; default https://api.jina.ai/v1. |
 | `llm4s.embeddings.model` | - | - | `EMBEDDING_MODEL` | `llm4s-core` | The embedding model, as provider/model, such as "openai/text-embedding-3-small". |
@@ -395,12 +396,13 @@ The example agent service in `modules/deploy-service` (not published).
 
 | Key | Type | Default | Environment variable | Artifact | Meaning |
 |---|---|---|---|---|---|
+| `llm4s.deploy-service.a2a.keepAlive` | duration | `3 seconds` | - | `modules/deploy-service` (unpublished) | How often a streamed response of POST /a2a sends a keep-alive comment; a write that fails ends the request, so a client that left is found while a tool call runs, and its turn is cancelled. |
 | `llm4s.deploy-service.a2a.url` | string | `"http://localhost:8080/a2a"` | `PORT`, `LLM4S_SERVICE_A2A_URL` | `modules/deploy-service` (unpublished) | The URL of POST /a2a as A2A clients reach it, which the agent card names: set it when the service is not on localhost. |
 | `llm4s.deploy-service.agent.approval` | boolean | `false` | `LLM4S_SERVICE_APPROVAL` | `modules/deploy-service` (unpublished) | Whether each tool call waits for a person's approval: the run suspends, and an answer resumes it (`"answers"` in POST /threads/{threadId}/runs, or an AG-UI `resume`). |
 | `llm4s.deploy-service.agent.id` | string | `"assistant"` | - | `modules/deploy-service` (unpublished) | The id queue entries name. |
 | `llm4s.deploy-service.agent.model` | string | `"demo"` | `LLM4S_SERVICE_MODEL` | `modules/deploy-service` (unpublished) | The model the agent calls: demo or provider. |
 | `llm4s.deploy-service.agent.toolDelay` | duration | `2 seconds` | `LLM4S_SERVICE_TOOL_DELAY` | `modules/deploy-service` (unpublished) | How long the demo model's tool call takes: long enough to cancel, interrupt or kill a run part-way. |
-| `llm4s.deploy-service.agui.keepAlive` | duration | `15 seconds` | - | `modules/deploy-service` (unpublished) | How often a response, or a streamed one of POST /a2a, sends a keep-alive comment; a write that fails ends the request, so a client that left is found while a tool call runs, and its in-process run is cancelled. |
+| `llm4s.deploy-service.agui.keepAlive` | duration | `15 seconds` | - | `modules/deploy-service` (unpublished) | How often a response sends a keep-alive comment; a write that fails ends the request, so a client that left is found while a tool call runs, and its in-process run is cancelled. |
 | `llm4s.deploy-service.events.pageSize` | int | `100` | - | `modules/deploy-service` (unpublished) | The most events one read returns. |
 | `llm4s.deploy-service.events.wait` | duration | `15 seconds` | - | `modules/deploy-service` (unpublished) | How long one read of the store waits for a commit before the stream sends a keep-alive comment. |
 | `llm4s.deploy-service.host` | string | `"0.0.0.0"` | - | `modules/deploy-service` (unpublished) | The address the HTTP server binds. |

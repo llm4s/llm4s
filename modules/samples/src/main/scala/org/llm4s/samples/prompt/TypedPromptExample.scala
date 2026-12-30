@@ -1,7 +1,9 @@
 package org.llm4s.samples.prompt
 
 import org.llm4s.prompt.*
+import org.llm4s.llmconnect.model.{ Completion, Conversation }
 import org.llm4s.testkit.{ Reply, ScriptedLLMClient }
+import org.llm4s.types.Result
 import org.slf4j.LoggerFactory
 
 /**
@@ -15,7 +17,7 @@ import org.slf4j.LoggerFactory
  *   sbt "samples/runMain org.llm4s.samples.prompt.TypedPromptExample"
  * }}}
  */
-object TypedPromptExample extends App {
+object TypedPromptExample {
 
   private val logger = LoggerFactory.getLogger(getClass)
 
@@ -43,16 +45,17 @@ object TypedPromptExample extends App {
 
   private val client = ScriptedLLMClient.sequence(Reply.text("replace"))
 
-  private val outcome = for {
+  def run(): Result[(Conversation, Completion)] = for {
     conversation <- triage(input).toConversation
     completion   <- client.complete(conversation)
   } yield (conversation, completion)
 
-  outcome match {
-    case Right((conversation, completion)) =>
-      conversation.messages.foreach(m => logger.info("--- {}\n{}", m.role, m.content))
-      logger.info("--- model\n{}", completion.content)
-    case Left(error) =>
-      logger.error("Triage failed: {}", error.formatted)
-  }
+  def main(args: Array[String]): Unit =
+    run() match {
+      case Right((conversation, completion)) =>
+        conversation.messages.foreach(m => logger.info("--- {}\n{}", m.role, m.content))
+        logger.info("--- model\n{}", completion.content)
+      case Left(error) =>
+        logger.error("Triage failed: {}", error.formatted)
+    }
 }

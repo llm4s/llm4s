@@ -103,6 +103,46 @@ class HttpToolsSpec extends AnyFlatSpec with Matchers {
     }
   }
 
+  // Splitting "a.com, evil.com" on the comma leaves a space on the entry, which must still block.
+  it should "ignore spaces around a blocked domain" in {
+    val config = HttpConfig(blockedDomains = Seq(" evil.com "))
+
+    config.isDomainAllowed("evil.com") shouldBe false
+    config.isDomainAllowed("api.evil.com") shouldBe false
+    config.isDomainAllowed("www.evil.com") shouldBe false
+    config.isDomainAllowed("notevil.com") shouldBe true
+
+    HttpConfig(blockedDomains = Seq(" www.evil.com. ")).isDomainAllowed("evil.com") shouldBe false
+    HttpConfig(blockedDomains = Seq("evil.com")).isDomainAllowed(" evil.com ") shouldBe false
+  }
+
+  it should "ignore spaces around an allowed domain" in {
+    val config = HttpConfig.restricted(Seq(" example.com", "docs.example.org "))
+
+    config.isDomainAllowed("example.com") shouldBe true
+    config.isDomainAllowed("api.example.com") shouldBe true
+    config.isDomainAllowed("docs.example.org") shouldBe true
+    config.isDomainAllowed(" example.com ") shouldBe true
+    config.isDomainAllowed("example.org") shouldBe false
+    config.isDomainAllowed("notexample.com") shouldBe false
+  }
+
+  it should "ignore a blank entry in either domain list" in {
+    Seq("", "  ", " . ").foreach { blank =>
+      withClue(s"'$blank': ") {
+        val blocked = HttpConfig(blockedDomains = Seq(blank, "evil.com"))
+        blocked.isDomainAllowed("example.com") shouldBe true
+        blocked.isDomainAllowed("evil.com") shouldBe false
+
+        val allowed = HttpConfig.restricted(Seq(blank, "example.com"))
+        allowed.isDomainAllowed("example.com") shouldBe true
+        allowed.isDomainAllowed("other.com") shouldBe false
+        allowed.isDomainAllowed("") shouldBe false
+        HttpConfig.restricted(Seq(blank)).isDomainAllowed("example.com") shouldBe false
+      }
+    }
+  }
+
   it should "restrict to allowed domains when specified" in {
     val config = HttpConfig(allowedDomains = Some(Seq("api.example.com", "data.example.org")))
 

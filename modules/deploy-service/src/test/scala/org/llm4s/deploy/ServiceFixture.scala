@@ -14,6 +14,7 @@ final class ServiceFixture(
   webhooks: Option[WebhookEndpoints] = None,
   approval: Boolean = false,
   aguiKeepAlive: FiniteDuration = 15.seconds,
+  a2aKeepAlive: FiniteDuration = 3.seconds,
   maxBodyBytes: Int = AgentServiceConfig.DefaultMaxBodyBytes,
   relay: LiveRelay = LiveRelay.none
 ) {
@@ -25,6 +26,7 @@ final class ServiceFixture(
       pageSize = 3,
       approval = approval,
       aguiKeepAlive = aguiKeepAlive,
+      a2aKeepAlive = a2aKeepAlive,
       maxBodyBytes = maxBodyBytes
     )
 

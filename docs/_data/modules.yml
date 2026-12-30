@@ -45,7 +45,7 @@ areas:
         tier: "Beta"
         other_tiers: []
         usage: "library"
-        purpose: "AWS Bedrock chat provider for LLM4S, using the Converse and ConverseStream APIs."
+        purpose: "AWS Bedrock chat and embedding provider for LLM4S, using the Converse, ConverseStream and InvokeModel APIs."
         depends_on: ["llm4s-core"]
         optional: []
         since: "0.5.0"

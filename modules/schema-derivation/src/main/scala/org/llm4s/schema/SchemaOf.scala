@@ -241,8 +241,7 @@ object SchemaOf {
           enumeration[A](
             constValue[s.MirroredLabel],
             SchemaMacros.typeDescription[A],
-            labels[s.MirroredElemLabels],
-            SchemaMacros.caseKeys[A]
+            SchemaMacros.caseTags[A, s.MirroredElemTypes]
           )
         else
           // `cases` is passed by name, like a product's fields
@@ -252,8 +251,8 @@ object SchemaOf {
             SchemaMacros.discriminator[A],
             labels[s.MirroredElemLabels],
             cases[s.MirroredElemTypes],
-            SchemaMacros.caseKeys[A],
-            SchemaMacros.caseDescriptions[A]
+            SchemaMacros.caseTags[A, s.MirroredElemTypes],
+            SchemaMacros.caseDescriptions[A, s.MirroredElemTypes]
           )
     }
   }
@@ -370,14 +369,9 @@ object SchemaOf {
     }
   }
 
-  // A case is written as its name, or as its `@upickle.implicits.key` when it has one.
-  private def enumeration[A](
-    name: String,
-    described: Option[String],
-    cases: List[String],
-    keys: Map[String, String]
-  ): SchemaOf[A] =
-    leaf[A](name, described)(Schema.string(_).withEnum(cases.map(c => keys.getOrElse(c, c))))
+  // A case is written as its tag: see `SchemaMacros.caseTags`.
+  private def enumeration[A](name: String, described: Option[String], tags: List[String]): SchemaOf[A] =
+    leaf[A](name, described)(Schema.string(_).withEnum(tags))
 
   // A sum with a case that has fields: an `anyOf` of one schema per case. uPickle writes a singleton case as its
   // tag, a bare string, and a case with fields as an object whose `discriminator` property holds the tag, so a
@@ -388,18 +382,22 @@ object SchemaOf {
     discriminator: String,
     labels: List[String],
     caseSchemas: => List[Option[SchemaOf[?]]],
-    keys: Map[String, String],
-    caseDescriptions: Map[String, String]
+    tags: List[String],
+    caseDescriptions: List[Option[String]]
   ): SchemaOf[A] = new SchemaOf[A] {
     def typeName: String                         = name
     override def typeDescription: Option[String] = described
 
+    // Each case: its tag, its description, and its product schema (`None` for a singleton).
+    private def alternatives: List[(String, String, Option[SchemaOf[?]])] =
+      labels.zip(caseSchemas).zip(tags).zip(caseDescriptions).map { case (((label, of), tag), annotated) =>
+        (tag, annotated.getOrElse(label), of)
+      }
+
     // The same alternatives as `jsonSchema` below, as core's schema model: a string with the one tag, or the
     // case's object with the discriminator as its first, required property.
     def schema(d: String): SchemaDefinition[A] = {
-      val alternatives: List[SchemaDefinition[?]] = labels.zip(caseSchemas).map { case (label, of) =>
-        val tag         = keys.getOrElse(label, label)
-        val description = caseDescriptions.getOrElse(label, label)
+      val schemas: List[SchemaDefinition[?]] = alternatives.map { case (tag, description, of) =>
         of match {
           case None => Schema.string(description).withEnum(Seq(tag))
           case Some(of) =>
@@ -416,7 +414,7 @@ object SchemaOf {
             }
         }
       }
-      alternatives match {
+      schemas match {
         case first :: rest => AnyOfSchema[A](d, first, rest*)
         case Nil           => Schema.string(d).asInstanceOf[SchemaDefinition[A]] // a sum has at least one case
       }
@@ -425,9 +423,7 @@ object SchemaOf {
     override def jsonSchema(d: String, strict: Boolean): ujson.Value =
       JsonSchemas.anyOf(
         d,
-        labels.zip(caseSchemas).map { case (label, of) =>
-          val tag         = keys.getOrElse(label, label)
-          val description = caseDescriptions.getOrElse(label, label)
+        alternatives.map { case (tag, description, of) =>
           of match {
             case None     => JsonSchemas.constant(description, tag)
             case Some(of) => JsonSchemas.tagged(of.jsonSchema(description, strict), discriminator, tag)

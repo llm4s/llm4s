@@ -174,65 +174,72 @@ final class PgCollectionStore(
   override def findAccessible(
     auth: UserAuthorization,
     pattern: CollectionPattern
-  ): Result[Seq[Collection]] = Try {
-    withConnection { conn =>
-      val (patternClause, patternParams) = PgCollectionStore.patternToSql(pattern)
+  ): Result[Seq[Collection]] =
+    Try(withConnection(conn => accessibleOn(conn, auth, pattern))).toEither.left
+      .map(e => ProcessingError("pg-collection-find-accessible", Redaction.scrubKnown(e.getMessage)))
 
-      val sql = if (auth.isAdmin) {
-        s"""SELECT id, path, parent_path, queryable_by, is_leaf, metadata
-            FROM llm4s_collections
-            WHERE $patternClause
-            ORDER BY path"""
-      } else {
-        // Collection is accessible if:
-        // 1. queryable_by is empty (public), OR
-        // 2. queryable_by overlaps with user's principal IDs
-        // Also need to check ancestors are accessible
-        s"""WITH RECURSIVE accessible_collections AS (
-              -- Base case: root collections that are accessible
-              SELECT c.id, c.path, c.parent_path, c.queryable_by, c.is_leaf, c.metadata
-              FROM llm4s_collections c
-              WHERE c.parent_path IS NULL
-                AND (c.queryable_by = '{}' OR c.queryable_by && ?)
+  /** [[findAccessible]] on the caller's connection, so a search can check and read in one snapshot. */
+  private[pg] def accessibleOn(
+    conn: Connection,
+    auth: UserAuthorization,
+    pattern: CollectionPattern
+  ): Seq[Collection] = {
+    val (patternClause, patternParams) = PgCollectionStore.patternToSql(pattern)
 
-              UNION ALL
+    val sql = if (auth.isAdmin) {
+      s"""SELECT id, path, parent_path, queryable_by, is_leaf, metadata
+          FROM llm4s_collections
+          WHERE $patternClause
+          ORDER BY path"""
+    } else {
+      // Collection is accessible if:
+      // 1. queryable_by is empty (public), OR
+      // 2. queryable_by overlaps with user's principal IDs
+      // Also need to check ancestors are accessible
+      s"""WITH RECURSIVE accessible_collections AS (
+            -- Base case: root collections that are accessible
+            SELECT c.id, c.path, c.parent_path, c.queryable_by, c.is_leaf, c.metadata
+            FROM llm4s_collections c
+            WHERE c.parent_path IS NULL
+              AND (c.queryable_by = '{}' OR c.queryable_by && ?)
 
-              -- Recursive case: children of accessible collections
-              SELECT c.id, c.path, c.parent_path, c.queryable_by, c.is_leaf, c.metadata
-              FROM llm4s_collections c
-              INNER JOIN accessible_collections ac ON c.parent_path = ac.path
-              WHERE c.queryable_by = '{}' OR c.queryable_by && ?
-            )
-            SELECT * FROM accessible_collections
-            WHERE $patternClause
-            ORDER BY path"""
+            UNION ALL
+
+            -- Recursive case: children of accessible collections
+            SELECT c.id, c.path, c.parent_path, c.queryable_by, c.is_leaf, c.metadata
+            FROM llm4s_collections c
+            INNER JOIN accessible_collections ac ON c.parent_path = ac.path
+            WHERE c.queryable_by = '{}' OR c.queryable_by && ?
+          )
+          SELECT * FROM accessible_collections
+          WHERE $patternClause
+          ORDER BY path"""
+    }
+
+    Using.resource(conn.prepareStatement(sql)) { stmt =>
+      var paramIdx = 1
+
+      if (!auth.isAdmin) {
+        val authArray = createIntArray(conn, auth.asSeq)
+        stmt.setArray(paramIdx, authArray)
+        paramIdx += 1
+        stmt.setArray(paramIdx, authArray)
+        paramIdx += 1
       }
 
-      Using.resource(conn.prepareStatement(sql)) { stmt =>
-        var paramIdx = 1
+      patternParams.foreach { param =>
+        stmt.setString(paramIdx, param)
+        paramIdx += 1
+      }
 
-        if (!auth.isAdmin) {
-          val authArray = createIntArray(conn, auth.asSeq)
-          stmt.setArray(paramIdx, authArray)
-          paramIdx += 1
-          stmt.setArray(paramIdx, authArray)
-          paramIdx += 1
-        }
-
-        patternParams.foreach { param =>
-          stmt.setString(paramIdx, param)
-          paramIdx += 1
-        }
-
-        Using.resource(stmt.executeQuery()) { rs =>
-          val buffer = ArrayBuffer[Collection]()
-          while (rs.next())
-            buffer += rowToCollection(rs).seenBy(auth) // a non-admin sees only its own principals (#3350)
-          buffer.toSeq
-        }
+      Using.resource(stmt.executeQuery()) { rs =>
+        val buffer = ArrayBuffer[Collection]()
+        while (rs.next())
+          buffer += rowToCollection(rs).seenBy(auth) // a non-admin sees only its own principals (#3350)
+        buffer.toSeq
       }
     }
-  }.toEither.left.map(e => ProcessingError("pg-collection-find-accessible", Redaction.scrubKnown(e.getMessage)))
+  }
 
   @deprecated("an empty set makes the collection public; use updateVisibility", since = "1.1.0")
   override def updatePermissions(

@@ -335,7 +335,7 @@ def decide(client: LLMClient, conversation: Conversation): String =
 
 The schema is an `anyOf` with one alternative per case, written as uPickle writes that case:
 
-- **A case with fields** is an object whose first property is the discriminator, a required string that can only be the case's tag (a single-value `enum`), followed by the case's fields. uPickle's discriminator is `"$type"`, or the key set with `@upickle.implicits.key("kind")` on the sealed trait or enum. The tag is the case's name, or its own `@upickle.implicits.key`. A case class without fields (`case class Blank()`) is an object holding only the discriminator.
+- **A case with fields** is an object whose first property is the discriminator, a required string that can only be the case's tag (a single-value `enum`), followed by the case's fields. uPickle's discriminator is `"$type"`, or the key set with `@upickle.implicits.key("kind")` on the sealed trait or enum. The tag is the case's name, or its own `@upickle.implicits.key`; when a sealed trait's cases are not all declared in one place, uPickle puts the enclosing object in front of the name, and the tag is `Order.Failed` or `Payment.Failed`. A case class without fields (`case class Blank()`) is an object holding only the discriminator.
 - **A case without fields** (an enum case or a case object) is a string that can only be its tag, since uPickle writes it as a bare string.
 - A case's `@description` describes its alternative.
 
@@ -431,7 +431,7 @@ The schema describes what uPickle's derived `ReadWriter` reads and writes, so a 
 - **`Option`.** uPickle writes `None` as `null` and `Some(x)` as `x`, and the schema allows exactly that.
 - **`BigDecimal`.** uPickle writes it as a string and cannot read a JSON number, so the schema says `string`.
 - **Sum types.** uPickle writes a case with fields as an object with its tag under `"$type"` (or the trait's `@upickle.implicits.key`), and a case without fields as its tag alone; the `anyOf` describes exactly that (see [Sum types](#sum-types)).
-- **Enums.** uPickle writes a case as its name, or as its `@upickle.implicits.key("...")` when the case (an enum case or a case object) has one, and the `enum` list in the schema holds exactly those strings.
+- **Enums.** uPickle writes a case as its name (a case object declared apart from the others, with its enclosing object in front: `Grade.Low`), or as its `@upickle.implicits.key("...")` when the case (an enum case or a case object) has one, and the `enum` list in the schema holds exactly those strings.
 - **`Long`.** uPickle writes a `Long` beyond 2^53 (9007199254740992) in either direction as a JSON *string*, because a JSON number that large loses precision in many readers; it reads both forms back. The schema says `integer`, so a value written that large does not match it. A model answering the schema writes a number, which reads back; if your values can be that large and you validate what uPickle writes, describe the field as a string yourself.
 - **`BigDecimal` and `BigInt` text.** The schema says `string` and cannot say that only numeric text reads back (the derivation writes no `pattern` for it), so give such a field a `@description` that asks for a number.
 - **Defaults.** uPickle leaves out a field that equals its default when it writes, and reads a missing field as the default. The schema still lists the field: `completeStructured` sends the strict schema, in which every property is required (a model must answer every field), so a field with a default is asked for like any other.

@@ -153,8 +153,13 @@ object MediaType {
     all.map(t => t.mimeType -> t).toMap ++ Map(
       // Registered alternates that appear in the wild for types we already model.
       "image/jpg"       -> Jpeg,
+      "image/x-bmp"     -> Bmp,
+      "image/x-ms-bmp"  -> Bmp,
       "audio/x-wav"     -> Wav,
+      "audio/wave"      -> Wav,
+      "audio/vnd.wave"  -> Wav, // Apache Tika's name for WAV
       "audio/mp3"       -> Mp3,
+      "audio/x-mpeg"    -> Mp3,
       "audio/x-flac"    -> Flac,
       "text/x-markdown" -> Markdown
     )
