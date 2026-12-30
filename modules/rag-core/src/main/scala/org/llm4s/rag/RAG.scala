@@ -3,7 +3,7 @@ package org.llm4s.rag
 import org.llm4s.types.ProviderModelTypes.{ BaseUrl, ModelName, ProviderId }
 import org.llm4s.chunking.{ ChunkMetadata, ChunkerFactory, DocumentChunk, DocumentChunker }
 import org.llm4s.error.Safety
-import org.llm4s.error.{ ConfigurationError, LLMError, ProcessingError, ValidationError }
+import org.llm4s.error.{ ConfigurationError, ContextError, LLMError, ProcessingError, ValidationError }
 import org.llm4s.security.Secret
 import org.llm4s.knowledgegraph.{ DocumentProvenance, Edge }
 import org.llm4s.knowledgegraph.extraction.{ DocumentSource, MultiDocumentGraphBuilder, SourceTrackedGraph }
@@ -2546,15 +2546,25 @@ final class RAG private (
     ContextWindows
       .expand(contexts, config.answerContext.expansion, filter, hybridSearcher.vectorStore)
       .flatMap { widened =>
-        AnswerContexts.select(
-          config.answerContext,
-          config.systemPrompt.getOrElse(AnswerContexts.DefaultSystemPrompt),
-          history,
-          question,
-          widened,
-          client,
-          options
-        )
+        def selectFrom(candidates: Seq[RAGSearchResult]) =
+          AnswerContexts.select(
+            config.answerContext,
+            config.systemPrompt.getOrElse(AnswerContexts.DefaultSystemPrompt),
+            history,
+            question,
+            candidates,
+            client,
+            options
+          )
+        selectFrom(widened) match {
+          // a budget the widened passages overrun, but the chunks as found may fit: expansion never fails an answer
+          case Left(_: ContextError) if widened != contexts =>
+            RAG.logger.warn(
+              "context expansion: the widened passages exceed the token budget; using the chunks as found"
+            )
+            selectFrom(contexts)
+          case other => other
+        }
       }
 
   /**

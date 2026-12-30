@@ -1,7 +1,7 @@
 package org.llm4s.rag
 
 import org.llm4s.chunking.ChunkerFactory
-import org.llm4s.error.{ ConfigurationError, ValidationError }
+import org.llm4s.error.{ ConfigurationError, ContextError, ValidationError }
 import org.llm4s.llmconnect.{ EmbeddingClient, LLMClient }
 import org.llm4s.llmconnect.model._
 import org.llm4s.model.{ ModelRegistryService, ModelRegistryTestSupport }
@@ -139,6 +139,22 @@ class RAGContextExpansionSpec extends AnyFlatSpec with Matchers with EitherValue
       val answer = r.queryWithAnswer("iris juniper", Some(2)).value
       answer.contexts.loneElement.content should (include("iris").and(include("juniper")))
     }
+
+  it should "answer from the chunks as found when the widened passages exceed the token budget" in {
+    def budgeted(config: RAGConfig, tokens: Int) =
+      config.withAnswerContext(config.answerContext.withTokenBudget(ContextTokenBudget.Tokens(tokens)))
+    def answer(config: RAGConfig) =
+      withRag(config, ("doc", text, Map.empty))((r, _) => r.queryWithAnswer("juniper", Some(1)))
+    // the smallest budget the chunk as found fits, which leaves no room for a wider passage
+    val plain  = RAGConfig.default.vectorOnly.withChunking(ChunkerFactory.Strategy.Simple, 40, 12)
+    val tokens = (5 to 2000 by 5).find(t => answer(budgeted(plain, t)).isRight).getOrElse(fail("no budget fits"))
+    answer(budgeted(plain, tokens - 5)).left.value shouldBe a[ContextError]
+    val widened = answer(budgeted(expanding(3), tokens)).value
+    widened.contexts.loneElement.content shouldBe answer(budgeted(plain, tokens)).value.contexts.loneElement.content
+    widened.contexts.loneElement.metadata.keySet should not contain ContextExpansion.FirstChunkKey
+    // with room, the same configuration widens
+    answer(expanding(3)).value.contexts.loneElement.metadata.keySet should contain(ContextExpansion.FirstChunkKey)
+  }
 
   private object NoIndex extends SearchIndex {
     def principals: PrincipalStore   = throw new UnsupportedOperationException("not used")
