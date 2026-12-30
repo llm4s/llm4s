@@ -80,7 +80,7 @@ object OpenSearchKeywordIndex {
   ): Result[OpenSearchKeywordIndex] =
     config.validate.map(valid => new OpenSearchKeywordIndex(valid, analyzer, httpClient, ownsClient = false))
 
-  /** An index analysed by [[SearchTextAnalyzer.Standard]], sending through `httpClient`, which stays the caller's. */
+  /** An index analysed by [[org.llm4s.vectorstore.elasticsearch.SearchTextAnalyzer.Standard]], sending through `httpClient`, which stays the caller's. */
   def apply(config: OpenSearchConfig, httpClient: Llm4sHttpClient): Result[OpenSearchKeywordIndex] =
     apply(config, SearchTextAnalyzer.Standard, httpClient)
 
@@ -90,7 +90,7 @@ object OpenSearchKeywordIndex {
       new OpenSearchKeywordIndex(valid, analyzer, Llm4sHttpClient.create(), ownsClient = true)
     )
 
-  /** An index analysed by [[SearchTextAnalyzer.Standard]], with a JDK HTTP client of its own. */
+  /** An index analysed by [[org.llm4s.vectorstore.elasticsearch.SearchTextAnalyzer.Standard]], with a JDK HTTP client of its own. */
   def apply(config: OpenSearchConfig): Result[OpenSearchKeywordIndex] =
     apply(config, SearchTextAnalyzer.Standard)
 

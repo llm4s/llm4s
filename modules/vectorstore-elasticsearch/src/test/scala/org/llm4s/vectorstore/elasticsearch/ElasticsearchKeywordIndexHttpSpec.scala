@@ -158,6 +158,9 @@ class ElasticsearchKeywordIndexHttpSpec extends AnyFlatSpec with Matchers with E
     es.deleteByPrefix("doc").left.value shouldBe a[ConfigurationError]
     es.delete("doc-1").left.value shouldBe a[ConfigurationError]
     es.stats().left.value shouldBe a[ConfigurationError]
+    // clear() too: the vector store's index is never deleted through a keyword index
+    es.clear().left.value shouldBe a[ConfigurationError]
+    fake.requests.map(_.method).distinct shouldBe Seq("GET")
   }
 
   "indexBatch" should "send nothing for no documents" in {
@@ -422,10 +425,15 @@ class ElasticsearchKeywordIndexHttpSpec extends AnyFlatSpec with Matchers with E
     es.search("a") shouldBe Right(Seq.empty)
     es.clear() shouldBe Right(())
     es.search("a") shouldBe Right(Seq.empty)
-    fake.sent("GET", IndexUrl).size shouldBe 2
+    // the search's check, clear()'s own, and the next search's after it
+    fake.sent("GET", IndexUrl).size shouldBe 3
 
-    val (missing, _) = index { case ("DELETE", IndexUrl) => IndexNotFound }
+    val (gone, _) = index { case ("DELETE", IndexUrl) => IndexNotFound }
+    gone.clear() shouldBe Right(())
+
+    val (missing, missingFake) = index { case ("GET", IndexUrl) => IndexNotFound }
     missing.clear() shouldBe Right(())
+    missingFake.sent("DELETE", IndexUrl) shouldBe empty
 
     val (refused, _) = index { case ("DELETE", IndexUrl) => status(403, "denied") }
     refused.clear().left.value shouldBe a[AuthenticationError]

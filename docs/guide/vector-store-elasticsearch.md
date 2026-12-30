@@ -133,13 +133,19 @@ for {
   the `SearchTextAnalyzer` given (`standard` by default: Unicode words, lower case, no stopwords; `english` and the
   other language analyzers also stem and drop stopwords), and the metadata kept and filtered exactly as the vector
   store keeps it, so a filter selects the same chunks in both legs. A vector store pointed at it has its writes
-  refused, and an index that holds vectors is refused as a keyword index, with a `ConfigurationError`. An existing
+  refused, and an index that holds vectors is refused as a keyword index by every read, write and delete, `clear()`
+  included, with a `ConfigurationError`, so the vector store's index is never deleted through it. An existing
   index keeps the analyzer it was created with; for one of your own (synonyms, say), create the index beforehand with
   that mapping and the analyzer in its settings, and name it with `SearchTextAnalyzer.named`.
 - **Search**: a `match` query on the content, ranked by BM25, its `_score` the score, highest first and not
   normalised (fusion by rank, the default, does not need it). The text is read as words, never as query syntax, so
   quotes, `AND`, `*` and `:` are searched for, and a document needs only one of the words. `searchWithHighlights`
   marks the matched words with `<b>` in one fragment of about `snippetLength` characters. `topK` is at most 10,000.
+  A query is one clause per distinct word, so one with more distinct words than the cluster's clause limit
+  (`indices.query.bool.max_clause_count`: 1,024 on OpenSearch, scaled with the heap on Elasticsearch) is refused with
+  `too_many_clauses`, failing a hybrid search with it; shorten a long pasted text before searching. Highlighting reads
+  at most `index.highlight.max_analyzed_offset` characters of a document (1,000,000), so `searchWithHighlights` fails
+  when a result is longer; RAG's chunks are far shorter.
 - **Writes**: `_bulk` requests of 500 documents or 20 MB, re-indexing an id replaces its document, and `update` is one
   write. `deleteByPrefix` is a literal `prefix` query on the id. `clear()` deletes the index.
 

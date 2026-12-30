@@ -77,11 +77,16 @@ final private[vectorstore] class SearchKeywordStore(
   override def deleteByPrefix(prefix: String): Result[Long] =
     verified().flatMap(_ => deleteByQuery("delete by prefix", idPrefixQuery(prefix)))
 
+  /** Deletes the index, after checking it is a keyword index: a vector store's index is refused, never deleted. */
   override def clear(): Result[Unit] =
-    httpClient.delete(indexUrl, headers = authHeaders, timeout = endpoint.timeout).flatMap { response =>
-      checked = false
-      if (response.statusCode == 404 || isSuccess(response)) Right(())
-      else Left(failure("clear", response))
+    indexState().flatMap {
+      case IndexState.Missing => Right(())
+      case IndexState.Present =>
+        httpClient.delete(indexUrl, headers = authHeaders, timeout = endpoint.timeout).flatMap { response =>
+          checked = false
+          if (response.statusCode == 404 || isSuccess(response)) Right(())
+          else Left(failure("clear", response))
+        }
     }
 
   // ============================================================
