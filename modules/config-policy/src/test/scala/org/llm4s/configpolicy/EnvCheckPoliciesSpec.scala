@@ -8,9 +8,40 @@ class EnvCheckPoliciesSpec extends AnyFunSpec with Matchers {
   describe("EnvCheckPolicies argument parser") {
     it("should parse --env argument correctly") {
       val parsed = EnvCheckPolicies.parseArgs(Array("--env=prod", "--preset=prod-safe", "--verbose"))
-      parsed.env shouldBe "prod"
-      parsed.preset shouldBe "prod-safe"
-      parsed.verbose shouldBe true
+      parsed shouldBe Right(EnvCheckPolicies.Options(env = "prod", preset = "prod-safe", verbose = true))
+    }
+
+    it("should parse space-separated --env and --preset the same as = forms") {
+      val spaced = EnvCheckPolicies.parseArgs(Array("--env", "staging", "--preset", "staging-balanced"))
+      spaced shouldBe Right(EnvCheckPolicies.Options(env = "staging", preset = "staging-balanced", verbose = false))
+      spaced shouldBe EnvCheckPolicies.parseArgs(Array("--env=staging", "--preset=staging-balanced"))
+
+      val mixed = EnvCheckPolicies.parseArgs(Array("--env", " Staging ", "--preset=STAGING-BALANCED", "--verbose"))
+      mixed shouldBe EnvCheckPolicies.parseArgs(Array("--env=staging", "--preset", "staging-balanced", "--verbose"))
+    }
+
+    it("should keep defaults when no arguments are given") {
+      EnvCheckPolicies.parseArgs(Array.empty) shouldBe Right(EnvCheckPolicies.Options())
+    }
+
+    it("should reject an unknown argument or typo instead of falling back to prod") {
+      val typo = EnvCheckPolicies.parseArgs(Array("--presets=compliance"))
+      typo.left.getOrElse(fail("Expected Left for --presets=compliance")) should include("--presets=compliance")
+      typo.left.getOrElse(fail("Expected Left for --presets=compliance")) should include("Usage:")
+
+      val unknownFlag = EnvCheckPolicies.parseArgs(Array("--verbos"))
+      unknownFlag.left.getOrElse(fail("Expected Left for --verbos")) should include("--verbos")
+      unknownFlag.left.getOrElse(fail("Expected Left for --verbos")) should include("Usage:")
+    }
+
+    it("should reject --env or --preset with no following value") {
+      val missingEnv = EnvCheckPolicies.parseArgs(Array("--env"))
+      missingEnv.left.getOrElse(fail("Expected Left for missing --env value")) should include("--env")
+      missingEnv.left.getOrElse(fail("Expected Left for missing --env value")) should include("Usage:")
+
+      val missingPreset = EnvCheckPolicies.parseArgs(Array("--env", "staging", "--preset"))
+      missingPreset.left.getOrElse(fail("Expected Left for missing --preset value")) should include("--preset")
+      missingPreset.left.getOrElse(fail("Expected Left for missing --preset value")) should include("Usage:")
     }
 
     it("should have valid preset definitions") {

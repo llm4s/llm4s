@@ -4,6 +4,7 @@ import org.llm4s.config.OpenAICompatibleConfigKeys
 import org.llm4s.llmconnect.config.OpenAICompatibleConfig
 
 import java.util.Locale
+import scala.annotation.tailrec
 
 /**
  * Environment-variable-based config-policy CLI.
@@ -12,10 +13,11 @@ import java.util.Locale
  * Reads `LLM_*` environment variables, evaluates them against a named preset
  * ([[DefaultPolicies]]) and reports Pass/Warn/Skip/Fail.
  *
- * Usage: `--env=<name> --preset=<preset> [--verbose]`.
+ * Usage: `--env=<name> --preset=<preset> [--verbose]` (or `--env <name> --preset <preset>`).
  *
  * Exit codes: `0` when every evaluated policy passes, `1` when any policy fails, and `2` when the
- * preset is unknown or every policy in it is skipped for the chosen env, so nothing was checked.
+ * command line cannot be parsed, the preset is unknown, or every policy in it is skipped for the
+ * chosen env, so nothing was checked.
  *
  * `LLM_MAX_TOKENS` and `LLM_REASONING_BUDGET` must be whole numbers from 0 to `Int.MaxValue` when
  * they are set. A value that is set but unreadable (`8k`, `-1`, a number too big for an `Int`) fails
@@ -28,14 +30,34 @@ object EnvCheckPolicies {
     verbose: Boolean = false
   )
 
-  def parseArgs(args: Array[String]): Options =
-    args.foldLeft(Options()) { (acc, arg) =>
-      if (arg.startsWith("--env=")) acc.copy(env = arg.stripPrefix("--env=").trim.toLowerCase(Locale.ROOT))
-      else if (arg.startsWith("--preset="))
-        acc.copy(preset = arg.stripPrefix("--preset=").trim.toLowerCase(Locale.ROOT))
-      else if (arg == "--verbose") acc.copy(verbose = true)
-      else acc
-    }
+  private val Usage = "Usage: --env=<name> --preset=<preset> [--verbose] (or --env <name> --preset <preset>)"
+
+  private def normalize(value: String): String = value.trim.toLowerCase(Locale.ROOT)
+
+  def parseArgs(args: Array[String]): Either[String, Options] = {
+    @tailrec
+    def loop(i: Int, acc: Options): Either[String, Options] =
+      if (i >= args.length) Right(acc)
+      else
+        args(i) match {
+          case "--env" =>
+            if (i + 1 < args.length) loop(i + 2, acc.copy(env = normalize(args(i + 1))))
+            else Left(s"Missing value for --env. $Usage")
+          case arg if arg.startsWith("--env=") =>
+            loop(i + 1, acc.copy(env = normalize(arg.stripPrefix("--env="))))
+          case "--preset" =>
+            if (i + 1 < args.length) loop(i + 2, acc.copy(preset = normalize(args(i + 1))))
+            else Left(s"Missing value for --preset. $Usage")
+          case arg if arg.startsWith("--preset=") =>
+            loop(i + 1, acc.copy(preset = normalize(arg.stripPrefix("--preset="))))
+          case "--verbose" =>
+            loop(i + 1, acc.copy(verbose = true))
+          case unknown =>
+            Left(s"Unknown argument '$unknown'. $Usage")
+        }
+
+    loop(0, Options())
+  }
 
   /**
    * Reads a [[ConfigSnapshot]] through `getEnv`.
@@ -103,9 +125,12 @@ object EnvCheckPolicies {
         else 1
     }
 
-  def main(args: Array[String]): Unit = {
-    val options = parseArgs(args)
-    val code    = run(options)
-    sys.exit(code)
-  }
+  def main(args: Array[String]): Unit =
+    parseArgs(args) match {
+      case Left(error) =>
+        Console.err.println(error)
+        sys.exit(2)
+      case Right(options) =>
+        sys.exit(run(options))
+    }
 }
