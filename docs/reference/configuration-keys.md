@@ -15,7 +15,7 @@ source modules/agent-tools/src/main/resources/reference.conf 9cbae52a8d04b142a1e
 source modules/agent/src/main/resources/reference.conf 24864c40cf8a5372ba0cd985cb87ea66d1fe81a01344cc7876ee042a6e543d40
 source modules/anthropic/src/main/resources/reference.conf e686e73eab8f79586048b9c5c9c5ab26d8bcec3f3a47844f96b720f0980e2925
 source modules/core/src/main/resources/reference.conf 378b2a490ff4ef3567a07601b1f194875ff6047bf90e1e7336fa465c38353bf6
-source modules/deploy-service/src/main/resources/reference.conf 521b6d97bcbf6162e868107d1cd91d41461047e1e5cfed8f792aec93929c1c22
+source modules/deploy-service/src/main/resources/reference.conf 6ecf11e518b70c38e17e5ac4aa41d9256f2884174238cea68037b73df3e2614f
 source modules/gemini/src/main/resources/reference.conf 04f3d28ff8020605023b89659ce533936b0656bb1c29061f3acf55ab19d4dc6e
 source modules/mcp/src/main/resources/reference.conf d623b675417e02db0662b3f63e34f6ba481c971e136cb9ff74c1f5a5ffa23b3b
 source modules/observability-prometheus/src/main/resources/reference.conf ff1830a0a2624c84a35bc69f3c1e8951ef20169b1c9a5d39be4b26cc7c8bc815
@@ -37,7 +37,7 @@ source modules/trace-opentelemetry/src/main/resources/reference.conf 0caaaaf2b78
 source modules/vectorstore-elasticsearch/src/main/resources/reference.conf a87eff0908a8fa705b01109e104768dd4da0f0f95eb8d91d779aa0bb11ad6469
 source modules/vectorstore-redis/src/main/resources/reference.conf e33a52da149c04730d536a2176975e9d775a9eb9509d2e48f2d45908759aa322
 source modules/workspace/workspaceClient/src/main/resources/reference.conf dbbe5a3723d9727c0b187ebecd876977952c1f7c2177fa6924232d8c8942680e
-page 8c90806c5471665fbcbcda5457a9a157a59b603db5703368ae0b73ba35b6f629
+page 1332b31c20d4b7e162505b9f510114c13c550d9cb220a924c47afc3e2a0fe05e
 -->
 
 # Configuration Keys
@@ -59,7 +59,7 @@ sections under `llm4s.providers`, which the application declares. Their keys are
 [configuration guide](../getting-started/configuration), and the same guide lists
 [every environment variable llm4s reads](../getting-started/configuration#environment-variables-llm4s-reads).
 
-216 keys from 28 `reference.conf` files.
+217 keys from 28 `reference.conf` files.
 
 1. TOC
 {:toc}
@@ -396,12 +396,13 @@ The example agent service in `modules/deploy-service` (not published).
 
 | Key | Type | Default | Environment variable | Artifact | Meaning |
 |---|---|---|---|---|---|
+| `llm4s.deploy-service.a2a.keepAlive` | duration | `3 seconds` | - | `modules/deploy-service` (unpublished) | How often a streamed response of POST /a2a sends a keep-alive comment; a write that fails ends the request, so a client that left is found while a tool call runs, and its turn is cancelled. |
 | `llm4s.deploy-service.a2a.url` | string | `"http://localhost:8080/a2a"` | `PORT`, `LLM4S_SERVICE_A2A_URL` | `modules/deploy-service` (unpublished) | The URL of POST /a2a as A2A clients reach it, which the agent card names: set it when the service is not on localhost. |
 | `llm4s.deploy-service.agent.approval` | boolean | `false` | `LLM4S_SERVICE_APPROVAL` | `modules/deploy-service` (unpublished) | Whether each tool call waits for a person's approval: the run suspends, and an answer resumes it (`"answers"` in POST /threads/{threadId}/runs, or an AG-UI `resume`). |
 | `llm4s.deploy-service.agent.id` | string | `"assistant"` | - | `modules/deploy-service` (unpublished) | The id queue entries name. |
 | `llm4s.deploy-service.agent.model` | string | `"demo"` | `LLM4S_SERVICE_MODEL` | `modules/deploy-service` (unpublished) | The model the agent calls: demo or provider. |
 | `llm4s.deploy-service.agent.toolDelay` | duration | `2 seconds` | `LLM4S_SERVICE_TOOL_DELAY` | `modules/deploy-service` (unpublished) | How long the demo model's tool call takes: long enough to cancel, interrupt or kill a run part-way. |
-| `llm4s.deploy-service.agui.keepAlive` | duration | `15 seconds` | - | `modules/deploy-service` (unpublished) | How often a response, or a streamed one of POST /a2a, sends a keep-alive comment; a write that fails ends the request, so a client that left is found while a tool call runs, and its in-process run is cancelled. |
+| `llm4s.deploy-service.agui.keepAlive` | duration | `15 seconds` | - | `modules/deploy-service` (unpublished) | How often a response sends a keep-alive comment; a write that fails ends the request, so a client that left is found while a tool call runs, and its in-process run is cancelled. |
 | `llm4s.deploy-service.events.pageSize` | int | `100` | - | `modules/deploy-service` (unpublished) | The most events one read returns. |
 | `llm4s.deploy-service.events.wait` | duration | `15 seconds` | - | `modules/deploy-service` (unpublished) | How long one read of the store waits for a commit before the stream sends a keep-alive comment. |
 | `llm4s.deploy-service.host` | string | `"0.0.0.0"` | - | `modules/deploy-service` (unpublished) | The address the HTTP server binds. |
