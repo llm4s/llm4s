@@ -68,10 +68,15 @@ application's own http4s middleware, so the same authentication, authorisation a
 routes guard these:
 
 ```scala
+import cats.effect.IO
 import org.http4s.HttpApp
+import org.llm4s.effect.cats.AgentIO
+import org.llm4s.http4s.ChatRoutes
 
 // your application's own authentication, authorisation and rate limiting
 def authMiddleware(app: HttpApp[IO]): HttpApp[IO] = ???
+
+val agent: AgentIO[IO] = ???   // the agent of the block above
 
 val guarded: HttpApp[IO] = authMiddleware(new ChatRoutes(agent).routes.orNotFound)
 ```
