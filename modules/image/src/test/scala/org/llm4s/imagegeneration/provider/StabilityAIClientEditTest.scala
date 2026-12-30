@@ -172,6 +172,27 @@ class StabilityAIClientEditTest extends AnyFlatSpec with Matchers {
     }
   }
 
+  it should "accept ImageSize.Auto and keep the source image size without sending width or height" in {
+    val http   = new RecordingEditHttpClient(HttpResponse(200, cannedArtifacts))
+    val client = newClient(http)
+
+    withTempFiles("stability-source-auto", "stability-mask-auto") { (source, _) =>
+      writePng(source, width = 512, height = 512)
+
+      val result = client.editImage(
+        source,
+        "edit",
+        options = ImageEditOptions(size = Some(ImageSize.Auto))
+      )
+
+      result.map(_.size) shouldBe Right(1)
+      result.toOption.get.head.size shouldBe ImageSize.Square512
+      http.callCount shouldBe 1
+      http.textFields.contains("width") shouldBe false
+      http.textFields.contains("height") shouldBe false
+    }
+  }
+
   it should "fail before any HTTP request when imageStrength is combined with a mask" in {
     val http   = new RecordingEditHttpClient(HttpResponse(200, cannedArtifacts))
     val client = newClient(http)
