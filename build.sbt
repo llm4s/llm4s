@@ -561,6 +561,7 @@ lazy val llm4s = (project in file("."))
     scalafixTests10,
     deployService,
     examplesHttp,
+    http4s,
     // Aggregated so `it` is compiled, formatted and linted with everything else - it was
     // outside the aggregate entirely, so its suites could stop compiling unnoticed. Only the
     // `@Local` tier actually runs under `sbt test`; see `it / Test / testOptions` below.
@@ -2389,6 +2390,24 @@ lazy val examplesHttp = (project in file("modules/examples-http"))
     coverageFloor(95)
   )
 
+lazy val http4s = (project in file("modules/http4s"))
+  .dependsOn(core, agent, llm4sEffect, testkit % Test)
+  .settings(
+    name := "llm4s-http4s",
+    commonSettings,
+    Test / fork                     := true,
+    Compile / mainClass             := None,
+    Compile / discoveredMainClasses := Seq.empty,
+    libraryDependencies ++= Seq(
+      Deps.catsEffect,
+      Deps.fs2,
+      Deps.http4sDsl,
+      Deps.scalatest % Test
+    ),
+    // Measured by the routes in memory, with `Client.fromHttpApp`: no server and no network.
+    coverageFloor(90)
+  )
+
 @transient lazy val docSnippetsReport = taskKey[Unit](
   "List every Scala block of the documentation pages that are compile-checked, with its hash and whether it is skipped"
 )
@@ -3235,6 +3254,7 @@ lazy val it = (project in file("modules/it"))
 lazy val docs = (project in file("modules/docs"))
   .dependsOn(
     media,
+    http4s,
     core,
     llm4sEval,
     ragLoaderApi,
@@ -3325,6 +3345,7 @@ lazy val docs = (project in file("modules/docs"))
     // scalac's stack while sbt compiled the build on CI's runners.
     Compile / sources := Seq(
       (media / Compile / sources).value,
+      (http4s / Compile / sources).value,
       (core / Compile / sources).value,
       (llm4sEval / Compile / sources).value,
       (ragLoaderApi / Compile / sources).value,
