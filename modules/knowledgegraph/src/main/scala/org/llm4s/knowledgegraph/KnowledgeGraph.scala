@@ -95,6 +95,23 @@ case class Graph(
   }
 
   /**
+   * This graph as a Mermaid `flowchart LR`: the nodes in id order, then the edges in the order they were added. Each
+   * node is aliased `n0`, `n1`, ... so an id never has to be a legal Mermaid identifier. Every id, label and
+   * relationship is escaped as a Mermaid entity code, so none of them can close its quoted string or start a
+   * directive, and a relationship that is empty is drawn without a label. An edge whose endpoint is not a node is
+   * skipped. Node properties are not rendered.
+   */
+  def toMermaid: String = GraphDiagrams.mermaid(this)
+
+  /**
+   * This graph as a Graphviz `digraph`: the nodes in id order, then the edges in the order they were added. Each node
+   * is drawn as `n0`, `n1`, ... with the id and the label as its label. Every quoted string has `\` and `"` escaped
+   * and line breaks turned into `\n`, so none of them can close its quote or inject an attribute. An edge whose
+   * endpoint is not a node is skipped. Node properties are not rendered.
+   */
+  def toDot: String = GraphDiagrams.dot(this)
+
+  /**
    * Validates graph integrity - ensures all edge endpoints exist in node set.
    * @return Right(()) if valid, Left(error) if invalid
    */
