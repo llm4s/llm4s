@@ -62,40 +62,39 @@ final case class LLMMemoryManager(
     from: Option[ConsolidationCursor]
   ): Result[(MemoryManager, Option[ConsolidationCursor])] = {
     val maxPerGroup = config.consolidationConfig.maxMemoriesPerGroup
-    if (minCount < 1 || minCount > maxPerGroup) {
-      Left(
+    val limit       = config.consolidationConfig.maxMemoriesScanned
+    val window = from.fold(MemoryFilter.before(olderThan))(c =>
+      MemoryFilter.And(MemoryFilter.before(olderThan), MemoryFilter.Preceding(c.timestamp, c.id))
+    )
+    for {
+      _ <- Either.cond(
+        minCount >= 1 && minCount <= maxPerGroup,
+        (),
         ValidationError(
           "minCount",
           s"minCount must be between 1 and maxMemoriesPerGroup ($maxPerGroup), was $minCount"
         )
       )
-    } else {
-      val limit = config.consolidationConfig.maxMemoriesScanned
-      val window = from.fold(MemoryFilter.before(olderThan))(c =>
-        MemoryFilter.And(MemoryFilter.before(olderThan), MemoryFilter.Preceding(c.timestamp, c.id))
-      )
-      for {
-        page <- store.recall(window, limit)
-        // the members carried from earlier pages, if they are still there, old enough, and not on this page
-        onPage = page.map(_.id).toSet
-        carried <- from.toSeq
-          .flatMap(_.carried)
-          .filterNot(onPage)
-          .foldLeft[Result[Vector[Memory]]](Right(Vector.empty))((acc, id) =>
-            acc.flatMap(found => store.get(id).map(m => found ++ m.filter(mm => !mm.timestamp.isAfter(olderThan))))
-          )
-        memories = carried ++ page
-        consolidated <- consolidateAll(memories, minCount)
-      } yield {
-        val next =
-          if (page.size < limit) None
-          else
-            page.lastOption.map { last =>
-              val small = incompleteGroups(memories, minCount).sortBy(-_.size).flatten.map(_.id).take(limit).toVector
-              ConsolidationCursor(last.timestamp, last.id, small)
-            }
-        consolidated -> next
-      }
+      page <- store.recall(window, limit)
+      // the members carried from earlier pages, if they are still there, old enough, and not on this page
+      onPage = page.map(_.id).toSet
+      carried <- from.toSeq
+        .flatMap(_.carried)
+        .filterNot(onPage)
+        .foldLeft[Result[Vector[Memory]]](Right(Vector.empty))((acc, id) =>
+          acc.flatMap(found => store.get(id).map(m => found ++ m.filter(mm => !mm.timestamp.isAfter(olderThan))))
+        )
+      memories = carried ++ page
+      consolidated <- consolidateAll(memories, minCount)
+    } yield {
+      val next =
+        if (page.size < limit) None
+        else
+          page.lastOption.map { last =>
+            val small = incompleteGroups(memories, minCount).sortBy(-_.size).flatten.map(_.id).take(limit).toVector
+            ConsolidationCursor(last.timestamp, last.id, small)
+          }
+      consolidated -> next
     }
   }
 
