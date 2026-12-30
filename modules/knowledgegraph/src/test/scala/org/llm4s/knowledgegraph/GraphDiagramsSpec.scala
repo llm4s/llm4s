@@ -54,7 +54,7 @@ class GraphDiagramsSpec extends AnyFlatSpec with Matchers {
     g.toMermaid shouldBe """flowchart LR
                            |  n0["alice (Person)"]""".stripMargin
     g.toDot shouldBe """digraph G {
-                       |  "alice" [label="alice (Person)"];
+                       |  n0 [label="alice (Person)"];
                        |}""".stripMargin
   }
 
@@ -69,8 +69,8 @@ class GraphDiagramsSpec extends AnyFlatSpec with Matchers {
         |  n0 -->|"R#quot;1\#35;2#lt;3#gt;#amp;4 R2"| n0""".stripMargin
     g.toDot shouldBe
       """digraph G {
-        |  "a#b<c>d\"e&f\\g\nh" [label="a#b<c>d\"e&f\\g\nh (P#e\"r<s>o&n\\L\nX)"];
-        |  "a#b<c>d\"e&f\\g\nh" -> "a#b<c>d\"e&f\\g\nh" [label="R\"1\\#2<3>&4\nR2"];
+        |  n0 [label="a#b<c>d\"e&f\\g\nh (P#e\"r<s>o&n\\L\nX)"];
+        |  n0 -> n0 [label="R\"1\\#2<3>&4\nR2"];
         |}""".stripMargin
   }
 
@@ -78,9 +78,44 @@ class GraphDiagramsSpec extends AnyFlatSpec with Matchers {
     val g = graph(alice, acme)(Edge("alice", "acme", "WORKS_FOR"))
     g.toDot shouldBe
       """digraph G {
-        |  "acme" [label="acme (Organization)"];
-        |  "alice" [label="alice (Person)"];
-        |  "alice" -> "acme" [label="WORKS_FOR"];
+        |  n0 [label="acme (Organization)"];
+        |  n1 [label="alice (Person)"];
+        |  n1 -> n0 [label="WORKS_FOR"];
+        |}""".stripMargin
+  }
+
+  it should "keep a backtick in an id or a relationship from opening a Markdown string" in {
+    val g = graph(Node("`a", "Person"))(Edge("`a", "`a", "`knows"))
+    g.toMermaid shouldBe
+      """flowchart LR
+        |  n0["#96;a (Person)"]
+        |  n0 -->|"#96;knows"| n0""".stripMargin
+  }
+
+  it should "keep a directive in an id or a relationship from changing how the diagram is drawn" in {
+    val directive = "%%{init: {'theme':'forest'}}%%"
+    val g         = graph(Node(directive, "Person"))(Edge(directive, directive, directive))
+    g.toMermaid shouldBe
+      s"""flowchart LR
+         |  n0["#37;#37;{init: {'theme':'forest'}}#37;#37; (Person)"]
+         |  n0 -->|"#37;#37;{init: {'theme':'forest'}}#37;#37;"| n0""".stripMargin
+  }
+
+  it should "draw an empty relationship without a label" in {
+    val g = graph(alice, acme)(Edge("alice", "acme", ""))
+    g.toMermaid shouldBe
+      """flowchart LR
+        |  n0["acme (Organization)"]
+        |  n1["alice (Person)"]
+        |  n1 --> n0""".stripMargin
+  }
+
+  it should "keep two ids that differ only in a line break apart in DOT" in {
+    val g = graph(Node("a\nb", "Person"), Node("a\rb", "Person"))()
+    g.toDot shouldBe
+      """digraph G {
+        |  n0 [label="a\nb (Person)"];
+        |  n1 [label="a\nb (Person)"];
         |}""".stripMargin
   }
 }
