@@ -37,6 +37,25 @@ class PIIPatternsIbanSpec extends AnyFlatSpec with Matchers {
       "iban [REDACTED_IBAN] thanks"
   }
 
+  it should "find an account that a group of four before it would have swallowed" in {
+    // A grouped match takes up to seven more groups, so it can run into the account after it. None of these may be
+    // left unmasked (#4562).
+    found("ES91 2100 0418 4502 0005 1332 DE89 3704 0044 0532 0130 00") shouldBe Seq(
+      "ES91 2100 0418 4502 0005 1332",
+      "DE89 3704 0044 0532 0130 00"
+    )
+    found("ES91 2100 0418 4502 0005 1332 ES91 2100 0418 4502 0005 1332 ES91 2100 0418 4502 0005 1332") shouldBe Seq(
+      "ES91 2100 0418 4502 0005 1332",
+      "ES91 2100 0418 4502 0005 1332",
+      "ES91 2100 0418 4502 0005 1332"
+    )
+    found("AB12 3456 DE89 3704 0044 0532 0130 00") shouldBe Seq("DE89 3704 0044 0532 0130 00")
+    found("ES91 2100 0418 4502 0005 1332\tDE89 3704 0044 0532 0130 00") shouldBe Seq(
+      "ES91 2100 0418 4502 0005 1332",
+      "DE89 3704 0044 0532 0130 00"
+    )
+  }
+
   it should "not find an IBAN whose check digits are wrong" in {
     found("DE88 3704 0044 0532 0130 00") shouldBe empty
     found("DE88370400440532013000") shouldBe empty

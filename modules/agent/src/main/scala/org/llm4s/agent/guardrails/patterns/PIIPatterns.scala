@@ -217,9 +217,36 @@ object PIIPatterns {
        * prefix that ends at a group boundary and passes, and dropped when there is none.
        */
       override def findAll(text: String): Seq[PIIMatch] =
-        super
-          .findAll(text)
-          .flatMap(m => validated(text, m.startIndex, m.endIndex))
+        MatchView
+          .spans(text)(acceptedSpans)
+          .map((start, end) => PIIMatch(this, text.substring(start, end), start, end))
+
+      /**
+       * The spans of `text` whose check digits pass, each the longest valid prefix of a match.
+       *
+       * A match that fails is not resumed after its end: the grouped shape runs into the account that follows it, so
+       * resuming there would skip the account it ran over. A failed match resumes just after its first group, and an
+       * accepted one after its own end, so the scan always moves forward; a match is at most 43 characters long, so
+       * the time stays linear in the length of the text (#4562).
+       */
+      private def acceptedSpans(text: String): Iterator[(Int, Int)] = {
+        val matcher = pattern.pattern.matcher(text)
+        val found   = Vector.newBuilder[(Int, Int)]
+        var pos     = 0
+        while (pos < text.length) {
+          matcher.region(pos, text.length)
+          if (matcher.find()) {
+            validated(text, matcher.start, matcher.end) match {
+              case Some(m) =>
+                found += ((m.startIndex, m.endIndex))
+                pos = m.endIndex
+              case None =>
+                pos = matcher.start + 4
+            }
+          } else pos = text.length
+        }
+        found.result().iterator
+      }
 
       private def validated(text: String, start: Int, end: Int): Option[PIIMatch] =
         (end to (start + 15) by -1)
