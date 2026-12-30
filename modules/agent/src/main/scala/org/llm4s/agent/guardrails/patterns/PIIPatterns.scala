@@ -224,25 +224,22 @@ object PIIPatterns {
       /**
        * The spans of `text` whose check digits pass, each the longest valid prefix of a match.
        *
-       * A match that fails is not resumed after its end: the grouped shape runs into the account that follows it, so
-       * resuming there would skip the account it ran over. A failed match resumes just after its first group, and an
-       * accepted one after its own end, so the scan always moves forward; a match is at most 43 characters long, so
-       * the time stays linear in the length of the text (#4562).
+       * The scan never resumes after a match's end, accepted or not: the grouped shape runs into the account that
+       * follows, and a longer span passes the check digits by chance about once in 97 times, so resuming at its end
+       * would leave the account it ran over partly unmasked. Both cases resume just after the first group instead,
+       * and `MatchView.spans` merges the spans that then overlap, so the scan always moves forward, every account is
+       * found whole, and the time stays linear in the length of the text: a match is at most 43 characters long
+       * (#4562).
        */
       private def acceptedSpans(text: String): Iterator[(Int, Int)] = {
         val matcher = pattern.pattern.matcher(text)
-        val found   = Vector.newBuilder[(Int, Int)]
-        var pos     = 0
+        val found = Vector.newBuilder[(Int, Int)]
+        var pos   = 0
         while (pos < text.length) {
           matcher.region(pos, text.length)
           if (matcher.find()) {
-            validated(text, matcher.start, matcher.end) match {
-              case Some(m) =>
-                found += ((m.startIndex, m.endIndex))
-                pos = m.endIndex
-              case None =>
-                pos = matcher.start + 4
-            }
+            validated(text, matcher.start, matcher.end).foreach(m => found += ((m.startIndex, m.endIndex)))
+            pos = matcher.start + 4
           } else pos = text.length
         }
         found.result().iterator

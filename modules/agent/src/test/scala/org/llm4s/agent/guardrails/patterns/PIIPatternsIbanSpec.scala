@@ -56,6 +56,15 @@ class PIIPatternsIbanSpec extends AnyFlatSpec with Matchers {
     )
   }
 
+  it should "mask the account a longer valid prefix ran over, whole" in {
+    // The first match is `ES17 3877 9096 1822 8576 2536 ES02 0714`: it passes the check digits by chance and takes
+    // the start of the second account with it, so the scan goes on after the first group and finds that account too.
+    val text = "ES17 3877 9096 1822 8576 2536 ES02 0714 8978 3446 6829 1012"
+    // The two spans overlap, so they are masked as one: what matters is that nothing of either account is left.
+    found(text) shouldBe Seq(text)
+    PIIMasker(Seq(PIIType.Iban)).transform(text) shouldBe "[REDACTED_IBAN]"
+  }
+
   it should "not find an IBAN whose check digits are wrong" in {
     found("DE88 3704 0044 0532 0130 00") shouldBe empty
     found("DE88370400440532013000") shouldBe empty
