@@ -137,6 +137,26 @@ An edge is identified by its source, target and relationship type (`edge.key`), 
 
 To record two facts of one kind between the same nodes, such as two employment periods, give them different relationship types or keep both in one edge's properties.
 
+### Visualise a graph
+
+`graph.toMermaid` and `graph.toDot` render a graph as text for a diagram tool, so you can look at what an extraction produced:
+
+```scala
+import org.llm4s.knowledgegraph.{Edge, Graph, Node}
+
+val graph = Graph.empty.addNode(Node("alice", "Person")).addNode(Node("acme", "Organization")).addEdge(Edge("alice", "acme", "WORKS_FOR"))
+println(graph.toMermaid)
+```
+
+```text
+flowchart LR
+  n0["acme (Organization)"]
+  n1["alice (Person)"]
+  n1 -->|"WORKS_FOR"| n0
+```
+
+Both formats are deterministic: nodes come out in id order, so two graphs with the same nodes and the same edge list give the same text, and edges come out in the order they were added. Node properties are not rendered - they may be large or sensitive. In Mermaid each node is aliased `n0`, `n1`, ... and the characters that could break a quoted label - `#`, `&`, `"`, `<` and `>` - are written as Mermaid entity codes, with line breaks turned into spaces; in DOT every quoted string has `\` and `"` escaped and line breaks turned into `\n`. An edge whose source or target is not a node of the graph is skipped rather than drawn to a made-up node.
+
 ### Write and read a large graph
 
 `store.upsertAll(graph)` writes a whole `Graph`: its nodes, then its edges, with repeated edges combined first as `Graph.merge` combines them. An edge may end at a node of the graph or one already in the store. The in-memory, JSON, Neo4j and PostgreSQL stores write all or nothing: one atomic update, one file write, one Neo4j transaction that sends the rows in `UNWIND` batches, or one PostgreSQL transaction that sends them in JDBC batches. A store that keeps the trait's default checks every relationship type and edge end first, then writes one element at a time. `KnowledgeGraphGenerator` writes each extracted graph this way.

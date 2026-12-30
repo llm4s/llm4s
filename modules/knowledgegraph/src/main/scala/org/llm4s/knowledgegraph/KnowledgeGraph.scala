@@ -94,6 +94,12 @@ case class Graph(
     byNode.view.mapValues(_.toList).toMap
   }
 
+  /** This graph as a Mermaid `flowchart LR`; see [[GraphDiagrams]] for the ordering and escaping rules. */
+  def toMermaid: String = GraphDiagrams.mermaid(this)
+
+  /** This graph as a Graphviz `digraph`; see [[GraphDiagrams]] for the ordering and escaping rules. */
+  def toDot: String = GraphDiagrams.dot(this)
+
   /**
    * Validates graph integrity - ensures all edge endpoints exist in node set.
    * @return Right(()) if valid, Left(error) if invalid
