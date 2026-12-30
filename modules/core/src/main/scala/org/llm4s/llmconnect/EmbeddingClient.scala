@@ -7,7 +7,7 @@ import org.llm4s.llmconnect.model.{ EmbeddingRequest, EmbeddingResponse }
 import org.llm4s.llmconnect.provider.EmbeddingProvider
 import org.llm4s.llmconnect.spi.{ EmbeddingBuildContext, ProviderRegistry }
 import org.llm4s.model.ModelRegistryService
-import org.llm4s.trace.{ TraceAttributeNames, TraceEvent, TraceScope, TraceSpan, Tracing }
+import org.llm4s.trace.{ TraceAttributeNames, TraceEvent, TraceScope, TraceSpan, Tracing, UsageAccounting }
 import org.llm4s.types.ProviderModelTypes.ProviderId
 import org.llm4s.types.Result
 import org.slf4j.LoggerFactory
@@ -61,8 +61,17 @@ final class EmbeddingClient private (
     tracer.foreach { t =>
       val at = Instant.now()
       // under the caller's span, when it set one (a RAG query's embedding stage, #4416): a child of it, named for the
-      // call's end; a failed call under the scope's failure parent, as TracingLLMClient places its events
-      val parentSpan = if (result.isRight) TraceScope.current else TraceScope.failureParent
+      // call's end; a failed call under the scope's failure parent, as TracingLLMClient places its events. Inside an
+      // agent's model step the scope's span is emitted only if the step commits, so every call goes under the
+      // failure parent, the run's span, which exists either way; its usage stays on it, as the step's chat span
+      // reports only the model call's tokens
+      val inModelStep = TraceScope.deferredFor.isDefined
+      val parentSpan  = if (result.isRight && !inModelStep) TraceScope.current else TraceScope.failureParent
+      // a part of our tracer the agent's tracer does not reach never receives the run's span: it gets the events
+      // unplaced (#3459)
+      val accountedBy = TraceScope.usageAccountedBy
+      def emit(event: TraceEvent): Unit =
+        accountedBy.fold(t.traceEvent(event))(UsageAccounting.route(t, event, _)(identity)): Unit
       val placed = parentSpan.map { parent =>
         TraceSpan(
           parent.spanFor(s"llm4s.embedding/${at.toEpochMilli}/${System.nanoTime()}"),
@@ -73,7 +82,7 @@ final class EmbeddingClient private (
       result match {
         case Right(response) =>
           response.usage.foreach { usage =>
-            t.traceEvent(
+            emit(
               TraceEvent.EmbeddingUsageRecorded(
                 usage = usage,
                 model = model,
@@ -89,7 +98,7 @@ final class EmbeddingClient private (
             // Try to calculate and emit cost, under the call when it is placed
             service.lookup(model).foreach { meta =>
               meta.pricing.estimateCost(usage.promptTokens, 0).foreach { cost =>
-                t.traceEvent(
+                emit(
                   TraceEvent.CostRecorded(
                     costUsd = cost,
                     model = model,
@@ -104,7 +113,7 @@ final class EmbeddingClient private (
             }
           }
         case Left(error) =>
-          t.traceEvent(
+          emit(
             TraceEvent.ErrorOccurred(
               error.message,
               error.getClass.getSimpleName,

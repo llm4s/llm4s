@@ -5,17 +5,18 @@ import org.llm4s.llmconnect.config.EmbeddingModelConfig
 import org.llm4s.llmconnect.model.{ EmbeddingRequest, EmbeddingResponse, EmbeddingUsage }
 import org.llm4s.llmconnect.provider.EmbeddingProvider
 import org.llm4s.model.{ ModelRegistryService, ModelRegistryTestSupport }
-import org.llm4s.trace.{ TraceContext, TraceEvent, TraceScope, Tracing }
+import org.llm4s.trace.{ TraceContext, TraceEvent, TraceScope, TracingComposer, Tracing }
 import org.llm4s.types.ProviderModelTypes.ModelName
 import org.llm4s.types.Result
 import org.scalatest.flatspec.AnyFlatSpec
+import org.scalatest.LoneElement
 import org.scalatest.matchers.should.Matchers
 
 import java.util.concurrent.ConcurrentLinkedQueue
 import scala.jdk.CollectionConverters.*
 
 /** An embedding call made inside a `TraceScope` is placed in the scope's trace (#4416). */
-class EmbeddingClientTraceScopeSpec extends AnyFlatSpec with Matchers {
+class EmbeddingClientTraceScopeSpec extends AnyFlatSpec with Matchers with LoneElement {
 
   private given ModelRegistryService = ModelRegistryTestSupport.defaultService()
 
@@ -40,6 +41,13 @@ class EmbeddingClientTraceScopeSpec extends AnyFlatSpec with Matchers {
 
   private val stage = TraceContext.rootFor("query").spanFor("rag.embedding")
   private val root  = TraceContext.rootFor("query")
+
+  // an agent's model step (#2950): its chat span is emitted only if the step commits
+  private val run  = TraceContext.rootFor("agent-run")
+  private val step = run.spanFor("chat")
+
+  private def inModelStep(client: EmbeddingClient, agent: Tracing): Unit =
+    TraceScope.deferred(step, run, "run-embed", agent)(client.embed(request)): Unit
 
   private def traced(provider: EmbeddingProvider)(call: EmbeddingClient => Unit): Seq[TraceEvent] = {
     val tracing = new Recording
@@ -93,5 +101,48 @@ class EmbeddingClientTraceScopeSpec extends AnyFlatSpec with Matchers {
     }
     val spans = events.collect { case e: TraceEvent.EmbeddingUsageRecorded => e.span.get.context.spanId }
     spans.distinct should have size 2
+  }
+
+  it should "place a call inside an agent's model step under the run, with its usage, at once" in {
+    val tracing = new Recording
+    inModelStep(EmbeddingClient(answering).withTracing(tracing), tracing)
+    // nothing is held: the call is in the trace whether or not the step commits
+    val embedded = tracing.all.collect { case e: TraceEvent.EmbeddingUsageRecorded => e }.loneElement
+    embedded.span.flatMap(_.parent) shouldBe Some(run)
+    // the step's chat span reports the model call's tokens, never the embedding's
+    embedded.usage shouldBe usage
+    val cost = tracing.all.collect { case e: TraceEvent.CostRecorded => e }.loneElement
+    cost.span.flatMap(_.parent) shouldBe embedded.span.map(_.context)
+  }
+
+  it should "place a failed call inside an agent's model step under the run" in {
+    val tracing = new Recording
+    inModelStep(EmbeddingClient(failing).withTracing(tracing), tracing)
+    tracing.all.collect { case e: TraceEvent.ErrorOccurred => e }.loneElement.span.flatMap(_.parent) shouldBe Some(run)
+  }
+
+  it should "send a part the agent's tracer does not reach the call unplaced, as a traced chat client does" in {
+    val agent = new Recording
+    val other = new Recording
+    val both  = TracingComposer.combine(agent, other)
+    inModelStep(EmbeddingClient(answering).withTracing(both), agent)
+    // the agent's own backend has the run's span: the call is placed under it
+    agent.all.collect { case e: TraceEvent.EmbeddingUsageRecorded => e }.loneElement.span.flatMap(_.parent) shouldBe
+      Some(run)
+    agent.all.collect { case e: TraceEvent.CostRecorded => e }.loneElement.span should not be empty
+    // a second backend never receives the run's span: unplaced, with the usage, which nothing else reports
+    val unplaced = other.all.collect { case e: TraceEvent.EmbeddingUsageRecorded => e }.loneElement
+    unplaced.span shouldBe None
+    unplaced.usage shouldBe usage
+    other.all.collect { case e: TraceEvent.CostRecorded => e }.loneElement.span shouldBe None
+
+    val failedAgent = new Recording
+    val failedOther = new Recording
+    inModelStep(
+      EmbeddingClient(failing).withTracing(TracingComposer.combine(failedAgent, failedOther)),
+      failedAgent
+    )
+    failedAgent.all.collect { case e: TraceEvent.ErrorOccurred => e }.loneElement.span should not be empty
+    failedOther.all.collect { case e: TraceEvent.ErrorOccurred => e }.loneElement.span shouldBe None
   }
 }

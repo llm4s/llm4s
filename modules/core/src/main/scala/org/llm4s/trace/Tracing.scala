@@ -401,7 +401,7 @@ private class TransformedTracing(underlying: Tracing, transform: TraceEvent => T
  * the wrapper's own step, one part at a time. A wrapper of an application's own has no such step: it is handed one
  * event for all its parts ([[whole]]). A filter is taken to pass the run's span: its predicate is not asked.
  */
-private[trace] object UsageAccounting {
+private[llm4s] object UsageAccounting {
 
   /** Whether an event traced to `tracer` reaches `part`: it is `part`, or wraps it ([[Tracing.parts]]). */
   def reaches(tracer: Tracing, part: Tracing): Boolean = reaches(tracer, part, Nil)
@@ -468,9 +468,11 @@ private[trace] object UsageAccounting {
 
   /** `event` on its own, for a tracer that never receives the span it was placed under. */
   private def unplaced(event: TraceEvent): TraceEvent = event match {
-    case completion: TraceEvent.CompletionReceived => completion.withSpan(None)
-    case error: TraceEvent.ErrorOccurred           => error.withSpan(None)
-    case other                                     => other
+    case completion: TraceEvent.CompletionReceived    => completion.withSpan(None)
+    case error: TraceEvent.ErrorOccurred              => error.withSpan(None)
+    case embedding: TraceEvent.EmbeddingUsageRecorded => embedding.withSpan(None)
+    case cost: TraceEvent.CostRecorded                => cost.withSpan(None)
+    case other                                        => other
   }
 }
 

@@ -61,7 +61,7 @@ object TraceScope {
   def usageAccountedElsewhere: Boolean = parent.get().exists(_.accounted)
 
   /** The tracer that reports the usage of a call on this thread, when the scope names one: an agent's model step. */
-  private[trace] def usageAccountedBy: Option[Tracing] = parent.get().filter(_.accounted).flatMap(_.accountedBy)
+  private[llm4s] def usageAccountedBy: Option[Tracing] = parent.get().filter(_.accounted).flatMap(_.accountedBy)
 
   /** Whether the scope says the usage of a call on this thread is reported elsewhere for every tracer. */
   private[trace] def usageAccountedEverywhere: Boolean = parent.get().exists(s => s.accounted && s.accountedBy.isEmpty)
@@ -100,7 +100,7 @@ object TraceScope {
     within(Scope(span, onFailure, accounted = true, Some(accountedBy), Some(run)))(body)
 
   /** The run a completion on this thread is held for, when an agent's model step runs it. */
-  private[trace] def deferredFor: Option[(String, TraceContext)] =
+  private[llm4s] def deferredFor: Option[(String, TraceContext)] =
     parent.get().flatMap(s => s.deferredFor.map(_ -> s.span))
 
   /**
