@@ -3084,7 +3084,9 @@ lazy val it = (project in file("modules/it"))
     // VaultApiKeyProviderSpec (#2479), a @Docker suite against Vault in dev mode
     secretsVault % Test,
     // AwsSecretsManagerApiKeyProviderIntegrationSpec (#2479), a @Docker suite against moto's Secrets Manager
-    secretsAws % Test
+    secretsAws % Test,
+    // JCheckpointersPostgresSpec (#4499), a @Docker suite: a Java agent's conversations on the pgvector service
+    javaApi % Test
   )
   .settings(
     name := "llm4s-it",
@@ -3370,7 +3372,10 @@ lazy val javaApi = (project in file("modules/java-api"))
     ollama           % "optional",
     gemini           % "optional",
     openaiCompatible % "optional",
-    providerTestkit  % Test
+    providerTestkit  % Test,
+    // JCheckpointersSpec (#4499): the stores JCheckpointers finds on an application's classpath
+    agentCheckpointSqlite   % Test,
+    agentCheckpointPostgres % Test
   )
   .settings(
     name := "llm4s-java-api",

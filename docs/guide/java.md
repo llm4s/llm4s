@@ -349,6 +349,7 @@ complete Gradle project.
 The snippets below leave out their imports. Together they use these:
 
 ```java
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
@@ -361,6 +362,8 @@ import java.util.concurrent.Flow;
 import org.llm4s.javaapi.CompletionStream;
 import org.llm4s.javaapi.ConversationBuilder;
 import org.llm4s.javaapi.FakeLlmClient;
+import org.llm4s.javaapi.JCheckpointStore;
+import org.llm4s.javaapi.JCheckpointers;
 import org.llm4s.javaapi.JCircuitBreaker;
 import org.llm4s.javaapi.JCompletion;
 import org.llm4s.javaapi.JCompletionOptions;
@@ -827,6 +830,46 @@ throws: a `null` argument, an invalid guardrail or window (`length(5, 1)`, `last
 with one name is a failed result of `build()`. For what it does not set - approvals, handoffs, subagents, another
 runtime - build the agent with the Scala `Agent.builder` and wrap it with `Llm4s.wrapAgent`. From Kotlin, the
 [`agent { ... }` block](#an-agent-block) sets the same, `maxSteps`, `checkpointer` and `tracing` included.
+
+## A conversation that survives a restart
+
+An agent keeps its conversations in memory, so they are gone when the process stops. `JCheckpointers` opens a store that
+keeps them ([#4499](https://github.com/llm4s/llm4s/issues/4499)), and `run(threadId, query)` continues one by its id.
+Here `file` is the `Path` of a SQLite file, created the first time:
+
+```java
+try (JCheckpointStore store = JCheckpointers.sqlite(file).get()) {
+    JAgent agent = Llm4s.agentBuilder("support", client)
+        .checkpointer(store.checkpointer())
+        .build()
+        .get();
+    JAgentResult result = agent.run("customer-42", "What did I ask you before?").get();
+    System.out.println(result.answer().orElseThrow());
+}
+```
+
+The id is yours to choose. The first `run` with it starts the conversation and every later one continues it, in this
+process or the next; `forget("customer-42")` deletes it. A service opens the store once, when it starts, and closes it
+when it stops.
+
+| Store | Dependency to add | Shared by |
+|---|---|---|
+| `JCheckpointers.sqlite(file)` | `org.llm4s:llm4s-agent-checkpoint-sqlite_3` | the processes of one machine |
+| `JCheckpointers.postgres(jdbcUrl, user, password)`, or with a `schema` too | `org.llm4s:llm4s-agent-checkpoint-postgres_3` | several machines |
+
+- **One turn at a time.** A second turn on a conversation that is still running one is refused (`GraphError.ThreadBusy`).
+- **A turn that did not finish** - its model call failed, or the process was stopped - is kept too, and a new turn is
+  refused until you settle it (`GraphError.IncompleteRun`): `recover(threadId)` finishes it, `abandon(threadId)` closes
+  it. After a process was killed, `recover` is refused as busy for up to 30 seconds, until the dead process's
+  [claim](agents/checkpointer-claims) on the conversation expires.
+- **A turn that waits** for an approval or an answer is kept as well, also over a restart. `resume(threadId, answers)`
+  continues it; until then a new turn and `recover` are refused (`GraphError.PendingInterrupts`).
+- **The files and tables** are the ones the agent guide describes: [SQLite](agents/sqlite-checkpointer),
+  [PostgreSQL](agents/postgres-checkpointer). They hold the messages as they are, unless you
+  [encrypt them](agents/checkpoint-encryption).
+
+An AI service keeps the conversations of its `@MemoryId` methods apart from these, in a `ChatMemoryStore`
+([Java AI services](java-ai-services#memory)).
 
 ## The Kotlin DSL
 
