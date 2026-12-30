@@ -1,6 +1,6 @@
 package org.llm4s.agent.memory
 
-import org.llm4s.llmconnect.LLMClient
+import org.llm4s.llmconnect.{ JsonReply, LLMClient }
 import org.llm4s.llmconnect.model._
 import org.llm4s.types.Result
 import org.llm4s.util.BoundedJson
@@ -349,15 +349,35 @@ final case class LLMMemoryManager(
        |
        |Return JSON array only."""
 
-  private def normalizeJsonPayload(raw: String): String =
-    raw.trim
-      .stripPrefix("```json")
-      .stripPrefix("```")
-      .stripSuffix("```")
-      .trim
+  /**
+   * The JSON array of entities in a model's reply, found as `JsonReply` finds JSON: a reply that is an array is read as
+   * it is, and otherwise the first array holding an object is taken, passing over a code fence, the text around it and
+   * other arrays, such as the citation `[1]`. Failing that, an empty array says there are no entities. When there is
+   * none of these, text that is no array, so the caller reports it.
+   */
+  private def entityPayload(raw: String): String = {
+    def arrayIn(json: String) = BoundedJson.read(json).toOption.flatMap(_.arrOpt)
+
+    @scala.annotation.tailrec
+    def loop(text: String, passOver: Int, empty: Option[String]): String = {
+      val json = JsonReply.extractOf(text, '[')
+      arrayIn(json) match {
+        case Some(values) if values.exists(_.objOpt.isDefined) => json
+        case Some(values) if passOver > 0 =>
+          val rest = text.substring(text.indexOf(json) + json.length)
+          loop(rest, passOver - 1, empty.orElse(Option.when(values.isEmpty)(json)))
+        case Some(_) => empty.getOrElse("")
+        case None    => empty.getOrElse(json)
+      }
+    }
+
+    // looking for an object finds an array only when the whole reply is one
+    val whole = JsonReply.extractOf(raw, '{')
+    if (arrayIn(whole).isDefined) whole else loop(raw, passOver = 16, empty = None)
+  }
 
   private def parseEntityArray(raw: String): Result[Seq[Obj]] = {
-    val payload = normalizeJsonPayload(raw)
+    val payload = entityPayload(raw)
     // The payload is model text: a document nested more than 512 levels deep is refused before it is
     // parsed, since a value that deep overflows the stack of whatever renders it (#1562).
     BoundedJson
