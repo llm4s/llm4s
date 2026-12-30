@@ -11,9 +11,12 @@ import org.llm4s.vectorstore.{ KeywordDocument, KeywordIndex, KeywordIndexStats,
  * (#4419, #4598).
  *
  * Give it an index of its own, never the vector store's: `RedisKeywordIndex(config.withIndex("docs-keywords"))`. An
- * index that is not a keyword index (one holding vectors) is refused with a [[org.llm4s.error.ConfigurationError]].
+ * index that is not a keyword index (one holding vectors) is refused with a [[org.llm4s.error.ConfigurationError]] by
+ * every write and delete, `clear()` included, so the vector store's index and records are never touched through it.
  *
- * Each document is a hash at `<keyPrefix><id>` (see [[RedisConfig#effectivePrefix]]) holding its `id`, its `content`
+ * Each document is a hash at `llm4s-keyword-index:<keyPrefix><id>` (see [[RedisConfig#effectivePrefix]]): the fixed
+ * namespace in front keeps its keys apart from a [[RedisVectorStore]]'s, even when the two share a `keyPrefix` or one
+ * index's prefix covers the other's, so writing a chunk's keywords never replaces its vector. It holds its `id`, its `content`
  * and `metadata` as written (neither indexed), and what is searched: `terms`, the content's words (`TEXT`, English
  * stemming, no stopwords), `grams`, the bigrams of its Han, Hiragana, Katakana and Hangul runs (see
  * `RedisKeywordText`), and the metadata tags [[RedisVectorStore]] writes, so a filter selects the same chunks in both
@@ -40,7 +43,7 @@ final class RedisKeywordIndex private (
   import RedisQueries.{ entryTag, keyTag, metadataFrom, metadataJson, text, translate, globLiteral, Separator }
   import RedisVectorStore.{ command, fieldMap, isIndexMissing, searchTotal }
 
-  private val prefix   = config.effectivePrefix
+  private val prefix   = keyPrefix(config)
   private val commands = new RedisCommands(connection, "redis-keyword-index")
   import commands.{ parse, refused, run }
 
@@ -86,13 +89,14 @@ final class RedisKeywordIndex private (
 
   override def deleteBatch(ids: Seq[String]): Result[Unit] =
     if (ids.isEmpty) Right(())
-    else run("delete", command("DEL", ids.map(key)*)).map(_ => ())
+    else checkIndex().flatMap(_ => run("delete", command("DEL", ids.map(key)*)).map(_ => ()))
 
   override def deleteByPrefix(idPrefix: String): Result[Long] =
-    commands.scanAndDelete(s"${globLiteral(prefix + idPrefix)}*")
+    checkIndex().flatMap(_ => commands.scanAndDelete(s"${globLiteral(prefix + idPrefix)}*"))
 
   override def clear(): Result[Unit] =
     for {
+      _       <- checkIndex()
       dropped <- connection.execute(command("FT.DROPINDEX", config.index))
       _ <- dropped match {
         case RedisReply.Error(message) if !isIndexMissing(message) => Left(refused("clear", message))
@@ -175,11 +179,14 @@ final class RedisKeywordIndex private (
     }
 
   override def count(): Result[Long] =
-    connection.execute(command("FT.SEARCH", config.index, "*", "LIMIT", "0", "0", "DIALECT", "2")).flatMap {
-      case RedisReply.Error(message) if isIndexMissing(message) => Right(0L)
-      case RedisReply.Error(message)                            => Left(refused("count", message))
-      case reply                                                => parse("count")(searchTotal(reply))
-    }
+    // TIMEOUT 0: past the server's time limit it would answer with the documents counted so far, as if all (#4444)
+    connection
+      .execute(command("FT.SEARCH", config.index, "*", "LIMIT", "0", "0", "TIMEOUT", "0", "DIALECT", "2"))
+      .flatMap {
+        case RedisReply.Error(message) if isIndexMissing(message) => Right(0L)
+        case RedisReply.Error(message)                            => Left(refused("count", message))
+        case reply                                                => parse("count")(searchTotal(reply))
+      }
 
   override def stats(): Result[KeywordIndexStats] = count().map(total => KeywordIndexStats(totalDocuments = total))
 
@@ -197,16 +204,26 @@ final class RedisKeywordIndex private (
    * invisible to every search (#3025).
    */
   private def ensureIndex(): Result[Unit] =
-    connection.execute(command("FT.INFO", config.index)).flatMap {
-      case RedisReply.Error(message) if isIndexMissing(message) =>
+    indexExists().flatMap {
+      case true => Right(())
+      case false =>
         connection.execute(command("FT.CREATE", createIndex(config)*)).flatMap {
           // another writer may have created it between the check and this command: the same outcome
           case RedisReply.Error(message) if !message.toLowerCase(java.util.Locale.ROOT).contains("already exists") =>
             Left(refused("create index", message))
           case _ => Right(())
         }
-      case RedisReply.Error(message)      => Left(refused("index info", message))
-      case reply if isKeywordIndex(reply) => Right(())
+    }
+
+  /** Refuses an index that is not a keyword index, before a delete; one that does not exist is fine. */
+  private def checkIndex(): Result[Unit] = indexExists().map(_ => ())
+
+  /** Whether the index exists: refused with a `ConfigurationError` when it is not a keyword index. */
+  private def indexExists(): Result[Boolean] =
+    connection.execute(command("FT.INFO", config.index)).flatMap {
+      case RedisReply.Error(message) if isIndexMissing(message) => Right(false)
+      case RedisReply.Error(message)                            => Left(refused("index info", message))
+      case reply if isKeywordIndex(reply)                       => Right(true)
       case _ =>
         Left(
           ConfigurationError(
@@ -245,9 +262,15 @@ object RedisKeywordIndex {
   private[redis] val CharsPerWord: Int    = 6
   private[redis] val MinSnippetWords: Int = 3
 
+  /** What every key of a keyword index starts with, ahead of its config's prefix: none of a vector store's has it. */
+  private[redis] val KeyNamespace: String = "llm4s-keyword-index:"
+
+  /** The prefix of every document's key: [[KeyNamespace]], then the config's [[RedisConfig#effectivePrefix]]. */
+  private[redis] def keyPrefix(config: RedisConfig): String = KeyNamespace + config.effectivePrefix
+
   /** The `FT.CREATE` arguments, after the command name. */
   private[redis] def createIndex(config: RedisConfig): Seq[String] =
-    Seq(config.index, "ON", "HASH", "PREFIX", "1", config.effectivePrefix, "STOPWORDS", "0", "SCHEMA") ++
+    Seq(config.index, "ON", "HASH", "PREFIX", "1", keyPrefix(config), "STOPWORDS", "0", "SCHEMA") ++
       Seq(TermsField, "TEXT") ++
       Seq(GramsField, "TEXT", "NOSTEM") ++
       Seq(RedisQueries.TagsField, "TAG", "SEPARATOR", RedisQueries.Separator, "CASESENSITIVE") ++

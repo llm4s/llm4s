@@ -93,12 +93,12 @@ class RedisKeywordIndexSpec extends AnyFlatSpec with Matchers with EitherValues 
     val (fake, index) = fresh()
     index.index(KeywordDocument("d1", "A “state-of-the-art” compiler, 日本語", Map("lang" -> "en"))).value
     fake.named("FT.CREATE").loneElement shouldBe
-      Seq("FT.CREATE", "kw", "ON", "HASH", "PREFIX", "1", "kw:", "STOPWORDS", "0", "SCHEMA") ++
+      Seq("FT.CREATE", "kw", "ON", "HASH", "PREFIX", "1", "llm4s-keyword-index:kw:", "STOPWORDS", "0", "SCHEMA") ++
       Seq("terms", "TEXT", "grams", "TEXT", "NOSTEM") ++
       Seq("meta_tags", "TAG", "SEPARATOR", ",", "CASESENSITIVE", "meta_keys", "TAG", "SEPARATOR", ",", "CASESENSITIVE")
-    fake.named("DEL").loneElement shouldBe Seq("DEL", "kw:d1")
+    fake.named("DEL").loneElement shouldBe Seq("DEL", "llm4s-keyword-index:kw:d1")
     val hash = fake.named("HSET").loneElement
-    hash.take(2) shouldBe Seq("HSET", "kw:d1")
+    hash.take(2) shouldBe Seq("HSET", "llm4s-keyword-index:kw:d1")
     hash.drop(2).grouped(2).map(p => p(0) -> p(1)).toMap shouldBe Map(
       "id"        -> "d1",
       "content"   -> "A “state-of-the-art” compiler, 日本語",
@@ -178,33 +178,68 @@ class RedisKeywordIndexSpec extends AnyFlatSpec with Matchers with EitherValues 
     index.delete("a").value
     index.deleteBatch(Seq("b", "c")).value
     index.deleteBatch(Seq.empty).value
-    fake.named("DEL") shouldBe Seq(Seq("DEL", "kw:a"), Seq("DEL", "kw:b", "kw:c"))
+    fake.named("DEL") shouldBe Seq(
+      Seq("DEL", "llm4s-keyword-index:kw:a"),
+      Seq("DEL", "llm4s-keyword-index:kw:b", "llm4s-keyword-index:kw:c")
+    )
   }
 
   "deleteByPrefix" should "delete the keys with that literal prefix and say how many" in {
     val (fake, index) = fresh()
-    fake.enqueue("SCAN", scan("7", "kw:a*1", "kw:a*2"), scan("0", "kw:a*3"))
+    fake.enqueue(
+      "SCAN",
+      scan("7", "llm4s-keyword-index:kw:a*1", "llm4s-keyword-index:kw:a*2"),
+      scan("0", "llm4s-keyword-index:kw:a*3")
+    )
     fake.enqueue("DEL", RedisReply.Integer(2), RedisReply.Integer(1))
     index.deleteByPrefix("a*").value shouldBe 3L
-    fake.named("SCAN").map(_(3)) shouldBe Seq("kw:a\\**", "kw:a\\**")
+    fake.named("SCAN").map(_(3)) shouldBe Seq("llm4s-keyword-index:kw:a\\**", "llm4s-keyword-index:kw:a\\**")
   }
 
   it should "fail on an unexpected reply" in {
     val (fake, index) = fresh()
     fake.enqueue("SCAN", RedisReply.str("not a scan"))
     processingMessage(index.deleteByPrefix("a")) should include("unexpected reply")
-    fake.enqueue("SCAN", scan("0", "kw:a"))
+    fake.enqueue("SCAN", scan("0", "llm4s-keyword-index:kw:a"))
     fake.enqueue("DEL", RedisReply.str("OK"))
     processingMessage(index.deleteByPrefix("a")) should include("unexpected reply")
+  }
+
+  "delete, deleteBatch, deleteByPrefix and clear" should "refuse an index that is not a keyword index, deleting nothing" in {
+    val (fake, index) = fresh()
+    fake.respond { case Seq("FT.INFO", _*) => FakeRedis.info(3) }
+    Seq(index.delete("d1"), index.deleteBatch(Seq("d1", "d2")), index.deleteByPrefix("d"), index.clear()).foreach {
+      result => result.left.value shouldBe a[ConfigurationError]
+    }
+    fake.names.distinct shouldBe Seq("FT.INFO")
+  }
+
+  it should "fail with the server's message when the index cannot be read" in {
+    val (fake, index) = fresh()
+    fake.enqueue("FT.INFO", RedisReply.Error("ERR something"))
+    processingMessage(index.delete("d1")) should include("ERR something")
+    fake.named("DEL") shouldBe empty
+  }
+
+  "Keys" should "stay apart from a vector store's, even with the same keyPrefix" in {
+    val fake   = new FakeRedis
+    val shared = RedisConfig(index = "kw").withKeyPrefix("app:")
+    val index  = RedisKeywordIndex(shared, fake).value
+    index.index(KeywordDocument("d1", "x")).value
+    fake.named("HSET").loneElement(1) shouldBe "llm4s-keyword-index:app:d1"
+    fake.named("FT.CREATE").loneElement.slice(3, 7) shouldBe Seq("HASH", "PREFIX", "1", "llm4s-keyword-index:app:")
+    // a vector store over the same config writes app:d1, which no keyword index's key or prefix covers
+    RedisVectorStore(shared.withIndex("v"), new FakeRedis).value.config.effectivePrefix shouldBe "app:"
+    (keyPrefix(shared) should not).startWith("app:")
   }
 
   "clear" should "drop the index and delete every document, the index missing or not" in {
     val (fake, index) = fresh()
     fake.enqueue("FT.DROPINDEX", RedisReply.Error("Unknown index name"))
-    fake.enqueue("SCAN", scan("0", "kw:a"))
+    fake.enqueue("SCAN", scan("0", "llm4s-keyword-index:kw:a"))
     index.clear().value
-    fake.names shouldBe Seq("FT.DROPINDEX", "SCAN", "DEL")
-    fake.named("SCAN").loneElement(3) shouldBe "kw:*"
+    fake.names shouldBe Seq("FT.INFO", "FT.DROPINDEX", "SCAN", "DEL")
+    fake.named("SCAN").loneElement(3) shouldBe "llm4s-keyword-index:kw:*"
   }
 
   it should "fail when the server refuses to drop the index" in {
@@ -222,7 +257,10 @@ class RedisKeywordIndexSpec extends AnyFlatSpec with Matchers with EitherValues 
     val (fake, index) = withIndex()
     fake.enqueue(
       "FT.SEARCH",
-      scoredReply(("kw:b", 2.5, docFields("b", "beta", Map("k" -> "v"))), ("kw:a", 1.0, docFields("a", "alpha")))
+      scoredReply(
+        ("llm4s-keyword-index:kw:b", 2.5, docFields("b", "beta", Map("k" -> "v"))),
+        ("llm4s-keyword-index:kw:a", 1.0, docFields("a", "alpha"))
+      )
     )
     val results = index.search("alpha \"beta\"", 5).value
     results.map(r => (r.id, r.content, r.score, r.metadata, r.highlights)) shouldBe Seq(
@@ -269,7 +307,7 @@ class RedisKeywordIndexSpec extends AnyFlatSpec with Matchers with EitherValues 
     fake.enqueue(
       "FT.SEARCH",
       RedisReply.Error("Could not find the given scorer"),
-      scoredReply(("kw:a", 1.0, docFields("a", "alpha")))
+      scoredReply(("llm4s-keyword-index:kw:a", 1.0, docFields("a", "alpha")))
     )
     index.search("alpha", 5).value.map(_.id) shouldBe Seq("a")
     fake.named("FT.SEARCH").map(_(5)) shouldBe Seq("BM25STD", "BM25")
@@ -296,8 +334,12 @@ class RedisKeywordIndexSpec extends AnyFlatSpec with Matchers with EitherValues 
     fake.enqueue(
       "FT.SEARCH",
       scoredReply(
-        ("kw:a", 2.0, docFields("a", "the compiler.") :+ ("terms" -> RedisReply.str("the <b>compiler</b>"))),
-        ("kw:b", 1.0, docFields("b", "日本語") :+ ("terms"           -> RedisReply.str("")))
+        (
+          "llm4s-keyword-index:kw:a",
+          2.0,
+          docFields("a", "the compiler.") :+ ("terms" -> RedisReply.str("the <b>compiler</b>"))
+        ),
+        ("llm4s-keyword-index:kw:b", 1.0, docFields("b", "日本語") :+ ("terms" -> RedisReply.str("")))
       )
     )
     val results = index.searchWithHighlights("compiler", 5, snippetLength = 120).value
@@ -323,7 +365,7 @@ class RedisKeywordIndexSpec extends AnyFlatSpec with Matchers with EitherValues 
     fake.enqueue("HGETALL", fields(docFields("a", "alpha", Map("k" -> "v"))*))
     index.get("a").value shouldBe Some(KeywordDocument("a", "alpha", Map("k" -> "v")))
     index.get("missing").value shouldBe None
-    fake.named("HGETALL").map(_(1)) shouldBe Seq("kw:a", "kw:missing")
+    fake.named("HGETALL").map(_(1)) shouldBe Seq("llm4s-keyword-index:kw:a", "llm4s-keyword-index:kw:missing")
   }
 
   it should "read a hash missing its fields as an empty document under its key's id" in {
@@ -337,6 +379,8 @@ class RedisKeywordIndexSpec extends AnyFlatSpec with Matchers with EitherValues 
     index.count().value shouldBe 0L
     fake.enqueue("FT.SEARCH", RedisReply.Arr(Seq(RedisReply.Integer(4))), RedisReply.Arr(Seq(RedisReply.Integer(4))))
     index.count().value shouldBe 4L
+    // no server time limit: past it the server would answer with what it counted so far (#4444)
+    fake.named("FT.SEARCH").last.containsSlice(Seq("TIMEOUT", "0")) shouldBe true
     index.stats().value.totalDocuments shouldBe 4L
     fake.enqueue("FT.SEARCH", RedisReply.Error("ERR down"))
     processingMessage(index.count()) should include("ERR down")

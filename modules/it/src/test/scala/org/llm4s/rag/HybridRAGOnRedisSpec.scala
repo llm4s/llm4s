@@ -8,7 +8,7 @@ import org.llm4s.llmconnect.provider.EmbeddingProvider
 import org.llm4s.model.ModelRegistryService
 import org.llm4s.rag.loader.{ Document, DocumentLoaders }
 import org.llm4s.types.Result
-import org.llm4s.vectorstore.MetadataFilter
+import org.llm4s.vectorstore.{ KeywordDocument, MetadataFilter, VectorRecord }
 import org.llm4s.vectorstore.redis.{ RedisConfig, RedisKeywordIndex, RedisVectorStore }
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -105,14 +105,56 @@ class HybridRAGOnRedisSpec extends AnyFlatSpec with Matchers {
     }
   }
 
-  "A RedisKeywordIndex" should "refuse the vector store's own index as a keyword index" in {
+  /** The config of the Redis `REDIS_TEST_URL` names. */
+  private def baseConfig: RedisConfig = {
+    val url = sys.env.get("REDIS_TEST_URL").filter(_.nonEmpty)
+    Tier.require(url.isDefined, "REDIS_TEST_URL not set")
+    val uri = new URI(url.get)
+    RedisConfig(host = uri.getHost, port = if (uri.getPort > 0) uri.getPort else 6379)
+  }
+
+  "A RedisKeywordIndex" should "never replace a vector when both legs share a keyPrefix, or one prefix covers the other's" in {
+    val run    = System.nanoTime()
+    val shared = baseConfig.withKeyPrefix(s"app-$run:")
+    // the reviewer's two cases: the same explicit keyPrefix, and the indexes docs and docs:keywords
+    val pairs = Seq(
+      (shared.withIndex(s"v-$run"), shared.withIndex(s"k-$run")),
+      (baseConfig.withIndex(s"docs-$run"), baseConfig.withIndex(s"docs-$run:keywords"))
+    )
+    pairs.foreach { case (vectorConfig, keywordConfig) =>
+      val store    = ok(RedisVectorStore(vectorConfig))
+      val keywords = ok(RedisKeywordIndex(keywordConfig))
+      try {
+        ok(store.upsert(VectorRecord("d1", Array(1f, 0f), Some("hello"))))
+        ok(keywords.index(KeywordDocument("d1", "hello")))
+        ok(store.search(Array(1f, 0f), 5)).map(_.record.id) shouldBe Seq("d1")
+        ok(store.count()) shouldBe 1L
+        ok(keywords.count()) shouldBe 1L
+        ok(store.clear())
+        ok(keywords.get("d1")).map(_.content) shouldBe Some("hello")
+        ok(keywords.clear())
+      } finally {
+        Try(store.clear())
+        Try(keywords.clear())
+        store.close()
+        keywords.close()
+      }
+    }
+  }
+
+  it should "refuse the vector store's own index as a keyword index" in {
     val run               = System.nanoTime()
     val (store, keywords) = openIndexes(run)
     val sameIndex         = ok(RedisKeywordIndex(store.config))
     try {
-      ok(store.upsert(org.llm4s.vectorstore.VectorRecord("v1", Array(1f, 0f), Some("text"))))
-      sameIndex.index(org.llm4s.vectorstore.KeywordDocument("k1", "text")).left.map(_.message).left.getOrElse("") should
+      ok(store.upsert(VectorRecord("v1", Array(1f, 0f), Some("text"))))
+      sameIndex.index(KeywordDocument("k1", "text")).left.map(_.message).left.getOrElse("") should
         include("not a keyword index")
+      // and no delete or clear through it touches the vector store's records or index
+      Seq(sameIndex.delete("v1"), sameIndex.deleteBatch(Seq("v1")), sameIndex.deleteByPrefix("v"), sameIndex.clear())
+        .foreach(_.isLeft shouldBe true)
+      ok(store.get("v1")).map(_.id) shouldBe Some("v1")
+      ok(store.search(Array(1f, 0f), 5)).map(_.record.id) shouldBe Seq("v1")
     } finally {
       Try(store.clear())
       Seq(store).foreach(_.close())

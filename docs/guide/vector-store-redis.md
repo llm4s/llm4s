@@ -149,23 +149,29 @@ for {
 } yield RAG.builder().withVectorStore(store).withKeywordIndex(index)
 ```
 
-- **Documents**: each is a hash at `<keyPrefix><id>` holding the ID, the content and the metadata as written, which
+- **Documents**: each is a hash at `llm4s-keyword-index:<keyPrefix><id>`. The fixed namespace in front keeps the keys
+  apart from the vector store's, even when both configs share a `keyPrefix`, so indexing a chunk's keywords never
+  replaces its vector. A hash holds the ID, the content and the metadata as written, which
   `get` and search read back, and what is searched: `terms`, the content's words, `grams`, the two-character
   sequences of its Chinese, Japanese and Korean text, and the metadata tags the vector store writes, so a filter
   selects the same chunks in both legs. Re-indexing an ID replaces its document.
 - **Words**: llm4s cuts documents and queries into words itself, at any character that is not a letter, a digit, a
   combining mark or `_`, rather than leaving it to the server's tokenizer, which splits only at ASCII punctuation:
-  so a word in curly quotes or guillemets is found by the word alone. Words are matched without regard to case, with
-  English stemming and no stopwords. Han, Hiragana, Katakana and Hangul are written without spaces, so their text is
+  so a word in curly quotes or guillemets is found by the word alone. A run of `_` alone is no word. Words are
+  matched without regard to case (a query's are lower-cased by llm4s, since the server leaves `5E3` or `INF` as
+  typed), with English stemming and no stopwords. Han, Hiragana, Katakana and Hangul are written without spaces, so their text is
   indexed as overlapping character pairs, and a word anywhere inside it is found.
 - **Index**: created on the first write when it does not exist (`FT.CREATE ... STOPWORDS 0`). An index that holds
-  vectors is refused with a `ConfigurationError`, so the vector store's index is never written as a keyword index.
+  vectors is refused with a `ConfigurationError` by every write and delete, `clear()` included, so a keyword index
+  pointed at the vector store's index never touches its records.
 - **Search**: the query is read as words, never as query syntax, so quotes, `AND`, `*` and `:` are searched for, and a
   document needs only one of the words. Results are ranked by BM25 (`BM25STD`, or `BM25` on a server before Redis 7.4),
   highest first and not normalised; fusion by rank, the default, does not need them to be. `searchWithHighlights`
   marks the matched words with `<b>` in one fragment of about `snippetLength` characters, taken from the indexed words,
   so without the content's punctuation. `topK` is at most `search-max-search-results` (10,000 by default).
 - **Deletes**: `deleteByPrefix` and `clear()` walk the index's keys with `SCAN`; `clear()` also drops the index.
+  `count()` and `stats()` lift the server's query time limit, as the vector store's `count` does, so they never
+  return part of the index as the whole.
 
 The full-text search needs Redis: `valkey-search` has none. `RedisKeywordIndexContractSpec` and
 `HybridRAGOnRedisSpec` in `modules/it` (`REDIS_TEST_URL`) run it against a real server.

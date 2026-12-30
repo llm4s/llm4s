@@ -7,8 +7,10 @@ import java.lang.Character.UnicodeScript
  * same way, here, rather than by the server's tokenizer, which splits only at ASCII punctuation and whitespace: a word
  * in curly quotes, `“like this”`, would otherwise be indexed with its quotes and never found by the word alone.
  *
- *  - A '''word''' is a run of letters, digits, combining marks and `_`, outside the scripts below; anything else
- *    separates words. Words are indexed with the server's English stemming, and matched without regard to case.
+ *  - A '''word''' is a run of letters, digits, combining marks and `_`, outside the scripts below, holding at
+ *    least one letter or digit (a lone `_` is no word); anything else separates words. Words are indexed with the
+ *    server's English stemming, and matched without regard to case: a query's words are lower-cased here, because
+ *    the server lower-cases a document's words but not a query word that reads as a number (`5E3`, `INF`).
  *  - Han, Hiragana, Katakana and Hangul are written without spaces between words, so a run of them is indexed as
  *    its overlapping '''bigrams''' (`日本語` as `日本 本語`), and a run in a query matches as the phrase of its bigrams:
  *    a word anywhere inside a run is found. A lone character is its own bigram.
@@ -53,7 +55,16 @@ private[redis] object RedisKeywordText {
   }
 
   /** The words of `text`, in order. */
-  def words(text: String): Seq[String] = runs(text, Kind.Word)
+  def words(text: String): Seq[String] = runs(text, Kind.Word).filter(_.exists(Character.isLetterOrDigit))
+
+  /**
+   * `word` in lower case, a code point at a time, as the server folds a document's words: `String.toLowerCase` would
+   * end `ΣΟΦΟΣ` with a final sigma, `σοφος`, which no document word folds to.
+   */
+  def lowerCase(word: String): String = {
+    val lower = word.codePoints().map(Character.toLowerCase).toArray
+    new String(lower, 0, lower.length)
+  }
 
   /** The runs of `text` written without spaces between words, in order. */
   def unsegmented(text: String): Seq[String] = runs(text, Kind.Unsegmented)
@@ -76,7 +87,7 @@ private[redis] object RedisKeywordText {
    * need no escaping.
    */
   def query(text: String, termsField: String, gramsField: String): Option[String] = {
-    val wordPart = words(text).distinct match {
+    val wordPart = words(text).map(lowerCase).distinct match {
       case Seq() => Seq.empty
       case found => Seq(s"@$termsField:(${found.mkString(" | ")})")
     }

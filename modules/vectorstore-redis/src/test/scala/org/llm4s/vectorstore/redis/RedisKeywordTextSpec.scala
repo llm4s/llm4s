@@ -53,14 +53,28 @@ class RedisKeywordTextSpec extends AnyFlatSpec with Matchers {
   }
 
   "query" should "match any word, and each unsegmented run as the phrase of its bigrams" in {
-    query("scala OR java scala", "terms", "grams") shouldBe Some("@terms:(scala | OR | java)")
+    query("scala OR java scala", "terms", "grams") shouldBe Some("@terms:(scala | or | java)")
     query("日本語", "terms", "grams") shouldBe Some("@grams:\"日本 本語\"")
-    query("Scala 日本語", "terms", "grams") shouldBe Some("(@terms:(Scala)) | (@grams:\"日本 本語\")")
+    query("Scala 日本語", "terms", "grams") shouldBe Some("(@terms:(scala)) | (@grams:\"日本 本語\")")
   }
 
   it should "carry no query syntax: quotes, operators and field names become words" in {
     query("\"it's\" fine", "terms", "grams") shouldBe Some("@terms:(it | s | fine)")
     query("title:scala +x -y (z) ^w *", "terms", "grams") shouldBe Some("@terms:(title | scala | x | y | z | w)")
+  }
+
+  it should "lower-case its words, as the server does not for one that reads as a number" in {
+    query("Error 5E3 INF", "terms", "grams") shouldBe Some("@terms:(error | 5e3 | inf)")
+    // a code point at a time: never a final sigma, which no document word folds to
+    query("ΣΟΦΟΣ", "terms", "grams") shouldBe Some("@terms:(σοφοσ)")
+    lowerCase("ΣΟΦΟΣ") shouldBe "σοφοσ"
+    lowerCase("𐐀") shouldBe "𐐨"
+  }
+
+  it should "leave out a word with no letter or digit, which the server reads as syntax" in {
+    query("case _ =>", "terms", "grams") shouldBe Some("@terms:(case)")
+    query("_ __", "terms", "grams") shouldBe None
+    words("a _ b __c") shouldBe Seq("a", "b", "__c")
   }
 
   it should "be None for a query with no word: blank, or punctuation only" in {
