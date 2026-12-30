@@ -228,6 +228,7 @@ areas:
         optional: []
         since: "1.2.0"
         released: false
+        guide: "/guide/http4s-routes"
       - artifact: "llm4s-sttp"
         maven: "llm4s-sttp_3"
         tier: "Experimental"
