@@ -81,11 +81,16 @@ final class RedisVectorStore private (
             TagsField,
             r.metadata.toSeq.sorted.map { case (k, v) => entryTag(k, v) }.mkString(Separator),
             KeysField,
-            r.metadata.keys.toSeq.sorted.map(keyTag).mkString(Separator)
-          ) ++ r.content.toSeq.flatMap(c => Seq[Arg](ContentField, c))
-          // DEL first, so a field the new record lacks (its content) does not survive from the old one. In a
-          // transaction, so nobody finds the key deleted, and a write that is cut off leaves the old record (#4437)
-          Seq(command("MULTI"), command("DEL", key(r.id)), command("HSET", (key(r.id) +: fields)*), command("EXEC"))
+            r.metadata.keys.toSeq.sorted.map(keyTag).mkString(Separator),
+            ContentField,
+            r.content.getOrElse(""),
+            HasContent,
+            if (r.content.isDefined) "1" else "0"
+          )
+          // One command that sets every field, so it replaces the whole record at once: a DEL before it would let a
+          // reader find nothing, and a write that is cut off lose the old record (#4437). Not in a MULTI: there
+          // valkey-search only queues the write for its index, and gives no answer to a DEL of the key that comes next
+          Seq(command("HSET", (key(r.id) +: fields)*))
         }
       } yield ()
 
@@ -344,14 +349,8 @@ final class RedisVectorStore private (
     loop("0", 0L)
   }
 
-  /** The first error reply, also one inside the reply to an `EXEC`, which holds a reply for each of its commands. */
   private def firstError(operation: String, replies: Seq[RedisReply]): Option[LLMError] =
-    replies.iterator
-      .flatMap {
-        case RedisReply.Arr(items) => items
-        case reply                 => Seq(reply)
-      }
-      .collectFirst { case RedisReply.Error(message) => refused(operation, message) }
+    replies.collectFirst { case RedisReply.Error(message) => refused(operation, message) }
 
   private def integer(operation: String, reply: RedisReply): Result[Long] = reply match {
     case RedisReply.Integer(n) => Right(n)
@@ -396,7 +395,8 @@ final class RedisVectorStore private (
       case Some(RedisReply.Bulk(bytes)) => vectorFrom(bytes)
       case _                            => Array.emptyFloatArray
     }
-    val content  = fields.get(ContentField).flatMap(textOf)
+    val content =
+      if (fields.get(HasContent).flatMap(textOf).contains("0")) None else fields.get(ContentField).flatMap(textOf)
     val metadata = fields.get(MetadataField).flatMap(textOf).map(metadataFrom).getOrElse(Map.empty)
     VectorRecord(id, embedding, content, metadata)
   }
@@ -450,6 +450,7 @@ object RedisVectorStore {
     val fields = Seq(
       RedisQueries.IdField,
       RedisQueries.ContentField,
+      RedisQueries.HasContent,
       RedisQueries.MetadataField,
       RedisQueries.EmbeddingField
     ) ++ extra

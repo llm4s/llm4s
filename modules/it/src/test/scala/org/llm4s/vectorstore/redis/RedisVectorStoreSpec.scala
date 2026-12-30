@@ -193,6 +193,13 @@ abstract class RedisVectorStoreBehaviour(envVar: String, filterQueries: Boolean)
       }
     }
 
+    "delete a record right after it is written (#4437)" in withServer {
+      // valkey-search gives no answer to this DEL when the record was written in a MULTI
+      store.upsert(records.head) shouldBe Right(())
+      store.delete("doc-1") shouldBe Right(())
+      store.get("doc-1") shouldBe Right(None)
+    }
+
     "delete by ID, by prefix and by filter" in withServer {
       store.upsertBatch(records) shouldBe Right(())
 

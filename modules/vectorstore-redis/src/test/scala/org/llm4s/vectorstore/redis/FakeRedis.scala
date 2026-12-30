@@ -10,9 +10,8 @@ import scala.collection.mutable
  *
  * Replies queued with [[enqueue]] for a command name are used first, in order; then the latest matching
  * [[respond]] handler; then a default that suits an empty server without the index: `FT.INFO` and `FT.SEARCH` say
- * there is no such index, `FT.CREATE`, `FT.DROPINDEX` and `MULTI` answer `OK`, `DEL` and `HSET` count their keys or
- * fields (inside a transaction too, where a server answers `QUEUED`), `EXEC` answers as for one record's `DEL` and
- * `HSET`, `HGETALL` is empty and `SCAN` finds nothing.
+ * there is no such index, `FT.CREATE` and `FT.DROPINDEX` answer `OK`, `DEL` and `HSET` count their keys or fields,
+ * `HGETALL` is empty and `SCAN` finds nothing.
  */
 final class FakeRedis extends RedisConnection {
 
@@ -98,8 +97,6 @@ object FakeRedis {
   def default(command: Seq[String]): RedisReply = command.head match {
     case "FT.INFO" | "FT.SEARCH"      => NoIndex
     case "FT.CREATE" | "FT.DROPINDEX" => RedisReply.Ok
-    case "MULTI"                      => RedisReply.Ok
-    case "EXEC"                       => RedisReply.Arr(Seq(RedisReply.Integer(1L), RedisReply.Integer(7L)))
     case "DEL"                        => RedisReply.Integer(command.size - 1L)
     case "HSET"                       => RedisReply.Integer((command.size - 2L) / 2)
     case "HGETALL"                    => RedisReply.Arr(Seq.empty)

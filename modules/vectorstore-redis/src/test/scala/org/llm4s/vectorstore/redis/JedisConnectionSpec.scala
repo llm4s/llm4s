@@ -54,15 +54,6 @@ class JedisConnectionSpec extends AnyFlatSpec with Matchers with EitherValues {
     connection.close()
   }
 
-  it should "read an error inside the reply to an EXEC, which does not fail the pipeline (#4437)" in
-    Using.resource(new StalledRedis(tls = false)) { server =>
-      val connection = JedisConnection(RedisConfig(host = "127.0.0.1", port = server.port)).value
-      try
-        connection.pipeline(Seq("MULTI", "EXEC").map(name => Seq(name.getBytes))).value.last shouldBe
-          RedisReply.Arr(Seq(RedisReply.Integer(1L), RedisReply.Error("ERR refused inside")))
-      finally connection.close()
-    }
-
   it should "build a client with credentials and TLS" in {
     val config     = RedisConfig(username = Some("app"), password = Some(Secret("pw")), tls = true, database = 1)
     val connection = JedisConnection(config).value

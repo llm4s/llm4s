@@ -15,8 +15,7 @@ import scala.util.Try
 /**
  * A local server that speaks enough RESP to be connected to, and then misbehaves.
  *
- * It answers a client's opening commands (`HELLO`, `CLIENT`) and `PING`. To `EXEC` it answers that the first command of
- * the transaction worked and the second one failed. On `STALL` it reads nothing more from that
+ * It answers a client's opening commands (`HELLO`, `CLIENT`) and `PING`. On `STALL` it reads nothing more from that
  * connection, and never answers. On `DRIP` it answers with a bulk string, a byte at a time, one every 100 ms, so that
  * no single read waits long. Over TLS its certificate is for `localhost` and `127.0.0.1`, signed by [[TestTls]]'s CA.
  */
@@ -70,7 +69,6 @@ final class StalledRedis(tls: Boolean, address: String = "127.0.0.1") extends Au
     val out = socket.getOutputStream
     Iterator.continually(readName(in)).takeWhile(_ != "STALL").foreach {
       case "HELLO" => reply(out, "*2\r\n$5\r\nproto\r\n:2\r\n")
-      case "EXEC"  => reply(out, "*2\r\n:1\r\n-ERR refused inside\r\n")
       case "DRIP"  => drip(out)
       case _       => reply(out, "+OK\r\n")
     }
