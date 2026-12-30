@@ -3,9 +3,9 @@ package org.llm4s.knowledgegraph
 /**
  * Renders a [[Graph]] as text a diagram tool can read: a Mermaid `flowchart LR`, and a Graphviz `digraph`.
  *
- * Both renderers are deterministic: nodes come out in id order and edges in edge-list order, so the same graph gives
- * the same text however it was built. Node properties are never rendered - they may be large or sensitive; only the
- * id, the label and the relationship are.
+ * Both renderers are deterministic: nodes come out in id order and edges in edge-list order, so a graph with the same
+ * nodes and the same edges in the same order gives the same text. Node properties are never rendered - they may be
+ * large or sensitive; only the id, the label and the relationship are.
  */
 private[knowledgegraph] object GraphDiagrams {
 

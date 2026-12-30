@@ -59,16 +59,18 @@ class GraphDiagramsSpec extends AnyFlatSpec with Matchers {
   }
 
   it should "escape every character that could break out of a quoted label, in both formats" in {
-    val hostile = "a#b<c>d\"e&f\\g\nh"
-    val g       = graph(Node(hostile, "P#erson\nX"))(Edge(hostile, hostile, "R#1\nR2"))
+    val id    = "a#b<c>d\"e&f\\g\nh"
+    val label = "P#e\"r<s>o&n\\L\nX"
+    val rel   = "R\"1\\#2<3>&4\nR2"
+    val g     = graph(Node(id, label))(Edge(id, id, rel))
     g.toMermaid shouldBe
       """flowchart LR
-        |  n0["a#35;b#lt;c#gt;d#quot;e#amp;f\g h (P#35;erson X)"]
-        |  n0 -->|"R#35;1 R2"| n0""".stripMargin
+        |  n0["a#35;b#lt;c#gt;d#quot;e#amp;f\g h (P#35;e#quot;r#lt;s#gt;o#amp;n\L X)"]
+        |  n0 -->|"R#quot;1\#35;2#lt;3#gt;#amp;4 R2"| n0""".stripMargin
     g.toDot shouldBe
       """digraph G {
-        |  "a#b<c>d\"e&f\\g\nh" [label="a#b<c>d\"e&f\\g\nh (P#erson\nX)"];
-        |  "a#b<c>d\"e&f\\g\nh" -> "a#b<c>d\"e&f\\g\nh" [label="R#1\nR2"];
+        |  "a#b<c>d\"e&f\\g\nh" [label="a#b<c>d\"e&f\\g\nh (P#e\"r<s>o&n\\L\nX)"];
+        |  "a#b<c>d\"e&f\\g\nh" -> "a#b<c>d\"e&f\\g\nh" [label="R\"1\\#2<3>&4\nR2"];
         |}""".stripMargin
   }
 
