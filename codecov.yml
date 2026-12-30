@@ -260,6 +260,10 @@ flags:
     paths:
       - modules/sttp/src/main/scala
     carryforward: true
+  http4s:
+    paths:
+      - modules/http4s/src/main/scala
+    carryforward: true
   agent:
     paths:
       - modules/agent/src/main/scala

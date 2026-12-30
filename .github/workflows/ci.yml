@@ -990,6 +990,17 @@ jobs:
           fail_ci_if_error: false
           verbose: true
 
+      - name: Upload http4s coverage to Codecov
+        if: contains(matrix.reports, 'http4s')
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: target/out/jvm/scala-3.7.1/llm4s-http4s/scoverage-report/scoverage.xml
+          flags: http4s
+          slug: llm4s/llm4s
+          fail_ci_if_error: false
+          verbose: true
+
       - name: Upload trace-opentelemetry coverage to Codecov
         if: contains(matrix.reports, 'traceOpentelemetry')
         uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
