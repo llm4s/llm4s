@@ -83,6 +83,8 @@ class PIIPatternsIbanSpec extends AnyFlatSpec with Matchers {
   it should "not find an IBAN inside a longer word or number" in {
     found("ref XDE89370400440532013000Y") shouldBe empty
     found("ref 1DE89370400440532013000") shouldBe empty
+    // The lookbehind has to see the letters before the scan's own region boundary, not only the start of the text.
+    found("AB12DE89370400440532013000") shouldBe empty
   }
 
   it should "find an IBAN that ends a sentence, or is followed by a word" in {

@@ -233,6 +233,9 @@ object PIIPatterns {
        */
       private def acceptedSpans(text: String): Iterator[(Int, Int)] = {
         val matcher = pattern.pattern.matcher(text)
+        // A region boundary would hide the character before it from the pattern's lookbehind, so an account inside a
+        // longer word would look like an account of its own.
+        matcher.useTransparentBounds(true)
         val found = Vector.newBuilder[(Int, Int)]
         var pos   = 0
         while (pos < text.length) {
