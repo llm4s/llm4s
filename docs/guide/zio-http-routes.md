@@ -40,7 +40,6 @@ artifact comes with. It serves nothing by itself: you mount the routes on the se
 ```scala
 import org.llm4s.zio.LLMClientZ
 import org.llm4s.ziohttp.ChatRoutes
-import zio.Scope
 import zio.http.Server
 
 for {
@@ -48,10 +47,14 @@ for {
   // `enableRequestStreaming`: without it the server refuses a body of about 100 KiB or more itself, before the
   // routes see it. Mount the routes under any prefix you like.
   _ <- Server
-         .install(new ChatRoutes(chatAgent).routes)
-         .provideSomeLayer[Scope](Server.defaultWith(_.enableRequestStreaming))
+         .serve(new ChatRoutes(chatAgent).routes)
+         .provide(Server.defaultWith(_.enableRequestStreaming))
 } yield ()
 ```
+
+`Server.serve` runs the server for as long as the effect does, so it belongs in the app's `run`. `Server.install`
+only installs the routes and returns: a block that ends there closes the server again, and the next request gets
+"connection refused".
 
 `POST /chat` answers one turn as `{"threadId", "status", "answer"}`, or the mapped error status.
 

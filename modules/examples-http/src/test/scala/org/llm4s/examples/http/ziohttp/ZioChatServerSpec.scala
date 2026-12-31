@@ -124,7 +124,7 @@ class ZioChatServerSpec extends AnyFlatSpec with Matchers {
         // The declared body is far over the limit, and the 413 is answered while it is still arriving. The server
         // must take the rest of it or close the connection: a client still writing ten seconds later is a leaked
         // socket, and a service that answers 413 this way would run out of them.
-        val writer = new Thread(() => {
+        val writer = new Thread(() =>
           try {
             val chunk = Array.fill[Byte](64 * 1024)('a'.toByte)
             var sent  = 0
@@ -134,7 +134,7 @@ class ZioChatServerSpec extends AnyFlatSpec with Matchers {
               sent += chunk.length
             }
           } catch { case _: java.io.IOException => () }
-        })
+        )
         writer.setDaemon(true)
         writer.start()
         val status =
