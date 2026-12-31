@@ -354,16 +354,19 @@ status and hands the error itself to the routes' `onError` hook for the operator
 
 ## Testing
 
-The tests need no API key and no network beyond the loopback. `ChatRoutesSpec` calls the routes in memory against a
-`ScriptedLLMClient` from [`llm4s-testkit`](testing-with-the-testkit): the JSON answer, the order of the streamed
-events, each error's status, and the stream's `error` event. `Http4sChatServerSpec` starts the server on an ephemeral
-port and calls it over real sockets, including the disconnect above. `ZioChatServerSpec` checks the ZIO HTTP app the same
-way - the routes it serves are `llm4s-zio-http`'s, tested in that module - and `TapirChatRoutesSpec` and `TapirChatServerSpec` the Tapir
+The tests need no API key and no network beyond the loopback. The routes themselves are tested with the module that
+publishes them: `ChatRoutesSpec` in `llm4s-http4s` calls them in memory against a `ScriptedLLMClient` from
+[`llm4s-testkit`](testing-with-the-testkit), checking the JSON answer, the order of the streamed events, each error's
+status, and the stream's `error` event, and `ChatRoutesSpec` in `llm4s-zio-http` checks the ZIO HTTP routes the same
+way. `Http4sChatServerSpec` starts this app's server on an ephemeral port and calls it over real sockets, including the
+disconnect above, `ZioChatServerSpec` checks the ZIO HTTP app the same way, and `TapirChatRoutesSpec` and
+`TapirChatServerSpec` the Tapir
 app. `ChatEndpointsSpec` checks the generated OpenAPI document: both endpoints, their schemas, every error status, and
 `Retry-After` on the `429` response.
 
 The Play app is tested with Play's test helpers. `ChatControllerSpec` sends `FakeRequest`s through `route` to an
-application built by `GuiceApplicationBuilder` with the agent overridden: the same checks as `ChatRoutesSpec`.
+application built by `GuiceApplicationBuilder` with the agent overridden, as the module's `ChatRoutesSpec` checks
+the routes.
 `PlayChatServerSpec` starts the app on Play's server on an ephemeral port, including the disconnect above, and
 `ChatModuleSpec` checks the wiring: the client from Play's configuration, the start that fails on a missing provider
 section, the blocking dispatcher, and the stop hook that closes the client. `PlayGuideSpec` checks that every line of
