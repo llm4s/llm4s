@@ -106,12 +106,37 @@ class ChromaQueriesSpec extends AnyFlatSpec with Matchers with EitherValues {
     }
   }
 
-  it should "reject user metadata using reserved internal keys" in {
+  it should "reject user metadata using reserved internal keys or chroma:document" in {
     ChromaQueries.encodeMetadata(Map(ChromaQueries.SeqField -> "1"), Some("hi"), 1L).left.value shouldBe a[
       ValidationError
     ]
     ChromaQueries.encodeMetadata(Map(ChromaQueries.HasContentField -> "0"), None, 1L).left.value shouldBe a[
       ValidationError
     ]
+    ChromaQueries.encodeMetadata(Map(ChromaQueries.ChromaDocumentKey -> "text"), None, 1L).left.value shouldBe a[
+      ValidationError
+    ]
+  }
+
+  it should "refuse reserved internal keys and chroma:document in filters" in {
+    val reserved: Seq[MetadataFilter] = Seq(
+      Equals(ChromaQueries.HasContentField, "0"),
+      Equals(ChromaQueries.SeqField, "1"),
+      Equals("_llm4s_custom", "x"),
+      Equals(ChromaQueries.ChromaDocumentKey, "hello"),
+      In(ChromaQueries.HasContentField, Set("0", "1")),
+      In(ChromaQueries.HasContentField, Set.empty),
+      Not(Equals(ChromaQueries.HasContentField, "0")),
+      Not(In(ChromaQueries.SeqField, Set("1"))),
+      Not(In(ChromaQueries.SeqField, Set.empty)),
+      Not(Equals(ChromaQueries.ChromaDocumentKey, "hello")),
+      And(Equals("lang", "en"), Equals(ChromaQueries.HasContentField, "0")),
+      Or(Equals("lang", "en"), Equals(ChromaQueries.ChromaDocumentKey, "x"))
+    )
+    reserved.foreach { f =>
+      withClue(s"filter=$f: ") {
+        ChromaQueries.translate(f).left.value shouldBe a[ValidationError]
+      }
+    }
   }
 }

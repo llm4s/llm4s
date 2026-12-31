@@ -21,11 +21,18 @@ import scala.util.Try
  *
  * Targets Chroma 1.x servers (`/api/v2/tenants/{tenant}/databases/{database}/collections`). Collections are created on
  * the first upsert when missing, with the configured [[ChromaDistanceMetric]] in both `metadata.hnsw:space` and
- * `configuration.hnsw.space`. Reads of a missing collection answer as empty, and deletes/`clear()` succeed on one.
+ * `configuration.hnsw.space`. When reading an existing collection, scoring uses `configuration_json.hnsw.space` (falling
+ * back to `metadata.hnsw:space`, then the configured metric). Reads of a missing collection answer as empty, and
+ * deletes/`clear()` succeed on one.
+ *
+ * Upserts read existing metadata for each group first and send `null` for keys dropped by the new record, because
+ * Chroma merges metadata on upsert. Requests stay within Chroma Cloud quotas (300 records per write, 300 results per
+ * read) and a 32 MB JSON payload cap; embeddings are written in short float form (`f.toString`).
  *
  * Metadata filtering translates `All`, `Equals`, `In` (including empty), `And`, `Or`, and `Not` over those (`$ne` and
- * `$nin` include missing keys in Chroma 1.x). `HasKey`, `Contains`, numeric/time/integer range filters, and list
- * filters are refused with a [[org.llm4s.error.ValidationError]] so the store never returns silent wrong results.
+ * `$nin` include missing keys in Chroma 1.x). `HasKey`, `Contains`, numeric/time/integer range filters, list filters,
+ * and reserved keys (`_llm4s_*` and `chroma:document`) are refused with a [[org.llm4s.error.ValidationError]] so the
+ * store never returns silent wrong results.
  *
  * Every operation returns a `Result`: transport failures pass through as [[org.llm4s.error.NetworkError]] or
  * [[org.llm4s.error.TimeoutError]], `401`/`403` map to [[org.llm4s.error.AuthenticationError]], `429` to
@@ -61,25 +68,29 @@ final class ChromaVectorStore private (
     if (records.isEmpty) Right(())
     else
       for {
-        _       <- checkBatchDimensions(records)
-        encoded <- encodeAll(records)
-        info    <- ensureCollection()
+        _    <- checkBatchDimensions(records)
+        _    <- checkBatchFinite(records)
+        _    <- validateAllMetadata(records)
+        info <- ensureCollection()
         _ <- info.dimension match {
           case Some(existing) => checkAgainstExpected(records, existing)
           case None           => Right(())
         }
-        _ <- records.zip(encoded).grouped(UpsertChunk).foldLeft[Result[Unit]](Right(())) { (acc, chunk) =>
-          acc.flatMap { _ =>
-            val body = ujson.Obj(
-              "ids"        -> ujson.Arr.from(chunk.map { case (r, _) => ujson.Str(r.id) }),
-              "embeddings" -> ujson.Arr.from(chunk.map { case (r, _) => vectorJson(r.embedding) }),
-              "documents"  -> ujson.Arr.from(chunk.map { case (r, _) => ujson.Str(r.content.getOrElse("")) }),
-              "metadatas"  -> ujson.Arr.from(chunk.map { case (_, m) => m })
-            )
-            postOk("upsert", s"${dataUrl(info.id)}/upsert", body).map(_ => ())
-          }
+        _ <- records.grouped(UpsertChunk).foldLeft[Result[Unit]](Right(())) { (acc, group) =>
+          acc.flatMap(_ => upsertGroup(info.id, group))
         }
       } yield ()
+
+  private def upsertGroup(collectionId: String, group: Seq[VectorRecord]): Result[Unit] =
+    for {
+      existing <- fetchExistingKeys(collectionId, group.map(_.id).distinct)
+      encoded  <- encodeGroup(group, existing)
+      _ <- chunkEncodedRecords(encoded, UpsertChunk, MaxUpsertBytes).foldLeft[Result[Unit]](Right(())) { (acc, chunk) =>
+        acc.flatMap(_ =>
+          postRawOk("upsert", s"${dataUrl(collectionId)}/upsert", assembleUpsertBody(chunk)).map(_ => ())
+        )
+      }
+    } yield ()
 
   override def delete(id: String): Result[Unit] =
     deleteBatch(Seq(id))
@@ -146,20 +157,25 @@ final class ChromaVectorStore private (
             case None => Right(Seq.empty)
             case Some(info) =>
               val expectedDim = info.dimension.orElse(config.dimensions)
-              checkQueryDimension(queryVector, expectedDim).flatMap { _ =>
-                val body = ujson.Obj(
-                  "query_embeddings" -> ujson.Arr(vectorJson(queryVector)),
-                  "n_results"        -> topK,
-                  "include"          -> ujson.Arr("documents", "metadatas", "distances", "embeddings")
-                )
-                query match {
-                  case Query.Where(w) => body("where") = w
-                  case _              => ()
+              val metric      = info.space.getOrElse(config.distanceMetric)
+              for {
+                _ <- checkQueryDimension(queryVector, expectedDim)
+                _ <- checkVectorFinite(queryVector, "query vector")
+                body = {
+                  val b = new StringBuilder(128)
+                  b.append("""{"query_embeddings":[""").append(encodeEmbedding(queryVector))
+                  b.append("""],"n_results":""").append(topK)
+                  b.append(""","include":["documents","metadatas","distances","embeddings"]""")
+                  query match {
+                    case Query.Where(w) => b.append(""","where":""").append(ujson.write(w))
+                    case _              => ()
+                  }
+                  b.append('}').toString
                 }
-                postJson("search", s"${dataUrl(info.id)}/query", body).flatMap { json =>
-                  parse("search")(parseQueryResponse(json))
-                }
-              }
+                response <- postRawOk("search", s"${dataUrl(info.id)}/query", body)
+                json     <- parse("search")(ujson.read(response.body))
+                parsed   <- parse("search")(parseQueryResponse(json, metric))
+              } yield parsed
           }
     } yield hits
 
@@ -170,20 +186,22 @@ final class ChromaVectorStore private (
     if (ids.isEmpty) Right(Seq.empty)
     else
       getCollection().flatMap {
-        case None => Right(Seq.empty)
-        case Some(info) =>
-          ids.grouped(IdChunk).foldLeft[Result[Vector[VectorRecord]]](Right(Vector.empty)) { (acc, chunk) =>
-            acc.flatMap { found =>
-              val body = ujson.Obj(
-                "ids"     -> ujson.Arr.from(chunk.map(ujson.Str(_))),
-                "include" -> ujson.Arr("documents", "metadatas", "embeddings")
-              )
-              postJson("get batch", s"${dataUrl(info.id)}/get", body).flatMap { json =>
-                parse("get batch")(found ++ parseGetResponse(json).map(_._1))
-              }
-            }
-          }
+        case None       => Right(Seq.empty)
+        case Some(info) => fetchByIds(info.id, ids)
       }
+
+  private def fetchByIds(collectionId: String, ids: Seq[String]): Result[Vector[VectorRecord]] =
+    ids.grouped(IdChunk).foldLeft[Result[Vector[VectorRecord]]](Right(Vector.empty)) { (acc, chunk) =>
+      acc.flatMap { found =>
+        val body = ujson.Obj(
+          "ids"     -> ujson.Arr.from(chunk.map(ujson.Str(_))),
+          "include" -> ujson.Arr("documents", "metadatas", "embeddings")
+        )
+        postJson("get batch", s"${dataUrl(collectionId)}/get", body).flatMap { json =>
+          parse("get batch")(found ++ parseGetResponse(json).map(_._1))
+        }
+      }
+    }
 
   override def count(filter: Option[MetadataFilter]): Result[Long] =
     translate(filter).flatMap {
@@ -214,8 +232,14 @@ final class ChromaVectorStore private (
                 case Query.Where(w) => Some(w)
                 case _              => None
               }
-              collectRecords(info.id, whereOpt, offset = 0, acc = Vector.empty).map { all =>
-                all.sortBy { case (rec, seq) => (seq, rec.id) }.map(_._1).drop(offset).take(limit)
+              collectMetaIndex(info.id, whereOpt, offset = 0, acc = Vector.empty).flatMap { index =>
+                val pageIds = index.sortBy { case (id, seq) => (seq, id) }.map(_._1).drop(offset).take(limit)
+                if (pageIds.isEmpty) Right(Seq.empty)
+                else
+                  fetchByIds(info.id, pageIds).map { records =>
+                    val byId = records.iterator.map(r => r.id -> r).toMap
+                    pageIds.flatMap(byId.get)
+                  }
               }
           }
       }
@@ -319,14 +343,14 @@ final class ChromaVectorStore private (
   }
 
   @tailrec
-  private def collectRecords(
+  private def collectMetaIndex(
     collectionId: String,
     where: Option[ujson.Obj],
     offset: Int,
-    acc: Vector[(VectorRecord, Long)]
-  ): Result[Vector[(VectorRecord, Long)]] = {
+    acc: Vector[(String, Long)]
+  ): Result[Vector[(String, Long)]] = {
     val body = ujson.Obj(
-      "include" -> ujson.Arr("documents", "metadatas", "embeddings"),
+      "include" -> ujson.Arr("metadatas"),
       "limit"   -> ReadPage,
       "offset"  -> offset
     )
@@ -334,14 +358,27 @@ final class ChromaVectorStore private (
     postJson("list", s"${dataUrl(collectionId)}/get", body) match {
       case Left(err) => Left(err)
       case Right(json) =>
-        parse("list")(parseGetResponse(json)) match {
+        parse("list")(parseMetaIndexResponse(json)) match {
           case Left(err)                           => Left(err)
           case Right(page) if page.isEmpty         => Right(acc)
           case Right(page) if page.size < ReadPage => Right(acc ++ page)
-          case Right(page) => collectRecords(collectionId, where, offset + page.size, acc ++ page)
+          case Right(page) => collectMetaIndex(collectionId, where, offset + page.size, acc ++ page)
         }
     }
   }
+
+  private def fetchExistingKeys(collectionId: String, ids: Seq[String]): Result[Map[String, Set[String]]] =
+    ids.grouped(IdChunk).foldLeft[Result[Map[String, Set[String]]]](Right(Map.empty)) { (acc, chunk) =>
+      acc.flatMap { found =>
+        val body = ujson.Obj(
+          "ids"     -> ujson.Arr.from(chunk.map(ujson.Str(_))),
+          "include" -> ujson.Arr("metadatas")
+        )
+        postJson("get metadata", s"${dataUrl(collectionId)}/get", body).flatMap { json =>
+          parse("get metadata")(found ++ parseExistingKeys(json))
+        }
+      }
+    }
 
   // ============================================================
   // Validation & HTTP helpers
@@ -379,17 +416,48 @@ final class ChromaVectorStore private (
         case _ => Right(())
       }
 
-  private def encodeAll(records: Seq[VectorRecord]): Result[Vector[ujson.Obj]] =
-    records.foldLeft[Result[Vector[ujson.Obj]]](Right(Vector.empty)) { (acc, r) =>
-      acc.flatMap(done => encodeMetadata(r.metadata, r.content, nextSeq()).map(done :+ _))
+  private def checkVectorFinite(vector: Array[Float], label: String): Result[Unit] =
+    if (vector.exists(f => f.isNaN || f.isInfinite))
+      Left(ValidationError("embedding", s"$label contains a non-finite float"))
+    else Right(())
+
+  private def checkBatchFinite(records: Seq[VectorRecord]): Result[Unit] =
+    records.foldLeft[Result[Unit]](Right(())) { (acc, r) =>
+      acc.flatMap(_ => checkVectorFinite(r.embedding, s"record '${r.id}' embedding"))
+    }
+
+  private def validateAllMetadata(records: Seq[VectorRecord]): Result[Unit] =
+    records.foldLeft[Result[Unit]](Right(()))((acc, r) => acc.flatMap(_ => validateMetadata(r.metadata)))
+
+  private def encodeGroup(
+    group: Seq[VectorRecord],
+    existingKeys: Map[String, Set[String]]
+  ): Result[Vector[EncodedRecord]] = {
+    var prevKeys = existingKeys
+    group.foldLeft[Result[Vector[EncodedRecord]]](Right(Vector.empty)) { (acc, r) =>
+      acc.flatMap { done =>
+        val removed = prevKeys.getOrElse(r.id, Set.empty).diff(r.metadata.keySet)
+        prevKeys = prevKeys.updated(r.id, r.metadata.keySet)
+        encodeMetadata(r.metadata, r.content, nextSeq(), removed).map { metaObj =>
+          done :+ EncodedRecord(
+            idJson = ujson.write(ujson.Str(r.id)),
+            embJson = encodeEmbedding(r.embedding),
+            docJson = ujson.write(ujson.Str(r.content.getOrElse(""))),
+            metaJson = ujson.write(metaObj)
+          )
+        }
+      }
+    }
+  }
+
+  private def postRawOk(operation: String, url: String, rawBody: String): Result[HttpResponse] =
+    httpClient.post(url, headers = jsonHeaders, body = rawBody, timeout = config.timeout).flatMap { response =>
+      if (isSuccess(response)) Right(response)
+      else Left(failure(operation, response))
     }
 
   private def postOk(operation: String, url: String, body: ujson.Obj): Result[HttpResponse] =
-    httpClient.post(url, headers = jsonHeaders, body = ujson.write(body), timeout = config.timeout).flatMap {
-      response =>
-        if (isSuccess(response)) Right(response)
-        else Left(failure(operation, response))
-    }
+    postRawOk(operation, url, ujson.write(body))
 
   private def postJson(operation: String, url: String, body: ujson.Obj): Result[ujson.Value] =
     postOk(operation, url, body).flatMap(response => parse(operation)(ujson.read(response.body)))
@@ -423,17 +491,17 @@ final class ChromaVectorStore private (
       )
     )
 
-  private def score(distance: Double): Double =
+  private def score(distance: Double, metric: ChromaDistanceMetric): Double =
     if (distance.isNaN || distance.isInfinite) 0.0
     else {
-      val s = config.distanceMetric match {
+      val s = metric match {
         case ChromaDistanceMetric.L2 => 1.0 / (1.0 + math.max(0.0, distance))
         case _                       => 1.0 - distance / 2.0
       }
       VectorScores.clamp(s)
     }
 
-  private def parseQueryResponse(json: ujson.Value): Seq[ScoredRecord] = {
+  private def parseQueryResponse(json: ujson.Value, metric: ChromaDistanceMetric): Seq[ScoredRecord] = {
     val obj       = json.obj
     val ids       = obj.get("ids").flatMap(firstNestedArr).getOrElse(Seq.empty).map(_.str)
     val distances = obj.get("distances").flatMap(firstNestedArr).getOrElse(Seq.empty)
@@ -448,9 +516,38 @@ final class ChromaVectorStore private (
         val doc  = documents.lift(i).collect { case ujson.Str(s) => s }
         val meta = metadatas.lift(i).collect { case o: ujson.Obj => o }
         val emb  = embeds.lift(i).map(parseEmbedding).getOrElse(Array.emptyFloatArray)
-        ScoredRecord(decodeRecord(id, emb, doc, meta)._1, score(dist))
+        ScoredRecord(decodeRecord(id, emb, doc, meta)._1, score(dist, metric))
       }
       .sortBy(-_.score)
+  }
+
+  private def parseMetaIndexResponse(json: ujson.Value): Vector[(String, Long)] = {
+    val obj       = json.obj
+    val ids       = obj.get("ids").collect { case ujson.Arr(a) => a.toSeq }.getOrElse(Seq.empty).map(_.str)
+    val metadatas = obj.get("metadatas").collect { case ujson.Arr(a) => a.toSeq }.getOrElse(Seq.empty)
+    ids.indices.iterator.map { i =>
+      val seq = metadatas
+        .lift(i)
+        .collect { case o: ujson.Obj => o }
+        .flatMap(_.value.get(SeqField))
+        .collect { case ujson.Num(n) => n.toLong }
+        .getOrElse(0L)
+      ids(i) -> seq
+    }.toVector
+  }
+
+  private def parseExistingKeys(json: ujson.Value): Map[String, Set[String]] = {
+    val obj       = json.obj
+    val ids       = obj.get("ids").collect { case ujson.Arr(a) => a.toSeq }.getOrElse(Seq.empty).map(_.str)
+    val metadatas = obj.get("metadatas").collect { case ujson.Arr(a) => a.toSeq }.getOrElse(Seq.empty)
+    ids.indices.iterator.map { i =>
+      val keys = metadatas
+        .lift(i)
+        .collect { case o: ujson.Obj => o }
+        .map(_.value.keys.filterNot(isReservedKey).toSet)
+        .getOrElse(Set.empty)
+      ids(i) -> keys
+    }.toMap
   }
 
   private def parseGetResponse(json: ujson.Value): Vector[(VectorRecord, Long)] = {
@@ -472,13 +569,37 @@ final class ChromaVectorStore private (
 
 object ChromaVectorStore {
 
-  final private case class CollectionInfo(id: String, dimension: Option[Int])
+  final private case class CollectionInfo(id: String, dimension: Option[Int], space: Option[ChromaDistanceMetric])
+
+  final private[chroma] case class EncodedRecord(
+    idJson: String,
+    embJson: String,
+    docJson: String,
+    metaJson: String
+  ) {
+    val byteSize: Int =
+      idJson.getBytes(StandardCharsets.UTF_8).length +
+        embJson.getBytes(StandardCharsets.UTF_8).length +
+        docJson.getBytes(StandardCharsets.UTF_8).length +
+        metaJson.getBytes(StandardCharsets.UTF_8).length + 4
+  }
 
   private val Provider: ProviderId = ProviderId("chroma")
 
-  private[chroma] val UpsertChunk: Int = 500
-  private[chroma] val IdChunk: Int     = 1000
-  private[chroma] val ReadPage: Int    = 1000
+  // Match Chroma Cloud quotas (300 records per write, 300 results returned) and stay safely under ~40 MB payloads.
+  private[chroma] val UpsertChunk: Int    = 300
+  private[chroma] val IdChunk: Int        = 300
+  private[chroma] val ReadPage: Int       = 300
+  private[chroma] val MaxUpsertBytes: Int = 32 * 1024 * 1024
+
+  private val UpsertPrefix = """{"ids":["""
+  private val UpsertDocs   = """],"documents":["""
+  private val UpsertEmbs   = """],"embeddings":["""
+  private val UpsertMetas  = """],"metadatas":["""
+  private val UpsertSuffix = """]}"""
+
+  private[chroma] val UpsertEnvelopeBytes: Int =
+    (UpsertPrefix + UpsertDocs + UpsertEmbs + UpsertMetas + UpsertSuffix).getBytes(StandardCharsets.UTF_8).length
 
   private val seqs = new AtomicLong(0L)
 
@@ -491,8 +612,64 @@ object ChromaVectorStore {
   private def encode(segment: String): String =
     URLEncoder.encode(segment, StandardCharsets.UTF_8).replace("+", "%20")
 
-  private def vectorJson(vector: Array[Float]): ujson.Arr =
-    ujson.Arr.from(vector.iterator.map(f => ujson.Num(f.toDouble)))
+  private[chroma] def encodeEmbedding(vector: Array[Float]): String = {
+    val b = new StringBuilder(vector.length * 8 + 2)
+    b.append('[')
+    var i = 0
+    while (i < vector.length) {
+      if (i > 0) b.append(',')
+      b.append(vector(i).toString)
+      i += 1
+    }
+    b.append(']').toString
+  }
+
+  private[chroma] def chunkEncodedRecords(
+    records: Seq[EncodedRecord],
+    maxItems: Int,
+    maxBytes: Int
+  ): Vector[Vector[EncodedRecord]] = {
+    val out     = Vector.newBuilder[Vector[EncodedRecord]]
+    var current = Vector.newBuilder[EncodedRecord]
+    var count   = 0
+    var bytes   = UpsertEnvelopeBytes
+
+    records.foreach { rec =>
+      if (count > 0 && (count >= maxItems || bytes + rec.byteSize > maxBytes)) {
+        out += current.result()
+        current = Vector.newBuilder[EncodedRecord]
+        count = 0
+        bytes = UpsertEnvelopeBytes
+      }
+      current += rec
+      count += 1
+      bytes += rec.byteSize
+    }
+    if (count > 0) out += current.result()
+    out.result()
+  }
+
+  private def assembleUpsertBody(chunk: Seq[EncodedRecord]): String = {
+    val totalBytes = UpsertEnvelopeBytes + chunk.iterator.map(_.byteSize).sum
+    val b          = new StringBuilder(totalBytes)
+    def appendField(pick: EncodedRecord => String): Unit = {
+      var i = 0
+      while (i < chunk.size) {
+        if (i > 0) b.append(',')
+        b.append(pick(chunk(i)))
+        i += 1
+      }
+    }
+    b.append(UpsertPrefix)
+    appendField(_.idJson)
+    b.append(UpsertDocs)
+    appendField(_.docJson)
+    b.append(UpsertEmbs)
+    appendField(_.embJson)
+    b.append(UpsertMetas)
+    appendField(_.metaJson)
+    b.append(UpsertSuffix).toString
+  }
 
   private def parseEmbedding(value: ujson.Value): Array[Float] = value match {
     case ujson.Arr(values) => values.iterator.map(_.num.toFloat).toArray
@@ -512,7 +689,21 @@ object ChromaVectorStore {
     val obj = json.obj
     val id  = obj("id").str
     val dim = obj.get("dimension").collect { case ujson.Num(n) => n.toInt }
-    CollectionInfo(id, dim)
+    val configSpace = obj
+      .get("configuration_json")
+      .collect { case o: ujson.Obj => o }
+      .flatMap(_.value.get("hnsw"))
+      .collect { case o: ujson.Obj => o }
+      .flatMap(_.value.get("space"))
+      .collect { case ujson.Str(s) => s }
+      .flatMap(ChromaDistanceMetric.fromString)
+    val metaSpace = obj
+      .get("metadata")
+      .collect { case o: ujson.Obj => o }
+      .flatMap(_.value.get("hnsw:space"))
+      .collect { case ujson.Str(s) => s }
+      .flatMap(ChromaDistanceMetric.fromString)
+    CollectionInfo(id, dim, configSpace.orElse(metaSpace))
   }
 
   /**

@@ -40,7 +40,8 @@ class ChromaVectorStoreHttpSpec extends AnyFlatSpec with Matchers with EitherVal
     (ChromaVectorStore(cfg, fake).value, fake)
   }
 
-  private val sample = VectorRecord("doc-1", Array(1f, 0f, 0f), Some("hello"), Map("lang" -> "en"))
+  private val sample   = VectorRecord("doc-1", Array(1f, 0f, 0f), Some("hello"), Map("lang" -> "en"))
+  private val EmptyGet = ujson.Obj("ids" -> ujson.Arr(), "metadatas" -> ujson.Arr())
 
   // ============================================================
   // upsert / upsertBatch
@@ -50,6 +51,7 @@ class ChromaVectorStoreHttpSpec extends AnyFlatSpec with Matchers with EitherVal
     val (chroma, fake) = store {
       case ("GET", CollectionUrl)                 => CollectionNotFound
       case ("POST", CollectionsUrl)               => ok(collectionJson(CollectionId, "vectors"))
+      case ("POST", u) if u == s"$DataUrl/get"    => ok(EmptyGet)
       case ("POST", u) if u == s"$DataUrl/upsert" => ok("{}")
     }
 
@@ -61,6 +63,10 @@ class ChromaVectorStoreHttpSpec extends AnyFlatSpec with Matchers with EitherVal
     create("metadata")("hnsw:space").str shouldBe "cosine"
     create("configuration")("hnsw")("space").str shouldBe "cosine"
 
+    val metaRead = fake.sent("POST", s"$DataUrl/get").head.json
+    metaRead("ids") shouldBe ujson.Arr("doc-1")
+    metaRead("include") shouldBe ujson.Arr("metadatas")
+
     val body = fake.sent("POST", s"$DataUrl/upsert").head.json
     body("ids") shouldBe ujson.Arr("doc-1")
     body("documents") shouldBe ujson.Arr("hello")
@@ -68,6 +74,52 @@ class ChromaVectorStoreHttpSpec extends AnyFlatSpec with Matchers with EitherVal
     body("metadatas")(0)("lang").str shouldBe "en"
     body("metadatas")(0)(ChromaQueries.HasContentField).str shouldBe "1"
     body("metadatas")(0).obj.contains(ChromaQueries.SeqField) shouldBe true
+  }
+
+  it should "read existing metadata and send null for keys dropped on upsert" in {
+    val (chroma, fake) = store {
+      case ("GET", CollectionUrl) => ok(collectionJson(dimension = Some(3)))
+      case ("POST", u) if u == s"$DataUrl/get" =>
+        ok(
+          ujson.Obj(
+            "ids" -> ujson.Arr("doc-1", "doc-2"),
+            "metadatas" -> ujson.Arr(
+              ujson.Obj(
+                "keep"                        -> "old",
+                "drop"                        -> "bye",
+                ChromaQueries.SeqField        -> 1,
+                ChromaQueries.HasContentField -> "1"
+              ),
+              ujson.Null
+            )
+          )
+        )
+      case ("POST", u) if u == s"$DataUrl/upsert" => ok("{}")
+    }
+
+    val batch = Seq(
+      VectorRecord("doc-1", Array(1f, 0f, 0f), Some("v2"), Map("keep" -> "new", "added" -> "1")),
+      VectorRecord("doc-2", Array(0f, 1f, 0f), Some("fresh"), Map("k" -> "v")),
+      VectorRecord("doc-1", Array(0f, 0f, 1f), Some("v3"), Map("added" -> "2"))
+    )
+    chroma.upsertBatch(batch) shouldBe Right(())
+
+    val metaReq = fake.sent("POST", s"$DataUrl/get").head.json
+    metaReq("ids") shouldBe ujson.Arr("doc-1", "doc-2")
+    metaReq("include") shouldBe ujson.Arr("metadatas")
+
+    val metas = fake.sent("POST", s"$DataUrl/upsert").head.json("metadatas").arr
+    metas(0)("keep").str shouldBe "new"
+    metas(0)("added").str shouldBe "1"
+    metas(0)("drop") shouldBe ujson.Null
+    metas(0).obj.contains(ChromaQueries.SeqField) shouldBe true
+
+    metas(1)("k").str shouldBe "v"
+    metas(1).obj.values.count(_ == ujson.Null) shouldBe 0
+
+    metas(2)("added").str shouldBe "2"
+    metas(2)("keep") shouldBe ujson.Null
+    metas(2).obj.contains("drop") shouldBe false
   }
 
   it should "reuse an existing collection and send x-chroma-token when configured" in {
@@ -82,6 +134,7 @@ class ChromaVectorStoreHttpSpec extends AnyFlatSpec with Matchers with EitherVal
     val (chroma, fake) = store(
       {
         case ("GET", u) if u == s"$base/docs"          => ok(collectionJson("id-42", "docs", Some(3)))
+        case ("POST", u) if u == s"$base/id-42/get"    => ok(EmptyGet)
         case ("POST", u) if u == s"$base/id-42/upsert" => ok("{}")
       },
       cfg
@@ -217,25 +270,45 @@ class ChromaVectorStoreHttpSpec extends AnyFlatSpec with Matchers with EitherVal
     fake.sent("POST", s"$DataUrl/get").head.json("where") shouldBe ujson.Obj("lang" -> ujson.Obj("$eq" -> "en"))
   }
 
-  "list" should "sort by _llm4s_seq insertion order and apply offset/limit" in {
-    val (chroma, _) = store {
+  "list" should "page metadata first, sort by _llm4s_seq, and fetch full records only for the page" in {
+    var getCalls = 0
+    val (chroma, fake) = store {
       case ("GET", CollectionUrl) => ok(collectionJson(dimension = Some(2)))
       case ("POST", u) if u == s"$DataUrl/get" =>
-        ok(
-          ujson.Obj(
-            "ids"       -> ujson.Arr("third", "first", "second"),
-            "documents" -> ujson.Arr("3", "1", "2"),
-            "metadatas" -> ujson.Arr(
-              ujson.Obj(ChromaQueries.SeqField -> 30, ChromaQueries.HasContentField -> "1"),
-              ujson.Obj(ChromaQueries.SeqField -> 10, ChromaQueries.HasContentField -> "1"),
-              ujson.Obj(ChromaQueries.SeqField -> 20, ChromaQueries.HasContentField -> "1")
-            ),
-            "embeddings" -> ujson.Arr(ujson.Arr(1.0, 0.0), ujson.Arr(1.0, 0.0), ujson.Arr(1.0, 0.0))
+        getCalls += 1
+        if (getCalls == 1)
+          ok(
+            ujson.Obj(
+              "ids" -> ujson.Arr("third", "first", "second"),
+              "metadatas" -> ujson.Arr(
+                ujson.Obj(ChromaQueries.SeqField -> 30, ChromaQueries.HasContentField -> "1"),
+                ujson.Obj(ChromaQueries.SeqField -> 10, ChromaQueries.HasContentField -> "1"),
+                ujson.Obj(ChromaQueries.SeqField -> 20, ChromaQueries.HasContentField -> "1")
+              )
+            )
           )
-        )
+        else
+          ok(
+            ujson.Obj(
+              "ids"       -> ujson.Arr("third", "second"),
+              "documents" -> ujson.Arr("3", "2"),
+              "metadatas" -> ujson.Arr(
+                ujson.Obj(ChromaQueries.SeqField -> 30, ChromaQueries.HasContentField -> "1"),
+                ujson.Obj(ChromaQueries.SeqField -> 20, ChromaQueries.HasContentField -> "1")
+              ),
+              "embeddings" -> ujson.Arr(ujson.Arr(1.0, 0.0), ujson.Arr(0.0, 1.0))
+            )
+          )
     }
 
     chroma.list(limit = 2, offset = 1).value.map(_.id) shouldBe Seq("second", "third")
+    val reqs = fake.sent("POST", s"$DataUrl/get").map(_.json)
+    reqs should have size 2
+    reqs(0)("include") shouldBe ujson.Arr("metadatas")
+    reqs(0).obj.contains("ids") shouldBe false
+    reqs(1)("ids") shouldBe ujson.Arr("second", "third")
+    reqs(1)("include") shouldBe ujson.Arr("documents", "metadatas", "embeddings")
+
     chroma.list(limit = 10, offset = -1).left.value shouldBe a[ValidationError]
     chroma.list(limit = 0, offset = 0) shouldBe Right(Seq.empty)
   }
@@ -379,28 +452,116 @@ class ChromaVectorStoreHttpSpec extends AnyFlatSpec with Matchers with EitherVal
     ip.search(Array(1f, 0f), 2).value.map(_.score) shouldBe Seq(1.0, 0.0)
   }
 
-  "chunking and edge cases" should "split large upsertBatch/getBatch/deleteBatch and validate inputs" in {
+  it should "score using configuration_json.hnsw.space, falling back to metadata.hnsw:space" in {
+    def queryResp: Result[HttpResponse] =
+      ok(
+        ujson.Obj(
+          "ids"        -> ujson.Arr(ujson.Arr("a", "b")),
+          "distances"  -> ujson.Arr(ujson.Arr(0.0, 1.0)),
+          "documents"  -> ujson.Arr(ujson.Arr("a", "b")),
+          "metadatas"  -> ujson.Arr(ujson.Arr(ujson.Obj(), ujson.Obj())),
+          "embeddings" -> ujson.Arr(ujson.Arr(ujson.Arr(1.0, 0.0), ujson.Arr(0.0, 1.0)))
+        )
+      )
+
+    val (fromConfigJson, _) = store {
+      case ("GET", CollectionUrl)                => ok(collectionJson(dimension = Some(2), space = Some("l2")))
+      case ("POST", u) if u == s"$DataUrl/query" => queryResp
+    }
+    // config defaults to Cosine (score at distance 1.0 would be 0.5 either way); test distance 3.0 where l2=0.25, cosine=0.0
+    val (fromConfigJsonDist3, _) = store {
+      case ("GET", CollectionUrl) => ok(collectionJson(dimension = Some(2), space = Some("l2")))
+      case ("POST", u) if u == s"$DataUrl/query" =>
+        ok(
+          ujson.Obj(
+            "ids"        -> ujson.Arr(ujson.Arr("a")),
+            "distances"  -> ujson.Arr(ujson.Arr(3.0)),
+            "documents"  -> ujson.Arr(ujson.Arr("a")),
+            "metadatas"  -> ujson.Arr(ujson.Arr(ujson.Obj())),
+            "embeddings" -> ujson.Arr(ujson.Arr(ujson.Arr(1.0, 0.0)))
+          )
+        )
+    }
+    fromConfigJson.search(Array(1f, 0f), 2).value.map(_.score) shouldBe Seq(1.0, 0.5)
+    fromConfigJsonDist3.search(Array(1f, 0f), 1).value.map(_.score) shouldBe Seq(0.25)
+
+    val (fromMetadata, _) = store {
+      case ("GET", CollectionUrl) => ok(collectionJson(dimension = Some(2), metadataSpace = Some("l2")))
+      case ("POST", u) if u == s"$DataUrl/query" =>
+        ok(
+          ujson.Obj(
+            "ids"        -> ujson.Arr(ujson.Arr("a")),
+            "distances"  -> ujson.Arr(ujson.Arr(3.0)),
+            "documents"  -> ujson.Arr(ujson.Arr("a")),
+            "metadatas"  -> ujson.Arr(ujson.Arr(ujson.Obj())),
+            "embeddings" -> ujson.Arr(ujson.Arr(ujson.Arr(1.0, 0.0)))
+          )
+        )
+    }
+    fromMetadata.search(Array(1f, 0f), 1).value.map(_.score) shouldBe Seq(0.25)
+
+    val (configOverridesMetadata, _) = store {
+      case ("GET", CollectionUrl) =>
+        ok(collectionJson(dimension = Some(2), space = Some("cosine"), metadataSpace = Some("l2")))
+      case ("POST", u) if u == s"$DataUrl/query" =>
+        ok(
+          ujson.Obj(
+            "ids"        -> ujson.Arr(ujson.Arr("a")),
+            "distances"  -> ujson.Arr(ujson.Arr(3.0)),
+            "documents"  -> ujson.Arr(ujson.Arr("a")),
+            "metadatas"  -> ujson.Arr(ujson.Arr(ujson.Obj())),
+            "embeddings" -> ujson.Arr(ujson.Arr(ujson.Arr(1.0, 0.0)))
+          )
+        )
+    }
+    configOverridesMetadata.search(Array(1f, 0f), 1).value.map(_.score) shouldBe Seq(0.0)
+  }
+
+  "chunking and edge cases" should "split upsertBatch/getBatch/deleteBatch at 300, cap byte size, and encode short floats" in {
     val (chroma, fake) = store {
       case ("GET", CollectionUrl)                 => ok(collectionJson(dimension = Some(2)))
       case ("POST", u) if u == s"$DataUrl/upsert" => ok("{}")
-      case ("POST", u) if u == s"$DataUrl/get"    => ok(ujson.Obj("ids" -> ujson.Arr()))
+      case ("POST", u) if u == s"$DataUrl/get"    => ok(EmptyGet)
       case ("POST", u) if u == s"$DataUrl/delete" => ok("{}")
     }
 
-    val recs = (0 until 501).map(i => VectorRecord(s"r$i", Array(1f, 0f)))
+    val recs = (0 until 301).map(i => VectorRecord(s"r$i", Array(0.1f, 0.2f)))
     chroma.upsertBatch(recs) shouldBe Right(())
-    fake.sent("POST", s"$DataUrl/upsert").size shouldBe 2
+    val upsertReqs = fake.sent("POST", s"$DataUrl/upsert")
+    upsertReqs.size shouldBe 2
+    upsertReqs.head.body should include("[0.1,0.2]")
+    (upsertReqs.head.body should not).include("0.10000000149011612")
 
-    val ids = (0 until 1001).map(i => s"r$i")
+    val getsAfterUpsert = fake.sent("POST", s"$DataUrl/get").size
+    getsAfterUpsert shouldBe 2
+
+    val ids = (0 until 301).map(i => s"r$i")
     chroma.getBatch(ids) shouldBe Right(Seq.empty)
-    fake.sent("POST", s"$DataUrl/get").size shouldBe 2
+    fake.sent("POST", s"$DataUrl/get").size shouldBe getsAfterUpsert + 2
 
     chroma.deleteBatch(ids) shouldBe Right(())
     fake.sent("POST", s"$DataUrl/delete").size shouldBe 2
 
+    // Byte-size chunking splits before maxItems when payload exceeds maxBytes, keeping oversized single records alone.
+    val smallRec = ChromaVectorStore.EncodedRecord("\"a\"", "[0.1]", "\"\"", "{}")
+    val bigRec   = ChromaVectorStore.EncodedRecord("\"b\"", "[0.1]", "\"" + ("x" * 200) + "\"", "{}")
+    val byBytes = ChromaVectorStore.chunkEncodedRecords(
+      Seq(smallRec, smallRec, bigRec, smallRec),
+      maxItems = 300,
+      maxBytes = ChromaVectorStore.UpsertEnvelopeBytes + smallRec.byteSize * 2
+    )
+    byBytes.map(_.size) shouldBe Vector(2, 1, 1)
+
     chroma.upsert(VectorRecord("bad-meta", Array(1f, 0f), metadata = Map("_llm4s_seq" -> "1"))).left.value shouldBe a[
       ValidationError
     ]
+    chroma
+      .upsert(VectorRecord("bad-chroma-doc", Array(1f, 0f), metadata = Map("chroma:document" -> "x")))
+      .left
+      .value shouldBe a[ValidationError]
+    chroma.upsert(VectorRecord("bad-nan", Array(Float.NaN, 0f))).left.value shouldBe a[ValidationError]
+    chroma.search(Array(Float.PositiveInfinity, 0f), 5).left.value shouldBe a[ValidationError]
+    chroma.search(Array(1f, 0f), 5, Some(Equals("_llm4s_has_content", "0"))).left.value shouldBe a[ValidationError]
     chroma.deleteBatch(Seq.empty) shouldBe Right(())
     chroma.deleteByFilter(In("lang", Set.empty)) shouldBe Right(0L)
     chroma.list(limit = 5, offset = 0, filter = Some(In("lang", Set.empty))) shouldBe Right(Seq.empty)

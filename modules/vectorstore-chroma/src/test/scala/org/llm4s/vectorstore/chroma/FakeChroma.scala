@@ -49,10 +49,14 @@ object FakeChroma {
   def collectionJson(
     id: String = "col-uuid-1",
     name: String = "vectors",
-    dimension: Option[Int] = None
+    dimension: Option[Int] = None,
+    space: Option[String] = None,
+    metadataSpace: Option[String] = None
   ): ujson.Obj = {
     val obj = ujson.Obj("id" -> id, "name" -> name)
     dimension.foreach(d => obj("dimension") = d)
+    space.foreach(s => obj("configuration_json") = ujson.Obj("hnsw" -> ujson.Obj("space" -> s)))
+    metadataSpace.foreach(s => obj("metadata") = ujson.Obj("hnsw:space" -> s))
     obj
   }
 

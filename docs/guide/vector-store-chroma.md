@@ -86,14 +86,18 @@ val store = for {
 - **Records**: each record stores its embedding, optional content (in `documents`), user metadata, and two internal
   metadata keys: `_llm4s_seq` (a monotonic write sequence number for insertion-order `list`) and `_llm4s_has_content`
   (`"1"` or `"0"` so `None` and `Some("")` round-trip cleanly). These internal keys also ensure Chroma never receives an
-  empty metadata object, which Chroma rejects. User metadata keys starting with `_llm4s_` are refused with a
-  `ValidationError`.
-- **Batches**: `upsertBatch` sends at most 500 records per request; `getBatch` and `deleteBatch` send at most 1,000 IDs
-  per request. Dimensions are checked before sending when configured or reported by Chroma.
+  empty metadata object, which Chroma rejects. User metadata keys starting with `_llm4s_` or equal to `chroma:document`
+  are refused with a `ValidationError` on writes and in filters. Because Chroma merges metadata on upsert, each upsert
+  group first reads existing metadata for those IDs and sends `null` for any key dropped by the new record.
+- **Batches**: `upsertBatch`, `getBatch`, `deleteBatch`, and internal paging use at most 300 records or IDs per request
+  to match Chroma Cloud quotas (300 records per write, 300 results returned). `upsertBatch` also splits chunks at a
+  32 MB encoded JSON limit (below Chroma's ~40 MB default payload limit) and writes floats in short form (`f.toString`).
+  Non-finite floats and dimension mismatches are rejected before sending.
 - **Search**: `POST .../collections/{collection_id}/query` sends `query_embeddings`, `n_results`, optional `where`, and
-  `include: ["documents", "metadatas", "distances", "embeddings"]`. Distances are converted to `[0, 1]` scores:
-  `1 - distance / 2` for `cosine` and `ip` (matching `(1 + cos) / 2` on cosine space), and `1 / (1 + distance)` for
-  `l2`.
+  `include: ["documents", "metadatas", "distances", "embeddings"]`. Distances are converted to `[0, 1]` scores using
+  the collection's reported `configuration_json.hnsw.space` (falling back to `metadata.hnsw:space`, then the configured
+  `distanceMetric`): `1 - distance / 2` for `cosine` and `ip` (matching `(1 + cos) / 2` on cosine space), and
+  `1 / (1 + distance)` for `l2`.
 - **Auth and errors**: when `authToken` is set, requests send the `x-chroma-token` header; plain `http://` with a token
   is refused except for loopback hosts (`localhost`, `127.0.0.0/8`, `[::1]`). `401`/`403` map to `AuthenticationError`,
   `429` to `RateLimitError`, dimension-mismatch `400`/`422` replies to `ValidationError`, transport failures pass
@@ -128,6 +132,7 @@ results are refused with `ValidationError`:
 - Collection names must be 3–512 characters, start and end with a lowercase letter or digit, contain only lowercase
   letters, digits, `.`, `_`, or `-`, not contain `..`, and not be an IPv4 address.
 - Because Chroma has no filtered `/count` endpoint, filtered `count`, `list`, `deleteByPrefix`, and `deleteByFilter`
-  page through `POST .../get` internally.
+  page through `POST .../get` internally; `list` pages through IDs and metadata first and then fetches documents and
+  embeddings only for the requested page.
 - `ChromaVectorStoreContractSpec` in `modules/it` (`@Docker` tier, `CHROMA_TEST_URL`) runs `VectorStoreContract`
   against `chromadb/chroma:1.5.5`.
