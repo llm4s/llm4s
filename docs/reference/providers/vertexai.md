@@ -73,3 +73,26 @@ load, and a section that sets `organization` and no `location` fails, naming the
 A `vertexai` section with no `apiKey` uses `GOOGLE_ACCESS_TOKEN` when it is set, else Application Default
 Credentials: `GOOGLE_APPLICATION_CREDENTIALS`, then gcloud's `application_default_credentials.json`, then the
 metadata server of the GCE, GKE or Cloud Run workload. See [Setup](#setup).
+
+## Embeddings
+
+`llm4s-gemini` registers Vertex AI text embeddings under the same provider id (`vertexai`, alias `vertex`),
+using the same OAuth2 / ADC authentication flow as chat. Configure `llm4s.embeddings.model` as
+`vertexai/<model>` (default `gemini-embedding-001`; also known: `text-embedding-005`,
+`text-multilingual-embedding-002`) and set `project` under `llm4s.embeddings.vertexai`:
+
+```hocon
+llm4s.embeddings {
+  model = "vertexai/text-embedding-005"
+  vertexai {
+    project  = ${?VERTEXAI_PROJECT}
+    location = "europe-west4"         # optional; default us-central1
+    # outputDimensionality = 512      # optional positive integer
+    # apiKey = ${?GOOGLE_APPLICATION_CREDENTIALS}  # optional: path to a credential file
+  }
+}
+```
+
+See [Google Gemini — Vertex AI Embeddings](gemini#vertex-ai-embeddings) for the full key table,
+`VertexAITaskType` values, batch limits (`1` for `gemini-embedding-001`, `250` for multi-instance models),
+and usage reporting from `statistics.token_count`.

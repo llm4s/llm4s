@@ -106,3 +106,44 @@ llm4s.providers.gemini-search {
 It is off by default. Google bills grounded requests separately, and the citation URLs it returns are
 `vertexaisearch.cloud.google.com` redirects, not the pages themselves. The tool is sent beside any function
 declarations; a model that does not support search together with function calling rejects that request.
+
+---
+
+## Vertex AI Embeddings
+
+`llm4s-gemini` also registers the Vertex AI text embeddings provider under `vertexai` (alias `vertex`).
+It uses the same OAuth2 / Application Default Credentials flow as the Vertex AI chat provider — no
+`GOOGLE_API_KEY` or `GEMINI_API_KEY` is bound or read for it.
+
+```hocon
+llm4s.embeddings {
+  model = "vertexai/gemini-embedding-001"   # or "vertex/text-embedding-005"
+  vertexai {
+    project              = ${?VERTEXAI_PROJECT}
+    location             = "us-central1"    # optional; default us-central1 ("global" supported)
+    # outputDimensionality = 768            # optional positive integer
+    # apiKey             = ${?GOOGLE_APPLICATION_CREDENTIALS}  # optional credential JSON file path
+    # baseUrl            = "https://..."    # optional; must be https (plain http for loopback only)
+  }
+}
+```
+
+| Key | Required | Meaning |
+|-----|----------|---------|
+| `project` | yes | GCP project ID owning your Vertex AI resources |
+| `location` | no | GCP region (`us-central1` by default; `global` uses `https://aiplatform.googleapis.com/v1`) |
+| `outputDimensionality` | no | Positive integer sent as `parameters.outputDimensionality` |
+| `apiKey` | no | Path to a service-account or `authorized_user` credential JSON file (not an API key) |
+| `baseUrl` | no | Endpoint override before `/projects/...` (must be `https`, or `http` to loopback only) |
+
+Requests hit `POST <baseUrl>/projects/<project>/locations/<location>/publishers/google/models/<model>:predict`.
+`EmbeddingRequest.purpose` maps `Document` to `RETRIEVAL_DOCUMENT` and `Query` to `RETRIEVAL_QUERY`;
+to fix any of the eight Vertex AI task types (`RETRIEVAL_DOCUMENT`, `RETRIEVAL_QUERY`, `SEMANTIC_SIMILARITY`,
+`CLASSIFICATION`, `CLUSTERING`, `QUESTION_ANSWERING`, `FACT_VERIFICATION`, `CODE_RETRIEVAL_QUERY`), pass a
+`VertexAITaskType` to `VertexAIEmbeddingProvider.fromConfig(config, taskType)`.
+
+`gemini-embedding-001` (default, 3072 dims) accepts only 1 input text per request on Vertex AI and is split
+automatically into single-text requests; multi-instance models such as `text-embedding-005` (768 dims) and
+`text-multilingual-embedding-002` (768 dims) batch up to 250 texts per request. Token usage is summed from
+`predictions[].embeddings.statistics.token_count` and left `None` if any prediction omits it. See
+[Google Vertex AI](vertexai#embeddings) for authentication details.
