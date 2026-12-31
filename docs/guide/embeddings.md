@@ -45,10 +45,11 @@ one, the vendor's key.
 | `jina` | `llm4s-jina` | `JINA_API_KEY` | `JINA_EMBEDDING_BASE_URL` |
 | `cohere` | `llm4s-cohere` | `COHERE_API_KEY` | `COHERE_EMBEDDING_BASE_URL` |
 | `bedrock` | `llm4s-bedrock` | AWS credentials, no key ([Bedrock](../reference/providers/bedrock#embeddings)) | `AWS_REGION` |
+| `vertexai` | `llm4s-gemini` | OAuth2 / ADC, `project` ([Vertex AI](../reference/providers/gemini#vertex-ai-embeddings)) | none (ADC) |
 
 Some starting points: a hosted general-purpose model (`openai/text-embedding-3-small`), a local one with no key
 and no data leaving the machine (`ollama/nomic-embed-text`), or a provider whose models distinguish queries from
-documents (`voyage`, `jina`, `cohere` and Cohere's models on `bedrock`, see [section 5](#5-documents-and-queries)). Without the provider's
+documents (`voyage`, `jina`, `cohere`, Cohere's models on `bedrock`, and `vertexai`, see [section 5](#5-documents-and-queries)). Without the provider's
 module on the classpath its id fails with an error naming the embedding providers that are registered.
 
 ## 3. Configuring one
@@ -111,7 +112,7 @@ runs this against files and prints the vectors.
 
 Some embedding models are trained to embed a search query differently from the document it should find. An
 `EmbeddingRequest` says which side a text is on with its `purpose`, an `InputPurpose`: `Document` (the default)
-or `Query`. Voyage, Jina and Cohere (on Bedrock too) map it onto their own parameter; OpenAI, Ollama and Titan
+or `Query`. Voyage, Jina, Cohere (on Bedrock too), and Vertex AI map it onto their own parameter; OpenAI, Ollama and Titan
 embed both alike and ignore it. The table of what each provider sends is in
 [Queries and documents](../getting-started/configuration#queries-and-documents).
 
