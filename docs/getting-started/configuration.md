@@ -416,7 +416,7 @@ section with an `apiKey`.
 | `apiKey` | The API key; required by every cloud provider. Optional in the section when the vendor's shared key is set ([API keys](#api-keys)) |
 | `apiKeyFile` | A file holding the API key, instead of `apiKey`. Re-read when it changes (no restart) by every built-in provider that takes a key ([Rotating keys](#rotating-keys-apikeyfile-and-apikeyprovider)) |
 | `baseUrl` | Overrides the provider's default endpoint (`ollama`: `http://localhost:11434`); **required** for `openai-compatible`. Checked when the section is loaded: an absolute `http` or `https` URL with a host, or a `ConfigurationError` naming the key (a blank value counts as unset) |
-| `headers` | Extra HTTP headers; sent by generic `openai-compatible` endpoints and by model listing |
+| `headers` | Extra HTTP headers, sent on every request by the generic `openai-compatible` provider, `anthropic`, `perplexity` and `ollama`, and by the OpenAI-format and Ollama model listers; the other chat providers ignore it |
 | `timeouts` | How long a request and a stream may take: `timeouts { request = 3m, stream = 15m }`. Every provider that makes HTTP calls reads it; see [Timeouts](#timeouts) |
 | `organization` | OpenAI, Requesty and OpenRouter: the OpenAI organisation id, sent as `OpenAI-Organization` |
 | `api` | OpenAI: `responses` or `chat-completions`, the API the section uses; unset, the client chooses ([which API a section uses](../reference/providers/openai#which-api-a-section-uses)) |

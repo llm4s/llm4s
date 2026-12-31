@@ -150,4 +150,28 @@ class OllamaConfigSpec extends AnyFunSuite with Matchers with EitherValues {
     timed.timeouts shouldBe timeouts
     OllamaConfig(ModelName("llama3"), BaseUrl("http://ollama:11434")).withTimeouts(timeouts) shouldBe timed
   }
+
+  // ---- headers (#4570) ----
+
+  test("OllamaConfig.withHeaders replaces the headers and keeps every other field") {
+    described.headers shouldBe Map.empty
+
+    val timeouts = ProviderTimeouts(request = Some(30.seconds))
+    val first    = described.withTimeouts(timeouts).withHeaders(Map("X-Team" -> "search"))
+    val second   = first.withHeaders(Map("Authorization" -> "Bearer t"))
+
+    second.headers shouldBe Map("Authorization" -> "Bearer t")
+    second.withHeaders(Map.empty) shouldBe described.withTimeouts(timeouts)
+  }
+
+  test("OllamaConfig.toString names its headers and hides their values") {
+    val shown =
+      described.withHeaders(Map("Authorization" -> "Bearer proxy-token-4570", "X-Route" -> "gpu-pool-7")).toString
+
+    shown should include("model=llama3, baseUrl=http://localhost:11434, contextWindow=8192, reserveCompletion=4096")
+    shown should include("headers=Map(Authorization -> ***, X-Route -> ***)")
+    (shown should not).include("proxy-token-4570")
+    (shown should not).include("gpu-pool-7")
+    (described.toString should not).include("headers")
+  }
 }

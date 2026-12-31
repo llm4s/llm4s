@@ -8,7 +8,7 @@ import org.scalatest.matchers.should.Matchers
  * `Suspension` has five fields, so a pattern of 1.1.0's six cannot be one of its cases.
  */
 class Arity11Spec extends AnyFlatSpec with Matchers {
-  import PositionalPatternsGainFields.{ arity10, arity11, gained }
+  import PositionalPatternsGainFields.{ arity10, arity11, gained, since05 }
 
   "The 1.0 and 1.1 maps" should "widen a Suspension pattern of either release to the current one" in {
     val maps = List(arity10, arity11)
@@ -33,5 +33,13 @@ class Arity11Spec extends AnyFlatSpec with Matchers {
 
   it should "never both match a pattern" in {
     arity11.foreach { case (owner, (before, _)) => arity10.get(owner).map(_._1) should not be Some(before) }
+  }
+
+  "Every umbrella's maps" should "widen an OllamaConfig pattern of its release (#4570)" in {
+    val ollama = "org/llm4s/llmconnect/config/OllamaConfig"
+    gained(since05, ollama, 5) shouldBe Some(2)
+    gained(since05, ollama, 6) shouldBe Some(1)
+    gained(List(arity10, arity11), ollama, 6) shouldBe Some(1)
+    gained(List(arity10, arity11), ollama, 7) shouldBe None
   }
 }

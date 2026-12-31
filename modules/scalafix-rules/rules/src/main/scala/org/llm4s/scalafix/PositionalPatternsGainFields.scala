@@ -90,6 +90,7 @@ object PositionalPatternsGainFields {
     "org/llm4s/trace/TraceEvent.CompletionReceived"             -> 17,
     "org/llm4s/trace/TraceEvent.ToolExecuted"                   -> 8,
     "org/llm4s/llmconnect/config/AnthropicConfig"               -> 11,
+    "org/llm4s/llmconnect/config/OllamaConfig"                  -> 7,
     "org/llm4s/llmconnect/config/VertexAIConfig"                -> 11,
     "org/llm4s/toolapi/StringSchema"                            -> 5,
     "org/llm4s/agent/graph/SweepPolicy"                         -> 4,
@@ -202,6 +203,7 @@ object PositionalPatternsGainFields {
       "org/llm4s/agent/graph/ClaimRequest"                 -> 3,
       "org/llm4s/chunking/ChunkMetadata"                   -> 6,
       "org/llm4s/llmconnect/config/AnthropicConfig"        -> 7,
+      "org/llm4s/llmconnect/config/OllamaConfig"           -> 5,
       "org/llm4s/llmconnect/config/VertexAIConfig"         -> 8,
       "org/llm4s/agent/graph/tool/ToolQuestion"            -> 2,
       "org/llm4s/agent/graph/toolloop/ToolQuestionRequest" -> 7
@@ -220,6 +222,7 @@ object PositionalPatternsGainFields {
       "org/llm4s/llmconnect/config/OpenAIConfig"    -> 11,
       "org/llm4s/agent/graph/Commit"                -> 8,
       "org/llm4s/llmconnect/config/AnthropicConfig" -> 10,
+      "org/llm4s/llmconnect/config/OllamaConfig"    -> 6,
       "org/llm4s/llmconnect/config/VertexAIConfig"  -> 10
     )
   )
@@ -235,7 +238,8 @@ object PositionalPatternsGainFields {
    * (#3262), `ClaimRequest` `id` (#3338), `RunResumedDetails` `skipped` and `edited` (#1749), `Suspension` `taskCalls` (#2451) and `clientCalls` (#3457), `ToolQuestion` and `ToolQuestionRequest` `answerSchema` (#3456), `WriteConfig` `blockedPaths` and `blockedNames` (#3055), `DateTimeResult` `rfc3339` and `epochSeconds`
    * (#3065), `HTTPResult` `binary` (#3057), `ChunkMetadata` `sectionHeadings` (#3010), and `TraceEvent.CompletionReceived`
    * and `TraceEvent.ToolExecuted` `span` (#2950) and `agentContent` (#3459), `RunOrigin` `background` (#2452),
-   * `AnthropicConfig` `headers` (#3133), `VertexAIConfig` `baseUrl` (#3134), `StringSchema` `pattern` (#2954),
+   * `AnthropicConfig` `headers` (#3133), `OllamaConfig` `headers` (#4570),
+   * `VertexAIConfig` `baseUrl` (#3134), `StringSchema` `pattern` (#2954),
    * `SweepPolicy` `threadAge` and `ThreadQuery` `updatedBefore` and `oldestFirst` (#3260), `AgentInput` `media`
    * (#3153), `QueueEntry` `crashes` (#3287), `retryAt` (#3257), `priority` (#3370) and `webhook` (#2447),
    * `TakeRequest` `after` (#3096), `RunQueueSettings` `maxOpenPerThread` and `maxInputBytes` (#3095), `Submission`
@@ -279,6 +283,7 @@ object PositionalPatternsGainFields {
       "org/llm4s/trace/TraceEvent.CompletionReceived"             -> 15,
       "org/llm4s/trace/TraceEvent.ToolExecuted"                   -> 6,
       "org/llm4s/llmconnect/config/AnthropicConfig"               -> 10,
+      "org/llm4s/llmconnect/config/OllamaConfig"                  -> 6,
       "org/llm4s/llmconnect/config/VertexAIConfig"                -> 10,
       "org/llm4s/toolapi/StringSchema"                            -> 4,
       "org/llm4s/agent/graph/SweepPolicy"                         -> 3,

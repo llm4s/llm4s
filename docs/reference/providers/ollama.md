@@ -60,6 +60,27 @@ llm4s {
 `CompletionOptions.presencePenalty` and `frequencyPenalty` are sent as `options.presence_penalty` and
 `options.frequency_penalty`, when set.
 
+### Behind a reverse proxy
+
+Ollama itself takes no key. If your server sits behind a proxy that wants an `Authorization` or a routing header, set
+`headers` in the section. They go on every chat, validation and model-listing request:
+
+```hocon
+llm4s.providers.ollama-shared {
+  provider = "ollama"
+  model    = "mistral"
+  baseUrl  = "https://ollama.example.com"
+  headers {
+    Authorization = "Bearer "${OLLAMA_PROXY_TOKEN}
+    X-Team        = "search"
+  }
+}
+```
+
+In code, use `OllamaConfig.withHeaders`. The client always sends its own `Content-Type`, and header values are hidden when
+the config is printed. Do not set `Host`: the JDK HTTP client refuses it, so every call would fail. The embeddings block
+(`llm4s.embeddings.ollama`) takes no `headers`.
+
 ## Structured output
 
 `llm4s-ollama` honours `CompletionOptions.responseFormat` (and so `completeStructured`) through

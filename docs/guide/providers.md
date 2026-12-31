@@ -146,8 +146,8 @@ Vertex AI an endpoint for its `location` and Bedrock one for its `region`; Jlama
 
 Every named section shares the built-in fields - `provider`, `model`, `baseUrl`, `apiKey` and
 `headers` - and a provider may declare keys of its own. `headers` are sent by the
-openai-compatible providers, Anthropic and Perplexity; the other providers, Gemini and Vertex AI
-among them, ignore the key. Each provider's page lists its own keys:
+generic `openai-compatible` provider, Anthropic, Perplexity and Ollama; the other chat providers, Gemini and
+Vertex AI among them, ignore the key. Each provider's page lists its own keys:
 
 | Provider | Its own keys |
 |---|---|
