@@ -353,7 +353,7 @@ val withResources = new MCPToolRegistry(Seq(docs)) // offers docs_read_resource(
 
 It is off by default, and needs a `toolPrefix`, so that two servers' tools have two names. The registry leaves it out,
 and logs why, for a server without a prefix, one that has no resources, or one that has or had a tool of that name
-itself.
+itself. A server with resources and no tools gets it too.
 
 - **What it reads.** A URI the server lists, one that fits a listed template, or one a result of its tools gave as a
   resource or a resource link. Any other is refused, and the server is not asked for it. The refusal names up to 20
@@ -365,9 +365,9 @@ itself.
   them, or has a control character or bytes that are not UTF-8. A server must still check what it is asked for,
   above all one that decodes a URI twice: `%252e%252e` is let through.
 - **Approval.** Its hints are LLM4S's, not the server's, and say read-only. So `ApprovalMiddleware.unlessReadOnly` runs
-  it without asking, even for a server whose annotations you do not trust: turning it on is your consent. If any server
-  offers a tool of its own under the same name, this one has no hints from then on, so an agent built later asks for
-  approval; of the two, the one of the server configured first is offered. A template also lets the model send that
+  it without asking, even for a server whose annotations you do not trust: turning it on is your consent. If another
+  server offers a tool of its own under the same name, this one has no hints from then on, so an agent built later asks
+  for approval; of the two, the one of the server configured first is offered. A template also lets the model send that
   server a value of its own choosing.
 - **What the model gets.** Text as it is, as untrusted as any result of the server's. Binary data is described, not sent.
 

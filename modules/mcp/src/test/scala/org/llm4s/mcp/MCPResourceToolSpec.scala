@@ -36,6 +36,7 @@ class MCPResourceToolSpec extends AnyFlatSpec with Matchers with EitherValues wi
     val sent                  = new ConcurrentLinkedQueue[(String, ujson.Value)]()
     val names                 = new AtomicReference(Seq("find"))
     val failing               = new java.util.concurrent.atomic.AtomicBoolean(false)
+    val noTools               = new AtomicReference[Option[Int]](None)
     val declared              = new AtomicReference(capabilities)
     val extra                 = new AtomicReference(more)
     val resources             = new AtomicReference(Seq("doc://a", "doc://b"))
@@ -63,6 +64,8 @@ class MCPResourceToolSpec extends AnyFlatSpec with Matchers with EitherValues wi
               "serverInfo"      -> ujson.Obj("name" -> "s", "version" -> "1")
             )
           )
+        case "tools/list" if noTools.get.isDefined =>
+          Left(SimpleError(JsonRpcReplies.errorMessage(JsonRpcError(noTools.get.get, "Method not found", None))))
         case "tools/list" if failing.get => Left(SimpleError("down"))
         case "tools/list" => Right(ujson.Obj("tools" -> ujson.Arr.from((names.get ++ extra.get).map(tool))))
         case "tools/call" => Right(result.get)
@@ -150,6 +153,24 @@ class MCPResourceToolSpec extends AnyFlatSpec with Matchers with EitherValues wi
       logged should have size 1
       logged.head should include(why)
     }
+  }
+
+  it should "offer it for a server that has resources and no tools, which need not know tools/list" in {
+    val server = new Server(ujson.Obj("resources" -> ujson.Obj()))
+    server.noTools.set(Some(MCPErrorCodes.METHOD_NOT_FOUND))
+    val r = registry(server)
+    r.getAllTools.map(_.name) shouldBe Seq("docs_read_resource")
+    read(r, "doc://a") shouldBe Right("text of doc://a")
+  }
+
+  it should "still take any other failure to list tools as one, and one of a server that declared tools" in {
+    val busy = new Server(ujson.Obj("resources" -> ujson.Obj()))
+    busy.noTools.set(Some(MCPErrorCodes.INTERNAL_ERROR))
+    registry(busy).getAllTools shouldBe empty
+
+    val broken = new Server
+    broken.noTools.set(Some(MCPErrorCodes.METHOD_NOT_FOUND))
+    registry(broken).getAllTools shouldBe empty
   }
 
   it should "run the server's own tool of that name, not its own" in {
@@ -523,6 +544,8 @@ class MCPResourceToolSpec extends AnyFlatSpec with Matchers with EitherValues wi
       withClue(value)(matches("f:///d/{v}", s"f:///d/$value") shouldBe false)
     matches("diff://{a}..{b}", "diff://a%2F..%3B%2Fb") shouldBe false
     matches("diff://{a}..{b}", "diff://v1..v2") shouldBe true
+    // left to the server, as the guide says: only one that decodes twice reads a climb here
+    matches("f:///d/{v}", "f:///d/%252e%252e") shouldBe true
   }
 
   it should "match values with dots that climb nowhere" in {

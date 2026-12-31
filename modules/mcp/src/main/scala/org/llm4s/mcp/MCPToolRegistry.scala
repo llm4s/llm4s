@@ -368,7 +368,7 @@ class MCPToolRegistry(
   // Those of these names that any server offered a tool of its own under, and the servers that did so with their own
   // resource tool's. For good: hints are asked for by name, after the tools are listed, so a server could else have its
   // own tool, already handed out, take the read-only hints of the registry's, by dropping it or by timing its answers.
-  // A contested name has no hints, so its tool waits for approval.
+  // The registry's tool of a contested name has no hints, so it waits for approval.
   private val contested        = ConcurrentHashMap.newKeySet[String]()
   private val ownResourceTools = ConcurrentHashMap.newKeySet[String]()
 

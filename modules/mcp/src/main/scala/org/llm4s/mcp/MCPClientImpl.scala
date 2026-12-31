@@ -30,7 +30,8 @@ import scala.util.{ Failure, Success, Try, Using }
  * == Failures in `getTools` ==
  * `getTools()` returns a `Left` for any failure during tool discovery (network error, JSON-RPC error,
  * unreadable listing, missing transport), so "the server has no tools" (`Right(Seq.empty)`) is distinct from
- * "the server could not be reached". An interrupted call returns `Left(CancelledError)` with the thread's
+ * "the server could not be reached". A server that declared no `tools` and does not know `tools/list` has none (#4224). An
+ * interrupted call returns `Left(CancelledError)` with the thread's
  * interrupt flag still set (design section 4.4).
  *
  * == Lost sessions ==
@@ -420,9 +421,19 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
     result
   }
 
-  /** Every page of the server's `tools/list` (#3075), as [[listAll]] reads any list. */
+  /**
+   * Every page of the server's `tools/list` (#3075), as [[listAll]] reads any list. A server that declared no `tools`
+   * need not know the method: one that says it does not has none, and may have resources or prompts (#4224). It is
+   * asked all the same, as some servers have tools without declaring them.
+   */
   private def listAllTools(transportImpl: MCPTransportImpl): Result[Seq[Value]] =
-    listAll(transportImpl, "tools/list", "tools")
+    listAll(transportImpl, "tools/list", "tools") match {
+      case Left(error) if isMethodNotFound(error) && declared("tools").isLeft => Right(Seq.empty)
+      case other                                                              => other
+    }
+
+  private def isMethodNotFound(error: LLMError): Boolean =
+    error.message.startsWith(s"JSON-RPC Error ${MCPErrorCodes.METHOD_NOT_FOUND}")
 
   /**
    * Every page of the list `method` answers under `key` (#3075, #3082): the request is sent again with each
@@ -570,7 +581,7 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
       _             <- initialize()
       transportImpl <- transport.toRight(SimpleError(s"No transport available for ${config.name}"): LLMError)
       _ <- sendRecovering(transportImpl, () => JsonRpcRequest("2.0", generateId(), "ping", Some(ujson.Obj()))) match {
-        case Left(error) if error.message.startsWith("JSON-RPC Error -32601") =>
+        case Left(error) if isMethodNotFound(error) =>
           sendRecovering(transportImpl, () => MCPClientImpl.listRequest.copy(id = generateId())).map(_ => ())
         case other => other.map(_ => ())
       }
