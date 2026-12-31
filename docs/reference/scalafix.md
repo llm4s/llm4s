@@ -132,7 +132,7 @@ to 17), `TraceEvent.ToolExecuted` (6 to 8), `AnthropicConfig` (10 to 11), `Ollam
 (4 to 5), `SweepPolicy` (3 to 4), `ThreadQuery` (7 to 9), `AgentInput` (3 to 4), `QueueEntry` (19 to 23),
 `TakeRequest` (4 to 5), `RunQueueSettings` (3 to 5), `Submission` (8 to 12), `WorkerSettings` (9 to 12),
 `PostgresCheckpointerConfig` (4 to 5), `JevConfig` (6 to 7), `AwsSecretsManagerSettings` (8 to 10), `VaultSettings` (9
-to 12), `GraphQAConfig` (7 to 15), `GraphRAGConfig` (7 to 10), `MCPTool` (4 to 5), `MCPServerConfig` (4 to 6),
+to 12), `GraphQAConfig` (7 to 15), `GraphRAGConfig` (7 to 10), `MCPTool` (4 to 5), `MCPServerConfig` (4 to 7),
 `MCPServerOptions` (6 to 11), `StdioTransport` (2 to 5), `SSETransport` (2 to 3), `StreamableHTTPTransport` (2 to 3),
 `GeneratedImage` (8 to 10), `ImageRateLimitError` (1 to 2), image generation's `OpenAIConfig`, `HuggingFaceConfig`,
 `StabilityAIConfig` and `StableDiffusionConfig` (4 to 5 each), `OpenAIVisionConfig`, `AnthropicVisionConfig` and
