@@ -392,7 +392,7 @@ real 'this repo: a media change runs all four legs in full' \
   'legs.map { |r| r.reject { |k, _| k == "reports" } } == full && legs.all? { |r| r["reports"] == r["modules"] } && kv["full"] == "false"' \
   "touchp modules/media/src/main/scala/org/llm4s/media/X.scala"
 real 'this repo: a rag-only change runs one or two legs, no core' \
-  'legs.size <= 2 && !sel.include?("core") && sel.include?("ragCore") && legs.sum { |r| r["modules"].size } <= 10' \
+  'legs.size <= 2 && !sel.include?("core") && sel.include?("ragCore") && legs.sum { |r| r["modules"].size } <= 11' \
   "touchp modules/rag-core/src/main/scala/org/llm4s/rag/RAG.scala"
 real 'this repo: an agent-tools change runs only its leg' 'legs.map { |r| r["leg"] } == ["core"] && legs[0]["modules"].include?("agentTools")' \
   "touchp modules/agent-tools/src/main/scala/org/llm4s/toolapi/builtin/X.scala"

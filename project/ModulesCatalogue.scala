@@ -138,6 +138,7 @@ object ModulesCatalogue {
       "llm4s-rag-documents"  -> Meta("RAG, memory and knowledge graphs", "guide/document-loaders", NextRelease),
       "llm4s-rag-s3"         -> Meta("RAG, memory and knowledge graphs", "guide/document-loaders", NextRelease),
       "llm4s-rag-loader-api" -> Meta("RAG, memory and knowledge graphs", "guide/writing-a-connector", NextRelease),
+      "llm4s-vectorstore-chroma"        -> Meta("RAG, memory and knowledge graphs", "guide/vector-store", NextRelease),
       "llm4s-vectorstore-elasticsearch" -> Meta("RAG, memory and knowledge graphs", "guide/vector-store", "0.6.0"),
       "llm4s-vectorstore-redis"         -> Meta("RAG, memory and knowledge graphs", "guide/vector-store", "0.6.0"),
       "llm4s-memory"                    -> Meta("RAG, memory and knowledge graphs", "guide/agents/memory", "0.5.0"),

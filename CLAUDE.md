@@ -90,6 +90,7 @@ llm4s/
 │   ├── rag-loader-api/        # llm4s-rag-loader-api: SourceConnector, DocumentSource; core only, what a connector depends on (published, experimental)
 │   ├── rag-loader-testkit/    # SourceConnectorContract: the suite every connector must pass (published, experimental)
 │   ├── rag-testkit/           # VectorStoreContract, KeywordIndexContract: the suites every store must pass (published)
+│   ├── vectorstore-chroma/    # ChromaVectorStore over Chroma REST API v2, via Llm4sHttpClient (published)
 │   ├── vectorstore-elasticsearch/ # ElasticsearchVectorStore and OpenSearchVectorStore over their REST APIs (published)
 │   ├── vectorstore-redis/     # RedisVectorStore over Redis Query Engine or valkey-search, via Jedis (published)
 │   ├── knowledgegraph/        # Knowledge graph model, storage, query (published)

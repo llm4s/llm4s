@@ -184,7 +184,7 @@ Each row is something a module does only when you use it. "Configured by" is whe
 | Workspace (`llm4s-workspace-client`) | Commands and files the agent works on | A container you run | `llm4s.workspace.*` | In the container's file system |
 | Agent runtime (`llm4s-agent`) | Nothing on its own | - | - | Thread history, events and usage in the `Checkpointer`: in memory by default, SQLite (`llm4s-agent-checkpoint-sqlite`) or PostgreSQL (`llm4s-agent-checkpoint-postgres`) when configured |
 | Memory (`llm4s-memory`, `-memory-postgres`) | Memory text to the embedding provider, when the store embeds | Your embedding provider | The store you build | Memories: in memory, SQLite or PostgreSQL |
-| RAG and vector stores (`llm4s-rag`, `-vectorstore-elasticsearch`, `-vectorstore-redis`) | Chunks, embeddings and metadata | pgvector, Qdrant, SQLite, Elasticsearch/OpenSearch or Redis | The store you build | Yes, in that store |
+| RAG and vector stores (`llm4s-rag`, `-vectorstore-chroma`, `-vectorstore-elasticsearch`, `-vectorstore-redis`) | Chunks, embeddings and metadata | pgvector, Qdrant, SQLite, Chroma, Elasticsearch/OpenSearch or Redis | The store you build | Yes, in that store |
 | Knowledge graph (`llm4s-knowledgegraph-neo4j`) | Entities and relations extracted from text | Neo4j | The store you build | Yes, in Neo4j |
 | Response cache (`CachingLLMClient`, `CachedEmbeddingClient`) | Nothing | - | - | Completions and embeddings in process memory, until evicted or cleared |
 | Provider exchange logging (`llm4s-core`) | Nothing over the network | A JSON Lines file, or your sink | `llm4s.exchangeLogging` (off by default) | Raw request and response bodies, in the file |

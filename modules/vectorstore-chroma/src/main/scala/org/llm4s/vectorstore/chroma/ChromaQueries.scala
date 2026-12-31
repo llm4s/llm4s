@@ -1,0 +1,147 @@
+package org.llm4s.vectorstore.chroma
+
+import org.llm4s.error.ValidationError
+import org.llm4s.types.Result
+import org.llm4s.vectorstore.{ MetadataFilter, VectorRecord }
+
+/**
+ * Metadata encoding and [[MetadataFilter]] translation for Chroma REST API v2.
+ *
+ * Every stored record carries two internal metadata keys:
+ *  - `_llm4s_seq`: monotonic write sequence number so `list` returns insertion order even after re-upserts;
+ *  - `_llm4s_has_content`: `"1"` or `"0"` so `content = None` and `content = Some("")` round-trip faithfully.
+ *
+ * These internal keys also guarantee Chroma never receives an empty metadata object (`{}`), which Chroma rejects.
+ * User metadata keys starting with `_llm4s_` are refused with a [[ValidationError]].
+ */
+private[chroma] object ChromaQueries {
+
+  val ReservedPrefix: String  = "_llm4s_"
+  val SeqField: String        = "_llm4s_seq"
+  val HasContentField: String = "_llm4s_has_content"
+
+  /** Result of translating a [[MetadataFilter]] to a Chroma `where` clause. */
+  enum Query {
+    case Everything
+    case Nothing
+    case Where(expr: ujson.Obj)
+  }
+
+  /**
+   * Translates `filter` into a Chroma `where` clause, pushing negations down via De Morgan's laws.
+   *
+   * Supported: `All`, `Equals`, `In` (including empty), `And`, `Or`, and `Not` over those (`$ne` and `$nin` match
+   * missing keys in Chroma 1.x). Refused with `ValidationError`: `HasKey`, `Contains`, `Gt`, `Gte`, `Lt`, `Lte`,
+   * `CompareInteger`, `CompareTime`, `ContainsAny`, and `ContainsAll`.
+   */
+  def translate(filter: MetadataFilter): Result[Query] =
+    MetadataFilter.refuseComparisons("Chroma", Some(filter)) match {
+      case Some(err) => Left(err)
+      case None      => translateInner(filter)
+    }
+
+  def translate(filter: Option[MetadataFilter]): Result[Query] =
+    filter.fold[Result[Query]](Right(Query.Everything))(translate)
+
+  private def translateInner(filter: MetadataFilter): Result[Query] = {
+    import MetadataFilter.*
+    import Query.*
+    filter match {
+      case All                             => Right(Everything)
+      case Equals(key, value)              => Right(Where(ujson.Obj(key -> ujson.Obj("$eq" -> ujson.Str(value)))))
+      case In(_, values) if values.isEmpty => Right(Nothing)
+      case In(key, values) =>
+        Right(Where(ujson.Obj(key -> ujson.Obj("$in" -> ujson.Arr.from(values.toSeq.sorted.map(ujson.Str(_)))))))
+      case And(left, right) =>
+        for {
+          l <- translateInner(left)
+          r <- translateInner(right)
+        } yield (l, r) match {
+          case (Nothing, _) | (_, Nothing) => Nothing
+          case (Everything, other)         => other
+          case (other, Everything)         => other
+          case (Where(a), Where(b))        => Where(ujson.Obj("$and" -> ujson.Arr(a, b)))
+        }
+      case Or(left, right) =>
+        for {
+          l <- translateInner(left)
+          r <- translateInner(right)
+        } yield (l, r) match {
+          case (Everything, _) | (_, Everything) => Everything
+          case (Nothing, other)                  => other
+          case (other, Nothing)                  => other
+          case (Where(a), Where(b))              => Where(ujson.Obj("$or" -> ujson.Arr(a, b)))
+        }
+      case Not(inner) => translateNot(inner)
+      case _: HasKey =>
+        Left(
+          ValidationError(
+            "filter",
+            "Chroma does not support HasKey metadata filters (no $exists operator in Chroma where clauses)"
+          )
+        )
+      case _: Contains =>
+        Left(
+          ValidationError(
+            "filter",
+            "Chroma does not support Contains substring filters on metadata ($contains only applies to array metadata or document text)"
+          )
+        )
+      case other =>
+        Left(ValidationError("filter", s"Chroma does not support metadata filter: ${other.getClass.getSimpleName}"))
+    }
+  }
+
+  private def translateNot(inner: MetadataFilter): Result[Query] = {
+    import MetadataFilter.*
+    import Query.*
+    inner match {
+      case All                             => Right(Nothing)
+      case Equals(key, value)              => Right(Where(ujson.Obj(key -> ujson.Obj("$ne" -> ujson.Str(value)))))
+      case In(_, values) if values.isEmpty => Right(Everything)
+      case In(key, values) =>
+        Right(Where(ujson.Obj(key -> ujson.Obj("$nin" -> ujson.Arr.from(values.toSeq.sorted.map(ujson.Str(_)))))))
+      case And(left, right) => translateInner(Or(Not(left), Not(right)))
+      case Or(left, right)  => translateInner(And(Not(left), Not(right)))
+      case Not(nested)      => translateInner(nested)
+      case other            => translateInner(other)
+    }
+  }
+
+  /** Encodes a record's user metadata plus internal tracking keys for Chroma upsert. */
+  def encodeMetadata(metadata: Map[String, String], content: Option[String], seq: Long): Result[ujson.Obj] =
+    metadata.keys.find(_.startsWith(ReservedPrefix)) match {
+      case Some(key) =>
+        Left(ValidationError("metadata", s"metadata key '$key' uses the reserved prefix '$ReservedPrefix'"))
+      case None =>
+        val entries = metadata.toSeq.sortBy(_._1).map { case (k, v) => k -> (ujson.Str(v): ujson.Value) } ++ Seq(
+          SeqField        -> ujson.Num(seq.toDouble),
+          HasContentField -> ujson.Str(if (content.isDefined) "1" else "0")
+        )
+        Right(ujson.Obj.from(entries))
+    }
+
+  /** Reads a record back from Chroma fields, stripping internal `_llm4s_` keys and restoring `content`. */
+  def decodeRecord(
+    id: String,
+    embedding: Array[Float],
+    document: Option[String],
+    metadata: Option[ujson.Obj]
+  ): (VectorRecord, Long) = {
+    val fields = metadata.map(_.value).getOrElse(scala.collection.mutable.LinkedHashMap.empty[String, ujson.Value])
+    val seq    = fields.get(SeqField).collect { case ujson.Num(n) => n.toLong }.getOrElse(0L)
+    val content = fields.get(HasContentField).collect { case ujson.Str(s) => s } match {
+      case Some("0") => None
+      case _         => document
+    }
+    val userMeta = fields.iterator
+      .filterNot { case (k, _) => k.startsWith(ReservedPrefix) }
+      .map {
+        case (k, ujson.Str(v)) => k -> v
+        case (k, ujson.Null)   => k -> ""
+        case (k, other)        => k -> ujson.write(other)
+      }
+      .toMap
+    (VectorRecord(id, embedding, content, userMeta), seq)
+  }
+}

@@ -34,10 +34,11 @@ source modules/providers/watsonx/src/main/resources/reference.conf 250cf5a1457b7
 source modules/rag-core/src/main/resources/reference.conf c48c9dd50f4cd97086dfe34095840bc055e41c733654c5b44787d530654ffb82
 source modules/speech/src/main/resources/reference.conf 86b9f8758de8752e1ffb60efe9b3c5afbf137fd035a6bc8d1f2eca829130314b
 source modules/trace-opentelemetry/src/main/resources/reference.conf c41da8a195d55c15c8a6eccc909f511abda85848e2ff1b8a176523c23d355230
+source modules/vectorstore-chroma/src/main/resources/reference.conf de7a7705bfaa014404bac259097c48de389d8944c7c11bfd1dc8c958728f8917
 source modules/vectorstore-elasticsearch/src/main/resources/reference.conf a87eff0908a8fa705b01109e104768dd4da0f0f95eb8d91d779aa0bb11ad6469
 source modules/vectorstore-redis/src/main/resources/reference.conf e33a52da149c04730d536a2176975e9d775a9eb9509d2e48f2d45908759aa322
 source modules/workspace/workspaceClient/src/main/resources/reference.conf dbbe5a3723d9727c0b187ebecd876977952c1f7c2177fa6924232d8c8942680e
-page cd9ce0d03e30b18e603b7da2bf9b9318084e60dc2ad72f83208f44b18c21641d
+page c5c54b1ec92abdef73354a00eb22dbb7d300459c55e3ea002ee44a9755c59f97
 -->
 
 # Configuration Keys
@@ -59,7 +60,7 @@ sections under `llm4s.providers`, which the application declares. Their keys are
 [configuration guide](../getting-started/configuration), and the same guide lists
 [every environment variable llm4s reads](../getting-started/configuration#environment-variables-llm4s-reads).
 
-218 keys from 28 `reference.conf` files.
+223 keys from 29 `reference.conf` files.
 
 1. TOC
 {:toc}
@@ -196,6 +197,11 @@ The Elasticsearch, OpenSearch and Redis vector stores.
 
 | Key | Type | Default | Environment variable | Artifact | Meaning |
 |---|---|---|---|---|---|
+| `llm4s.vectorstore.chroma.authToken` | - | - | `CHROMA_AUTH_TOKEN` | `llm4s-vectorstore-chroma` | An optional authentication token sent as the x-chroma-token header; unset: no authentication. |
+| `llm4s.vectorstore.chroma.baseUrl` | - | - | `CHROMA_URL` | `llm4s-vectorstore-chroma` | The Chroma server's base URL; default http://localhost:8000. |
+| `llm4s.vectorstore.chroma.collection` | - | - | `CHROMA_COLLECTION` | `llm4s-vectorstore-chroma` | The collection name the vectors are stored in; default llm4s-vectors. |
+| `llm4s.vectorstore.chroma.database` | - | - | `CHROMA_DATABASE` | `llm4s-vectorstore-chroma` | The Chroma database; default default_database. |
+| `llm4s.vectorstore.chroma.tenant` | - | - | `CHROMA_TENANT` | `llm4s-vectorstore-chroma` | The Chroma tenant; default default_tenant. |
 | `llm4s.vectorstore.elasticsearch.apiKey` | - | - | `ELASTICSEARCH_API_KEY` | `llm4s-vectorstore-elasticsearch` | An API key (its `encoded` value); set it, or username and password, not both. |
 | `llm4s.vectorstore.elasticsearch.baseUrl` | - | - | `ELASTICSEARCH_URL` | `llm4s-vectorstore-elasticsearch` | The Elasticsearch cluster's URL; default http://localhost:9200. |
 | `llm4s.vectorstore.elasticsearch.index` | - | - | `ELASTICSEARCH_INDEX` | `llm4s-vectorstore-elasticsearch` | The index the vectors are stored in; default llm4s-vectors. |
