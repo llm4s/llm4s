@@ -294,6 +294,12 @@ It creates the tables it does not find: the vectors in `docs`, the keyword index
 indexed in `docs_registry`. Closing the pipeline leaves your `DataSource` open. Without one, `JRag.postgres(jdbcUrl,
 user, password, "docs")` opens a connection pool that the pipeline closes.
 
+Your `DataSource` needs auto-commit on, which is the default. With it off (in Spring Boot,
+`spring.datasource.hikari.auto-commit=false`), `build()` fails: turn it on, or let the pipeline open a pool of its own.
+
+If several processes start at the same moment and the tables do not exist yet, `build()` can fail in all but one of
+them. Create the tables with one process first, or call `build()` again.
+
 The builder also chooses how documents are split, how the two searches are fused and whether the results are
 reranked:
 

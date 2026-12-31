@@ -56,12 +56,14 @@ final class StubPostgres(name: String, refuse: Option[String] = None) {
     credentials = (info.getProperty("user"), info.getProperty("password"))
     opened.incrementAndGet()
     // a pool may close a connection twice, which JDBC allows
-    val open = new AtomicBoolean(true)
+    val open       = new AtomicBoolean(true)
+    val autoCommit = new AtomicBoolean(true)
     proxy(classOf[Connection]) {
       case ("createStatement", _)  => statement(classOf[Statement], None)
       case ("prepareStatement", a) => statement(classOf[PreparedStatement], Some(a.head.toString))
       case ("isValid", _)          => java.lang.Boolean.TRUE
-      case ("getAutoCommit", _)    => java.lang.Boolean.TRUE
+      case ("setAutoCommit", a)    => autoCommit.set(a.head == java.lang.Boolean.TRUE); null
+      case ("getAutoCommit", _)    => java.lang.Boolean.valueOf(autoCommit.get)
       case ("close", _)            => if (open.getAndSet(false)) closed.incrementAndGet(); null
     }
   }

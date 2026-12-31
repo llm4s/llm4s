@@ -1,7 +1,7 @@
 package org.llm4s.javaapi.rag
 
 import com.zaxxer.hikari.HikariDataSource
-import org.llm4s.javaapi.LlmResult
+import org.llm4s.javaapi.{ LlmErrorKind, LlmResult }
 import org.llm4s.testutil.TestTimeLimit
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -39,6 +39,20 @@ class JRagPostgresSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     }
   }
 
+  it should "refuse a DataSource with auto-commit off, before it creates a table" in {
+    val db = new StubPostgres("no-auto-commit")
+    db.withPool { pool =>
+      pool.setAutoCommit(false)
+      val error = build(JRag.postgres(pool, "docs")).getError()
+      error.getKind shouldBe LlmErrorKind.CONFIGURATION
+      error.getMessage should startWith("JRag.postgres needs a DataSource with auto-commit on, and this one has it off")
+      db.statements shouldBe Nil
+      // the connection it looked at went back to the pool
+      pool.getHikariPoolMXBean.getActiveConnections shouldBe 0
+      pool.isClosed shouldBe false
+    }
+  }
+
   it should "fit the third table's name into PostgreSQL's 63 characters" in {
     val (db, table) = (new StubPostgres("long"), "t" * 63)
     build(JRag.postgres(db.url, "u", "", table)).get().close()
@@ -67,6 +81,10 @@ class JRagPostgresSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     val error = build(JRag.postgres(db.url, "u", "pw", "docs")).getError()
     error.getMessage should include("Failed to create connection pool")
     (error.getMessage should not).include("url-pa55word")
+
+    new StubPostgres("shared-down", refuse = Some("")).withPool { pool =>
+      build(JRag.postgres(pool, "docs")).getError().getMessage should include("Failed to connect to PostgreSQL: ")
+    }
   }
 
   it should "refuse a missing value and a name that is not a table's, before it connects" in {

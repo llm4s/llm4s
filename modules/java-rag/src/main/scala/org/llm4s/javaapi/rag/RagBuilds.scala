@@ -2,7 +2,7 @@ package org.llm4s.javaapi.rag
 
 import org.llm4s.chunking.ChunkerFactory
 import org.llm4s.error.Safety
-import org.llm4s.error.{ CancelledError, ValidationError }
+import org.llm4s.error.{ CancelledError, ConfigurationError, ProcessingError, ValidationError }
 import org.llm4s.config.{ Llm4sConfig, RerankerConfigLoader }
 import org.llm4s.javaapi.{ FacadeInternals, JCompletionOptions, JEmbeddingClient, JLlmClient, JMessage, LlmResult }
 import org.llm4s.llmconnect.EmbeddingClient
@@ -12,11 +12,12 @@ import org.llm4s.rag.transform.{ LLMQueryRewriter, QueryTransformer }
 import org.llm4s.reranker.RerankProviderConfig
 import org.llm4s.types.Result
 import org.llm4s.util.SqlIdentifier
-import org.llm4s.vectorstore.{ FusionStrategy, PgDataSources, PgIdentifiers, PgKeywordIndex, PgVectorStore }
+import org.llm4s.vectorstore.{ FusionStrategy, PgDataSources, PgErrors, PgIdentifiers, PgKeywordIndex, PgVectorStore }
 
 import java.util.function.{ BiFunction, Function }
 import javax.sql.DataSource
 import scala.jdk.CollectionConverters.*
+import scala.util.{ Try, Using }
 
 /**
  * Not part of the API: what [[JRagBuilder.build]] does with what it was told, and the guard every [[JRag]] call runs
@@ -112,9 +113,26 @@ private[rag] object RagBuilds {
             error
           }
         }
-      case shared: JRagStore.PostgresPool => postgres(shared.dataSource, shared.table, () => ())
-      case _                              => Right(OpenedStore(identity, () => ()))
+      case shared: JRagStore.PostgresPool =>
+        requireAutoCommit(shared.dataSource).flatMap(_ => postgres(shared.dataSource, shared.table, () => ()))
+      case _ => Right(OpenedStore(identity, () => ()))
     }
+
+  /**
+   * Refuses an application's pool whose connections have auto-commit off. Some statements of the stores are committed
+   * by nothing else, so such a pool rolls them back, and the call that ran them still reports success.
+   */
+  private def requireAutoCommit(dataSource: DataSource): Result[Unit] =
+    Try(Using.resource(dataSource.getConnection)(_.getAutoCommit)).toEither.left
+      .map(e => ProcessingError("JRag.build", s"Failed to connect to PostgreSQL: ${PgErrors.message(e)}"))
+      .flatMap(on => Either.cond(on, (), AutoCommitOff))
+
+  private val AutoCommitOff: ConfigurationError =
+    ConfigurationError(
+      "JRag.postgres needs a DataSource with auto-commit on, and this one has it off: turn it on (in Spring Boot, " +
+        "spring.datasource.hikari.auto-commit=true), or use JRag.postgres(jdbcUrl, user, password, table), which " +
+        "opens a pool of its own"
+    )
 
   /**
    * The pipeline's three tables over one pool: the vectors in `table`, the keyword index in `<table>_keyword` and what

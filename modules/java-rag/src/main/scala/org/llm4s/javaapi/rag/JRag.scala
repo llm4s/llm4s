@@ -392,7 +392,8 @@ object JRag {
 
   /**
    * A store in a PostgreSQL database, as the other `postgres` is, over a connection pool the application owns, such
-   * as Spring Boot's `DataSource` bean (#4501). `close()` leaves the pool open.
+   * as Spring Boot's `DataSource` bean (#4501). `close()` leaves the pool open. Its connections need auto-commit on,
+   * as they have by default: with it off, `build()` is a failed result of kind `CONFIGURATION`.
    */
   def postgres(dataSource: DataSource, table: String): JRagStore = JRagStore.postgres(dataSource, table)
 
