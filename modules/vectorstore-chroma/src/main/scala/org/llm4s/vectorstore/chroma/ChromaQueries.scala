@@ -5,14 +5,14 @@ import org.llm4s.types.Result
 import org.llm4s.vectorstore.{ MetadataFilter, VectorRecord }
 
 /**
- * Metadata encoding and [[MetadataFilter]] translation for Chroma REST API v2.
+ * Metadata encoding and [[org.llm4s.vectorstore.MetadataFilter]] translation for Chroma REST API v2.
  *
  * Every stored record carries two internal metadata keys:
  *  - `_llm4s_seq`: monotonic write sequence number so `list` returns insertion order even after re-upserts;
  *  - `_llm4s_has_content`: `"1"` or `"0"` so `content = None` and `content = Some("")` round-trip faithfully.
  *
  * These internal keys also guarantee Chroma never receives an empty metadata object (`{}`), which Chroma rejects.
- * User metadata keys starting with `_llm4s_` are refused with a [[ValidationError]].
+ * User metadata keys starting with `_llm4s_` are refused with a [[org.llm4s.error.ValidationError]].
  */
 private[chroma] object ChromaQueries {
 
@@ -20,7 +20,7 @@ private[chroma] object ChromaQueries {
   val SeqField: String        = "_llm4s_seq"
   val HasContentField: String = "_llm4s_has_content"
 
-  /** Result of translating a [[MetadataFilter]] to a Chroma `where` clause. */
+  /** Result of translating a [[org.llm4s.vectorstore.MetadataFilter]] to a Chroma `where` clause. */
   enum Query {
     case Everything
     case Nothing

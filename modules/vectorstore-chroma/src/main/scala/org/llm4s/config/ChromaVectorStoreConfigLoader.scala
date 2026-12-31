@@ -10,7 +10,7 @@ import pureconfig.{ ConfigReader => PureConfigReader, ConfigSource }
 import scala.concurrent.duration.FiniteDuration
 
 /**
- * Loads the `llm4s.vectorstore.chroma` block into a [[ChromaConfig]].
+ * Loads the `llm4s.vectorstore.chroma` block into a [[org.llm4s.vectorstore.chroma.ChromaConfig]].
  *
  * `llm4s-vectorstore-chroma`'s `reference.conf` binds `CHROMA_URL`, `CHROMA_TENANT`, `CHROMA_DATABASE`,
  * `CHROMA_COLLECTION`, and `CHROMA_AUTH_TOKEN`. Every setting has a default, so with none set this targets a local
@@ -53,8 +53,8 @@ object ChromaVectorStoreConfigLoader {
   /**
    * Reads `llm4s.vectorstore.chroma` from `source` and validates the result.
    *
-   * @return the config, or a [[ConfigurationError]] for an unreadable block, unknown `distanceMetric`, or a setting
-   *         [[ChromaConfig#validate]] refuses
+   * @return the config, or a [[org.llm4s.error.ConfigurationError]] for an unreadable block, unknown `distanceMetric`, or a setting
+   *         [[org.llm4s.vectorstore.chroma.ChromaConfig#validate]] refuses
    */
   def load(source: ConfigSource): Result[ChromaConfig] = {
     val at = source.at(Section)

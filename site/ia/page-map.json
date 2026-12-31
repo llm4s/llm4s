@@ -89,6 +89,7 @@
   ["Guides", "RAG and data", "guide/vector-store-elasticsearch.md", "new", "Split from guide/vector-store.md (#3778)"],
   ["Guides", "RAG and data", "guide/vector-store-opensearch.md", "new", "Split from guide/vector-store.md (#3778)"],
   ["Guides", "RAG and data", "guide/vector-store-redis.md", "new", "Split from guide/vector-store.md (#3778)"],
+  ["Guides", "RAG and data", "guide/vector-store-chroma.md", "new", "Chroma vector store (#4496)"],
   ["Guides", "RAG and data", "guide/vector-store-rag.md", "new", "Split from guide/vector-store.md (#3778)"],
   ["Guides", "RAG and data", "guide/hybrid-search.md", "new", "Split from guide/vector-store.md (#3778)"],
   ["Guides", "RAG and data", "guide/reranking.md", "new", "Split from guide/vector-store.md (#3778)"],

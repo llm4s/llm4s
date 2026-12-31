@@ -258,12 +258,16 @@ class ChromaVectorStoreHttpSpec extends AnyFlatSpec with Matchers with EitherVal
   // ============================================================
 
   "delete, deleteBatch, deleteByPrefix, deleteByFilter and clear" should "succeed on a missing collection" in {
-    val (chroma, _) = store { case ("GET", CollectionUrl) => CollectionNotFound }
+    val (chroma, fake) = store {
+      case ("GET", CollectionUrl)    => CollectionNotFound
+      case ("DELETE", CollectionUrl) => CollectionNotFound
+    }
     chroma.delete("a") shouldBe Right(())
     chroma.deleteBatch(Seq("a", "b")) shouldBe Right(())
     chroma.deleteByPrefix("a") shouldBe Right(0L)
     chroma.deleteByFilter(Equals("lang", "en")) shouldBe Right(0L)
     chroma.clear() shouldBe Right(())
+    fake.sent("DELETE", CollectionUrl).size shouldBe 1
   }
 
   it should "delete matching ids and return exact counts for deleteByPrefix and deleteByFilter" in {
@@ -271,7 +275,7 @@ class ChromaVectorStoreHttpSpec extends AnyFlatSpec with Matchers with EitherVal
       case ("GET", CollectionUrl)                 => ok(collectionJson(dimension = Some(2)))
       case ("POST", u) if u == s"$DataUrl/get"    => ok(ujson.Obj("ids" -> ujson.Arr("doc-1", "doc-2", "other")))
       case ("POST", u) if u == s"$DataUrl/delete" => ok("{}")
-      case ("DELETE", u) if u == DataUrl          => ok("{}")
+      case ("DELETE", CollectionUrl)              => ok("{}")
     }
 
     chroma.delete("doc-1") shouldBe Right(())
@@ -283,7 +287,8 @@ class ChromaVectorStoreHttpSpec extends AnyFlatSpec with Matchers with EitherVal
     deleteBodies(0) shouldBe Seq("doc-1")
     deleteBodies(1) shouldBe Seq("doc-1", "doc-2")
     deleteBodies(2) shouldBe Seq("doc-1", "doc-2", "other")
-    fake.sent("DELETE", DataUrl).size shouldBe 1
+    fake.sent("DELETE", CollectionUrl).size shouldBe 1
+    fake.sent("DELETE", DataUrl) shouldBe empty
   }
 
   // ============================================================

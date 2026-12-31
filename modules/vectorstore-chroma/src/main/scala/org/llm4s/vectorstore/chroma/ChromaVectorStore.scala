@@ -16,8 +16,8 @@ import scala.annotation.tailrec
 import scala.util.Try
 
 /**
- * A [[VectorStore]] over one collection of a Chroma server via Chroma REST API v2 and [[Llm4sHttpClient]]: no Chroma
- * client SDK is required.
+ * A [[org.llm4s.vectorstore.VectorStore]] over one collection of a Chroma server via Chroma REST API v2 and
+ * [[org.llm4s.http.Llm4sHttpClient]]: no Chroma client SDK is required.
  *
  * Targets Chroma 1.x servers (`/api/v2/tenants/{tenant}/databases/{database}/collections`). Collections are created on
  * the first upsert when missing, with the configured [[ChromaDistanceMetric]] in both `metadata.hnsw:space` and
@@ -25,12 +25,12 @@ import scala.util.Try
  *
  * Metadata filtering translates `All`, `Equals`, `In` (including empty), `And`, `Or`, and `Not` over those (`$ne` and
  * `$nin` include missing keys in Chroma 1.x). `HasKey`, `Contains`, numeric/time/integer range filters, and list
- * filters are refused with a [[ValidationError]] so the store never returns silent wrong results.
+ * filters are refused with a [[org.llm4s.error.ValidationError]] so the store never returns silent wrong results.
  *
  * Every operation returns a `Result`: transport failures pass through as [[org.llm4s.error.NetworkError]] or
- * [[org.llm4s.error.TimeoutError]], `401`/`403` map to [[AuthenticationError]], `429` to [[RateLimitError]],
- * dimension-mismatch `400`/`422` replies to [[ValidationError]], and other non-2xx statuses to
- * [[org.llm4s.error.ServiceError]] with a redacted body.
+ * [[org.llm4s.error.TimeoutError]], `401`/`403` map to [[org.llm4s.error.AuthenticationError]], `429` to
+ * [[org.llm4s.error.RateLimitError]], dimension-mismatch `400`/`422` replies to [[org.llm4s.error.ValidationError]],
+ * and other non-2xx statuses to [[org.llm4s.error.ServiceError]] with a redacted body.
  */
 final class ChromaVectorStore private (
   val config: ChromaConfig,
@@ -122,13 +122,10 @@ final class ChromaVectorStore private (
     }
 
   override def clear(): Result[Unit] =
-    getCollection().flatMap {
-      case None => Right(())
-      case Some(info) =>
-        httpClient.delete(dataUrl(info.id), headers = authHeaders, timeout = config.timeout).flatMap { response =>
-          if (response.statusCode == 404 || isSuccess(response)) Right(())
-          else Left(failure("clear", response))
-        }
+    // Chroma REST API v2 routes DELETE .../collections/{name} by collection name, not UUID.
+    httpClient.delete(collectionUrl, headers = authHeaders, timeout = config.timeout).flatMap { response =>
+      if (response.statusCode == 404 || isSuccess(response)) Right(())
+      else Left(failure("clear", response))
     }
 
   // ============================================================
