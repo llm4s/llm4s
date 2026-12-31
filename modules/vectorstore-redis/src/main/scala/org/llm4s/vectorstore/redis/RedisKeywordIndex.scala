@@ -65,6 +65,11 @@ final class RedisKeywordIndex private (
       }
 
   /** `DEL` first, so no field of the old document (its grams) survives into the new one. */
+  /**
+   * One command that sets every field, so it replaces the whole document at once (#4437): a `DEL` before it would let
+   * a reader see no document, and a refused `HSET` lose the old one. `grams` and the tags are empty strings when there
+   * are none.
+   */
   private def write(doc: KeywordDocument): Seq[Seq[Array[Byte]]] = {
     val fields = Seq(
       IdField,
@@ -82,7 +87,7 @@ final class RedisKeywordIndex private (
       RedisQueries.KeysField,
       doc.metadata.keys.toSeq.sorted.map(keyTag).mkString(Separator)
     )
-    Seq(command("DEL", key(doc.id)), command("HSET", (key(doc.id) +: fields)*))
+    Seq(command("HSET", (key(doc.id) +: fields)*))
   }
 
   override def delete(id: String): Result[Unit] = deleteBatch(Seq(id))

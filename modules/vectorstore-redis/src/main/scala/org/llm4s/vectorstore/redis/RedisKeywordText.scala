@@ -9,8 +9,9 @@ import java.lang.Character.UnicodeScript
  *
  *  - A '''word''' is a run of letters, digits, combining marks and `_`, outside the scripts below, holding at
  *    least one letter or digit (a lone `_` is no word); anything else separates words. Words are indexed with the
- *    server's English stemming, and matched without regard to case: a query's words are lower-cased here, because
- *    the server lower-cases a document's words but not a query word that reads as a number (`5E3`, `INF`).
+ *    server's English stemming, and matched without regard to case: a query's ASCII letters are lower-cased here,
+ *    because the server folds a document's words but not a query word that reads as a number (`5E3`, `INF`), and the
+ *    server folds every other letter itself.
  *  - Han, Hiragana, Katakana and Hangul are written without spaces between words, so a run of them is indexed as
  *    its overlapping '''bigrams''' (`日本語` as `日本 本語`), and a run in a query matches as the phrase of its bigrams:
  *    a word anywhere inside a run is found. A lone character is its own bigram.

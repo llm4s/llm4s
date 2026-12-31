@@ -160,8 +160,8 @@ for {
 - **Words**: llm4s cuts documents and queries into words itself, at any character that is not a letter, a digit, a
   combining mark or `_`, rather than leaving it to the server's tokenizer, which splits only at ASCII punctuation:
   so a word in curly quotes or guillemets is found by the word alone. A run of `_` alone is no word. Words are
-  matched without regard to case (a query's are lower-cased by llm4s, since the server leaves `5E3` or `INF` as
-  typed), with English stemming and no stopwords. Han, Hiragana, Katakana and Hangul are written without spaces, so their text is
+  matched without regard to case (llm4s lower-cases a query's ASCII letters, since the server leaves `5E3` or `INF`
+  as typed, and the server folds every other letter), with English stemming and no stopwords. Han, Hiragana, Katakana and Hangul are written without spaces, so their text is
   indexed as overlapping character pairs, and a word anywhere inside it is found.
 - **Index**: created on the first write when it does not exist (`FT.CREATE ... STOPWORDS 0`). An index that holds
   vectors is refused with a `ConfigurationError` by every write and delete, `clear()` included, so a keyword index

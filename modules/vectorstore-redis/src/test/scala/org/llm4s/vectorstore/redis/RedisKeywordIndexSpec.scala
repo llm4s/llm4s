@@ -96,7 +96,7 @@ class RedisKeywordIndexSpec extends AnyFlatSpec with Matchers with EitherValues 
       Seq("FT.CREATE", "kw", "ON", "HASH", "PREFIX", "1", "llm4s-keyword-index:kw:", "STOPWORDS", "0", "SCHEMA") ++
       Seq("terms", "TEXT", "grams", "TEXT", "NOSTEM") ++
       Seq("meta_tags", "TAG", "SEPARATOR", ",", "CASESENSITIVE", "meta_keys", "TAG", "SEPARATOR", ",", "CASESENSITIVE")
-    fake.named("DEL").loneElement shouldBe Seq("DEL", "llm4s-keyword-index:kw:d1")
+    fake.named("DEL") shouldBe empty // one HSET replaces the whole document (#4437)
     val hash = fake.named("HSET").loneElement
     hash.take(2) shouldBe Seq("HSET", "llm4s-keyword-index:kw:d1")
     hash.drop(2).grouped(2).map(p => p(0) -> p(1)).toMap shouldBe Map(
