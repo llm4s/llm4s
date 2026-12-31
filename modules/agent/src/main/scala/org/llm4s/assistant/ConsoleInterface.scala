@@ -16,22 +16,32 @@ final private[assistant] case class ConsoleConfig(
   promptSymbol: String = "User> ",
   assistantSymbol: String = "Assistant> ",
   colorScheme: Map[MessageType, String => String] = Map(
-    MessageType.Info              -> (s => AnsiColors.colorize(s, AnsiColors.BLUE)),
-    MessageType.Success           -> (s => AnsiColors.colorize(s, AnsiColors.GREEN)),
-    MessageType.Warning           -> (s => AnsiColors.colorize(s, AnsiColors.YELLOW)),
-    MessageType.Error             -> (s => AnsiColors.colorize(s, AnsiColors.RED)),
-    MessageType.AssistantResponse -> (s => AnsiColors.colorize(s, AnsiColors.MAGENTA))
+    MessageType.Info              -> ConsoleConfig.colorize(AnsiColors.BLUE),
+    MessageType.Success           -> ConsoleConfig.colorize(AnsiColors.GREEN),
+    MessageType.Warning           -> ConsoleConfig.colorize(AnsiColors.YELLOW),
+    MessageType.Error             -> ConsoleConfig.colorize(AnsiColors.RED),
+    MessageType.AssistantResponse -> ConsoleConfig.colorize(AnsiColors.MAGENTA)
   ),
   styles: ConsoleConfig.StyleConfig = ConsoleConfig.StyleConfig()
 )
 
 private[assistant] object ConsoleConfig {
+  private val Esc = "\u001b"
+
+  private def stripEscape(text: String): String = text.replace(Esc, "")
+
+  private[assistant] def colorize(color: String): String => String =
+    s => AnsiColors.colorize(stripEscape(s), color)
+
+  private[assistant] def boldColor(color: String): String => String =
+    s => AnsiColors.boldColor(stripEscape(s), color)
+
   case class StyleConfig(
-    prompt: String => String = s => AnsiColors.colorize(s, AnsiColors.CYAN),
-    highlight: String => String = s => AnsiColors.boldColor(s, AnsiColors.GREEN),
-    title: String => String = s => AnsiColors.boldColor(s, AnsiColors.CYAN),
-    command: String => String = s => AnsiColors.colorize(s, AnsiColors.YELLOW),
-    bold: String => String = s => AnsiColors.colorize(s, AnsiColors.BOLD)
+    prompt: String => String = colorize(AnsiColors.CYAN),
+    highlight: String => String = boldColor(AnsiColors.GREEN),
+    title: String => String = boldColor(AnsiColors.CYAN),
+    command: String => String = colorize(AnsiColors.YELLOW),
+    bold: String => String = colorize(AnsiColors.BOLD)
   )
 }
 

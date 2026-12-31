@@ -108,6 +108,23 @@ class ConsoleInterfaceSpec extends AnyFlatSpec with Matchers {
     }
   }
 
+  it should "strip escape characters from styled text" in {
+    val config = ConsoleConfig()
+    val styles = ConsoleConfig.StyleConfig()
+    val input  = "a\u001b[2Kb"
+
+    config.colorScheme(MessageType.Error)(input) shouldBe s"${AnsiColors.RED}a[2Kb${AnsiColors.RESET}"
+    styles.highlight(input) shouldBe s"${AnsiColors.BOLD}${AnsiColors.GREEN}a[2Kb${AnsiColors.RESET}"
+    styles.title(input) shouldBe s"${AnsiColors.BOLD}${AnsiColors.CYAN}a[2Kb${AnsiColors.RESET}"
+    styles.prompt(input) shouldBe s"${AnsiColors.CYAN}a[2Kb${AnsiColors.RESET}"
+    styles.command(input) shouldBe s"${AnsiColors.YELLOW}a[2Kb${AnsiColors.RESET}"
+    styles.bold(input) shouldBe s"${AnsiColors.BOLD}a[2Kb${AnsiColors.RESET}"
+    config.colorScheme.values.foreach { style =>
+      (style(input) should not).include("\u001b[2K")
+      style(input) should include("a[2Kb")
+    }
+  }
+
   // ============ ConsoleConfig.StyleConfig ============
 
   "ConsoleConfig.StyleConfig" should "have sensible defaults" in {
