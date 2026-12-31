@@ -1,6 +1,6 @@
 package org.llm4s.http4s
 
-import cats.effect.IO
+import cats.effect.{ Deferred, IO }
 import cats.effect.unsafe.implicits.global
 import fs2.Stream
 import org.http4s.{ MediaType, Method, Request, Response, ServerSentEvent, Status, Uri }
@@ -192,6 +192,15 @@ class ChatRoutesSpec extends AnyFlatSpec with Matchers {
     routes.routes.orNotFound.run(request).unsafeRunSync().status shouldBe Status.PayloadTooLarge
   }
 
+  it should "answer 413 for an over-limit body that arrives without a Content-Length" in {
+    val routes = new ChatRoutes(agentOver(hello), maxBodyBytes = 64)
+    val bytes  = ("""{"message": """" + ("x" * 200) + """"}""").getBytes(java.nio.charset.StandardCharsets.UTF_8)
+    val request = Request[IO](Method.POST, uri"/chat")
+      .withBodyStream(fs2.Stream.emits(bytes).covary[IO])
+    request.contentLength shouldBe None
+    routes.routes.orNotFound.run(request).unsafeRunSync().status shouldBe Status.PayloadTooLarge
+  }
+
   it should "keep an internal error's text from the caller but give it to onError" in {
     val seen = scala.collection.mutable.ListBuffer.empty[String]
     val client = ScriptedLLMClient.always(
@@ -245,14 +254,16 @@ class ChatRoutesSpec extends AnyFlatSpec with Matchers {
 
   it should "cancel the run when the client goes away mid-stream" in {
     val finalised = new java.util.concurrent.atomic.AtomicBoolean(false)
+    // completed once the run is draining, so the test never races it with a sleep
+    val started = Deferred.unsafe[IO, Unit]
     val agent = new TestAgents.Unsupported {
       // A run that has started and never ends on its own, as a provider call that is still waiting is.
       override def stream(threadId: ThreadId, query: String, config: RunConfig): Stream[IO, AgentStreamItem] =
-        Stream.never[IO].onFinalize(IO.delay(finalised.set(true)))
+        Stream.eval(started.complete(()).void).drain ++ Stream.never[IO].onFinalize(IO.delay(finalised.set(true)))
     }
     val response = post(new ChatRoutes(agent), "/chat/stream", """{"message": "hi"}""")
     val draining = response.body.compile.drain.start.unsafeRunSync()
-    Thread.sleep(200)
+    withClue("the run never started: ") { started.get.unsafeRunTimed(5.seconds) shouldBe Some(()) }
     draining.cancel.unsafeRunSync()
     finalised.get shouldBe true
   }

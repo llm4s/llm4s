@@ -11,7 +11,7 @@ import org.llm4s.testkit.{ Reply, ScriptedLLMClient }
 
 import scala.concurrent.duration.*
 
-/** Agents and clients the http4s and Tapir apps' specs share: both serve an `AgentIO[IO]`. */
+/** Agents and clients [[ChatRoutesSpec]] runs the routes against, in memory. */
 object TestAgents {
 
   /** An agent over `client`, streaming, as a `/chat/stream` route wants it. */
