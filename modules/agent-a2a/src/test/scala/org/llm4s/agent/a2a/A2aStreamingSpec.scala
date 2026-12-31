@@ -101,11 +101,19 @@ class A2aStreamingSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
   }
 
   it should "write no text after the whole answer when the client read too slowly for the run to wait" in {
-    // The property is about what is written when the client stops reading, not about how much there is: a couple of
-    // hundred chunks still leave the run with text to write after the client stalls, and keep the work small enough
-    // that a loaded runner cannot spend the test's whole time budget producing it.
+    // A couple of hundred chunks are enough to leave the run with text to write once the client stalls; the count is
+    // not what made this test slow, the race below was.
     val chunks  = (1 to 200).map(i => s"$i,")
-    val s       = server(AgentFixture.built(Agent.builder("assistant", new StreamingClient(chunks*)).withStreaming()))
+    val opened  = new CountDownLatch(1)
+    // no text before the task is written: text held until then is written by the thread that settles the task, and
+    // the client would stall that thread instead of the run's listener
+    val client = new StreamingClient(chunks*):
+      override def streamComplete(conversation: Conversation, options: CompletionOptions)(
+        onChunk: StreamedChunk => Unit
+      ): Result[Completion] =
+        val _ = opened.await(10, TimeUnit.SECONDS)
+        super.streamComplete(conversation, options)(onChunk)
+    val s       = server(AgentFixture.built(Agent.builder("assistant", client).withStreaming()))
     val seen    = new CopyOnWriteArrayList[ujson.Value]()
     val stalled = new CountDownLatch(1)
     val resume  = new CountDownLatch(1)
@@ -114,6 +122,7 @@ class A2aStreamingSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
         case A2aReply.Events(write) =>
           write { json =>
             seen.add(ujson.read(json))
+            opened.countDown()
             // the client stops reading at the first text
             if seen.size == 2 then
               stalled.countDown()
