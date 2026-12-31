@@ -89,13 +89,13 @@ object HttpErrorsSpec extends ZIOSpecDefault {
       },
       test("answers with the sentence its own table holds for the status it chose") {
         val cases = Seq(
-          ValidationError("request", "x")                         -> Status.BadRequest,
-          RateLimitError(ProviderId("fake"), 1.second)            -> Status.TooManyRequests,
-          TimeoutError("slow", 30.seconds, "complete")            -> Status.GatewayTimeout,
-          AuthenticationError(ProviderId("fake"), "bad key")      -> Status.BadGateway,
-          NetworkError("down", None, "http://x")                  -> Status.ServiceUnavailable,
-          ConfigurationError("no provider")                       -> Status.InternalServerError,
-          ProcessingError("parse", "bad answer")                  -> Status.BadGateway,
+          ValidationError("request", "x")                             -> Status.BadRequest,
+          RateLimitError(ProviderId("fake"), 1.second)                -> Status.TooManyRequests,
+          TimeoutError("slow", 30.seconds, "complete")                -> Status.GatewayTimeout,
+          AuthenticationError(ProviderId("fake"), "bad key")          -> Status.BadGateway,
+          NetworkError("down", None, "http://x")                      -> Status.ServiceUnavailable,
+          ConfigurationError("no provider")                           -> Status.InternalServerError,
+          ProcessingError("parse", "bad answer")                      -> Status.BadGateway,
           HttpErrors.ofRequest(ValidationError("message", " ")).error -> Status.BadRequest
         )
         assertTrue(
