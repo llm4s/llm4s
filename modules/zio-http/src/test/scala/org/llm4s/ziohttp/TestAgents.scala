@@ -27,11 +27,13 @@ object TestAgents {
 
   /**
    * An agent whose stream starts, then never ends: a run a client can walk away from. `started` is completed when the
-   * stream begins, `stopped` when it is interrupted and its finaliser runs.
+   * stream begins, `stopped` when it is interrupted and its finaliser runs. The finaliser is around the whole stream,
+   * not its second half: completing `started` inside it and then registering the finaliser leaves a window in which an
+   * interrupt misses it.
    */
   def draining(started: Promise[Nothing, Unit], stopped: Promise[Nothing, Unit]): AgentZ = new Unsupported {
     override def stream(threadId: ThreadId, query: String, config: RunConfig): ZStream[Any, LLMError, AgentStreamItem] =
-      ZStream.fromZIO(started.succeed(()).unit).drain ++ ZStream.never.ensuring(stopped.succeed(()).unit)
+      (ZStream.fromZIO(started.succeed(()).unit).drain ++ ZStream.never).ensuring(stopped.succeed(()).unit)
   }
 
   /** An `AgentZ` whose stream is quiet for a while, then ends with a real result: a stream that owes a heartbeat. */

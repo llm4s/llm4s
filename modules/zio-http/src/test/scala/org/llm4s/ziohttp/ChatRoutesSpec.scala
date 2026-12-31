@@ -266,7 +266,7 @@ object ChatRoutesSpec extends ZIOSpecDefault {
             } yield ended
           }
         } yield assertTrue(finalized.isDefined)
-      },
+      } @@ TestAspect.withLiveClock,
       test("answers 400 for an invalid request before starting a stream") {
         val client = hello
         for {
