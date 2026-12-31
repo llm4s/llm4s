@@ -95,6 +95,67 @@ class SelfQuerySpec extends AnyFlatSpec with Matchers with EitherValues {
     taken.ignored.head should include("tenant")
   }
 
+  it should "search with the question as it is, and no filter, past MaxConditions conditions (#4675)" in {
+    def reply(n: Int) =
+      s"""{"question": "q", "conditions": [${Seq
+          .fill(n)("""{"field": "year", "op": "gte", "value": 2020}""")
+          .mkString(", ")}]}"""
+    val over = read(reply(SelfQuery.MaxConditions + 1))
+    over.question shouldBe "the question"
+    over.filter shouldBe None
+    over.ignored.head should include(s"${SelfQuery.MaxConditions + 1} conditions")
+    read(reply(SelfQuery.MaxConditions)).filter shouldBe defined
+  }
+
+  it should "read a single condition in place of a list, and fall back on conditions of any other shape" in {
+    read("""{"question": "refunds", "conditions": {"field": "year", "op": "eq", "value": 2024}}""") shouldBe
+      SelfQueryResult("refunds", Some(MetadataFilter.between("year", 2024, 2024)), Seq.empty)
+    read("""{"question": "refunds", "conditions": null}""") shouldBe SelfQueryResult("refunds", None, Seq.empty)
+    Seq("\"year = 2024\"", "2024", "true").foreach { conditions =>
+      val taken = read(s"""{"question": "refunds", "conditions": $conditions}""")
+      taken.question shouldBe "the question"
+      taken.filter shouldBe None
+      taken.ignored shouldBe Seq(ujson.read(conditions).render())
+    }
+  }
+
+  it should "search with the question as it is when a condition is left out, keeping the rest of the filter" in {
+    val taken = read(
+      """{"question": "refund rules", "conditions": [
+        |  {"field": "year", "op": "eq", "value": 1999},
+        |  {"field": "team", "op": "eq", "value": "billing"}
+        |]}""".stripMargin
+    )
+    taken.question shouldBe "the question"
+    taken.filter shouldBe Some(Equals("team", "billing"))
+    taken.ignored should have size 1
+  }
+
+  it should "take repeated values in an in, and operators in any locale" in {
+    read("""{"question": "q", "conditions": [{"field": "lang", "op": "in", "value": ["en", "en"]}]}""").filter shouldBe
+      Some(In("lang", Set("en")))
+    val default = java.util.Locale.getDefault
+    java.util.Locale.setDefault(java.util.Locale.forLanguageTag("tr-TR"))
+    try
+      read("""{"question": "q", "conditions": [{"field": "lang", "op": "IN", "value": ["fr"]}]}""").filter shouldBe
+        Some(In("lang", Set("fr")))
+    finally java.util.Locale.setDefault(default)
+  }
+
+  it should "not overflow the stack in the default store's search with MaxConditions conditions" in {
+    val rag = RAG
+      .buildWithClient(RAGConfig.default, EmbeddingClient(new MockEmbeddingProviders.BagOfWordsMock()))
+      .value
+    try {
+      rag.ingestText("Refunds are paid within five days.", "a", Map("year" -> "2024")).value
+      val conditions = Seq.fill(SelfQuery.MaxConditions)("""{"field": "year", "op": "gte", "value": 2020}""")
+      val taken =
+        SelfQuery.read("refunds", s"""{"question": "refunds", "conditions": [${conditions.mkString(", ")}]}""", fields)
+      taken.ignored shouldBe empty
+      rag.query(taken.question, taken.applyTo(RAGQueryOptions())).value.map(_.metadata("docId")) should contain("a")
+    } finally rag.close()
+  }
+
   it should "find the JSON inside a fenced block or prose" in {
     read("Here you go:\n```json\n{\"question\": \"refunds\", \"conditions\": []}\n```").question shouldBe "refunds"
   }

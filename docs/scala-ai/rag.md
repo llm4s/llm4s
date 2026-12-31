@@ -180,12 +180,16 @@ def askWithinTenant(rag: RAG, small: LLMClient, tenant: String, question: String
   user's; the reply is read as JSON: the question to search with, and conditions (`eq` and `in` on text, `eq`, `gt`,
   `gte`, `lt` and `lte` on numbers), ANDed.
 - **Only what you declared.** A condition on another field, with an operator its kind does not take, or with a value
-  outside its `allowed` set or its range is left out and listed in `taken.ignored`. A number field is compared as a
-  number, so "2024" and "2024.0" match alike.
+  outside its `allowed` set or its range is left out and listed in `taken.ignored`, and the search is then the
+  question as it is, so the words the condition took ("the 1999 policy") still count. A number field is compared as a
+  number, so "2024" and "2024.0" match alike. Qdrant, Elasticsearch, OpenSearch and Redis refuse number comparisons,
+  so with a number field a query there fails with a `ValidationError` once a question names a number: declare text
+  fields for those stores.
 - **It only narrows.** `applyTo` ANDs the filter onto the caller's own, so a question cannot reach past a tenant or
   permission filter, whatever the model replies.
-- **A reply that is not the JSON asked for** searches with the question as it is and no filter; a failed call is the
-  client's error. `withTracing` tags its calls `rag.selfquery`.
+- **A reply that is not the JSON asked for**, `conditions` that are neither a list nor a single condition, or more
+  than `SelfQuery.MaxConditions` (100) conditions search with the question as it is and no filter; a failed call is
+  the client's error. `withTracing` tags its calls `rag.selfquery`.
 
 ## What the model is sent
 

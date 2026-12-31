@@ -91,12 +91,20 @@ object SelfQuery {
   val MaxFields: Int = 50
 
   /**
+   * The most conditions a reply may give. Each one is a level of `And` that a store walks recursively, so a reply with
+   * more is read as one that is not the JSON asked for: the question as it is and no filter.
+   */
+  val MaxConditions: Int = 100
+
+  /**
    * A self-query that asks `client` which of `fields` the question restricts, in one call. The reply is read as JSON
    * and every condition checked against the fields: one on an undeclared field, with an operator its kind does not
-   * take, or with a value it does not allow is left out and listed in `ignored`. Conditions are ANDed.
+   * take, or with a value it does not allow is left out and listed in `ignored`, and the search is then the question as
+   * it is, whose words the condition may have taken. Conditions are ANDed; a single condition in place of a list is
+   * read as a list of one.
    *
-   * A failed call is the client's error; a reply that is not the JSON asked for searches with the question as it is,
-   * and no filter. A `ValidationError` for no fields, more than [[MaxFields]], or two with one name.
+   * A failed call is the client's error; a reply that is not the JSON asked for, `conditions` of another shape, or more
+   * than [[MaxConditions]] conditions search with the question as it is, and no filter. A `ValidationError` for no fields, more than [[MaxFields]], or two with one name.
    */
   def llm(
     client: LLMClient,
@@ -159,15 +167,28 @@ object SelfQuery {
   /** What `reply` says, checked against `fields`; `question` and no filter when it is not the JSON asked for. */
   private[rag] def read(question: String, reply: String, fields: Seq[FilterField]): SelfQueryResult =
     json(reply).fold(SelfQueryResult(question, None, Seq.empty)) { value =>
-      val searched   = value.obj.get("question").flatMap(_.strOpt).map(_.trim).filter(_.nonEmpty).getOrElse(question)
-      val conditions = value.obj.get("conditions").flatMap(_.arrOpt).getOrElse(Seq.empty).toSeq
-      val checked    = conditions.map(c => condition(c, fields).toRight(c.render()))
-      val kept       = checked.collect { case Right(filter) => filter }
-      SelfQueryResult(
-        searched,
-        kept.reduceOption[MetadataFilter](MetadataFilter.And(_, _)),
-        checked.collect { case Left(rejected) => rejected }
-      )
+      val conditions: Either[ujson.Value, Seq[ujson.Value]] = value.obj.get("conditions") match {
+        case None | Some(ujson.Null) => Right(Seq.empty)
+        case Some(ujson.Arr(cs))     => Right(cs.toSeq)
+        case Some(one: ujson.Obj)    => Right(Seq(one)) // a single condition, not a list of one
+        case Some(other)             => Left(other)
+      }
+      conditions match {
+        case Left(other) => SelfQueryResult(question, None, Seq(other.render()))
+        case Right(cs) if cs.size > MaxConditions =>
+          SelfQueryResult(question, None, Seq(s"${cs.size} conditions, more than $MaxConditions"))
+        case Right(cs) =>
+          val checked  = cs.map(c => condition(c, fields).toRight(c.render()))
+          val kept     = checked.collect { case Right(filter) => filter }
+          val ignored  = checked.collect { case Left(rejected) => rejected }
+          val searched = value.obj.get("question").flatMap(_.strOpt).map(_.trim).filter(_.nonEmpty)
+          SelfQueryResult(
+            // a condition left out may have taken words from the question ("in the 1999 policy"): keep them
+            searched.filter(_ => ignored.isEmpty).getOrElse(question),
+            kept.reduceOption[MetadataFilter](MetadataFilter.And(_, _)),
+            ignored
+          )
+      }
     }
 
   /**
@@ -194,7 +215,7 @@ object SelfQuery {
     for {
       o     <- c.objOpt
       name  <- o.get("field").flatMap(_.strOpt)
-      op    <- o.get("op").flatMap(_.strOpt).map(_.toLowerCase)
+      op    <- o.get("op").flatMap(_.strOpt).map(_.toLowerCase(java.util.Locale.ROOT))
       field <- fields.find(_.name == name)
       value <- o.get("value")
       found <- field.kind match {
@@ -208,8 +229,9 @@ object SelfQuery {
     (op, value) match {
       case ("eq", ujson.Str(v)) if ok(v) => Some(MetadataFilter.Equals(key, v))
       case ("in", ujson.Arr(vs)) =>
-        val strings = vs.iterator.flatMap(_.strOpt).toSet
-        if (strings.nonEmpty && strings.size == vs.size && strings.forall(ok)) Some(MetadataFilter.In(key, strings))
+        val strings = vs.toSeq.flatMap(_.strOpt)
+        if (strings.nonEmpty && strings.size == vs.size && strings.forall(ok))
+          Some(MetadataFilter.In(key, strings.toSet))
         else None
       case _ => None
     }
