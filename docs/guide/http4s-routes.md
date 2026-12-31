@@ -59,11 +59,18 @@ Both take `{"message": "..."}`; a body that is not JSON, has no `message`, or ha
 the model. A body over `maxBodyBytes` (one megabyte by default) is a `413`.
 
 Every request starts a new thread: `/chat` and `/chat/stream` do not remember the last one, so a client that wants a
-conversation carries the thread id and continues it with its own agent. Only a body the routes could not read keeps
-its own text, because that text is about what the caller sent. Anything that comes out of a run - a provider's
-refusal of the request, a provider that refused the server's credentials, a connection that failed - reaches the
-caller as a fixed sentence for its status, a `400` included, never as the provider's own text; pass `onError` to
-`ChatRoutes` to log the error itself.
+conversation carries the thread id and continues it with its own agent.
+
+Those threads accumulate. The agent's default runtime keeps them in memory, and a thread stays there until
+`agent.forget(threadId)` removes it ([Threads and Results](agents/runs-and-results#threads-and-results)): `AgentIO.run`
+forgets only a turn that failed or was cancelled, and `AgentIO.stream` forgets none. The routes never forget, so a
+service that keeps running grows with every request. Do not put them in a long-running service as they are. Build the
+agent on a runtime with a store and a retention policy you control, and forget a thread once its conversation is over.
+
+Only a body the routes could not read keeps its own text, because that text is about what the caller sent. Anything
+that comes out of a run - a provider's refusal of the request, a provider that refused the server's credentials, a
+connection that failed - reaches the caller as a fixed sentence for its status, a `400` included, never as the
+provider's own text; pass `onError` to `ChatRoutes` to log the error itself.
 
 The routes have no authentication of their own, and none of the above is a substitute for it. Mount them behind your
 application's own http4s middleware, so the same authentication, authorisation and rate limiting that guard your other
