@@ -1,6 +1,6 @@
 package org.llm4s.agent.a2a
 
-import org.llm4s.agent.{ Agent, AgentFixture, CompletionFixture, ScriptedLLMClient, SpecTools }
+import org.llm4s.agent.{ Agent, AgentFixture, AgentRun, CompletionFixture, ScriptedLLMClient, SpecTools }
 import org.llm4s.agent.SpecTools.{ call, calling }
 import org.llm4s.agent.graph.{ ClaimRequest, ForwardingCheckpointer, GraphRuntime, InMemoryCheckpointer, ThreadId }
 import org.llm4s.agent.graph.middleware.ApprovalMiddleware
@@ -101,8 +101,19 @@ class A2aStreamingSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
   }
 
   it should "write no text after the whole answer when the client read too slowly for the run to wait" in {
-    val chunks  = (1 to 5000).map(i => s"$i,")
-    val s       = server(AgentFixture.built(Agent.builder("assistant", new StreamingClient(chunks*)).withStreaming()))
+    // A couple of hundred chunks are enough to leave the run with text to write once the client stalls; the count is
+    // not what made this test slow, the race below was.
+    val chunks = (1 to 200).map(i => s"$i,")
+    val opened = new CountDownLatch(1)
+    // no text before the task is written: text held until then is written by the thread that settles the task, and
+    // the client would stall that thread instead of the run's listener
+    val client = new StreamingClient(chunks*):
+      override def streamComplete(conversation: Conversation, options: CompletionOptions)(
+        onChunk: StreamedChunk => Unit
+      ): Result[Completion] =
+        val _ = opened.await(10, TimeUnit.SECONDS)
+        super.streamComplete(conversation, options)(onChunk)
+    val s       = server(AgentFixture.built(Agent.builder("assistant", client).withStreaming()))
     val seen    = new CopyOnWriteArrayList[ujson.Value]()
     val stalled = new CountDownLatch(1)
     val resume  = new CountDownLatch(1)
@@ -111,6 +122,7 @@ class A2aStreamingSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
         case A2aReply.Events(write) =>
           write { json =>
             seen.add(ujson.read(json))
+            opened.countDown()
             // the client stops reading at the first text
             if seen.size == 2 then
               stalled.countDown()
@@ -121,7 +133,10 @@ class A2aStreamingSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
     stalled.await(10, TimeUnit.SECONDS) shouldBe true
     // the run is over, and has given up waiting for the text still to be written
     val id = ujson.Obj("id" -> seen.get(0)("result")("task")("id"))
-    eventually(timeout(20.seconds), interval(50.millis)) {
+    // The one wait here that is not a signal: the run gives up on a stuck listener after `AgentRun.Drain`, so the
+    // bound is that wait plus a margin, and it stays well inside the suite's own time limit. Everything else in this
+    // test waits on a latch.
+    eventually(timeout(AgentRun.Drain + 10.seconds), interval(25.millis)) {
       state(s.rpcCall("GetTask", id)("result")) shouldBe "TASK_STATE_COMPLETED"
     }
     resume.countDown()
