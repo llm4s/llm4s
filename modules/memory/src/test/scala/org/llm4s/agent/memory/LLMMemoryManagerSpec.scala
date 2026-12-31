@@ -393,6 +393,27 @@ class LLMMemoryManagerSpec extends AnyFlatSpec with Matchers with org.scalatest.
     result.isLeft shouldBe true
   }
 
+  it should "extract facts from JSON surrounded by model text or fences (#4639)" in {
+    val json = """[{"entity_name":"Alice","entity_type":"person","fact":"Alice is allergic to peanuts"}]"""
+    val replies = Seq(
+      json,
+      s"Here are the entities: $json",
+      s"$json\nThese are the extracted facts.",
+      s"```json\n$json\n```",
+      s"Here are the entities:\n```JSON\n$json\n```\nDone."
+    )
+
+    replies.foreach { reply =>
+      val manager = LLMMemoryManager.forTesting(new MockLLMClients.SimpleMock(reply))
+      val facts = manager
+        .extractEntities("Alice is allergic to peanuts", None)
+        .flatMap(_.store.recall(MemoryFilter.entities, 10))
+        .toOption
+        .get
+      facts.loneElement.content shouldBe "Alice is allergic to peanuts"
+    }
+  }
+
   it should "refuse an entity extraction reply nested too deeply as a parse error, never an overflow" in {
     // Balanced, so the parser accepts it. Run on a 1 MB stack so an overflow is a `Left(StackOverflowError)`
     // here rather than an aborted suite; the outcome is reduced inside that thread because rendering a

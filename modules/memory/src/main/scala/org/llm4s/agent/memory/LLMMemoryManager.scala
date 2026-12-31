@@ -1,7 +1,7 @@
 package org.llm4s.agent.memory
 
 import org.llm4s.error.ValidationError
-import org.llm4s.llmconnect.LLMClient
+import org.llm4s.llmconnect.{ JsonReply, LLMClient }
 import org.llm4s.llmconnect.model._
 import org.llm4s.types.Result
 import org.llm4s.util.BoundedJson
@@ -359,15 +359,8 @@ final case class LLMMemoryManager(
        |
        |Return JSON array only."""
 
-  private def normalizeJsonPayload(raw: String): String =
-    raw.trim
-      .stripPrefix("```json")
-      .stripPrefix("```")
-      .stripSuffix("```")
-      .trim
-
   private def parseEntityArray(raw: String): Result[Seq[Obj]] = {
-    val payload = normalizeJsonPayload(raw)
+    val payload = JsonReply.extractOf(raw, '[')
     // The payload is model text: a document nested more than 512 levels deep is refused before it is
     // parsed, since a value that deep overflows the stack of whatever renders it (#1562).
     BoundedJson
