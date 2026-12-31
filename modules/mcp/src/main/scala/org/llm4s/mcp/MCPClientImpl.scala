@@ -629,6 +629,8 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
       result <- response.result.toRight(SimpleError(s"No $method result from ${config.name} for $what"): LLMError)
     } yield result
 
+  override private[mcp] def hasResources: Boolean = declared("resources").isRight
+
   override def listResources(): Result[Seq[MCPResource]] =
     listed("resources", "resources/list", "resources")(MCPResources.resource)
 
@@ -717,6 +719,9 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
           case Right(response) =>
             response.result match {
               case Some(result) =>
+                // the resources it gives can then be read by the model (#4224)
+                if (config.resourceTool)
+                  pins.linked.addFrom(result.objOpt.flatMap(_.get("content")).flatMap(_.arrOpt).toSeq.flatten)
                 // Per the MCP spec a tool-level failure is a normal result flagged `isError: true`
                 val isToolError = result.objOpt.flatMap(_.get("isError")).flatMap(_.boolOpt).contains(true)
                 Try {
@@ -850,6 +855,9 @@ object MCPClientImpl {
    * keeps the pins and a server cannot reset them by failing a listing. The server chooses the names, so the store
    * pins at most `maxPins` of them; a name beyond that is [[Pin.Unpinned]], never pinned, so a server that lists new
    * names at every refresh cannot grow it without bound.
+   *
+   * It keeps the resources the server's tool results gave too (`linked`, #4224), which outlive a client for the same
+   * reason: the model still has the result.
    */
   final private[mcp] class ToolPins(maxPins: Int = MaxPinnedTools) {
     private val first = scala.collection.mutable.Map.empty[String, String]
@@ -857,6 +865,8 @@ object MCPClientImpl {
     // warns at each new value without the store growing
     private val reported = scala.collection.mutable.Map.empty[String, String]
     private var full     = false
+
+    val linked: MCPResourceTool.Linked = new MCPResourceTool.Linked
 
     def check(name: String, digest: String): Pin = synchronized {
       first.get(name) match {

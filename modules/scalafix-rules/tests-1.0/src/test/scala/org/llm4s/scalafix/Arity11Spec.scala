@@ -18,6 +18,7 @@ class Arity11Spec extends AnyFlatSpec with Matchers {
     gained(maps, "org/llm4s/vectorstore/PgKeywordIndex.Config", 9) shouldBe Some(1)
     gained(maps, "org/llm4s/mcp/MCPServerOptions", 10) shouldBe Some(1)
     gained(maps, "org/llm4s/rag/RAGConfig", 34) shouldBe Some(1)
+    gained(maps, "org/llm4s/mcp/MCPServerConfig", 6) shouldBe Some(1)
   }
 
   it should "widen an OpenTelemetryConfig pattern, whose arity 1.0.0 and 1.1.0 share" in {

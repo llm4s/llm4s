@@ -28,6 +28,11 @@ import scala.util.chaining.scalaUtilChainingOps
  * [[MCPServerConfig.toolPrefix]] (#3404): then under the prefixed name, which `execute` and `toolHints` take,
  * while the server is still called with its own name. Two servers' tools of the same name can then both be offered.
  *
+ * == Resources ==
+ * A server whose config has [[MCPServerConfig.resourceTool]] gets one tool more, `read_resource` after its prefix, by
+ * which the model reads the server's resources (#4224). It is left out, with a warning, for a server that has no
+ * prefix, that declares no resources, or that has, or had, a tool of that name itself.
+ *
  * == Caching ==
  * Tool lists fetched from each MCP server are cached for `cacheTTL`
  * (default 10 minutes).  A stale cache entry is refreshed lazily on the
@@ -58,7 +63,8 @@ import scala.util.chaining.scalaUtilChainingOps
  * == Hints ==
  * The registry is a `ToolHintSource`: `AgentBuilder.withTools(registry)` gives each tool of a
  * server configured with `trustAnnotations = true` the hints its annotations declare (see
- * [[toolHints]]); every other tool keeps the conservative defaults.
+ * [[toolHints]]), and the tool of [[MCPServerConfig.resourceTool]] llm4s's own; every other tool keeps the conservative
+ * defaults.
  *
  * == Reconnects ==
  * A tool the registry hands out finds its server's current tool when it is called, so one an agent
@@ -155,14 +161,26 @@ class MCPToolRegistry(
    * every one of its tools; pass `registry.toolHints(name).getOrElse(ToolHints.default)` to
    * `AgentTool.fromToolFunction` and an untrusted tool keeps the conservative defaults, which require
    * approval. See [[MCPClient.getToolHints]].
+   *
+   * The tool of [[MCPServerConfig.resourceTool]] is llm4s's own, and has its hints whether the server is trusted or
+   * not; but none once any server has offered a tool of its own under that name.
+   *
+   * To decide by the hints whether to run a tool, take it from [[tools]] first, ask for its hints then, and run that
+   * tool, as `AgentBuilder.withTools` does. [[execute]] looks the name up anew, and may find another server's tool.
    */
   override def toolHints(name: String): Option[ToolHints] =
     if (localTools.exists(_.name == name)) None
     else
       mcpServers.view
-        .flatMap(server => currentEntry(server).flatMap(_.ownName(name)).map(server -> _))
+        .flatMap(server => currentEntry(server).filter(_.offers(name)).map(server -> _))
         .headOption
-        .flatMap { case (server, own) => Option(mcpClients.get(server.name)).flatMap(_.getToolHints().get(own)) }
+        .flatMap { case (server, entry) =>
+          entry.ownName(name) match {
+            case Some(own) => Option(mcpClients.get(server.name)).flatMap(_.getToolHints().get(own))
+            // a caller may hold another server's tool of this name, listed while this server was failing
+            case None => Option.when(!contested.contains(name))(MCPResourceTool.Hints)
+          }
+        }
 
   /**
    * The `outputSchema` the MCP server whose tool `name` is declares for it (#3406), found as [[toolHints]] finds the
@@ -173,10 +191,12 @@ class MCPToolRegistry(
     if (localTools.exists(_.name == name)) None
     else
       mcpServers.view
-        .flatMap(server => currentEntry(server).flatMap(_.ownName(name)).map(server -> _))
+        .flatMap(server => currentEntry(server).filter(_.offers(name)).map(server -> _))
         .headOption
-        .flatMap { case (server, own) =>
-          Option(mcpClients.get(server.name)).flatMap(_.getToolOutputSchemas().get(own))
+        .flatMap { case (server, entry) =>
+          entry
+            .ownName(name)
+            .flatMap(own => Option(mcpClients.get(server.name)).flatMap(_.getToolOutputSchemas().get(own)))
         }
 
   /**
@@ -222,7 +242,7 @@ class MCPToolRegistry(
 
   // Get tools from a specific server (with caching)
   private def getToolsFromServer(server: MCPServerConfig): Seq[ToolFunction[_]] =
-    currentEntry(server).map(_.tools).getOrElse(Seq.empty)
+    currentEntry(server).map(_.offered).getOrElse(Seq.empty)
 
   // The server's cache entry, refreshed first when it is stale or belongs to a client the registry no longer holds
   // (closed by closeMCPClients, or evicted after a failure): its tools call through that client. A server that failed
@@ -313,7 +333,12 @@ class MCPToolRegistry(
     } yield {
       logger.debug(s"Successfully refreshed ${raw.size} tools from server ${server.name}")
       val tools = raw.map(tool => followingReconnects(server, tool))
-      toolCache.put(server.name, CachedTools(tools, raw, client, timestamp))
+      noteOwnTools(server, tools)
+      val listed = new MCPResourceTool.Listed(server.name)
+      toolCache.put(
+        server.name,
+        CachedTools(tools, raw, client, timestamp, resourceToolOf(server, client), listed)
+      )
       if (server.toolPrefix.isDefined) warnOnPrefixClashes(server, raw)
       failures.remove(server.name)
       tools
@@ -335,6 +360,66 @@ class MCPToolRegistry(
     // A cancelled refresh leaves the client open, so the tools fetched before it are still callable.
     result.getOrElse(Option(toolCache.get(server.name)).map(_.tools).getOrElse(Seq.empty))
   }
+
+  private val warnedResourceTools = ConcurrentHashMap.newKeySet[String]()
+  // The names of the tools that read servers' resources
+  private val resourceToolNames: Set[String] =
+    mcpServers.filter(_.resourceTool).flatMap(offeredName(_, MCPResourceTool.Name)).toSet
+  // Those of these names that any server offered a tool of its own under, and the servers that did so with their own
+  // resource tool's. For good: hints are asked for by name, after the tools are listed, so a server could else have its
+  // own tool, already handed out, take the read-only hints of the registry's, by dropping it or by timing its answers.
+  // A contested name has no hints, so its tool waits for approval.
+  private val contested        = ConcurrentHashMap.newKeySet[String]()
+  private val ownResourceTools = ConcurrentHashMap.newKeySet[String]()
+
+  private def noteOwnTools(server: MCPServerConfig, tools: Seq[ToolFunction[_]]): Unit =
+    tools.map(_.name).filter(resourceToolNames).foreach { name =>
+      contested.add(name)
+      if (offeredName(server, MCPResourceTool.Name).contains(name)) ownResourceTools.add(server.name)
+    }
+
+  /** The tool of [[MCPServerConfig.resourceTool]] for `server`; why it is left out is logged once. */
+  private def resourceToolOf(server: MCPServerConfig, client: MCPClient): Option[ToolFunction[_]] =
+    if (!server.resourceTool) None
+    else {
+      val made = for {
+        name <- offeredName(server, MCPResourceTool.Name)
+          .filter(_ => server.toolPrefix.exists(_.trim.nonEmpty))
+          .toRight("its config has no toolPrefix")
+        _ <- Either.cond(
+          !ownResourceTools.contains(server.name),
+          (),
+          s"the server has, or had, a tool named '$name' itself"
+        )
+        _    <- Either.cond(client.hasResources, (), "the server declares no resources")
+        tool <- MCPResourceTool(name, server.name)(readListed(server, _)).left.map(_.message)
+      } yield tool
+      made.left.foreach { why =>
+        if (warnedResourceTools.add(s"${server.name}\u0000$why"))
+          logger.warn(s"MCP server '${server.name}': the tool that reads its resources is left out: $why")
+      }
+      made.toOption
+    }
+
+  /** The text of `uri`, if `server` listed it or a result of its tools gave it; its lists are asked anew before a no. */
+  private def readListed(server: MCPServerConfig, uri: String): Result[String] =
+    currentEntry(server).map(_.listed) match {
+      case None => Left(SimpleError(s"MCP server ${server.name} is not available"))
+      case Some(listed) =>
+        def known = listed.covers(uri) || Option(toolPins.get(server.name)).exists(_.linked.contains(uri))
+        onServer(server.name) { client =>
+          for {
+            _ <-
+              if (known) Right(())
+              else {
+                // judged by this answer, which another call's may have replaced already
+                val now = listed.refresh(client)
+                Either.cond(now.covers(uri), (), now.failure.getOrElse(MCPResourceTool.refusal(uri, server.name, now)))
+              }
+            contents <- client.readResource(uri)
+          } yield MCPResourceTool.text(uri, contents)
+        }
+    }
 
   // Two of a server's tools whose prefixed names are the same after shortening or replacing characters: only the
   // first can be called. Warned once per pair.
@@ -702,13 +787,20 @@ object MCPToolRegistry {
 final private case class FailedRefresh(count: Int, retryAt: Long)
 
 // Helper case class for cleaner caching
-// `tools` are what the registry hands out; `raw` the client's own, which call through `client`.
+// `tools` are what the registry hands out for the server's; `raw` the client's own, which call through `client`.
+// `resourceTool` is the registry's own, and `listed` what it may read.
 private case class CachedTools(
   tools: Seq[ToolFunction[_]],
   raw: Seq[ToolFunction[_]],
   client: MCPClient,
-  timestamp: Long
+  timestamp: Long,
+  resourceTool: Option[ToolFunction[_]],
+  listed: MCPResourceTool.Listed
 ) {
+
+  def offered: Seq[ToolFunction[_]] = tools ++ resourceTool
+
+  def offers(name: String): Boolean = offered.exists(_.name == name)
 
   /** The server's own name for the tool offered as `offered` (#3404): the same index in `raw`. */
   def ownName(offered: String): Option[String] =

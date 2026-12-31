@@ -130,6 +130,7 @@ llm4s.mcp.servers {
 | `trustAnnotations` | all | Whether the server's tool hints are trusted; `false` by default |
 | `onToolChange` | all | `report` (the default) or `refuse`; see [a tool that changes after approval](#a-tool-that-changes-after-approval) |
 | `toolPrefix` | all | Prepended to the names its tools are offered under |
+| `resourceTool` | all | `true` lets [the model read its resources](#letting-the-model-read-resources); needs a `toolPrefix`. `false` by default |
 
 `apiKeyFile` is read when the section loads and again whenever the file changes, so a key a secret manager rotates
 is used from the next request on. A blank `apiKey`, such as `${?VAR}` with the variable unset, counts as unset. Put a
@@ -224,12 +225,13 @@ runs an agent with a local weather tool and the tools of the demonstration serve
 
 An MCP server can annotate each tool with hints: `readOnlyHint`, `destructiveHint`, `idempotentHint` and
 `openWorldHint`. The MCP specification says a client must treat these as untrusted unless the server is, so by
-default LLM4S ignores them and every MCP tool gets the conservative defaults: not read-only, destructive, not
-idempotent, open-world.
+default LLM4S ignores them and every tool of the server's gets the conservative defaults: not read-only, destructive, not
+idempotent, open-world. The tool LLM4S adds to [read resources](#letting-the-model-read-resources) has hints of its own.
 
 Set `trustAnnotations = true` on the config of a server you operate or have reviewed, and the registry passes that
 server's hints to the agent. They matter with an approval middleware: `ApprovalMiddleware.unlessReadOnly` suspends the
-run for every tool call that is not read-only, so with untrusted hints every call to an MCP tool waits for a person:
+run for every tool call that is not read-only, so with untrusted hints every call to one of the server's tools waits for a
+person:
 
 ```scala
 import org.llm4s.agent.Agent
@@ -332,6 +334,42 @@ def review(registry: MCPToolRegistry, uri: String): Result[Conversation] =
 - The text is the server's. Treat it as you would a tool's result, not as your own prompt: a server you do not trust
   can write instructions in it.
 - The client does not subscribe to changes: list or read again to see them.
+
+### Letting the model read resources
+
+A tool can answer with a link to a resource instead of its text. The model then sees
+`[resource link notes docs://notes/7 text/markdown]`, and cannot open it. Give it a tool that can:
+
+```scala
+import org.llm4s.mcp.{ MCPServerConfig, MCPToolRegistry }
+
+val docs = MCPServerConfig
+  .streamableHTTP("docs", "http://localhost:8080/mcp")
+  .withToolPrefix("docs_")
+  .withResourceTool
+
+val withResources = new MCPToolRegistry(Seq(docs)) // offers docs_read_resource(uri) beside the server's tools
+```
+
+It is off by default, and needs a `toolPrefix`, so that two servers' tools have two names. The registry leaves it out,
+and logs why, for a server without a prefix, one that has no resources, or one that has or had a tool of that name
+itself.
+
+- **What it reads.** A URI the server lists, one that fits a listed template, or one a result of its tools gave as a
+  resource or a resource link. Any other is refused, and the server is not asked for it. The refusal names up to 20
+  listed URIs, and as many templates, for the model to choose from. The registry remembers the last 1,000 URIs that a
+  server's tools gave, except any over 2,048 characters.
+- **Templates.** Only those with plain `{name}` expressions, whose values have no `/` unless it is encoded as `%2F`. A
+  template with another kind, such as `{+path}`, is passed over, as is one with over 20 expressions; the first 200 of a
+  server's count. A value is refused if it starts with an encoded `/` or `\`, has `.` or `..` as one of the names between
+  them, or has a control character or bytes that are not UTF-8. A server must still check what it is asked for,
+  above all one that decodes a URI twice: `%252e%252e` is let through.
+- **Approval.** Its hints are LLM4S's, not the server's, and say read-only. So `ApprovalMiddleware.unlessReadOnly` runs
+  it without asking, even for a server whose annotations you do not trust: turning it on is your consent. If any server
+  offers a tool of its own under the same name, this one has no hints from then on, so an agent built later asks for
+  approval; of the two, the one of the server configured first is offered. A template also lets the model send that
+  server a value of its own choosing.
+- **What the model gets.** Text as it is, as untrusted as any result of the server's. Binary data is described, not sent.
 
 ## Exposing your own tools
 
