@@ -12,7 +12,7 @@ import java.nio.file.{ Files, Path, Paths }
  *
  * `command(mode, record)` puts `--fake-mode=<mode>` and `--fake-record=<file>` before the engine's own
  * arguments: `ok`, `fail` (exit 3 with a traceback on stderr) or `no-output` (exit 0, nothing written);
- * the record file receives the arguments, one per line.
+ * the record file receives the arguments, one per line. `--fake-text=<text>` replaces the text transcript.
  */
 object FakeWhisper {
 
@@ -23,12 +23,13 @@ object FakeWhisper {
       |
       |public class FakeWhisper {
       |  public static void main(String[] args) throws Exception {
-      |    String mode = "ok"; String record = null; String input = null;
+      |    String mode = "ok"; String record = null; String input = null; String text = "Hello from the fake";
       |    Map<String, String> flags = new HashMap<>();
       |    for (int i = 0; i < args.length; i++) {
       |      String a = args[i];
       |      if (a.startsWith("--fake-mode=")) mode = a.substring(12);
       |      else if (a.startsWith("--fake-record=")) record = a.substring(14);
+      |      else if (a.startsWith("--fake-text=")) text = a.substring(12);
       |      else if (a.startsWith("--") && a.contains("=")) flags.put(a.substring(0, a.indexOf('=')), a.substring(a.indexOf('=') + 1));
       |      else if (a.startsWith("--") && i + 1 < args.length) { flags.put(a, args[i + 1]); i++; }
       |      else if (input == null) input = a;
@@ -58,7 +59,7 @@ object FakeWhisper {
       |      ? "{\"text\": \" Hello world\", \"language\": \"en\", \"segments\": [{\"words\": [" +
       |        "{\"word\": \" Hello\", \"start\": 0.0, \"end\": 0.5, \"probability\": 0.9}," +
       |        "{\"word\": \" world\", \"start\": 0.5, \"end\": 1.0, \"probability\": 0.8}]}]}"
-      |      : "Hello from the fake\n";
+      |      : text + "\n";
       |    Files.write(Paths.get(outDir).resolve(stem + "." + format), body.getBytes(StandardCharsets.UTF_8));
       |  }
       |}
@@ -80,6 +81,7 @@ object FakeWhisper {
       .command()
       .orElse(Paths.get(System.getProperty("java.home"), "bin", "java").toString)
 
-  def command(mode: String = "ok", record: Option[Path] = None): Seq[String] =
-    Seq(javaBinary, sourceFile.toString, s"--fake-mode=$mode") ++ record.map(r => s"--fake-record=$r").toSeq
+  def command(mode: String = "ok", record: Option[Path] = None, text: Option[String] = None): Seq[String] =
+    Seq(javaBinary, sourceFile.toString, s"--fake-mode=$mode") ++ record.map(r => s"--fake-record=$r").toSeq ++
+      text.map(t => s"--fake-text=$t").toSeq
 }

@@ -80,6 +80,15 @@ class OllamaModelListerSpec extends AnyFunSuite with Matchers:
     mockHttp.lastUrl shouldBe Some("http://localhost:11434/api/tags")
   }
 
+  test("Ollama lister sends the section's headers (#4570)") {
+    val headers  = Map("Authorization" -> "Bearer t", "X-Team" -> "search")
+    val config   = namedConfig(ProviderId("ollama"), "llama3.1", Some("http://localhost:11434")).withHeaders(headers)
+    val mockHttp = MockHttpClient(HttpResponse(200, """{"models":[]}""", Map.empty))
+
+    OllamaModelLister.listModels(config, mockHttp) shouldBe Right(Nil)
+    mockHttp.lastHeaders shouldBe Some(headers)
+  }
+
   test("Ollama lister fails clearly for unsupported providers") {
     val config = namedConfig(
       ProviderId("openai"),

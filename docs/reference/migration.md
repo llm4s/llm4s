@@ -26,6 +26,7 @@ A new breaking change adds its note to the next release's page (now [Upgrading f
 
 On [Upgrading from 1.1 to 1.2](https://llm4s.org/migrations/1-1-to-1-2).
 
+- <a id="piitype-gains-iban-4562"></a>[`PIIType` gains `Iban`](https://llm4s.org/migrations/1-1-to-1-2#piitype-gains-iban-4562) ([#4562](https://github.com/llm4s/llm4s/issues/4562))
 - <a id="toolquestion-gains-an-answer-schema-3456"></a>[`ToolQuestion` and `ToolQuestionRequest` gain an answer schema](https://llm4s.org/migrations/1-1-to-1-2#toolquestion-gains-an-answer-schema-3456) ([#3456](https://github.com/llm4s/llm4s/issues/3456))
 - <a id="suspension-gains-clientcalls-3457"></a>[`Suspension` gains `clientCalls`](https://llm4s.org/migrations/1-1-to-1-2#suspension-gains-clientcalls-3457) ([#3457](https://github.com/llm4s/llm4s/issues/3457))
 - <a id="agui-types-gain-client-tools-3457"></a>[`AguiInput`, `AguiOptions` and `AguiOutcome` gain client tools](https://llm4s.org/migrations/1-1-to-1-2#agui-types-gain-client-tools-3457) ([#3457](https://github.com/llm4s/llm4s/issues/3457))
@@ -40,9 +41,11 @@ On [Upgrading from 1.1 to 1.2](https://llm4s.org/migrations/1-1-to-1-2).
 - <a id="postgresgraphstore-upgrades-its-schema-2985"></a>[`PostgresGraphStore` upgrades its schema](https://llm4s.org/migrations/1-1-to-1-2#postgresgraphstore-upgrades-its-schema-2985) ([#2985](https://github.com/llm4s/llm4s/issues/2985))
 - <a id="graphrag-finds-communities-by-modularity-651"></a>[GraphRAG finds communities by modularity](https://llm4s.org/migrations/1-1-to-1-2#graphrag-finds-communities-by-modularity-651) ([#651](https://github.com/llm4s/llm4s/issues/651))
 - <a id="imageratelimiterror-gains-retryafter-4569"></a>[`ImageRateLimitError` gains `retryAfter`](https://llm4s.org/migrations/1-1-to-1-2#imageratelimiterror-gains-retryafter-4569) ([#4569](https://github.com/llm4s/llm4s/issues/4569))
+- <a id="ragconfig-gains-diversification-4643"></a>[`RAGConfig` gains `diversification`](https://llm4s.org/migrations/1-1-to-1-2#ragconfig-gains-diversification-4643) ([#4643](https://github.com/llm4s/llm4s/issues/4643))
 - <a id="sttpllm4shttpclient-follows-no-redirect-3712"></a>[`SttpLlm4sHttpClient` follows no redirect](https://llm4s.org/migrations/1-1-to-1-2#sttpllm4shttpclient-follows-no-redirect-3712) ([#3712](https://github.com/llm4s/llm4s/issues/3712))
 - <a id="opentelemetryconfig-gains-protocol-4573"></a>[`OpenTelemetryConfig` gains `protocol`](https://llm4s.org/migrations/1-1-to-1-2#opentelemetryconfig-gains-protocol-4573) ([#4573](https://github.com/llm4s/llm4s/issues/4573))
 - <a id="mcpserver-serves-resources-and-prompts-4224"></a>[`MCPServer` serves resources and prompts](https://llm4s.org/migrations/1-1-to-1-2#mcpserver-serves-resources-and-prompts-4224) ([#4224](https://github.com/llm4s/llm4s/issues/4224))
+- <a id="ollama-sends-a-sections-headers-4570"></a>[Ollama sends a section's `headers`](https://llm4s.org/migrations/1-1-to-1-2#ollama-sends-a-sections-headers-4570) ([#4570](https://github.com/llm4s/llm4s/issues/4570))
 
 ## From 1.0.0 to 1.1 {#from-100-to-11}
 

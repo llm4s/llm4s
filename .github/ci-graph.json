@@ -106,7 +106,7 @@
     "watsonx": {"base":"modules/providers/watsonx","deps":[["core","compile->compile;test->test"],["providerTestkit","test"]],"borrowed":[],"fp":{"compile":"4c71a6fb056e1283","test":"f50882e65313fb93"}},
     "workspaceClient": {"base":"modules/workspace/workspaceClient","deps":[["agent","compile->compile"],["agentTestkit","test"],["core","compile->compile"],["workspaceShared","compile->compile"]],"borrowed":[],"fp":{"compile":"e147af52342fa139","test":"e287e64f972926f7"}},
     "workspaceRunner": {"base":"modules/workspace/workspaceRunner","deps":[["core","compile->compile"],["workspaceShared","compile->compile"]],"borrowed":[],"fp":{"compile":"897f08271e1cca2c","test":"c47d86a0ec367d6a"}},
-    "workspaceSamples": {"base":"modules/workspace/workspaceSamples","deps":[["samples","compile->compile"],["workspaceClient","compile->compile"],["workspaceRunner","compile->compile"],["workspaceShared","compile->compile"]],"borrowed":[],"fp":{"compile":"aa28e18b8e53b591","test":"c5e6f1fea45da86e"}},
+    "workspaceSamples": {"base":"modules/workspace/workspaceSamples","deps":[["samples","compile->compile"],["workspaceClient","compile->compile"],["workspaceRunner","compile->compile"],["workspaceShared","compile->compile"]],"borrowed":[],"fp":{"compile":"71cce3729cb4628c","test":"c5e6f1fea45da86e"}},
     "workspaceShared": {"base":"modules/workspace/workspaceShared","deps":[],"borrowed":[],"fp":{"compile":"b5dd1e47359816df","test":"e004532efa09326f"}}
   }
 }

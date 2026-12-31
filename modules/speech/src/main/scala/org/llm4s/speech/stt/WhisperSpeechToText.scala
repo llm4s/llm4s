@@ -104,7 +104,7 @@ final class WhisperSpeechToText(
         )
       transcription <- {
         val processingTime = scala.concurrent.duration.Duration.fromNanos(System.nanoTime() - startTime)
-        WhisperSpeechToText.toTranscription(output, options).map(_.copy(processingTime = Some(processingTime)))
+        WhisperSpeechToText.toTranscription(output, format, options).map(_.copy(processingTime = Some(processingTime)))
       }
     } yield transcription
 
@@ -253,20 +253,20 @@ object WhisperSpeechToText {
           confidence = extractConfidence(json, retainedWords),
           timestamps = retainedWords
         )
-      case None =>
-        ParsedOutput(
-          text = output.trim,
-          language = None,
-          confidence = None,
-          timestamps = Nil
-        )
+      case None => plainText(output)
     }
 
+  private def plainText(output: String): ParsedOutput =
+    ParsedOutput(text = output.trim, language = None, confidence = None, timestamps = Nil)
+
+  /** The transcription in `output`, which the program wrote in `format`. */
   private[stt] def toTranscription(
     output: String,
+    format: String,
     options: STTOptions
   ): Result[Transcription] = {
-    val parsed = parseOutput(output, options)
+    // Text is taken as it is: a transcript such as "42" is valid JSON too
+    val parsed = if (format == "json") parseOutput(output, options) else plainText(output)
     val text   = parsed.text.trim
     if (text.isEmpty) {
       Left(ProcessingError.audioValidation("Transcription produced empty text"))

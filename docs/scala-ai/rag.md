@@ -177,6 +177,29 @@ def askTheEnglishDocs(rag: RAG, question: String): Result[RAGAnswerResult] =
   answer set with `withNoContextAnswer`, with no contexts and no usage. The streaming forms send that answer as a
   single chunk.
 
+## Varied results
+
+The top `topK` chunks are the most relevant ones, and in a corpus with repeats (the same paragraph in three versions
+of a policy, a FAQ answered on several pages) they can be one passage several times over. With
+`Diversification.mmr`, the pipeline picks them by maximal marginal relevance (#4643) instead:
+
+```scala
+import org.llm4s.rag.{ Diversification, RAGConfig }
+
+def variedConfig: RAGConfig =
+  RAGConfig.default.withDiversification(Diversification.mmr(lambda = 0.5, candidates = 20))
+```
+
+- **From more candidates.** The search ranks `candidates` chunks (with a reranker, at least `rerankTopK`, reranked to
+  `candidates`), and `topK` are picked from them: the most relevant first, then each time the chunk whose relevance,
+  less its similarity to the chunks already picked, is highest. Relevance is the chunk's score scaled so the candidates
+  span 0 to 1, whichever fusion or reranker gave it. Similarity is the cosine of the stored embeddings, read in one
+  `getBatch`.
+- **`lambda`** weighs the two: 1 is relevance order, 0 the most varied. The results come in the order they were
+  picked, with the scores the search gave them, and the filter and minimum score apply to the candidates as before.
+- **Refused when built:** `lambda` outside 0 to 1, `candidates` outside 1 to 200, or a pipeline with a `SearchIndex`
+  (the embeddings would be read without the user's authorization).
+
 ## What the model is sent
 
 Before an answer is generated, the retrieved passages are prepared in three steps (#3024), four with expansion on:

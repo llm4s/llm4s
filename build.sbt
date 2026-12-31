@@ -2587,6 +2587,12 @@ lazy val workspaceSamples = (project in file("modules/workspace/workspaceSamples
     name := "llm4s-workspace-samples",
     commonSettings,
     publish / skip := true,
+    // `org.llm4s.samples.workspace.ScalaFixerOfflineExample` (#4524) compiles a small project with the real compiler and
+    // runs its MUnit suite in process, so it needs no Scala CLI and no network.
+    libraryDependencies ++= Seq(
+      Deps.munit,
+      "org.scala-lang" %% "scala3-compiler" % scalaVersion.value
+    ),
     // Not measured: unpublished example code for the workspace modules.
     coverageDisabled
   )

@@ -25,7 +25,8 @@ import org.llm4s.types.Result
  * `provider` and `model` ([[https://github.com/llm4s/llm4s/issues/1991 #1991]]). For
  * another host, set `baseUrl`, or bind the conventional variable in the section:
  * `baseUrl = ${?OLLAMA_BASE_URL}`. It needs no API key — access is controlled at
- * the network level.
+ * the network level. A section's `headers` go on every request, for a proxy in front of the server that
+ * wants one ([[https://github.com/llm4s/llm4s/issues/4570 #4570]]).
  */
 @Stable
 object OllamaProvider extends ProviderDescriptor:
@@ -50,6 +51,7 @@ object OllamaProvider extends ProviderDescriptor:
     ProviderDescriptor
       .resolveBaseUrl(context.providerName, section, configSpec)
       .flatMap(baseUrl => OllamaConfig.fromValues(section.model, baseUrl))
+      .map(_.withHeaders(section.headers))
 
   def build(config: ProviderConfig, context: ProviderBuildContext): Result[LLMClient] =
     given ModelRegistryService = context.modelRegistry

@@ -54,6 +54,8 @@ import org.llm4s.security.Secret
  * @param vectorStore       a vector store the caller built and owns, used instead of one built from the storage
  *                          settings; see [[withVectorStore]]
  * @param keywordIndex      a keyword index the caller built and owns; see [[withKeywordIndex]]
+ * @param diversification   whether the results are picked for variety as well as relevance; see
+ *                          [[withDiversification]]
  */
 final case class RAGConfig(
   // Embedding settings
@@ -110,9 +112,19 @@ final case class RAGConfig(
   keywordIndex: Option[KeywordIndex] = None,
   // Extract each ingested document's entities and relations into the graph store; None = off (#2980)
   graphExtraction: Option[ExtractionConfig] = None,
+  // Pick the results for variety as well as relevance: maximal marginal relevance (#4643)
+  diversification: Diversification = Diversification.Off,
   // A context written for each chunk at ingest, embedded and indexed with it; None = off (#4674)
   chunkContextualizer: Option[ChunkContextualizer] = None
 ) {
+
+  /**
+   * Pick the `topK` results for variety as well as relevance (#4643): with [[Diversification.mmr]], from a larger
+   * pool of candidates, by maximal marginal relevance, so that near-duplicate chunks do not fill every slot.
+   * [[Diversification.Off]], the default, keeps the `topK` most relevant.
+   */
+  def withDiversification(diversification: Diversification): RAGConfig =
+    copy(diversification = diversification)
 
   /**
    * Contextual retrieval (#4674): at ingest, each chunk gets a short context that places it in its document, written by

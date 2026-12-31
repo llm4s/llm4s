@@ -422,13 +422,16 @@ change one, and a `RunScheduler` on every instance fires each fire time **once**
 ```scala
 import org.llm4s.agent.service.{ CronExpression, QueuedInput, RunScheduler, Schedule, ScheduleId, ScheduleTarget, WebhookName }
 
+import org.llm4s.config.SchedulerConfigLoader
+
 import java.time.ZoneId
 import scala.concurrent.duration.*
 
 // every instance: one scheduler over the store's schedules, its submitter and a runtime to delete threads with
 val scheduled = for
   schedules <- store.scheduleStore
-  scheduler  = new RunScheduler(schedules, submitter, runtime, metrics = metrics)
+  settings  <- SchedulerConfigLoader.load() // llm4s.agent.scheduler
+  scheduler  = new RunScheduler(schedules, submitter, runtime, settings = settings, metrics = metrics)
   _          = scheduler.start()
   id        <- ScheduleId.of("morning-report")
   cron      <- CronExpression.parse("0 9 * * MON-FRI")
@@ -442,9 +445,9 @@ val scheduled = for
 yield created
 ```
 
-- **Once per fire time.** Each scheduler ticks every 15 seconds; a fire time is claimed in the store in one step,
+- **Once per fire time.** By default, each scheduler ticks every 15 seconds; a fire time is claimed in the store in one step,
   then submitted under the key `llm4s:schedule:<id>:<epoch second>`, then recorded (`scheduler.firings`). An instance
-  that dies after its claim leaves the firing to another, which submits it under the same key 30 seconds later: one
+  that dies after its claim leaves the firing to another, which submits it under the same key after 30 seconds by default: one
   entry either way. Time is the store's, so hosts whose clocks disagree agree on what is due.
 - **Missed fire times** (`withMissed`): `FireOnce`, the default, runs one late run after an outage however many fire
   times passed; `Skip(lateAfter)` records a fire time later than that as skipped.
