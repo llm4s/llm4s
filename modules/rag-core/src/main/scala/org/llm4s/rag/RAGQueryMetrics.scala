@@ -183,6 +183,8 @@ private[rag] object RAGTracing {
   val Rerank   = "rag.rerank"
   val Rewrite  = "rag.rewrite"
   val Condense = "rag.condense"
+  // the context a ChunkContextualizer writes for each chunk at ingest (#4674)
+  val Contextualize = "rag.contextualize"
 
   /**
    * `client`, traced: each call as `TracingLLMClient` traces it (a `CompletionReceived` or an `ErrorOccurred`), and

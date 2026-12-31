@@ -117,6 +117,25 @@ class RAGChunkContextSpec extends AnyFlatSpec with Matchers with EitherValues wi
     } finally r.close()
   }
 
+  it should "send each chunk of long pre-chunked text a window that holds it (#4674)" in {
+    // overlapping chunks with offsets into a text the pipeline never sees: the window is cut from the chunks joined
+    val text = (0 until 6000).map(i => (0x4e00 + i).toChar).mkString
+    val chunks = ChunkerFactory
+      .simple()
+      .chunk(text, org.llm4s.chunking.ChunkingConfig(targetSize = 300, maxSize = 300, overlap = 100))
+    chunks.size should be > 20
+    val windows = mutable.Buffer.empty[(String, String)]
+    val holding: ChunkContextualizer = (document, cs) => {
+      cs.foreach(c => windows += (ChunkContextualizer.window(document, c, 1000) -> c.content))
+      Right(cs.map(_ => ""))
+    }
+    val r = build(config(RAGConfig.default.keywordOnly).withChunkContextualizer(holding))
+    try r.ingestChunks("long", chunks).value
+    finally r.close()
+    windows should have size chunks.size.toLong
+    windows.foreach { case (window, content) => window should include(content) }
+  }
+
   private object NoIndex extends SearchIndex {
     def principals: PrincipalStore   = throw new UnsupportedOperationException("not used")
     def collections: CollectionStore = throw new UnsupportedOperationException("not used")
