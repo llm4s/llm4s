@@ -12,6 +12,7 @@ import org.llm4s.llmconnect.spi.ProviderRegistry
 import org.llm4s.model.ModelRegistryService
 import org.llm4s.rag.{ ContextDeduplication, ContextExpansion, ContextTokenBudget, RAGAnswerContext }
 import org.llm4s.rag.{ QuestionCondenser, RAG, RAGAnswerResult, RAGConfig, RAGQueryOptions }
+import org.llm4s.rag.ChunkContextualizer
 import org.llm4s.rag.RAG.RAGConfigOps
 import org.llm4s.samples.cookbook.BagOfWordsEmbeddings
 import org.llm4s.testkit.{ Reply, ScriptedLLMClient }
@@ -164,6 +165,11 @@ class ScalaAiPagesSpec extends AnyFlatSpec with Matchers with EitherValues {
     RAGConfig.default
       .withLLM(client)
       .withQuestionCondenser(QuestionCondenser.llm(smallClient, maxHistoryMessages = 6))
+  // end snippet
+
+  // snippet: rag/contextual
+  def contextualConfig(small: LLMClient): Result[RAGConfig] =
+    ChunkContextualizer.llm(small).map(RAGConfig.default.withChunkContextualizer)
   // end snippet
 
   // snippet: rag/options
