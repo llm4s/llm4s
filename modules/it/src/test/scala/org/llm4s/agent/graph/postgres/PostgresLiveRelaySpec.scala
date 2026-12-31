@@ -10,7 +10,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.time.{ Millis, Seconds, Span }
 
-import java.util.concurrent.{ CopyOnWriteArrayList, CountDownLatch, TimeUnit }
+import java.util.concurrent.CopyOnWriteArrayList
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 import scala.util.Using
@@ -137,12 +137,16 @@ class PostgresLiveRelaySpec extends AnyFlatSpec with Matchers with EitherValues 
     }
   }
 
-  /** One node that sends three texts and commits, once `ready`. */
-  private def graph(ready: CountDownLatch): CompiledGraph[Unit, Unit] = {
+  /**
+   * One node that sends three texts, and commits once they are `relayed`. The relay may lose what it sends as a run
+   * ends: a subscription holds the run's end for its live events only once one of them has come, and the sender may
+   * still be connecting.
+   */
+  private def graph(relayed: => Boolean): CompiledGraph[Unit, Unit] = {
     val b = GraphBuilder("relayed", "v1")
     val node = b.node[Unit]("n") { (_, _, ctx) =>
-      ready.await(10, TimeUnit.SECONDS)
       (1 to 3).foreach(n => ctx.progress("text", 1, ujson.Str(s"text $n")))
+      eventually(relayed shouldBe true)
       ctx.emit("step", 1, ujson.Num(1))
       NodeResult.Continue(Command.empty)
     }
@@ -186,17 +190,24 @@ class PostgresLiveRelaySpec extends AnyFlatSpec with Matchers with EitherValues 
     }
   }
 
-  /** Runs [[graph]] on `on`; what a subscription on `at` was given up to the end of the run. */
-  private def seenAt(at: GraphRuntime, on: GraphRuntime, before: => Unit = ()): Vector[StreamEvent] = {
-    val seen  = new CopyOnWriteArrayList[StreamEvent]()
-    val ready = new CountDownLatch(1)
-    val sub   = at.subscribe(thread)(e => seen.add(e): Unit).value
+  /**
+   * Runs [[graph]] on `on`, its texts being `relayed` by what the subscription on `at` has seen; what that was given up
+   * to the end of the run.
+   */
+  private def seenAt(at: GraphRuntime, on: GraphRuntime, channel: String, before: => Unit = ())(
+    relayed: Vector[StreamEvent] => Boolean
+  ): Vector[StreamEvent] = {
+    val seen = new CopyOnWriteArrayList[StreamEvent]()
+    val sub  = at.subscribe(thread)(e => seen.add(e): Unit).value
     Using.resource(new AutoCloseable { def close(): Unit = sub.cancel() }) { _ =>
-      // the listener has a moment to connect: what is sent before it listens is lost
-      Thread.sleep(1000)
+      // what is sent before it listens is lost
+      eventually {
+        PgCheckpointerDb.scalar(
+          s"""SELECT count(*) FROM pg_stat_activity WHERE state = 'idle' AND query = 'LISTEN "$channel"'"""
+        )(_.getInt(1)) shouldBe 1
+      }
       before
-      val running = on.start(thread, graph(ready), ()).value
-      ready.countDown()
+      val running = on.start(thread, graph(relayed(seen.asScala.toVector)), ()).value
       running.await().value shouldBe a[RunResult.Completed[?]]
       eventually(seen.asScala.exists {
         case StreamEvent.Durable(r) => r.event == RunEvent.RunCompleted
@@ -216,6 +227,7 @@ class PostgresLiveRelaySpec extends AnyFlatSpec with Matchers with EitherValues 
       val seen = seenAt(
         at = b,
         on = a,
+        channel = channel,
         before = PgCheckpointerDb.withConnection { c =>
           Using.resource(c.prepareStatement(ChangeNotifier.NotifySql)) { st =>
             st.setString(1, channel)
@@ -223,7 +235,7 @@ class PostgresLiveRelaySpec extends AnyFlatSpec with Matchers with EitherValues 
             st.execute(): Unit
           }
         }
-      )
+      )(texts(_).size == 3)
       texts(seen) shouldBe Vector("text 1", "text 2", "text 3")
     }
 
@@ -241,8 +253,8 @@ class PostgresLiveRelaySpec extends AnyFlatSpec with Matchers with EitherValues 
       )
       PgCheckpointerDb.scalar(RelaySender.UsageSql)(_.getDouble(1)) should be > 0.0
       val drops = new RelayDrops
-      twoMachines(PostgresRelaySettings(queueGuard = Double.MinPositiveValue), drops) { (a, b, _) =>
-        texts(seenAt(at = b, on = a)) shouldBe Vector.empty
+      twoMachines(PostgresRelaySettings(queueGuard = Double.MinPositiveValue), drops) { (a, b, channel) =>
+        texts(seenAt(at = b, on = a, channel = channel)(_ => drops.any)) shouldBe Vector.empty
         // by the guard, and not by a relay that never sent
         drops.take() should startWith("queue_guard=")
       }
