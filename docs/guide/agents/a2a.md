@@ -321,11 +321,15 @@ conversation.
 ### Answer a question
 
 ```scala
-client.send("Where is my order?").flatMap { reply =>
-  reply.question match
-    case Some(question) => client.answer(question, A2aInput.Text("17"), messageId = Some("order-question-1"))
-    case None           => Right(reply)
-}
+import org.llm4s.agent.a2a._
+import org.llm4s.types.Result
+
+def myOrder(client: A2aClient): Result[A2aAnswer] =
+  client.send("Where is my order?").flatMap { reply =>
+    reply.question match
+      case Some(question) => client.answer(question, A2aInput.Text("17"), messageId = Some("order-question-1"))
+      case None           => Right(reply)
+  }
 ```
 
 `answer` returns what `send` does, so the agent may ask again. `A2aInput.Data` sends JSON, which an llm4s agent needs for
