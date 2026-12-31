@@ -125,7 +125,7 @@ breaks a positional pattern on it, and that umbrella rewrites each one ([migrati
 1.0.0 number of arguments one `_` per field gained, on `OpenAIConfig` (11 to 14), `ModelMetadata` (8 to 9), `Commit`
 (8 to 9), `RunOrigin` (6 to 7), `ClaimRequest` (3 to 4), `RunResumedDetails` (3 to 5), `Suspension` (5 to 6),
 `MemoryBounds` (2 to 3), `PostgresMemoryStore.Config` (7 to 9), `ConsolidationConfig` (2 to 3), `MemoryRecall` (2 to
-4), `MemoryConsolidation` (2 to 3), `RAGConfig` (28 to 33), `DirectoryLoader` (6 to 9), `RAGAnswerResult` (5 to 8),
+4), `MemoryConsolidation` (2 to 3), `RAGConfig` (28 to 35), `DirectoryLoader` (6 to 9), `RAGAnswerResult` (5 to 8),
 `ChunkMetadata` (6 to 7), `EvalResult` (4 to 5), `EvalSummary` (4 to 5), `FileConfig` (4 to 6), `WriteConfig` (4 to
 7), `ReadFileResult` (5 to 6), `DateTimeResult` (5 to 7), `HTTPResult` (10 to 11), `TraceEvent.CompletionReceived` (15
 to 17), `TraceEvent.ToolExecuted` (6 to 8), `AnthropicConfig` (10 to 11), `OllamaConfig` (6 to 7), `VertexAIConfig` (10 to 11), `StringSchema`
