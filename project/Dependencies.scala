@@ -20,7 +20,6 @@ object Versions {
   // Apache-2.0. Only llm4s-schema-iron (#2294). Pinned: Iron 3.4 and later are built with Scala 3.9, whose TASTy the
   // 3.7 compiler cannot read; 3.3.x is built with Scala 3.3 LTS.
   val iron     = "3.3.2"
-  val fansi    = "0.5.1"
   val ox       = "1.0.9"
   val postgres = "42.7.11"
   val sqlite   = "3.53.2.0"
@@ -201,7 +200,6 @@ object Deps {
   val scalatestplusScalacheck = "org.scalatestplus" %% "scalacheck-1-18"       % Versions.scalatestplusScalacheck
   // Only the annotations and assertions, so the Java guide's JUnit 5 example compiles; ScalaTest runs it (#1497)
   val junitJupiterApi = "org.junit.jupiter" % "junit-jupiter-api" % Versions.junitJupiter
-  val fansi           = "com.lihaoyi"      %% "fansi"             % Versions.fansi
   // llm4s-reactor (#1492): the Flux adapter over the Java facade's Flow.Publisher, and StepVerifier for its specs
   val reactorCore = "io.projectreactor" % "reactor-core" % Versions.reactor
   val reactorTest = "io.projectreactor" % "reactor-test" % Versions.reactor
