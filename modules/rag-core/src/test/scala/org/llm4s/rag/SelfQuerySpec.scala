@@ -99,6 +99,27 @@ class SelfQuerySpec extends AnyFlatSpec with Matchers with EitherValues {
     read("Here you go:\n```json\n{\"question\": \"refunds\", \"conditions\": []}\n```").question shouldBe "refunds"
   }
 
+  it should "find the object past braces in the prose before it, and inside an array" in {
+    val condition = """{"field": "team", "op": "eq", "value": "ops"}"""
+    read(s"""For {team}: {"question": "refunds", "conditions": [$condition]}""") shouldBe
+      SelfQueryResult("refunds", Some(Equals("team", "ops")), Seq.empty)
+    read(s"""[{"question": "refunds", "conditions": [$condition]}]""") shouldBe
+      SelfQueryResult("refunds", Some(Equals("team", "ops")), Seq.empty)
+  }
+
+  it should "search with the question as it is, not overflow the stack, for a reply nested too deep (#4675)" in {
+    val deep                           = s"""{"question": "q", "conditions": [${"[" * 2000}${"]" * 2000}]}"""
+    var taken: Option[SelfQueryResult] = None
+    // a small stack, as a server's worker thread may have: 2,000 levels overflowed 1 MB before the bound
+    val worker = new Thread(null, () => taken = Some(read(deep)), "self-query", 1L << 20)
+    worker.start()
+    worker.join()
+    taken shouldBe Some(SelfQueryResult("the question", None, Seq.empty))
+    // within the bound, a nested condition is still only left out
+    val nested = s"""{"question": "q", "conditions": [${"[" * 400}${"]" * 400}]}"""
+    read(nested).ignored should have size 1
+  }
+
   it should "search with the question as it is, and no filter, when the reply is not the JSON asked for" in {
     Seq("no JSON at all", "{not json}", "[1, 2]", """{"question": "  ", "conditions": []}""", "").foreach { reply =>
       val taken = read(reply)

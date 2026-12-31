@@ -2,13 +2,12 @@ package org.llm4s.rag
 
 import org.llm4s.annotation.Experimental
 import org.llm4s.error.ValidationError
-import org.llm4s.llmconnect.LLMClient
+import org.llm4s.llmconnect.{ JsonReply, LLMClient }
 import org.llm4s.llmconnect.model.{ CompletionOptions, Conversation, SystemMessage, UserMessage }
 import org.llm4s.trace.Tracing
 import org.llm4s.types.Result
+import org.llm4s.util.BoundedJson
 import org.llm4s.vectorstore.MetadataFilter
-
-import scala.util.Try
 
 /**
  * A metadata field a [[SelfQuery]] may filter on (#4675): its name in the chunks' metadata, what it holds, and the
@@ -171,12 +170,23 @@ object SelfQuery {
       )
     }
 
-  /** The JSON object in `reply`, a fenced code block or prose around it allowed. */
+  /**
+   * The JSON object in `reply`: as `JsonReply` finds an object (a fenced block, or the first in prose, past braces
+   * such as `{year}` before it), else the text from the first `{` to the last `}`, so one wrapped in an array is found
+   * too. Both are read by `BoundedJson`, so a reply nested deeper than it allows is no object rather than a
+   * `StackOverflowError` (#4675).
+   */
   private def json(reply: String): Option[ujson.Obj] = {
+    def obj(value: ujson.Value): Option[ujson.Obj] = value match {
+      case o: ujson.Obj => Some(o)
+      case _            => None
+    }
     val start = reply.indexOf('{')
     val end   = reply.lastIndexOf('}')
-    if (start < 0 || end <= start) None
-    else Try(ujson.read(reply.substring(start, end + 1))).toOption.collect { case o: ujson.Obj => o }
+    def spanned =
+      if (start < 0 || end <= start) None
+      else BoundedJson.read(reply.substring(start, end + 1)).toOption.flatMap(obj)
+    JsonReply.problemOrObject(reply).toOption.flatMap(obj).orElse(spanned)
   }
 
   /** The filter one condition names, if a declared field takes it as given. */
