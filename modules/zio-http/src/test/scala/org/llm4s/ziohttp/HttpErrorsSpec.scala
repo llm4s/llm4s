@@ -87,19 +87,48 @@ object HttpErrorsSpec extends ZIOSpecDefault {
             .error == limited
         )
       },
-      test("answers in a fixed sentence for every status, the same sentences llm4s-http4s uses") {
+      test("answers with the sentence its own table holds for the status it chose") {
+        val cases = Seq(
+          ValidationError("request", "x")                         -> Status.BadRequest,
+          RateLimitError(ProviderId("fake"), 1.second)            -> Status.TooManyRequests,
+          TimeoutError("slow", 30.seconds, "complete")            -> Status.GatewayTimeout,
+          AuthenticationError(ProviderId("fake"), "bad key")      -> Status.BadGateway,
+          NetworkError("down", None, "http://x")                  -> Status.ServiceUnavailable,
+          ConfigurationError("no provider")                       -> Status.InternalServerError,
+          ProcessingError("parse", "bad answer")                  -> Status.BadGateway,
+          HttpErrors.ofRequest(ValidationError("message", " ")).error -> Status.BadRequest
+        )
         assertTrue(
-          HttpErrors.ofRun(ValidationError("request", "x")).message == "the model provider refused the request",
-          HttpErrors.ofRun(RateLimitError(ProviderId("fake"), 1.second)).message ==
-            "the model provider is rate limiting this server; try again later",
-          HttpErrors.ofRun(TimeoutError("slow", 30.seconds, "complete")).message ==
-            "the model provider did not answer in time",
-          HttpErrors.ofRun(AuthenticationError(ProviderId("fake"), "bad key")).message ==
-            "the model provider failed the request",
-          HttpErrors.ofRun(NetworkError("down", None, "http://x")).message ==
-            "the model provider is temporarily unavailable; try again later",
-          HttpErrors.ofRun(ConfigurationError("no provider")).message == "the server is misconfigured",
-          HttpErrors.ofRun(ProcessingError("parse", "bad answer")).message == "the model provider failed the request"
+          cases.forall { case (error, status) =>
+            val failure = HttpErrors.ofRun(error)
+            val expected =
+              if (status == Status.BadRequest) HttpErrors.RunRejected else HttpErrors.FixedMessage(status)
+            failure.status == status && failure.message == expected
+          },
+          // the two tables together cover every status `ofRun` can choose
+          HttpErrors.FixedMessage.keySet ++ Set(Status.BadRequest) ==
+            Set(
+              Status.BadRequest,
+              Status.RequestEntityTooLarge,
+              Status.TooManyRequests,
+              Status.InternalServerError,
+              Status.BadGateway,
+              Status.ServiceUnavailable,
+              Status.GatewayTimeout
+            )
+        )
+      },
+      test("holds the sentences llm4s-http4s holds, which this module cannot import: a change here is a change there") {
+        assertTrue(
+          HttpErrors.RunRejected == "the model provider rejected the request",
+          HttpErrors.FixedMessage == Map(
+            Status.RequestEntityTooLarge -> "the request body is too large",
+            Status.TooManyRequests       -> "the model provider is rate limiting this server; try again later",
+            Status.InternalServerError   -> "the server is misconfigured",
+            Status.BadGateway            -> "the model provider failed the request",
+            Status.ServiceUnavailable    -> "the model provider is temporarily unavailable; try again later",
+            Status.GatewayTimeout        -> "the model provider did not answer in time"
+          )
         )
       },
       test("never puts the error's own words in the body, whatever the status") {

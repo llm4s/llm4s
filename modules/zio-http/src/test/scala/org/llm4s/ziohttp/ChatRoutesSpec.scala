@@ -150,7 +150,7 @@ object ChatRoutesSpec extends ZIOSpecDefault {
           client.callCount == 0
         )
       },
-      test("answers 400 in a fixed sentence for the provider's refusal, never the provider's own words") {
+      test("answers 400 in a fixed sentence for the provider's rejection, never the provider's own words") {
         val refusal = ValidationError("request", "the provider said the temperature is out of range")
         for {
           agent  <- agentOver(ScriptedLLMClient.always(Reply.failure(refusal)))
@@ -158,7 +158,7 @@ object ChatRoutesSpec extends ZIOSpecDefault {
         } yield assertTrue(
           answer.response.status == Status.BadRequest,
           answer.json("error")("type").str == "ValidationError",
-          answer.json("error")("message").str == "the model provider refused the request",
+          answer.json("error")("message").str == "the model provider rejected the request",
           !answer.body.contains("temperature")
         )
       },

@@ -50,7 +50,7 @@ final case class HttpFailure(status: Status, retryAfter: Option[FiniteDuration],
 object HttpErrors {
 
   /** What the caller reads for a status whose error is not about the request they sent. */
-  private val FixedMessage: Map[Status, String] = Map(
+  private[ziohttp] val FixedMessage: Map[Status, String] = Map(
     Status.RequestEntityTooLarge -> "the request body is too large",
     Status.TooManyRequests       -> "the model provider is rate limiting this server; try again later",
     Status.InternalServerError   -> "the server is misconfigured",
@@ -59,8 +59,8 @@ object HttpErrors {
     Status.GatewayTimeout        -> "the model provider did not answer in time"
   )
 
-  /** What the caller reads when a run refused their request: the provider's own words never leave the server. */
-  private val RunRefused = "the model provider refused the request"
+  /** What the caller reads when a run rejected their request: the provider's own words never leave the server. */
+  private[ziohttp] val RunRejected = "the model provider rejected the request"
 
   /**
    * The error a run failed with, without the agent runtime's wrapping: a failed model call reaches the caller as
@@ -89,7 +89,7 @@ object HttpErrors {
     val cause  = rootCause(error)
     val status = statusOf(cause)
     val message =
-      if (status == Status.BadRequest) RunRefused else FixedMessage.getOrElse(status, "the request failed")
+      if (status == Status.BadRequest) RunRejected else FixedMessage.getOrElse(status, "the request failed")
     HttpFailure(status, retryAfter(cause), cause, message)
   }
 
