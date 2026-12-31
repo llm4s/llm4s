@@ -263,7 +263,7 @@ class ChatRoutesSpec extends AnyFlatSpec with Matchers {
     }
     val response = post(new ChatRoutes(agent), "/chat/stream", """{"message": "hi"}""")
     val draining = response.body.compile.drain.start.unsafeRunSync()
-    withClue("the run never started: ") { started.get.unsafeRunTimed(5.seconds) shouldBe Some(()) }
+    withClue("the run never started: ")(started.get.unsafeRunTimed(5.seconds) shouldBe Some(()))
     draining.cancel.unsafeRunSync()
     finalised.get shouldBe true
   }
