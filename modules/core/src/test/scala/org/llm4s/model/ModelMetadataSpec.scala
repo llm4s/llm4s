@@ -108,6 +108,52 @@ class ModelMetadataSpec extends AnyFlatSpec with Matchers with EitherValues {
     metadata.supports("unsupported") shouldBe false
   }
 
+  it should "answer for thinking capabilities, respect None/false, and match case-insensitively" in {
+    def modelWith(caps: ModelCapabilities): ModelMetadata =
+      ModelMetadata(
+        modelId = ModelName("thinking-model"),
+        provider = ProviderId("anthropic"),
+        mode = ModelMode.Chat,
+        maxInputTokens = Some(200000),
+        maxOutputTokens = Some(8192),
+        capabilities = caps,
+        pricing = ModelPricing(),
+        deprecationDate = None
+      )
+
+    val allEnabled = modelWith(
+      ModelCapabilities()
+        .withSupportsAdaptiveThinking(true)
+        .withSupportsOutputConfig(true)
+        .withSupportsBudgetThinking(true)
+        .withSupportsThinkingOff(true)
+    )
+    val allDisabled = modelWith(
+      ModelCapabilities()
+        .withSupportsAdaptiveThinking(false)
+        .withSupportsOutputConfig(false)
+        .withSupportsBudgetThinking(false)
+        .withSupportsThinkingOff(false)
+    )
+    val allUnset = modelWith(ModelCapabilities())
+
+    val names = Seq(
+      "adaptive_thinking",
+      "output_config",
+      "budget_thinking",
+      "none_reasoning_effort",
+      "thinking_off"
+    )
+    names.foreach { name =>
+      withClue(name) {
+        allEnabled.supports(name) shouldBe true
+        allEnabled.supports(name.toUpperCase(java.util.Locale.ROOT)) shouldBe true
+        allDisabled.supports(name) shouldBe false
+        allUnset.supports(name) shouldBe false
+      }
+    }
+  }
+
   it should "detect deprecated models" in {
     val pastDate   = java.time.LocalDate.now().minusDays(1)
     val futureDate = java.time.LocalDate.now().plusDays(1)
