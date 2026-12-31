@@ -1,6 +1,6 @@
 package org.llm4s.agent.a2a
 
-import org.llm4s.agent.{ Agent, AgentFixture, CompletionFixture, ScriptedLLMClient, SpecTools }
+import org.llm4s.agent.{ Agent, AgentFixture, AgentRun, CompletionFixture, ScriptedLLMClient, SpecTools }
 import org.llm4s.agent.SpecTools.{ call, calling }
 import org.llm4s.agent.graph.{ ClaimRequest, ForwardingCheckpointer, GraphRuntime, InMemoryCheckpointer, ThreadId }
 import org.llm4s.agent.graph.middleware.ApprovalMiddleware
@@ -101,7 +101,10 @@ class A2aStreamingSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
   }
 
   it should "write no text after the whole answer when the client read too slowly for the run to wait" in {
-    val chunks  = (1 to 5000).map(i => s"$i,")
+    // The property is about what is written when the client stops reading, not about how much there is: a couple of
+    // hundred chunks still leave the run with text to write after the client stalls, and keep the work small enough
+    // that a loaded runner cannot spend the test's whole time budget producing it.
+    val chunks  = (1 to 200).map(i => s"$i,")
     val s       = server(AgentFixture.built(Agent.builder("assistant", new StreamingClient(chunks*)).withStreaming()))
     val seen    = new CopyOnWriteArrayList[ujson.Value]()
     val stalled = new CountDownLatch(1)
@@ -121,7 +124,10 @@ class A2aStreamingSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
     stalled.await(10, TimeUnit.SECONDS) shouldBe true
     // the run is over, and has given up waiting for the text still to be written
     val id = ujson.Obj("id" -> seen.get(0)("result")("task")("id"))
-    eventually(timeout(20.seconds), interval(50.millis)) {
+    // The one wait here that is not a signal: the run gives up on a stuck listener after `AgentRun.Drain`, so the
+    // bound is that wait plus a margin, and it stays well inside the suite's own time limit. Everything else in this
+    // test waits on a latch.
+    eventually(timeout(AgentRun.Drain + 10.seconds), interval(25.millis)) {
       state(s.rpcCall("GetTask", id)("result")) shouldBe "TASK_STATE_COMPLETED"
     }
     resume.countDown()
