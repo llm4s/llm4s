@@ -55,11 +55,19 @@ class A2aToolSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
   private def connected(served: Served, http: Llm4sHttpClient): A2aClient =
     A2aClient.connect(served.url, http).fold(e => fail(e.message), identity)
 
-  /** `http`, whose `waiting` opens when the client has read an event, and so the task's id, and waits for another. */
+  /**
+   * `http`, whose `waiting` opens when the client has read an event, and so the task's id, and waits for another. It
+   * keeps the ids of the messages sent.
+   */
   final private class Watched(http: Llm4sHttpClient) extends Llm4sHttpClient:
-    val waiting = new CountDownLatch(1)
+    val waiting    = new CountDownLatch(1)
+    val messageIds = new CopyOnWriteArrayList[String]()
 
     def send(request: HttpRequest): Result[StreamingHttpResponse] =
+      request.body match
+        case HttpBody.Text(body) =>
+          ujson.read(body)("params").obj.get("message").foreach(m => messageIds.add(m("messageId").str))
+        case _ => ()
       http.send(request).map { response =>
         response.withBody(new FilterInputStream(response.body):
           private var last = ""
@@ -102,6 +110,28 @@ class A2aToolSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
     }
   }
 
+  "A recovered run" should "send the message again under the same id, so that the remote agent can tell" in {
+    val slow = new Slow
+    withClient(slow.agent) { (_, served) =>
+      Using.resource(Llm4sHttpClient.create()) { http =>
+        val watched = new Watched(http)
+        val caller  = new Caller(connected(served, watched))
+        val run     = caller.agent.start(ThreadId("t"), "go").fold(e => fail(e.message), identity)
+        watched.waiting.await(20, TimeUnit.SECONDS) shouldBe true
+        run.cancel()
+        run.await().isLeft shouldBe true
+
+        caller.agent.recover(ThreadId("t")).fold(e => fail(e.message), _.answer) shouldBe Some("done")
+        watched.messageIds.asScala should have size 2
+        watched.messageIds.asScala.distinct should have size 1
+
+        // another call is another message
+        new Caller(connected(served, watched)).result()
+        watched.messageIds.asScala.distinct should have size 2
+      }
+    }
+  }
+
   "A call past the tool's timeout" should "cancel the remote task, and the run goes on" in {
     val slow = new Slow
     withClient(slow.agent) { (client, served) =>
@@ -120,7 +150,7 @@ class A2aToolSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
         .withMiddleware(new ApprovalMiddleware(_ => Some("review it")))
     )
     withClient(asking) { (client, served) =>
-      (new Caller(client).result() should include).regex("asked for input, and its task was cancelled: .*needs input")
+      (new Caller(client).result() should include).regex("asked for input, which this call cannot give: .*needs input")
       served.methods.asScala shouldBe Seq("SendStreamingMessage", "CancelTask")
     }
   }

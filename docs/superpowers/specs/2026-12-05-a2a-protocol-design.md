@@ -332,7 +332,9 @@ agent, signs in nowhere (`AUTH_REQUIRED` is an error) and refuses an endpoint fo
 - **The application writes the tool's name and description.** The card's would be another party's words in the place
   where a model looks for instructions.
 - **A failure is an error the model sees,** a refused task too: the run can go on without the remote agent. `Fatal` is
-  only for a cancellation. Nothing is sent again, since the agent may have acted on the message.
+  only for a cancellation. One run of the tool sends the message once, since the agent may have acted
+  on it. A call that runs again (`recover`, a retrying wrapper) sends it again with the same `messageId`, the call's
+  `idempotencyKey` (spec 3.3.1), which only an agent that checks the id will notice.
 - **No task is left behind.** Cancelling the run or passing the tool's timeout interrupts the call, and the client sends
   `CancelTask`. The tool sends it for a task that broke off, or waits for input or a sign-in, as well.
 - **`INPUT_REQUIRED` is an error for now,** with the question in it. Raising it as a question in the calling thread is the

@@ -15,8 +15,11 @@ import scala.concurrent.duration.FiniteDuration
  *  - '''What the model reads.''' `name` and `description` are the application's. The remote agent's card has both too, but
  *    another party wrote them, and a tool's description is read as instructions.
  *  - '''Conversation.''' Each call starts a new one, so the message has to say everything the remote agent needs.
- *  - '''Failures''' to reach the agent, or of its task, are an error the model sees, and the run goes on. The tool never
- *    sends the message again by itself, since the agent may have acted on it.
+ *  - '''Failures''' to reach the agent, or of its task, are an error the model sees, and the run goes on. One run
+ *    of the tool sends the message once, since the agent may have acted on it.
+ *  - '''Repeats.''' The runtime may run a call again: `recover` after a crash, a failure or a cancellation, or a retrying
+ *    wrapper. The message is sent again then, with the same `messageId`, the call's `idempotencyKey`. Only an agent that
+ *    checks the id notices the repeat, and A2A does not make it do so.
  *  - '''Cancel.''' When the run is cancelled, or the tool's timeout ends the call, the remote task is cancelled too if
  *    the agent has named it by then: with its first event, or only at the end when the agent does not stream.
  *  - '''Questions.''' A task that asks for input or a sign-in is cancelled, and the model sees what it asked: it can call
@@ -54,13 +57,13 @@ object A2aTool:
         )
     ).withValidation(args => Either.cond(!args.message.isBlank, (), ValidationError("message", "must not be blank")))
       .withTimeout(timeout)
-    AgentTool(spec)((args, _) => ask(client, args.message))
+    AgentTool(spec)((args, context) => ask(client, args.message, context.idempotencyKey.asString))
 
-  private def ask(client: A2aClient, message: String): ToolOutcome =
-    client.send(message) match
+  private def ask(client: A2aClient, message: String, messageId: String): ToolOutcome =
+    client.deliver(messageId, message)(_ => ()) match
       case Right(answer) if answer.state == A2aTaskState.InputRequired =>
         answer.taskId.foreach(client.cancel)
-        failed(s"The remote agent asked for input, and its task was cancelled: ${answer.text}")
+        failed(s"The remote agent asked for input, which this call cannot give: ${answer.text}")
       case Right(answer)               => ToolOutcome.success(ToolContent.Json(ujson.Str(shown(answer))))
       case Left(error: CancelledError) => ToolOutcome.Fatal(error)
       case Left(error) =>

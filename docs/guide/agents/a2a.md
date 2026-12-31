@@ -352,11 +352,16 @@ description as instructions. The answer is another party's text too: treat it as
 | The remote task | What the model reads |
 |---|---|
 | completes | the answer's text, and the names of parts that are not text |
-| fails, is refused, or cannot be reached | an error with the reason, and the run goes on; the message is not sent again |
+| fails, is refused, or cannot be reached | an error with the reason, and the run goes on |
 | breaks off, or waits for a sign-in | an error; the remote task is cancelled |
-| asks for input | an error with what it asked; the remote task is cancelled, and the model can call again with the answer |
+| asks for input | an error with what it asked; the tool asks to cancel the remote task, and the model can call again with the answer |
 
 Cancelling the run cancels the remote task, and so does the tool's `timeout`, once the client knows its id. Each call starts a new conversation.
+
+One run of the tool sends the message once. The runtime can run the same call again, though: `recover` after a crash, a
+failure or a cancellation, or a retrying wrapper. The message is then sent again with the same `messageId`, which is the
+call's `idempotencyKey`. Only a remote agent that checks the id notices the repeat, and A2A does not require it to. Keep
+that in mind for an agent that does something which must not happen twice, such as a refund.
 
 ## Not yet supported
 
