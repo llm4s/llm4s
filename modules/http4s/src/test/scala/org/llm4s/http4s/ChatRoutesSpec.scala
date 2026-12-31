@@ -257,9 +257,11 @@ class ChatRoutesSpec extends AnyFlatSpec with Matchers {
     // completed once the run is draining, so the test never races it with a sleep
     val started = Deferred.unsafe[IO, Unit]
     val agent = new TestAgents.Unsupported {
-      // A run that has started and never ends on its own, as a provider call that is still waiting is.
+      // A run that has started and never ends on its own, as a provider call that is still waiting is. The finaliser
+      // wraps the whole stream: on the second half alone, a cancel between `started` completing and that half being
+      // pulled would find no finaliser and the test would hang instead of failing.
       override def stream(threadId: ThreadId, query: String, config: RunConfig): Stream[IO, AgentStreamItem] =
-        Stream.eval(started.complete(()).void).drain ++ Stream.never[IO].onFinalize(IO.delay(finalised.set(true)))
+        (Stream.eval(started.complete(()).void).drain ++ Stream.never[IO]).onFinalize(IO.delay(finalised.set(true)))
     }
     val response = post(new ChatRoutes(agent), "/chat/stream", """{"message": "hi"}""")
     val draining = response.body.compile.drain.start.unsafeRunSync()
