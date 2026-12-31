@@ -135,9 +135,9 @@ network, so the image must already hold Scala CLI, the compiler and MUnit.
 ## A recorded run
 
 Recorded on 31 December 2026 with `qwen3:8b` on Ollama, on a laptop GPU with 6 GB of memory. It took about six minutes,
-including the time to review the two edits. Terminal colours, log lines, Scala CLI's hints and
-repeated compiles are left out, and each approval is shown where it was asked. The runner was a test build that keeps its connection open; see
-[Limits](#limits).
+including the time to review the two edits. Terminal colours, log lines, Scala CLI's hints and repeated compiles are left
+out, and each approval is shown where it was asked. The runner was a test build with a fix for dropped connections that
+the workspace runner now includes.
 
 The agent compiles the project and reads the error:
 
@@ -225,10 +225,6 @@ CartSuite:
 
 ## Limits
 
-- **A long run in the container can stop part-way.** The workspace runner does not answer the client's WebSocket pings,
-  so the client reconnects every two minutes, and a command running at that moment fails the run with
-  `CONNECTION_CLOSED`. Two of the three runs
-  made for this page with the usual runner stopped that way. The edits you approved stay in the project.
 - **A small model can give up.** In the first run for this page, `qwen3:8b` ran the compiler in `/src`, where Scala CLI
   does not see `project.scala`, and stopped. The sample's instructions now tell it to run commands in `/`.
 - **A new dependency cannot be downloaded** in the container. Add it to the image, as the
