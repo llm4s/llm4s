@@ -97,10 +97,18 @@ object Versions {
   // ZIO
   val zio = "2.1.16"
 
-  // ZIO HTTP, for the unpublished reference app in modules/examples-http (#1459) only. 3.2.0 is the last release
+  // ZIO HTTP, for the published llm4s-zio-http module (#4518) and the unpublished reference app in
+  // modules/examples-http (#1459). 3.2.0 is the last release
   // built on the zio version above (3.3.0 needs 2.1.17); it brings Netty 4.1 and zio-schema, which no published
   // module resolves.
   val zioHttp = "3.2.0"
+
+  // Netty, for the published llm4s-zio-http module (#4518): zio-http 3.2.0 brings 4.1.119, which the dependency scan
+  // reports three HIGH advisories for (GHSA-f6hv-jmp6-3vwv, GHSA-pwqr-wmgm-9rr8, GHSA-57rv-r2g8-2cj3, all fixed in
+  // 4.1.133). The rest of the build already resolves 4.1.135 through the AWS SDK. `llm4s-zio-http` declares these as
+  // its own dependencies rather than overriding them, so its published POM carries 4.1.135 and its users get the fixed
+  // line too; an override would only fix this build.
+  val nettyForZioHttp = "4.1.135.Final"
 
   // Apache Pekko (Apache-2.0). 1.7.1 is the latest stable line; its class files are version 52 (Java 8), apart from 39
   // classes of version 55 (Java 11) for the JDK 9+ Flow converters and fork-join pool, so it does not raise the JDK floor.
@@ -262,8 +270,26 @@ object Deps {
   // llm4s-sttp (#2341): the provider clients' transport over an sttp 4 synchronous backend.
   val sttpClient4 = "com.softwaremill.sttp.client4" %% "core" % Versions.sttpClient4
 
-  // ZIO HTTP (unpublished modules/examples-http only; see Versions)
+  // ZIO HTTP (llm4s-zio-http and the unpublished modules/examples-http; see Versions)
   val zioHttp = "dev.zio" %% "zio-http" % Versions.zioHttp
+
+  /** Every Netty artifact zio-http resolves, at the version the rest of the build uses; see Versions.nettyForZioHttp. */
+  val nettyForZioHttp: Seq[ModuleID] = Seq(
+    "netty-buffer",
+    "netty-codec",
+    "netty-codec-dns",
+    "netty-codec-http",
+    "netty-codec-http2",
+    "netty-common",
+    "netty-handler",
+    "netty-handler-proxy",
+    "netty-resolver",
+    "netty-resolver-dns",
+    "netty-transport",
+    "netty-transport-native-epoll",
+    "netty-transport-native-kqueue",
+    "netty-transport-native-unix-common"
+  ).map(name => "io.netty" % name % Versions.nettyForZioHttp)
 
   // Play Framework (unpublished modules/examples-http only; see Versions). Guice wiring and the Pekko HTTP server,
   // without the sbt plugin: the app routes with SIRD and starts its server itself. `play-test` is Test only.
