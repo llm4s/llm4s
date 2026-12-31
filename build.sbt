@@ -2451,11 +2451,16 @@ lazy val samples = (project in file("modules//samples"))
     // compiled (#2833).
     agentCheckpointPostgres % Test,
     // Test scope: docs/guide/knowledge-graph.md's PostgresGraphStore snippets are compiled (#2985).
-    knowledgegraphPostgres % Test
+    knowledgegraphPostgres % Test,
+    // Test scope: docs/guide/zio-http-routes.md's snippets are compiled (#4518).
+    zioHttp % Test
   )
   .settings(
     name := "llm4s-samples",
     commonSettings,
+    // This module's test classpath pins zio-json 1.0.0 for guide/json-libraries.md; zio-http brings zio-schema-json,
+    // which asks for 0.7.39. The guide's ZIO HTTP snippets are compiled, not run, so 1.0.0 serves both.
+    dependencyOverrides += Deps.zioJson,
     publish / skip := true,
     // The flags Jlama needs (#2284). They apply only to a forked run: `sbt localJlamaDemo` forks for LocalJlamaExample.
     run / javaOptions ++= Seq("--add-modules=jdk.incubator.vector", "--enable-preview"),

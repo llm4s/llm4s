@@ -355,8 +355,8 @@ The message is the library's, which can name the provider; a public service may 
 The tests need no API key and no network beyond the loopback. `ChatRoutesSpec` calls the routes in memory against a
 `ScriptedLLMClient` from [`llm4s-testkit`](testing-with-the-testkit): the JSON answer, the order of the streamed
 events, each error's status, and the stream's `error` event. `Http4sChatServerSpec` starts the server on an ephemeral
-port and calls it over real sockets, including the disconnect above. `ZioChatRoutesSpec` (with `Routes.runZIO`) and
-`ZioChatServerSpec` check the ZIO HTTP app the same way, and `TapirChatRoutesSpec` and `TapirChatServerSpec` the Tapir
+port and calls it over real sockets, including the disconnect above. `ZioChatServerSpec` checks the ZIO HTTP app the same
+way - the routes it serves are `llm4s-zio-http`'s, tested in that module - and `TapirChatRoutesSpec` and `TapirChatServerSpec` the Tapir
 app. `ChatEndpointsSpec` checks the generated OpenAPI document: both endpoints, their schemas, every error status, and
 `Retry-After` on the `429` response.
 

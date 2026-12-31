@@ -77,6 +77,7 @@
   ["Guides", "Tools and MCP", "guide/builtin-tools.md", "move", "Out of Agents: tools work without the agent runtime"],
   ["Guides", "Tools and MCP", "guide/custom-tools.md", "move", ""],
   ["Guides", "Tools and MCP", "guide/tapir-tools.md", "move", ""],
+  ["Guides", "Tools and MCP", "guide/zio-http-routes.md", "new", "ZIO HTTP routes (#4518): the ZIO sibling of the http4s routes module, both mount LLM4S on an HTTP server"],
   ["Guides", "Tools and MCP", "guide/mcp.md", "move", ""],
   ["Guides", "Tools and MCP", "guide/context-management.md", "new", "ContextManager (#3517): compacts and externalizes tool output; Calling models is at its ceiling"],
   ["Guides", "Tools and MCP", "guide/agents/ag-ui.md", "new", "AG-UI front ends (#2451): a protocol beside MCP; Agents is at its ceiling"],
