@@ -181,11 +181,18 @@ class JSONValidatorSpec extends AnyFunSuite with Matchers {
     errorOf(validator.validate("""[1]""")) should include("Schema requires an object")
   }
 
+  test("only top-level properties are checked") {
+    val schema = ujson.read(
+      """{"properties":{"a":{"type":"object","properties":{"b":{"type":"string"}}}}}"""
+    )
+    JSONValidator.withSchema(schema).validate("""{"a":{"b":1}}""").isRight shouldBe true
+  }
+
   test("nested properties are checked, naming the dotted path") {
     val schema = ujson.read(
       """{"properties":{"a":{"type":"object","properties":{"b":{"type":"string"}}}}}"""
     )
-    val validator = JSONValidator.withSchema(schema)
+    val validator = JSONValidator.withNestedSchema(schema)
     errorOf(validator.validate("""{"a":{"b":1}}""")) should include(
       "Field 'a.b' has type 'number', expected 'string'"
     )
@@ -196,7 +203,7 @@ class JSONValidatorSpec extends AnyFunSuite with Matchers {
     val schema = ujson.read(
       """{"properties":{"order":{"properties":{"detail":{"required":["id"],"properties":{"id":{"type":"string"}}}}}}}"""
     )
-    val validator = JSONValidator.withSchema(schema)
+    val validator = JSONValidator.withNestedSchema(schema)
 
     errorOf(validator.validate("""{"order":{"detail":{}}}""")) should include(
       "Missing required JSON fields: order.detail.id"
@@ -211,7 +218,7 @@ class JSONValidatorSpec extends AnyFunSuite with Matchers {
     val schema = ujson.read(
       """{"properties":{"status":{"type":"string","enum":["open","closed"]},"order":{"properties":{"id":{"enum":[1,null]}}}}}"""
     )
-    val validator = JSONValidator.withSchema(schema)
+    val validator = JSONValidator.withNestedSchema(schema)
 
     val message = errorOf(validator.validate("""{"status":"lost","order":{"id":"1"}}"""))
     message should include("""Field 'status' must be one of ["open", "closed"]""")
@@ -224,7 +231,7 @@ class JSONValidatorSpec extends AnyFunSuite with Matchers {
     val schema = ujson.read(
       """{"properties":{"order":{"required":["id"],"properties":{"id":{"type":"string"},"status":{"enum":["open","closed"]}}}}}"""
     )
-    val validator = JSONValidator.withSchema(schema)
+    val validator = JSONValidator.withNestedSchema(schema)
 
     validator.validate("""{}""").isRight shouldBe true
     validator.validate("""{"order":{"id":"x"}}""").isRight shouldBe true
@@ -235,14 +242,14 @@ class JSONValidatorSpec extends AnyFunSuite with Matchers {
     val schema = ujson.read(
       """{"properties":{"order":{"properties":{"a":{"enum":"x"},"b":{"type":"decimal"}}}}}"""
     )
-    JSONValidator.withSchema(schema).validate("""{"order":{"a":1,"b":true}}""").isRight shouldBe true
+    JSONValidator.withNestedSchema(schema).validate("""{"order":{"a":1,"b":true}}""").isRight shouldBe true
   }
 
   test("nested properties and required fields do not constrain non-object values") {
     val schema = ujson.read(
       """{"properties":{"order":{"required":["id"],"properties":{"id":{"type":"string"}}}}}"""
     )
-    JSONValidator.withSchema(schema).validate("""{"order":[]}""").isRight shouldBe true
+    JSONValidator.withNestedSchema(schema).validate("""{"order":[]}""").isRight shouldBe true
   }
 
   test("schema validation accepts objects nested 512 levels deep") {
@@ -251,7 +258,36 @@ class JSONValidatorSpec extends AnyFunSuite with Matchers {
     }
     val doc = """{"a":""" * 511 + """{"id":1}""" + "}" * 511
 
-    SmallStack.run(JSONValidator.withSchema(schema).validate(doc)).map(_.isRight) shouldBe Right(true)
+    SmallStack.run(JSONValidator.withNestedSchema(schema).validate(doc)).map(_.isRight) shouldBe Right(true)
+  }
+
+  test("legacy schema ignores nested required fields and property enums that the opt-in factory enforces") {
+    val schema = ujson.read(
+      """{"properties":{"order":{"type":"object","required":["id"]},"status":{"type":"string","enum":["open","closed"]}}}"""
+    )
+    val doc = """{"order":{},"status":"lost"}"""
+    JSONValidator.withSchema(schema).validate(doc) shouldBe Right(doc)
+
+    val message = errorOf(JSONValidator.withNestedSchema(schema).validate(doc))
+    message should include("Missing required JSON fields: order.id")
+    message should include("""Field 'status' must be one of ["open", "closed"]""")
+  }
+
+  test("numeric enum values compare by JSON number equality") {
+    val validator = JSONValidator.withNestedSchema(ujson.read("""{"properties":{"value":{"enum":[1]}}}"""))
+    val doc       = """{"value":1.0}"""
+    validator.validate(doc) shouldBe Right(doc)
+    errorOf(validator.validate("""{"value":2}""")) should include("Field 'value' must be one of [1]")
+  }
+
+  test("opt-in schema still enforces top-level required fields and property types") {
+    val schema    = ujson.read("""{"required":["status"],"properties":{"status":{"type":"string"}}}""")
+    val validator = JSONValidator.withNestedSchema(schema)
+    errorOf(validator.validate("""{}""")) should include("Missing required JSON fields: status")
+    errorOf(validator.validate("""{"status":1}""")) should include(
+      "Field 'status' has type 'number', expected 'string'"
+    )
+    validator.validate("""{"status":"open"}""").isRight shouldBe true
   }
 
   // The output is model text: nested too deeply it is rejected like any other non-JSON, before it

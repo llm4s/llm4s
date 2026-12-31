@@ -14,24 +14,35 @@ import scala.util.Try
  * This guardrail ensures that LLM output is properly formatted JSON,
  * which is useful when requesting structured data from the agent.
  *
- * The schema is a deliberately small subset of JSON Schema:
+ * Both schema factories check a deliberately small subset of JSON Schema at the top level:
  *
- *  - `required`: the listed fields must be present on an object, including nested objects.
- *  - `properties.<field>.type`: when a field is present, its value must have that type. The
+ *  - `required`: the listed fields must be present on the top-level object.
+ *  - `properties.<field>.type`: when a top-level field is present, its value must have that type. The
  *    types are `string`, `number`, `integer` (a number with no fractional part), `boolean`, `object`,
  *    `array` and `null`; a list such as `["string", "null"]` accepts any of its types. A field the
  *    document does not contain is not checked (list it under `required` to demand it).
+ *
+ * Prefer [[JSONValidator.withNestedSchema]] for new callers: it additionally checks the following:
+ *
  *  - `properties.<field>.enum`: when a field is present, its JSON value must equal one of the listed values.
  *  - Nested `properties` and `required` are checked recursively when the field's value is an object.
+ *
+ * [[JSONValidator.withSchema]] retains the top-level checks only, ignoring nested properties, nested
+ * required fields and enums for compatibility.
  *
  * Everything else in a schema is ignored: `items`, `format`, `pattern`, an `enum` that is not an array,
  * and a `type` that is not one of the names above, so a schema this validator cannot judge never rejects output.
  * Mismatches are reported in the order the schema lists the fields, using dotted paths for nested fields.
  *
  * @param schema Optional JSON schema to validate against (minimal subset)
+ * @param validateNested Whether to check nested objects and property enums
  */
 @Stable
-final class JSONValidator private (schema: Option[ujson.Value]) extends OutputGuardrail with SerializedFormCheck {
+final class JSONValidator private (schema: Option[ujson.Value], validateNested: Boolean)
+    extends OutputGuardrail
+    with SerializedFormCheck {
+
+  private def this(schema: Option[ujson.Value]) = this(schema, validateNested = false)
 
   override def validate(value: String): Result[String] =
     // 1) Parse JSON. The output is model text: nested more than 512 levels deep it is refused
@@ -92,16 +103,22 @@ final class JSONValidator private (schema: Option[ujson.Value]) extends OutputGu
             .map(expected =>
               s"Field '$path' has type '${typeName(value)}', expected ${expected.map(t => s"'$t'").mkString(" or ")}"
             )
-          val enumMismatch = Try(fieldSchema.obj).toOption
-            .flatMap(_.get("enum"))
-            .collect {
-              case ujson.Arr(allowed) if !allowed.contains(value) =>
-                s"Field '$path' must be one of ${allowed.map(v => ujson.write(v)).mkString("[", ", ", "]")}"
-            }
-          val nestedMismatches = value match {
-            case child: ujson.Obj => objectMismatches(child, fieldSchema, s"$path.")
-            case _                => Seq.empty
-          }
+          val enumMismatch =
+            if (validateNested)
+              Try(fieldSchema.obj).toOption
+                .flatMap(_.get("enum"))
+                .collect {
+                  case ujson.Arr(allowed) if !allowed.contains(value) =>
+                    s"Field '$path' must be one of ${allowed.map(v => ujson.write(v)).mkString("[", ", ", "]")}"
+                }
+            else None
+          val nestedMismatches =
+            if (validateNested)
+              value match {
+                case child: ujson.Obj => objectMismatches(child, fieldSchema, s"$path.")
+                case _                => Seq.empty
+              }
+            else Seq.empty
           typeMismatch.toSeq ++ enumMismatch.toSeq ++ nestedMismatches
         }
       }
@@ -178,8 +195,16 @@ object JSONValidator {
   def apply(): JSONValidator = new JSONValidator(None)
 
   /**
-   * Create a JSON validator with schema validation.
+   * Create a JSON validator checking top-level required fields and property types only.
+   * Nested properties, nested required fields and enums are ignored for compatibility.
    */
   def withSchema(schema: ujson.Value): JSONValidator =
     new JSONValidator(Some(schema))
+
+  /**
+   * Create a JSON validator that also checks nested object properties, nested required fields and property enums.
+   * Prefer this factory for new callers requiring schema validation.
+   */
+  def withNestedSchema(schema: ujson.Value): JSONValidator =
+    new JSONValidator(Some(schema), validateNested = true)
 }
