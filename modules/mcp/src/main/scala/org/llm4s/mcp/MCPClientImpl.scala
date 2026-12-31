@@ -427,10 +427,7 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
    * asked all the same, as some servers have tools without declaring them.
    */
   private def listAllTools(transportImpl: MCPTransportImpl): Result[Seq[Value]] =
-    listAll(transportImpl, "tools/list", "tools") match {
-      case Left(error) if isMethodNotFound(error) && declared("tools").isLeft => Right(Seq.empty)
-      case other                                                              => other
-    }
+    listAll(transportImpl, "tools/list", "tools", none = e => isMethodNotFound(e) && declared("tools").isLeft)
 
   private def isMethodNotFound(error: LLMError): Boolean =
     error.message.startsWith(s"JSON-RPC Error ${MCPErrorCodes.METHOD_NOT_FOUND}")
@@ -439,12 +436,16 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
    * Every page of the list `method` answers under `key` (#3075, #3082): the request is sent again with each
    * `nextCursor` until a page has none. A cursor seen before, or more than [[MCPClientImpl.MaxToolPages]] pages, ends
    * the listing with the entries read so far and a warning: a server that pages for ever cannot hang discovery.
+   *
+   * @param none whether an error in answer to the first page says that the list is empty; one on a later page never
+   *             does, since the server has listed some
    */
   private def listAll(
     transportImpl: MCPTransportImpl,
     method: String,
     key: String,
-    needs: Option[String] = None
+    needs: Option[String] = None,
+    none: LLMError => Boolean = _ => false
   ): Result[Seq[Value]] = {
     def page(cursor: Option[String]): Result[(Seq[Value], Option[String])] =
       for {
@@ -469,7 +470,8 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
     @scala.annotation.tailrec
     def loop(cursor: Option[String], seen: Set[String], pages: Int, acc: Seq[Value]): Result[Seq[Value]] =
       page(cursor) match {
-        case Left(error) => Left(error)
+        case Left(error) if cursor.isEmpty && none(error) => Right(Seq.empty)
+        case Left(error)                                  => Left(error)
         case Right((tools, next)) =>
           val all = acc ++ tools
           next match {

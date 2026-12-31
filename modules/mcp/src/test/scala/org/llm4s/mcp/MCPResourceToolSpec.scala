@@ -37,6 +37,7 @@ class MCPResourceToolSpec extends AnyFlatSpec with Matchers with EitherValues wi
     val names                 = new AtomicReference(Seq("find"))
     val failing               = new java.util.concurrent.atomic.AtomicBoolean(false)
     val noTools               = new AtomicReference[Option[Int]](None)
+    val brokenPage            = new java.util.concurrent.atomic.AtomicBoolean(false)
     val declared              = new AtomicReference(capabilities)
     val extra                 = new AtomicReference(more)
     val resources             = new AtomicReference(Seq("doc://a", "doc://b"))
@@ -66,6 +67,10 @@ class MCPResourceToolSpec extends AnyFlatSpec with Matchers with EitherValues wi
           )
         case "tools/list" if noTools.get.isDefined =>
           Left(SimpleError(JsonRpcReplies.errorMessage(JsonRpcError(noTools.get.get, "Method not found", None))))
+        case "tools/list" if brokenPage.get =>
+          if (request.params.exists(_.objOpt.exists(_.contains("cursor"))))
+            Left(SimpleError(JsonRpcReplies.errorMessage(JsonRpcError(-32601, "Method not found", None))))
+          else Right(ujson.Obj("tools" -> ujson.Arr(tool("find")), "nextCursor" -> "2"))
         case "tools/list" if failing.get => Left(SimpleError("down"))
         case "tools/list" => Right(ujson.Obj("tools" -> ujson.Arr.from((names.get ++ extra.get).map(tool))))
         case "tools/call" => Right(result.get)
@@ -171,6 +176,12 @@ class MCPResourceToolSpec extends AnyFlatSpec with Matchers with EitherValues wi
     val broken = new Server
     broken.noTools.set(Some(MCPErrorCodes.METHOD_NOT_FOUND))
     registry(broken).getAllTools shouldBe empty
+  }
+
+  it should "take that answer on a later page as a failure, as the server has just listed tools" in {
+    val server = new Server(ujson.Obj("resources" -> ujson.Obj()))
+    server.brokenPage.set(true)
+    registry(server).getAllTools shouldBe empty
   }
 
   it should "run the server's own tool of that name, not its own" in {
