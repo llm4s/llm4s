@@ -2319,6 +2319,8 @@ lazy val examplesHttp = (project in file("modules/examples-http"))
     agent,
     llm4sEffect,
     llm4sZio,
+    // The ZIO app mounts the published routes, so it carries no copy of them (#4518).
+    zioHttp,
     llm4sPekko,
     // `--fake` serves a scripted client, so the app runs with no model and no key.
     testkit,
