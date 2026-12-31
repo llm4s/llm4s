@@ -84,20 +84,23 @@ final class ChatRoutes(
         }
     }
 
-  /** The body as text, or the response that refuses it: a `413` over `maxBodyBytes`, or a `400` it could not read. */
+  /**
+   * The body as text, or the response that refuses it: a `413` over `maxBodyBytes`, or a `400` it could not read.
+   *
+   * Every body is read through the stream, a declared `Content-Length` too long included. Refusing that one from its
+   * header alone leaves the rest of the body unread, and with request streaming on ZIO HTTP then neither reads it nor
+   * closes the connection: the client blocks writing the body and the socket stays open. Reading `maxBodyBytes + 1`
+   * of it answers the same `413` and lets the request end.
+   */
   private def body(request: Request): UIO[Either[Response, String]] = {
     def tooLarge: UIO[Either[Response, String]] =
       ZIO.succeed(Left(json(Status.RequestEntityTooLarge, ChatProtocol.tooLarge(maxBodyBytes))))
-    request.body.knownContentLength match {
-      case Some(length) if length > maxBodyBytes => tooLarge
-      case _ =>
-        request.body.asStream.take(maxBodyBytes + 1).runCollect.map(_.toArray).either.flatMap {
-          case Left(_) =>
-            failed(HttpErrors.ofRequest(ValidationError("body", "the body could not be read"))).map(Left(_))
-          case Right(bytes) if bytes.length > maxBodyBytes => tooLarge
-          case Right(bytes) =>
-            ZIO.succeed(Right(new String(bytes, StandardCharsets.UTF_8)))
-        }
+    request.body.asStream.take(maxBodyBytes + 1).runCollect.map(_.toArray).either.flatMap {
+      case Left(_) =>
+        failed(HttpErrors.ofRequest(ValidationError("body", "the body could not be read"))).map(Left(_))
+      case Right(bytes) if bytes.length > maxBodyBytes => tooLarge
+      case Right(bytes) =>
+        ZIO.succeed(Right(new String(bytes, StandardCharsets.UTF_8)))
     }
   }
 

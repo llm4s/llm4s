@@ -110,6 +110,47 @@ class ZioChatServerSpec extends AnyFlatSpec with Matchers {
     ujson.read(body)("error")("type").str shouldBe "PayloadTooLarge"
   }
 
+  it should "take or close the rest of a body it refused by Content-Length, rather than leave the connection stuck" in {
+    val (status, stillWriting) = unsafeRun(serving(ServerSettings.fakeClient).flatMap { port =>
+      ZIO.attemptBlocking {
+        val socket = new Socket("127.0.0.1", port)
+        socket.setSoTimeout(20000)
+        val out = socket.getOutputStream
+        out.write(
+          ("POST /chat HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n" +
+            "Content-Length: 5000000\r\n\r\n").getBytes(StandardCharsets.UTF_8)
+        )
+        out.flush()
+        // The declared body is far over the limit, and the 413 is answered while it is still arriving. The server
+        // must take the rest of it or close the connection: a client still writing ten seconds later is a leaked
+        // socket, and a service that answers 413 this way would run out of them.
+        val writer = new Thread(() => {
+          try {
+            val chunk = Array.fill[Byte](64 * 1024)('a'.toByte)
+            var sent  = 0
+            while (sent < 5000000) {
+              out.write(chunk)
+              out.flush()
+              sent += chunk.length
+            }
+          } catch { case _: java.io.IOException => () }
+        })
+        writer.setDaemon(true)
+        writer.start()
+        val status =
+          new BufferedReader(new InputStreamReader(socket.getInputStream, StandardCharsets.UTF_8)).readLine()
+        writer.join(10000)
+        val stillWriting = writer.isAlive
+        socket.close()
+        status -> stillWriting
+      }
+    })
+    status should startWith("HTTP/1.1 413")
+    withClue("the client was still writing the refused body ten seconds after the 413: ")(
+      stillWriting shouldBe false
+    )
+  }
+
   /** Streams one chunk, then parks until its thread is interrupted - which only cancelling the run does. */
   final private class ParksAfterFirstChunk extends LLMClient {
     val interrupted = new CountDownLatch(1)
