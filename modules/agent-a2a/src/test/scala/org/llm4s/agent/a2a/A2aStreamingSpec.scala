@@ -103,8 +103,8 @@ class A2aStreamingSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
   it should "write no text after the whole answer when the client read too slowly for the run to wait" in {
     // A couple of hundred chunks are enough to leave the run with text to write once the client stalls; the count is
     // not what made this test slow, the race below was.
-    val chunks  = (1 to 200).map(i => s"$i,")
-    val opened  = new CountDownLatch(1)
+    val chunks = (1 to 200).map(i => s"$i,")
+    val opened = new CountDownLatch(1)
     // no text before the task is written: text held until then is written by the thread that settles the task, and
     // the client would stall that thread instead of the run's listener
     val client = new StreamingClient(chunks*):
