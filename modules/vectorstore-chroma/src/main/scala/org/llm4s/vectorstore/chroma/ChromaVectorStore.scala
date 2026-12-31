@@ -21,9 +21,9 @@ import scala.util.Try
  *
  * Targets Chroma 1.x servers (`/api/v2/tenants/{tenant}/databases/{database}/collections`). Collections are created on
  * the first upsert when missing, with the configured [[ChromaDistanceMetric]] in both `metadata.hnsw:space` and
- * `configuration.hnsw.space`. When reading an existing collection, scoring uses `configuration_json.hnsw.space` (falling
- * back to `metadata.hnsw:space`, then the configured metric). Reads of a missing collection answer as empty, and
- * deletes/`clear()` succeed on one.
+ * `configuration.hnsw.space`. When reading an existing collection, scoring uses `configuration_json.hnsw.space`, then
+ * `configuration_json.spann.space` (for Chroma Cloud SPANN collections), falling back to `metadata.hnsw:space` and then
+ * the configured metric. Reads of a missing collection answer as empty, and deletes/`clear()` succeed on one.
  *
  * Upserts read existing metadata for each group first and send `null` for keys dropped by the new record, because
  * Chroma merges metadata on upsert. Requests stay within Chroma Cloud quotas (300 records per write, 300 results per
@@ -686,24 +686,24 @@ object ChromaVectorStore {
   }
 
   private def parseCollection(json: ujson.Value): CollectionInfo = {
-    val obj = json.obj
-    val id  = obj("id").str
-    val dim = obj.get("dimension").collect { case ujson.Num(n) => n.toInt }
-    val configSpace = obj
-      .get("configuration_json")
-      .collect { case o: ujson.Obj => o }
-      .flatMap(_.value.get("hnsw"))
-      .collect { case o: ujson.Obj => o }
-      .flatMap(_.value.get("space"))
-      .collect { case ujson.Str(s) => s }
-      .flatMap(ChromaDistanceMetric.fromString)
+    val obj        = json.obj
+    val id         = obj("id").str
+    val dim        = obj.get("dimension").collect { case ujson.Num(n) => n.toInt }
+    val configJson = obj.get("configuration_json").collect { case o: ujson.Obj => o }
+    def configSpace(block: String): Option[ChromaDistanceMetric] =
+      configJson
+        .flatMap(_.value.get(block))
+        .collect { case o: ujson.Obj => o }
+        .flatMap(_.value.get("space"))
+        .collect { case ujson.Str(s) => s }
+        .flatMap(ChromaDistanceMetric.fromString)
     val metaSpace = obj
       .get("metadata")
       .collect { case o: ujson.Obj => o }
       .flatMap(_.value.get("hnsw:space"))
       .collect { case ujson.Str(s) => s }
       .flatMap(ChromaDistanceMetric.fromString)
-    CollectionInfo(id, dim, configSpace.orElse(metaSpace))
+    CollectionInfo(id, dim, configSpace("hnsw").orElse(configSpace("spann")).orElse(metaSpace))
   }
 
   /**

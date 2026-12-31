@@ -517,6 +517,32 @@ class ChromaVectorStoreHttpSpec extends AnyFlatSpec with Matchers with EitherVal
     configOverridesMetadata.search(Array(1f, 0f), 1).value.map(_.score) shouldBe Seq(0.0)
   }
 
+  it should "score using configuration_json.spann.space when hnsw is null" in {
+    val cloudCollection = ujson.Obj(
+      "id"                 -> CollectionId,
+      "name"               -> "vectors",
+      "dimension"          -> 2,
+      "configuration_json" -> ujson.Obj("hnsw" -> ujson.Null, "spann" -> ujson.Obj("space" -> "l2"))
+    )
+    val (cloud, _) = store {
+      case ("GET", CollectionUrl) => ok(cloudCollection)
+      case ("POST", u) if u == s"$DataUrl/query" =>
+        ok(
+          ujson.Obj(
+            "ids"        -> ujson.Arr(ujson.Arr("a", "b")),
+            "distances"  -> ujson.Arr(ujson.Arr(2.0, 41.0)),
+            "documents"  -> ujson.Arr(ujson.Arr("a", "b")),
+            "metadatas"  -> ujson.Arr(ujson.Arr(ujson.Obj(), ujson.Obj())),
+            "embeddings" -> ujson.Arr(ujson.Arr(ujson.Arr(1.0, 0.0), ujson.Arr(0.0, 1.0)))
+          )
+        )
+    }
+
+    val scores = cloud.search(Array(1f, 0f), 2).value.map(_.score)
+    scores(0) shouldBe (1.0 / 3.0) +- 1e-6
+    scores(1) shouldBe (1.0 / 42.0) +- 1e-6
+  }
+
   "chunking and edge cases" should "split upsertBatch/getBatch/deleteBatch at 300, cap byte size, and encode short floats" in {
     val (chroma, fake) = store {
       case ("GET", CollectionUrl)                 => ok(collectionJson(dimension = Some(2)))

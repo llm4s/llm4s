@@ -88,15 +88,17 @@ val store = for {
   (`"1"` or `"0"` so `None` and `Some("")` round-trip cleanly). These internal keys also ensure Chroma never receives an
   empty metadata object, which Chroma rejects. User metadata keys starting with `_llm4s_` or equal to `chroma:document`
   are refused with a `ValidationError` on writes and in filters. Because Chroma merges metadata on upsert, each upsert
-  group first reads existing metadata for those IDs and sends `null` for any key dropped by the new record.
+  group first reads existing metadata for those IDs and sends `null` for any key dropped by the new record. Use one
+  writer per ID when filters on a metadata key decide who may see a record, because two concurrent upserts can leave a
+  key from each.
 - **Batches**: `upsertBatch`, `getBatch`, `deleteBatch`, and internal paging use at most 300 records or IDs per request
   to match Chroma Cloud quotas (300 records per write, 300 results returned). `upsertBatch` also splits chunks at a
   32 MB encoded JSON limit (below Chroma's ~40 MB default payload limit) and writes floats in short form (`f.toString`).
   Non-finite floats and dimension mismatches are rejected before sending.
 - **Search**: `POST .../collections/{collection_id}/query` sends `query_embeddings`, `n_results`, optional `where`, and
   `include: ["documents", "metadatas", "distances", "embeddings"]`. Distances are converted to `[0, 1]` scores using
-  the collection's reported `configuration_json.hnsw.space` (falling back to `metadata.hnsw:space`, then the configured
-  `distanceMetric`): `1 - distance / 2` for `cosine` and `ip` (matching `(1 + cos) / 2` on cosine space), and
+  the collection's reported `configuration_json.hnsw.space`, then `configuration_json.spann.space` (for Chroma Cloud
+  SPANN collections), falling back to `metadata.hnsw:space` and then the configured `distanceMetric`: `1 - distance / 2` for `cosine` and `ip` (matching `(1 + cos) / 2` on cosine space), and
   `1 / (1 + distance)` for `l2`.
 - **Auth and errors**: when `authToken` is set, requests send the `x-chroma-token` header; plain `http://` with a token
   is refused except for loopback hosts (`localhost`, `127.0.0.0/8`, `[::1]`). `401`/`403` map to `AuthenticationError`,
