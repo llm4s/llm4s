@@ -2,36 +2,36 @@ package org.llm4s.assistant
 
 import org.llm4s.toolapi.ToolRegistry
 import org.llm4s.error.{ AssistantError, LLMError }
+import org.llm4s.trace.AnsiColors
 import cats.implicits._
 import cats.Show
-import fansi._
 import scala.io.StdIn
 import scala.util.Try
 
 /**
- * Immutable configuration for console interface. Internal to the assistant: its colours are
- * fansi types, which `llm4s-agent`'s public API does not expose.
+ * Immutable configuration for console interface. Internal to the assistant: styling uses
+ * plain `String => String` functions backed by the internal `AnsiColors` helper.
  */
 final private[assistant] case class ConsoleConfig(
   promptSymbol: String = "User> ",
   assistantSymbol: String = "Assistant> ",
-  colorScheme: Map[MessageType, Attrs] = Map(
-    MessageType.Info              -> Color.Blue,
-    MessageType.Success           -> Color.Green,
-    MessageType.Warning           -> Color.Yellow,
-    MessageType.Error             -> Color.Red,
-    MessageType.AssistantResponse -> Color.Magenta
+  colorScheme: Map[MessageType, String => String] = Map(
+    MessageType.Info              -> (s => AnsiColors.colorize(s, AnsiColors.BLUE)),
+    MessageType.Success           -> (s => AnsiColors.colorize(s, AnsiColors.GREEN)),
+    MessageType.Warning           -> (s => AnsiColors.colorize(s, AnsiColors.YELLOW)),
+    MessageType.Error             -> (s => AnsiColors.colorize(s, AnsiColors.RED)),
+    MessageType.AssistantResponse -> (s => AnsiColors.colorize(s, AnsiColors.MAGENTA))
   ),
   styles: ConsoleConfig.StyleConfig = ConsoleConfig.StyleConfig()
 )
 
 private[assistant] object ConsoleConfig {
   case class StyleConfig(
-    prompt: Attrs = Color.Cyan,
-    highlight: Attrs = Bold.On ++ Color.Green,
-    title: Attrs = Bold.On ++ Color.Cyan,
-    command: Attrs = Color.Yellow,
-    bold: Attrs = Bold.On
+    prompt: String => String = s => AnsiColors.colorize(s, AnsiColors.CYAN),
+    highlight: String => String = s => AnsiColors.boldColor(s, AnsiColors.GREEN),
+    title: String => String = s => AnsiColors.boldColor(s, AnsiColors.CYAN),
+    command: String => String = s => AnsiColors.colorize(s, AnsiColors.YELLOW),
+    bold: String => String = s => AnsiColors.colorize(s, AnsiColors.BOLD)
   )
 }
 
@@ -117,9 +117,9 @@ ${config.colorScheme(MessageType.Success)("Just type your message to start chatt
   def displayMessage(message: String, messageType: MessageType = MessageType.Info): Either[AssistantError, Unit] = {
     val styledMessage = messageType match {
       case MessageType.Info    => message
-      case MessageType.Success => config.colorScheme(MessageType.Success)(message).toString
-      case MessageType.Warning => config.colorScheme(MessageType.Warning)(message).toString
-      case MessageType.Error   => config.colorScheme(MessageType.Error)(message).toString
+      case MessageType.Success => config.colorScheme(MessageType.Success)(message)
+      case MessageType.Warning => config.colorScheme(MessageType.Warning)(message)
+      case MessageType.Error   => config.colorScheme(MessageType.Error)(message)
       case MessageType.AssistantResponse =>
         s"\n${config.colorScheme(MessageType.AssistantResponse)(config.assistantSymbol)} $message"
     }
