@@ -12,7 +12,7 @@ import scala.util.Try
 
 /**
  * A resource an MCP server lists (`resources/list`, MCP 2025-06-18): data the server offers by `uri`, read with
- * [[MCPClient.readResource]].
+ * [[MCPClient.readResource]]. The specification's `annotations` (audience, priority, last change) are not read.
  *
  * @param uri         the resource's URI, as the server names it
  * @param name        its name
@@ -20,8 +20,6 @@ import scala.util.Try
  * @param description what it is, when the server says
  * @param mimeType    its MIME type, when the server says
  * @param size        its size in bytes, when the server says
- *
- * The specification's `annotations` (audience, priority, last change) are not read.
  */
 final case class MCPResource private (
   uri: String,

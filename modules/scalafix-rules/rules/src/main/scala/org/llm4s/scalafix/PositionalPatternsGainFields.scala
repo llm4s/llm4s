@@ -76,6 +76,7 @@ object PositionalPatternsGainFields {
     "org/llm4s/agent/harness/memory/MemoryRecall"               -> 4,
     "org/llm4s/agent/harness/memory/MemoryConsolidation"        -> 3,
     "org/llm4s/rag/RAGConfig"                                   -> 34,
+    "org/llm4s/rag/RAGAnswerContext"                            -> 5,
     "org/llm4s/rag/loader/DirectoryLoader"                      -> 9,
     "org/llm4s/rag/RAGAnswerResult"                             -> 8,
     "org/llm4s/chunking/ChunkMetadata"                          -> 7,
@@ -343,6 +344,7 @@ object PositionalPatternsGainFields {
       "org/llm4s/agent/agui/AguiInput"              -> 8,
       "org/llm4s/agent/agui/AguiOptions"            -> 10,
       "org/llm4s/mcp/MCPServerOptions"              -> 10,
+      "org/llm4s/rag/RAGAnswerContext"              -> 4,
       "org/llm4s/vectorstore/PgKeywordIndex.Config" -> 9
     )
   )

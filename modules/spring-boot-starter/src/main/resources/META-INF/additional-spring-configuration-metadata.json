@@ -220,6 +220,16 @@
       "defaultValue": 50
     },
     {
+      "name": "llm4s.agent.timeout",
+      "type": "java.time.Duration",
+      "description": "Maximum duration of one agent turn. Must be positive when set."
+    },
+    {
+      "name": "llm4s.agent.max-tokens",
+      "type": "java.lang.Long",
+      "description": "Maximum number of tokens one agent turn may consume. Must be at least 1 when set."
+    },
+    {
       "name": "llm4s.default-provider",
       "type": "java.lang.String",
       "description": "Name of the default section of llm4s.providers, the provider the starter creates a client for. Mirrors llm4s.defaultProvider of the HOCON configuration."

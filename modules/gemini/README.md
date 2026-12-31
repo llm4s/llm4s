@@ -1,6 +1,6 @@
 # llm4s-gemini
 
-The Google Gemini API and Vertex AI chat clients for llm4s. Frozen at 1.0 (see
+The Google Gemini API and Vertex AI chat clients, plus Vertex AI text embeddings, for llm4s. Frozen at 1.0 (see
 [`docs/reference/v1-scope.md`](../../docs/reference/v1-scope.md)).
 
 ## Install
@@ -86,6 +86,10 @@ val reply = for {
 - **Structured output:** `ResponseFormat.Json` sets `responseMimeType = "application/json"`;
   `ResponseFormat.JsonSchema` also sets `responseSchema`.
 - **Model listing:** the `gemini` provider can list models; `vertexai` cannot.
+- **Embeddings:** `vertexai` (alias `vertex`) supports Vertex AI text embeddings via `:predict` with typed
+  `VertexAITaskType`, optional `outputDimensionality`, batching, and token usage from
+  `statistics.token_count` (see
+  [Vertex AI embeddings](../../docs/reference/providers/gemini.md#vertex-ai-embeddings)).
 
 ## Tests
 

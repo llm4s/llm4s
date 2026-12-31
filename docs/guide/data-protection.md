@@ -326,8 +326,9 @@ and before an answer is returned:
 - `PIIDetector` blocks the turn by default, or masks (`GuardrailAction.Fix`) or only warns (`GuardrailAction.Warn`; the
   warning names the types found, never the text).
 
-Both cover `SSN`, `CreditCard`, `Email` and `Phone` by default; `PIIType.all` adds `IPAddress`, `Passport` and
-`DateOfBirth`, and `BankAccount` can be listed explicitly.
+Both cover `SSN`, `CreditCard`, `Email` and `Phone` by default; `PIIType.all` adds `IPAddress`, `Passport`,
+`DateOfBirth` and `Iban`, and `BankAccount` can be listed explicitly. `Iban` reports only an account whose check
+digits pass, so a run of letters and digits that merely looks like one is left alone.
 
 ```scala
 import org.llm4s.agent.Agent

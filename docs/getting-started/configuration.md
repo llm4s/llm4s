@@ -938,6 +938,16 @@ size.
 The block `llm4s.embeddings.bedrock` takes the `region`, the AWS credentials, `dimensions` and `normalize`: see
 [Bedrock embeddings](../reference/providers/bedrock#embeddings).
 
+**Google Vertex AI:**
+- `gemini-embedding-001` - Default, unified multilingual model (3072 dimensions; 1 text per request on Vertex AI)
+- `text-embedding-005` - English and code (768 dimensions)
+- `text-multilingual-embedding-002` - Multilingual (768 dimensions)
+
+Vertex AI embeds queries and documents differently via `task_type` (`RETRIEVAL_DOCUMENT` / `RETRIEVAL_QUERY`, see
+[Queries and documents](#queries-and-documents) below). The block `llm4s.embeddings.vertexai` takes `project`,
+`location` and optional `outputDimensionality`, and authenticates with OAuth2 / Application Default Credentials: see
+[Vertex AI embeddings](../reference/providers/gemini#vertex-ai-embeddings).
+
 **Ollama (local):**
 - `nomic-embed-text` - General purpose (768 dimensions)
 - `mxbai-embed-large` - Higher quality (1024 dimensions)
@@ -1012,14 +1022,15 @@ Each provider maps the purpose onto its own parameter:
 | Voyage | `input_type` `document` | `input_type` `query` |
 | Jina | `task` `retrieval.passage` | `task` `retrieval.query` |
 | Cohere, Cohere on Bedrock | `input_type` `search_document` | `input_type` `search_query` |
+| Vertex AI | `task_type` `RETRIEVAL_DOCUMENT` | `task_type` `RETRIEVAL_QUERY` |
 | OpenAI, Ollama, Titan on Bedrock | nothing sent: these models embed both alike | nothing sent |
 
 `RAG` and the benchmark `RAGPipeline` already do this: what they ingest is embedded as documents and the
 question they answer as a query. Code that does not say keeps embedding documents.
 
-- **An explicit setting wins.** A Jina task or a Cohere input type passed to the provider's `fromConfig` is
-  sent for every request, whatever its purpose, because it can be one the purpose cannot express
-  (`text-matching`, `classification`, `clustering`).
+- **An explicit setting wins.** A Jina task, a Cohere input type, or a Vertex AI task type passed to the provider's
+  `fromConfig` is sent for every request, whatever its purpose, because it can be one the purpose cannot express
+  (`text-matching`, `classification`, `clustering`, `SEMANTIC_SIMILARITY`, `CODE_RETRIEVAL_QUERY`, ...).
 - **Caching keeps the two apart.** `CachedEmbeddingClient`'s key includes the request's purpose, so a
   query and a document with the same text never share an entry (see the [caching guide](../guide/caching)).
 

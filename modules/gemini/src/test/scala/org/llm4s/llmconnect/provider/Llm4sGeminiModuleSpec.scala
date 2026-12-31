@@ -5,11 +5,22 @@ import org.llm4s.config.NamedProviderConfig
 import org.llm4s.http.{ HttpResponse, Llm4sHttpClient, StreamingHttpResponse, StubbedHttpCalls }
 import org.llm4s.error.CancelledError
 import org.llm4s.llmconnect.{ LLMClient, ProviderExchangeLogging }
-import org.llm4s.llmconnect.config.{ ContextWindowResolver, VertexAIConfig }
+import org.llm4s.llmconnect.config.{
+  ContextWindowResolver,
+  EmbeddingProviderConfig,
+  ModelDimensionRegistry,
+  VertexAIConfig
+}
 import org.llm4s.llmconnect.spi.{ ProviderConfigContext, ProviderDescriptor, ProviderRegistry }
 import org.llm4s.model.ModelRegistryService
 import org.llm4s.testkit.LocalProviderTestServer.{ holdOpen, sendJsonResponse, streamThenHold, withServer }
-import org.llm4s.testkit.{ ContentPartCase, CredentialsRoundTrip, ProviderModuleChecks, ToolResultContract }
+import org.llm4s.testkit.{
+  ContentPartCase,
+  CredentialsRoundTrip,
+  ProviderModuleChecks,
+  ProviderTestConfig,
+  ToolResultContract
+}
 import org.llm4s.types.ProviderModelTypes.*
 import org.scalamock.scalatest.MockFactory
 import org.scalatest.matchers.should.Matchers
@@ -204,8 +215,9 @@ class Llm4sGeminiModuleSpec extends AnyWordSpec with Matchers with MockFactory w
       ProviderRegistry.default.canonicalId("vertex") shouldBe ProviderId("vertexai")
     }
 
-    "contribute no embedding provider" in {
-      new Llm4sGeminiModule().embeddingProviders shouldBe empty
+    "contribute the Vertex AI embedding provider under vertexai and its vertex alias" in {
+      new Llm4sGeminiModule().embeddingProviders shouldBe Seq(VertexAIEmbeddingProvider)
+      ProviderRegistry.default.canonicalEmbeddingId("vertex") shouldBe ProviderId("vertexai")
     }
   }
 
@@ -389,5 +401,58 @@ class Llm4sGeminiModuleSpec extends AnyWordSpec with Matchers with MockFactory w
         Map("GOOGLE_API_KEY" -> "k", "GEMINI_API_KEY" -> "k"),
         """project = "p""""
       ) shouldBe Right(None)
+    }
+
+    "bind nothing for Vertex AI embeddings, which authenticate with OAuth2" in {
+      VertexAIEmbeddingProvider.configSpec.apiKeyEnv shouldBe empty
+      assertEmbeddingCredentialBindings(VertexAIEmbeddingProvider, ModelName("text-embedding-005"))
+    }
+  }
+
+  "the vertexai embedding descriptor" should {
+
+    given ProviderRegistry = ProviderRegistry.default
+
+    "round-trip its configuration through EmbeddingsConfigLoader and build a provider" in {
+      val config = ProviderTestConfig
+        .loadEmbeddings(
+          """|llm4s.embeddings.model = "vertexai/text-embedding-005"
+             |llm4s.embeddings.vertexai {
+             |  project = "my-gcp-project"
+             |  location = "europe-west4"
+             |  outputDimensionality = 512
+             |}""".stripMargin,
+          Map("GOOGLE_API_KEY" -> "ignored-for-vertex", "GEMINI_API_KEY" -> "ignored-for-vertex")
+        )
+        .fold(error => fail(error.message), identity)
+
+      config.providerId shouldBe ProviderId("vertexai")
+      config.model shouldBe ModelName("text-embedding-005")
+      config.baseUrl.asUrl shouldBe "https://europe-west4-aiplatform.googleapis.com/v1"
+      config.apiKey shouldBe None
+      config.extra(VertexAIEmbeddingProvider.ProjectKey) shouldBe Some("my-gcp-project")
+      config.extra(VertexAIEmbeddingProvider.LocationKey) shouldBe Some("europe-west4")
+      config.extra(VertexAIEmbeddingProvider.OutputDimensionalityKey) shouldBe Some("512")
+      assertBuildsEmbeddingProvider(VertexAIEmbeddingProvider, config)
+    }
+
+    "send its requests through the HTTP client a caller supplies, and leave it open (#2811)" in {
+      assertEmbeddingUsesSuppliedHttpClient(
+        VertexAIEmbeddingProvider,
+        EmbeddingProviderConfig(
+          providerId = ProviderId("vertexai"),
+          baseUrl = BaseUrl("https://us-central1-aiplatform.googleapis.com/v1"),
+          model = ModelName("text-embedding-005"),
+          extras = Map(VertexAIEmbeddingProvider.ProjectKey -> "my-gcp-project")
+        )
+      )
+    }
+
+    "answer known model dimensions through ModelDimensionRegistry" in {
+      ModelDimensionRegistry.dimension(ProviderId("vertexai"), ModelName("gemini-embedding-001")) shouldBe Right(3072)
+      ModelDimensionRegistry.dimension(ProviderId("vertexai"), ModelName("text-embedding-005")) shouldBe Right(768)
+      ModelDimensionRegistry.dimension(ProviderId("vertexai"), ModelName("text-multilingual-embedding-002")) shouldBe
+        Right(768)
+      VertexAIEmbeddingProvider.modelDimensions.values.foreach(_ should be > 0)
     }
   }

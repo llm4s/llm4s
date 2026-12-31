@@ -170,7 +170,8 @@ private[redis] object RedisQueries {
       dimension.toString,
       "DISTANCE_METRIC",
       config.distanceMetric.wireName
-    )
+    ) ++ config.m.fold(Seq.empty[String])(m => Seq("M", m.toString)) ++
+      config.efConstruction.fold(Seq.empty[String])(ef => Seq("EF_CONSTRUCTION", ef.toString))
     Seq(config.index, "ON", "HASH", "PREFIX", "1", config.effectivePrefix, "SCHEMA") ++
       Seq(SeqField, "NUMERIC") ++ (if (sortable) Seq("SORTABLE") else Seq.empty) ++
       Seq(TagsField, "TAG", "SEPARATOR", Separator, "CASESENSITIVE") ++
