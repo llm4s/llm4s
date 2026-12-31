@@ -12,6 +12,7 @@ import org.llm4s.llmconnect.spi.ProviderRegistry
 import org.llm4s.model.ModelRegistryService
 import org.llm4s.rag.{ ContextDeduplication, ContextExpansion, ContextTokenBudget, RAGAnswerContext }
 import org.llm4s.rag.{ QuestionCondenser, RAG, RAGAnswerResult, RAGConfig, RAGQueryOptions }
+import org.llm4s.rag.{ FilterField, SelfQuery }
 import org.llm4s.rag.RAG.RAGConfigOps
 import org.llm4s.samples.cookbook.BagOfWordsEmbeddings
 import org.llm4s.testkit.{ Reply, ScriptedLLMClient }
@@ -175,6 +176,22 @@ class ScalaAiPagesSpec extends AnyFlatSpec with Matchers with EitherValues {
         .withMinScore(0.75)
         .withTopK(3)
     )
+  // end snippet
+
+  // snippet: rag/self-query
+  def askWithinTenant(rag: RAG, small: LLMClient, tenant: String, question: String): Result[RAGAnswerResult] =
+    for {
+      selfQuery <- SelfQuery.llm(
+        small,
+        Seq(
+          FilterField.number("year", "the year the policy is for", min = Some(2000)),
+          FilterField.text("lang", "the language it is written in", allowed = Set("en", "fr"))
+        )
+      )
+      taken <- selfQuery.extract(question)
+      own = RAGQueryOptions().withFilter(MetadataFilter.Equals("tenant", tenant))
+      answer <- rag.queryWithAnswer(taken.question, taken.applyTo(own))
+    } yield answer
   // end snippet
 
   // snippet: rag/answer-context
