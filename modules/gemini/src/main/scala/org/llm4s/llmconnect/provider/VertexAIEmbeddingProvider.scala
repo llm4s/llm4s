@@ -30,7 +30,7 @@ import scala.util.Try
  *
  * Google's Vertex AI text embedding models embed queries and documents differently, so matching the task
  * to the caller's side of retrieval avoids degrading search quality. A request declares this with
- * [[org.llm4s.llmconnect.model.InputPurpose]], which maps onto [[RetrievalDocument]] or [[RetrievalQuery]].
+ * [[org.llm4s.llmconnect.model.InputPurpose]], which maps onto [[VertexAITaskType.RetrievalDocument RetrievalDocument]] or [[VertexAITaskType.RetrievalQuery RetrievalQuery]].
  * For task types that [[org.llm4s.llmconnect.model.InputPurpose]] cannot express, pass an explicit
  * [[VertexAITaskType]] to [[VertexAIEmbeddingProvider.fromConfig]]; it takes precedence over the request purpose.
  *
@@ -170,7 +170,7 @@ object VertexAIEmbeddingProvider extends EmbeddingProviderDescriptor {
     if (location.trim.equalsIgnoreCase("global")) "https://aiplatform.googleapis.com/v1"
     else s"https://${location.trim}-aiplatform.googleapis.com/v1"
 
-  /** Resolves and validates `llm4s.embeddings.vertexai` into an [[EmbeddingProviderConfig]]. */
+  /** Resolves and validates `llm4s.embeddings.vertexai` into an [[org.llm4s.llmconnect.config.EmbeddingProviderConfig]]. */
   override def buildConfig(
     section: EmbeddingProviderSection,
     context: EmbeddingConfigContext
@@ -200,7 +200,7 @@ object VertexAIEmbeddingProvider extends EmbeddingProviderDescriptor {
       provider <- create(config, None, http, wellKnownCredentialPath = Some(wellKnown))
     } yield provider
 
-  /** Creates a Vertex AI embedding provider whose `task_type` follows each request's [[InputPurpose]]. */
+  /** Creates a Vertex AI embedding provider whose `task_type` follows each request's [[org.llm4s.llmconnect.model.InputPurpose]]. */
   def fromConfig(cfg: EmbeddingProviderConfig): Result[EmbeddingProvider] =
     VertexAIAdcConfigLoader.load().flatMap { wellKnown =>
       create(
@@ -213,7 +213,7 @@ object VertexAIEmbeddingProvider extends EmbeddingProviderDescriptor {
 
   /**
    * Creates a Vertex AI embedding provider that sends `taskType` with every request, overriding each
-   * request's [[InputPurpose]].
+   * request's [[org.llm4s.llmconnect.model.InputPurpose]].
    */
   def fromConfig(cfg: EmbeddingProviderConfig, taskType: VertexAITaskType): Result[EmbeddingProvider] =
     VertexAIAdcConfigLoader.load().flatMap { wellKnown =>
