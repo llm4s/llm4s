@@ -38,9 +38,9 @@ On [Upgrading from 1.1 to 1.2](https://llm4s.org/migrations/1-1-to-1-2).
 - <a id="postgresgraphstore-upgrades-its-schema-2985"></a>[`PostgresGraphStore` upgrades its schema](https://llm4s.org/migrations/1-1-to-1-2#postgresgraphstore-upgrades-its-schema-2985) ([#2985](https://github.com/llm4s/llm4s/issues/2985))
 - <a id="graphrag-finds-communities-by-modularity-651"></a>[GraphRAG finds communities by modularity](https://llm4s.org/migrations/1-1-to-1-2#graphrag-finds-communities-by-modularity-651) ([#651](https://github.com/llm4s/llm4s/issues/651))
 - <a id="imageratelimiterror-gains-retryafter-4569"></a>[`ImageRateLimitError` gains `retryAfter`](https://llm4s.org/migrations/1-1-to-1-2#imageratelimiterror-gains-retryafter-4569) ([#4569](https://github.com/llm4s/llm4s/issues/4569))
+- <a id="cats-effect-3-7-4606"></a>[`llm4s-effect` needs cats-effect 3.7](https://llm4s.org/migrations/1-1-to-1-2#cats-effect-3-7-4606) ([#4606](https://github.com/llm4s/llm4s/issues/4606))
 - <a id="sttpllm4shttpclient-follows-no-redirect-3712"></a>[`SttpLlm4sHttpClient` follows no redirect](https://llm4s.org/migrations/1-1-to-1-2#sttpllm4shttpclient-follows-no-redirect-3712) ([#3712](https://github.com/llm4s/llm4s/issues/3712))
 - <a id="opentelemetryconfig-gains-protocol-4573"></a>[`OpenTelemetryConfig` gains `protocol`](https://llm4s.org/migrations/1-1-to-1-2#opentelemetryconfig-gains-protocol-4573) ([#4573](https://github.com/llm4s/llm4s/issues/4573))
-- <a id="cats-effect-3-7-4606"></a>[`llm4s-effect` needs cats-effect 3.7](https://llm4s.org/migrations/1-1-to-1-2#cats-effect-3-7-4606) ([#4606](https://github.com/llm4s/llm4s/issues/4606))
 
 ## From 1.0.0 to 1.1 {#from-100-to-11}
 
