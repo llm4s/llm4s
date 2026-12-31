@@ -3041,6 +3041,8 @@ lazy val it = (project in file("modules/it"))
     vectorstoreRedis,
     // the VectorStoreContract and KeywordIndexContract suites of the Postgres, Qdrant, search-engine and Redis stores (#3000)
     ragTestkit % Test,
+    // JRagPostgresIntegrationSpec (#4501), a @Docker suite: the Java RAG pipeline on the pgvector service
+    javaRag % Test,
     knowledgegraph,
     memory,
     memoryPostgres,

@@ -42,7 +42,7 @@ The artifacts end in `_3`, the Scala binary version, which Maven and Gradle need
 | You had | Add | Gives you |
 |---|---|---|
 | `langchain4j`, `langchain4j-open-ai`, ... or `spring-ai-starter-model-*` | `org.llm4s:llm4s-java-api_3` | The client, tools, agents, structured output, embeddings, streaming and `FakeLlmClient`; add the provider module you call, such as `llm4s-openai_3` ([Java](java#add-the-dependency)) |
-| `langchain4j-easy-rag`, an `EmbeddingStore`, a Spring AI `VectorStore` | `org.llm4s:llm4s-java-rag_3` | `JRag`: ingest, search and ask, with an in-memory or SQLite store ([Java RAG](java-rag)) |
+| `langchain4j-easy-rag`, an `EmbeddingStore`, a Spring AI `VectorStore` | `org.llm4s:llm4s-java-rag_3` | `JRag`: ingest, search and ask, with an in-memory, SQLite or PostgreSQL store ([Java RAG](java-rag)) |
 | Reactor `Flux` from a model | `org.llm4s:llm4s-reactor_3` | `Streams.toFlux` ([Java Reactor](java-reactor)) |
 | A LangChain4j or Spring AI Spring Boot starter | `org.llm4s:llm4s-spring-boot-starter_3` | `LLM4STemplate`, configured from `llm4s.*` properties ([Spring Boot](spring-boot)) |
 | `langchain4j-bedrock`, `spring-ai-starter-model-bedrock-converse` | `org.llm4s:llm4s-bedrock_3` | The Bedrock provider (Converse API), configured by name ([providers](providers)) |
@@ -405,8 +405,8 @@ provider module binds its vendor's variable ([configuration](../getting-started/
 
 Plainly, as of this page's sources:
 
-- **Other vector stores from Java.** `JRag` keeps its index in memory or in SQLite; the pgvector, Qdrant,
-  Elasticsearch, OpenSearch and Redis stores of `llm4s-rag` are Scala APIs ([vector stores](vector-store)).
+- **Other vector stores from Java.** `JRag` keeps its index in memory, in SQLite or in PostgreSQL; the Qdrant,
+  Elasticsearch, OpenSearch and Redis stores are Scala APIs ([vector stores](vector-store)).
 - **Breadth.** LangChain4j and Spring AI list many more model providers, vector stores and document loaders than
   llm4s has modules for ([comparison](comparison)).
 - **Scala types in a few signatures.** `Conversation` and `ProviderConfig` are Scala classes
