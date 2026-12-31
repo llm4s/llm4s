@@ -323,7 +323,8 @@ def review(registry: MCPToolRegistry, uri: String): Result[Conversation] =
   } yield Conversation(prompt.messages)
 ```
 
-- A resource's contents are `Text`, or `Blob` with its bytes. `listResourceTemplates` lists the URI templates
+- A resource's contents are `Text`, or `Blob` with its bytes. Over HTTP a reply is at most 10 Mi characters,
+  so a binary resource over about 7.5 MB, which travels as base64, is a `Left`. `listResourceTemplates` lists the URI templates
   (`file:///{path}`) a server reads by; fill one in and pass the URI to `readResource`.
 - `getPrompt` returns the server's messages as `UserMessage`s and `AssistantMessage`s. An image or audio block a user
   message can carry stays one; any other block is described as text, as in a tool's result.
@@ -408,6 +409,45 @@ the session is over: the calls still running are cancelled, and `serve()` return
 5 seconds). There is no authentication: only the client that started the process can reach it.
 `MCPStdioServer.fromRegistry` takes a `ToolRegistry`, as `MCPServer.fromRegistry` does.
 
+### Resources and prompts
+
+A server can offer *resources*, data a client reads by URI, and *prompts*, messages it fills in for the client:
+
+```scala
+import org.llm4s.llmconnect.model.UserMessage
+import org.llm4s.mcp.*
+import org.llm4s.toolapi.ToolFunction
+import org.llm4s.types.Result
+
+// readPolicy is your own code, run for each read
+def supportServer(options: MCPServerOptions, tools: Seq[ToolFunction[?]], readPolicy: () => Result[String]): MCPServer = {
+  val policy = MCPServedResource(
+    MCPResource("policy://refunds", "Refund policy").withMimeType("text/markdown"),
+    () => readPolicy().map(text => Seq(MCPResourceContents.Text("policy://refunds", text).withMimeType("text/markdown")))
+  )
+
+  val reply = MCPServedPrompt(
+    MCPPrompt("reply_to_customer").withArguments(Seq(MCPPromptArgument("message").withRequired(true))),
+    arguments => Right(MCPPromptResult(Seq(UserMessage(s"Draft a reply to this customer:\n${arguments("message")}"))))
+  )
+
+  new MCPServer(options, tools, resources = Seq(policy), prompts = Seq(reply))
+}
+```
+
+`MCPServer.fromRegistry` and both `MCPStdioServer` factories take them too. In an [`MCPHttpHandler`](#inside-an-http-server-you-already-have),
+override `resources` and `prompts` of your `MCPAccess`, which gives each caller its own.
+
+- A client can read only the URIs you list. The server has no templates, so list each resource. An unknown URI is answered
+  with the specification's code, -32002, and an unknown prompt or a missing required argument with -32602.
+- A `Left` from your code is answered as an error, and the client is sent its message. Leave out what it should not see.
+  Of an exception it is told only that the request failed.
+- A prompt's user messages hold text, and images or audio with their bytes. A prompt with anything else is answered as an
+  error: a document, media by URL, a system message or a tool call.
+- A client can cancel a read or a prompt as it can a tool call: your code is interrupted.
+- A server without resources or prompts does not advertise them. It sends no notice when they change, so a client lists
+  them again to see.
+
 ### Inside an HTTP server you already have
 
 `MCPServer` opens a port of its own, and has one key and one list of tools. Use `MCPHttpHandler` when your application
@@ -456,7 +496,7 @@ def answer(
   handler.handle(MCPHttpRequest(method, path, headers, body))
 ```
 
-- **Threads.** `handle` returns when the tool does, so call it on a thread that may block.
+- **Threads.** `handle` returns when the tool, read or prompt does, so call it on a thread that may block.
 - **Callers.** Two requests come from the same caller when their `C` values (`Project` here) are equal. So use a stable id
   and never the token: a caller that gets a new token would lose its session. A session belongs to the caller that
   opened it: any other caller gets a 404 for it, and can't cancel its calls. A tool the caller was not given is answered

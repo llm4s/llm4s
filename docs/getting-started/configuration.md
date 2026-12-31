@@ -938,6 +938,16 @@ size.
 The block `llm4s.embeddings.bedrock` takes the `region`, the AWS credentials, `dimensions` and `normalize`: see
 [Bedrock embeddings](../reference/providers/bedrock#embeddings).
 
+**Google Vertex AI:**
+- `gemini-embedding-001` - Default, unified multilingual model (3072 dimensions; 1 text per request on Vertex AI)
+- `text-embedding-005` - English and code (768 dimensions)
+- `text-multilingual-embedding-002` - Multilingual (768 dimensions)
+
+Vertex AI embeds queries and documents differently via `task_type` (`RETRIEVAL_DOCUMENT` / `RETRIEVAL_QUERY`, see
+[Queries and documents](#queries-and-documents) below). The block `llm4s.embeddings.vertexai` takes `project`,
+`location` and optional `outputDimensionality`, and authenticates with OAuth2 / Application Default Credentials: see
+[Vertex AI embeddings](../reference/providers/gemini#vertex-ai-embeddings).
+
 **Ollama (local):**
 - `nomic-embed-text` - General purpose (768 dimensions)
 - `mxbai-embed-large` - Higher quality (1024 dimensions)
@@ -1012,14 +1022,15 @@ Each provider maps the purpose onto its own parameter:
 | Voyage | `input_type` `document` | `input_type` `query` |
 | Jina | `task` `retrieval.passage` | `task` `retrieval.query` |
 | Cohere, Cohere on Bedrock | `input_type` `search_document` | `input_type` `search_query` |
+| Vertex AI | `task_type` `RETRIEVAL_DOCUMENT` | `task_type` `RETRIEVAL_QUERY` |
 | OpenAI, Ollama, Titan on Bedrock | nothing sent: these models embed both alike | nothing sent |
 
 `RAG` and the benchmark `RAGPipeline` already do this: what they ingest is embedded as documents and the
 question they answer as a query. Code that does not say keeps embedding documents.
 
-- **An explicit setting wins.** A Jina task or a Cohere input type passed to the provider's `fromConfig` is
-  sent for every request, whatever its purpose, because it can be one the purpose cannot express
-  (`text-matching`, `classification`, `clustering`).
+- **An explicit setting wins.** A Jina task, a Cohere input type, or a Vertex AI task type passed to the provider's
+  `fromConfig` is sent for every request, whatever its purpose, because it can be one the purpose cannot express
+  (`text-matching`, `classification`, `clustering`, `SEMANTIC_SIMILARITY`, `CODE_RETRIEVAL_QUERY`, ...).
 - **Caching keeps the two apart.** `CachedEmbeddingClient`'s key includes the request's purpose, so a
   query and a document with the same text never share an entry (see the [caching guide](../guide/caching)).
 
@@ -1105,9 +1116,20 @@ OpenTelemetry tracing needs the `llm4s-observability-otel` module on the classpa
 |----------|----------|---------|-------------|
 | `llm4s.tracing.mode` | `TRACING_MODE` | `console` | Must be `opentelemetry` |
 | `llm4s.tracing.opentelemetry.serviceName` | `OTEL_SERVICE_NAME` | `llm4s-agent` | Service name for trace identification |
-| `llm4s.tracing.opentelemetry.endpoint` | `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://localhost:4317` | OpenTelemetry Collector endpoint |
+| `llm4s.tracing.opentelemetry.endpoint` | `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://localhost:4317` | OpenTelemetry Collector endpoint; with `http/protobuf`, the full URL |
+| `llm4s.tracing.opentelemetry.protocol` | `OTEL_EXPORTER_OTLP_PROTOCOL` | `grpc` | `grpc` or `http/protobuf`; any other value is an error |
 | `llm4s.tracing.opentelemetry.headers` | (none) | (empty) | Headers sent with every export |
 | `llm4s.tracing.opentelemetry.captureContent` | `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` | `false` | Record prompts and completions as `gen_ai.input.messages` / `gen_ai.output.messages`, registered credentials scrubbed |
+
+To export over OTLP/HTTP, for a collector or a proxy that does not take gRPC, set the protocol and the endpoint
+together. The endpoint is the full URL, path included: the OpenTelemetry SDK appends `/v1/traces` to
+`OTEL_EXPORTER_OTLP_ENDPOINT`, but llm4s uses it as given, and logs a warning at startup if it has no path.
+
+```bash
+TRACING_MODE=opentelemetry
+OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318/v1/traces
+```
 
 llm4s builds the OTLP exporter itself, so the OpenTelemetry SDK's own
 `OTEL_EXPORTER_OTLP_HEADERS` variable is **not** read. Set headers in `application.conf`,
@@ -1308,7 +1330,7 @@ generated from the `reference.conf` files, so it is never out of date.
 |---|---|---|
 | `TRACING_MODE` | `llm4s.tracing.mode` (`console` - the default - or `none`, both built in; `langfuse`, `opentelemetry`, `file`, or the mode of any other `TracingBackend` on the classpath) | `llm4s-core` |
 | `LANGFUSE_URL`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_ENV`, `LANGFUSE_RELEASE`, `LANGFUSE_VERSION` | `llm4s.tracing.langfuse.*` | `llm4s-observability` |
-| `OTEL_SERVICE_NAME`, `OTEL_EXPORTER_OTLP_ENDPOINT` | `llm4s.tracing.opentelemetry.serviceName`, `.endpoint`; `OTEL_SERVICE_NAME` also `llm4s.tracing.file.serviceName` | `llm4s-observability-otel` |
+| `OTEL_SERVICE_NAME`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_PROTOCOL` | `llm4s.tracing.opentelemetry.serviceName`, `.endpoint`, `.protocol`; `OTEL_SERVICE_NAME` also `llm4s.tracing.file.serviceName` | `llm4s-observability-otel` |
 | `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` | `llm4s.tracing.opentelemetry.captureContent` and `llm4s.tracing.file.captureContent` (`false` by default: spans carry no prompt or completion content) | `llm4s-observability-otel` |
 | `LLM4S_TRACE_DIR` | `llm4s.tracing.file.dir` (`llm4s-traces` by default), the directory `TRACING_MODE=file` writes trace files to | `llm4s-observability-otel` |
 | `EMBEDDING_MODEL` | `llm4s.embeddings.model` | `llm4s-core` |

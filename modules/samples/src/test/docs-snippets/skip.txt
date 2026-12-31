@@ -58,6 +58,8 @@ guide/vector-store-elasticsearch.md | 82d7940cc0 | skip | sbt build definition, 
 guide/vector-store-redis.md | 1ec60e6ed3 | skip | sbt build definition, not Scala source
 guide/vector-store-elasticsearch.md | 0c5a836dc4 | with | import org.llm4s.vectorstore.elasticsearch._
 guide/vector-store-opensearch.md | e77789c123 | with | import org.llm4s.vectorstore.opensearch._
+guide/vector-store-elasticsearch.md | 026983db80 | with | val config: org.llm4s.vectorstore.elasticsearch.ElasticsearchConfig = ???
+guide/vector-store-opensearch.md | 10ea0361ed | with | val config: org.llm4s.vectorstore.opensearch.OpenSearchConfig = ???
 guide/vector-store-redis.md | c2d63ce84e | with | import org.llm4s.vectorstore.redis._
 guide/vector-store-redis.md | ff1cbaa336 | with | val config: org.llm4s.vectorstore.redis.RedisConfig = ???
 guide/vector-store.md | 3444be8ce8 | with | import org.llm4s.vectorstore._

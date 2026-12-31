@@ -120,6 +120,8 @@ object PlatformTests {
       "org.llm4s.mcp.MCPStdioServerProcessSpec",
       "org.llm4s.mcp.MCPClientCancelNotificationSpec"
     ),
+    // a real SQLite file, opened again as a restarted process does (#4499)
+    "javaApi" -> Seq("org.llm4s.javaapi.JCheckpointersSpec"),
     "anthropic" -> Seq(
       "org.llm4s.llmconnect.provider.AnthropicWorkloadIdentitySpec",
       "org.llm4s.llmconnect.provider.AnthropicApiKeyFileSpec"

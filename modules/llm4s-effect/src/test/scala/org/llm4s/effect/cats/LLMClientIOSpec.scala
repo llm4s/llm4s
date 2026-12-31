@@ -6,19 +6,23 @@ import org.llm4s.testutil.TestTimeLimit
 import cats.effect.IO
 import cats.effect.unsafe.implicits.global
 import org.llm4s.agent.testkit.Fixtures
-import org.llm4s.error.{ CancelledError, SimpleError }
+import org.llm4s.error.{ CancelledError, SimpleError, ValidationError }
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model.{
   AssistantMessage,
   Completion,
   CompletionOptions,
   Conversation,
+  ResponseFormat,
   StreamedChunk,
   UserMessage
 }
+import org.llm4s.testkit.{ Reply, ScriptedLLMClient }
+import org.llm4s.toolapi.{ ObjectSchema, Schema }
 import org.llm4s.types.Result
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
+import upickle.default.{ macroRW, ReadWriter }
 import java.time.Instant
 
 class LLMClientIOSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
@@ -31,6 +35,15 @@ class LLMClientIOSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
   )
 
   private val testConversation = Conversation(Seq(UserMessage("ping")))
+
+  // #4564: the same small schema the core structured-output suite uses
+  case class Invoice(vendor: String, amount: Double)
+  object Invoice { implicit val rw: ReadWriter[Invoice] = macroRW }
+
+  private val invoiceSchema: ObjectSchema[Invoice] = Schema
+    .`object`[Invoice]("An invoice")
+    .withRequiredField("vendor", Schema.string("Vendor name"))
+    .withRequiredField("amount", Schema.number("Invoice amount"))
 
   private def mockClient(completion: Completion, chunks: Seq[StreamedChunk] = Seq.empty): LLMClient =
     new LLMClient {
@@ -151,6 +164,54 @@ class LLMClientIOSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     val taken = LLMClientIO[IO](client).streamComplete(testConversation).take(1).compile.toList.unsafeRunSync()
     taken.map(_.id) shouldBe List("c1")
     interrupted.await(Fixtures.DeadlineSeconds, java.util.concurrent.TimeUnit.SECONDS) shouldBe true
+    withClue("provider thread was never interrupted: ")(sawInterrupt.get() shouldBe true)
+  }
+
+  // #4564: completeStructured, the typed reply the effect bridge was missing
+  "LLMClientIO.completeStructured" should "return the typed value from a valid reply (#4564)" in {
+    val client = ScriptedLLMClient.sequence(Reply.text("""{"vendor":"Acme","amount":12.5}"""))
+
+    LLMClientIO[IO](client).completeStructured(testConversation, invoiceSchema).unsafeRunSync() shouldBe
+      Invoice("Acme", 12.5)
+  }
+
+  it should "raise an LLMException carrying a structured_output ValidationError for a reply that is not JSON (#4564)" in {
+    val client = ScriptedLLMClient.sequence(Reply.text("not json at all"))
+
+    val error = the[LLMException] thrownBy LLMClientIO[IO](client)
+      .completeStructured(testConversation, invoiceSchema)
+      .unsafeRunSync()
+
+    error.error should matchPattern { case e: ValidationError if e.field == "structured_output" => }
+  }
+
+  it should "request the schema as a JSON-schema response format (#4564)" in {
+    val client = ScriptedLLMClient.sequence(Reply.text("""{"vendor":"Acme","amount":1.0}"""))
+
+    LLMClientIO[IO](client).completeStructured(testConversation, invoiceSchema).unsafeRunSync()
+
+    client.lastCall.get.options.responseFormat should matchPattern { case Some(_: ResponseFormat.JsonSchema) => }
+  }
+
+  it should "interrupt the underlying call when the fiber is cancelled (#4564)" in {
+    val started      = new java.util.concurrent.CountDownLatch(1)
+    val sawInterrupt = new java.util.concurrent.atomic.AtomicBoolean(false)
+    val client = new LLMClient {
+      def complete(c: Conversation, o: CompletionOptions): Result[Completion] = {
+        started.countDown()
+        sawInterrupt.set(Fixtures.parkUntilInterrupted())
+        Left(SimpleError("interrupted"))
+      }
+      def streamComplete(c: Conversation, o: CompletionOptions)(onChunk: StreamedChunk => Unit): Result[Completion] =
+        Right(testCompletion)
+      def contextWindow: Int     = 4096
+      def reserveCompletion: Int = 256
+    }
+
+    val fiber = LLMClientIO[IO](client).completeStructured(testConversation, invoiceSchema).start.unsafeRunSync()
+
+    started.await(Fixtures.DeadlineSeconds, java.util.concurrent.TimeUnit.SECONDS) shouldBe true
+    fiber.cancel.unsafeRunSync()
     withClue("provider thread was never interrupted: ")(sawInterrupt.get() shouldBe true)
   }
 }

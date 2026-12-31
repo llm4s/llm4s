@@ -3,6 +3,7 @@ package org.llm4s.configpolicy
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
+import java.io.{ ByteArrayOutputStream, PrintStream }
 import java.nio.file.{ Files, Path, Paths }
 
 /**
@@ -22,13 +23,66 @@ class ConfigPolicyCiSmokeSpec extends AnyWordSpec with Matchers {
       .find(dir => Files.exists(dir.resolve(SmokeConfig)))
       .getOrElse(fail(s"$SmokeConfig was not found above ${System.getProperty("user.dir")}"))
 
+  private val ExpectedUsage =
+    "Usage: [--env=<name>] [--config=<file>] (or --env <name> --config <file>)"
+
+  private def runWithStderr(args: Array[String]): (Int, String) = {
+    val err  = new ByteArrayOutputStream()
+    val ps   = new PrintStream(err, true, "UTF-8")
+    val code = Console.withErr(ps)(CheckPolicies.run(args))
+    (code, err.toString("UTF-8").trim)
+  }
+
   "CheckPolicies" should {
     "pass the dev policy on the committed smoke config (keyless Ollama)" in {
       CheckPolicies.run(Array("--env=dev", "--config", repoRoot.resolve(SmokeConfig).toString)) shouldBe 0
     }
 
+    "accept both --flag=value and --flag value forms" in {
+      CheckPolicies.run(Array("--env", "dev", s"--config=${repoRoot.resolve(SmokeConfig)}")) shouldBe 0
+    }
+
     "reject an unknown environment with exit code 2" in {
       CheckPolicies.run(Array("--env=nowhere")) shouldBe 2
+    }
+
+    "reject --config with no value instead of falling back to application.conf" in {
+      runWithStderr(Array("--env=dev", "--config")) shouldBe
+        (2, s"Missing value for --config. $ExpectedUsage")
+    }
+
+    "reject --env with no value instead of defaulting to prod" in {
+      runWithStderr(Array("--env")) shouldBe
+        (2, s"Missing value for --env. $ExpectedUsage")
+    }
+
+    "reject empty and whitespace-only values for --config and --env" in {
+      runWithStderr(Array("--env=dev", "--config=")) shouldBe
+        (2, s"Missing value for --config. $ExpectedUsage")
+      runWithStderr(Array("--env=dev", "--config", "  ")) shouldBe
+        (2, s"Missing value for --config. $ExpectedUsage")
+      runWithStderr(Array("--env=")) shouldBe
+        (2, s"Missing value for --env. $ExpectedUsage")
+      runWithStderr(Array("--env", "")) shouldBe
+        (2, s"Missing value for --env. $ExpectedUsage")
+      runWithStderr(Array("--env", "  ")) shouldBe
+        (2, s"Missing value for --env. $ExpectedUsage")
+    }
+
+    "reject flag-like values for --config and --env" in {
+      runWithStderr(Array("--env", "--config")) shouldBe
+        (2, s"Invalid value '--config' for --env. $ExpectedUsage")
+      runWithStderr(Array("--env=--config")) shouldBe
+        (2, s"Invalid value '--config' for --env. $ExpectedUsage")
+      runWithStderr(Array("--config", "--env=dev")) shouldBe
+        (2, s"Invalid value '--env=dev' for --config. $ExpectedUsage")
+      runWithStderr(Array("--config=--env=dev")) shouldBe
+        (2, s"Invalid value '--env=dev' for --config. $ExpectedUsage")
+    }
+
+    "reject an unknown argument with exit code 2" in {
+      runWithStderr(Array("--confg", "x.conf")) shouldBe
+        (2, s"Unknown argument '--confg'. $ExpectedUsage")
     }
   }
 

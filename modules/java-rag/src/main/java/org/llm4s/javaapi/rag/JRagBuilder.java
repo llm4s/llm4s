@@ -1,13 +1,18 @@
 package org.llm4s.javaapi.rag;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.function.BiFunction;
+import java.util.function.Function;
+import org.llm4s.error.LLMError;
 import org.llm4s.javaapi.JCompletionOptions;
 import org.llm4s.javaapi.JEmbeddingClient;
 import org.llm4s.javaapi.JLlmClient;
 import org.llm4s.javaapi.JMessage;
 import org.llm4s.javaapi.LlmResult;
 import org.llm4s.rag.QuestionCondenser;
+import org.llm4s.rag.transform.QueryTransformer;
+import scala.util.Either;
 
 /**
  * Builds a {@link JRag}: start with {@link JRag#builder()}, give it an embedding client - and a chat client, to
@@ -31,7 +36,7 @@ import org.llm4s.rag.QuestionCondenser;
 public final class JRagBuilder {
 
   static final JRagBuilder EMPTY =
-      new JRagBuilder(null, null, JRagStore.inMemory(), null, null, null, null, null, null, null, null, null);
+      new JRagBuilder(null, null, JRagStore.inMemory(), null, null, null, null, null, null, null, null, null, List.of());
 
   private final JEmbeddingClient embeddings;
   private final JLlmClient llm;
@@ -45,6 +50,7 @@ public final class JRagBuilder {
   private final JRagChunking chunkingStrategy;
   private final JRagFusion fusion;
   private final JRagReranker reranker;
+  private final List<Either<LLMError, QueryTransformer>> queryTransformers;
 
   private JRagBuilder(
       JEmbeddingClient embeddings,
@@ -58,7 +64,8 @@ public final class JRagBuilder {
       QuestionCondenser questionCondenser,
       JRagChunking chunkingStrategy,
       JRagFusion fusion,
-      JRagReranker reranker) {
+      JRagReranker reranker,
+      List<Either<LLMError, QueryTransformer>> queryTransformers) {
     this.embeddings = embeddings;
     this.llm = llm;
     this.store = store;
@@ -71,6 +78,7 @@ public final class JRagBuilder {
     this.chunkingStrategy = chunkingStrategy;
     this.fusion = fusion;
     this.reranker = reranker;
+    this.queryTransformers = queryTransformers;
   }
 
   /**
@@ -90,7 +98,8 @@ public final class JRagBuilder {
         questionCondenser,
         chunkingStrategy,
         fusion,
-        reranker);
+        reranker,
+        queryTransformers);
   }
 
   /**
@@ -110,7 +119,8 @@ public final class JRagBuilder {
         questionCondenser,
         chunkingStrategy,
         fusion,
-        reranker);
+        reranker,
+        queryTransformers);
   }
 
   /** Where the chunks are kept: {@link JRag#inMemory()}, the default, or {@link JRag#sqlite(java.nio.file.Path)}. */
@@ -127,7 +137,8 @@ public final class JRagBuilder {
         questionCondenser,
         chunkingStrategy,
         fusion,
-        reranker);
+        reranker,
+        queryTransformers);
   }
 
   /**
@@ -148,7 +159,8 @@ public final class JRagBuilder {
         questionCondenser,
         JRagChunking.SENTENCE,
         fusion,
-        reranker);
+        reranker,
+        queryTransformers);
   }
 
   /**
@@ -170,7 +182,8 @@ public final class JRagBuilder {
         questionCondenser,
         strategy,
         fusion,
-        reranker);
+        reranker,
+        queryTransformers);
   }
 
   /**
@@ -191,7 +204,8 @@ public final class JRagBuilder {
         questionCondenser,
         chunkingStrategy,
         fusion,
-        reranker);
+        reranker,
+        queryTransformers);
   }
 
   /**
@@ -211,7 +225,8 @@ public final class JRagBuilder {
         questionCondenser,
         chunkingStrategy,
         fusion,
-        reranker);
+        reranker,
+        queryTransformers);
   }
 
   /** How many chunks a search returns, and a question is answered from, at least 1. The default is 5. */
@@ -228,7 +243,8 @@ public final class JRagBuilder {
         questionCondenser,
         chunkingStrategy,
         fusion,
-        reranker);
+        reranker,
+        queryTransformers);
   }
 
   /**
@@ -248,7 +264,8 @@ public final class JRagBuilder {
         questionCondenser,
         chunkingStrategy,
         fusion,
-        reranker);
+        reranker,
+        queryTransformers);
   }
 
   /**
@@ -272,7 +289,8 @@ public final class JRagBuilder {
         questionCondenser,
         chunkingStrategy,
         fusion,
-        reranker);
+        reranker,
+        queryTransformers);
   }
 
   /**
@@ -315,7 +333,45 @@ public final class JRagBuilder {
         condenser,
         chunkingStrategy,
         fusion,
-        reranker);
+        reranker,
+        queryTransformers);
+  }
+
+  /**
+   * Append a named query transformer. Transformers run in the order they were added, before a search embeds its
+   * query. A {@code null} or blank return keeps the query the function was given; an exception fails the search or
+   * ask (kind {@code OTHER}). A {@code null} name or function makes {@link #build()} fail with kind
+   * {@code VALIDATION}.
+   */
+  public JRagBuilder queryTransformer(String name, Function<String, String> transform) {
+    return withTransformer(RagBuilds.transformer(name, transform));
+  }
+
+  /**
+   * Append the built-in LLM query rewriter over {@code client}, which asks the model to make the query more
+   * specific before searching. A {@code null} client makes {@link #build()} fail with kind {@code VALIDATION}.
+   */
+  public JRagBuilder llmQueryRewriter(JLlmClient client) {
+    return withTransformer(RagBuilds.llmQueryRewriter(client));
+  }
+
+  private JRagBuilder withTransformer(Either<LLMError, QueryTransformer> transformer) {
+    var transformers = new ArrayList<>(queryTransformers);
+    transformers.add(transformer);
+    return new JRagBuilder(
+        embeddings,
+        llm,
+        store,
+        chunkSize,
+        chunkOverlap,
+        topK,
+        systemPrompt,
+        completionOptions,
+        questionCondenser,
+        chunkingStrategy,
+        fusion,
+        reranker,
+        List.copyOf(transformers));
   }
 
   /**
@@ -336,7 +392,8 @@ public final class JRagBuilder {
         completionOptions,
         questionCondenser,
         fusion,
-        reranker);
+        reranker,
+        queryTransformers);
   }
 
   /** The fields set so far. */
@@ -356,6 +413,8 @@ public final class JRagBuilder {
         + (systemPrompt == null ? "default" : "set")
         + ", completionOptions="
         + (completionOptions == null ? "default" : completionOptions)
+        + ", queryTransformers="
+        + queryTransformers.size()
         + ", questionCondenser="
         + (questionCondenser == null ? "none" : "set")
         + ", fusion="

@@ -33,11 +33,11 @@ source modules/providers/voyage/src/main/resources/reference.conf 036951214a8c21
 source modules/providers/watsonx/src/main/resources/reference.conf 250cf5a1457b761f7d59fa54bc0dc71291da259f40ac1e7f22d43c64a4a05268
 source modules/rag-core/src/main/resources/reference.conf c48c9dd50f4cd97086dfe34095840bc055e41c733654c5b44787d530654ffb82
 source modules/speech/src/main/resources/reference.conf 86b9f8758de8752e1ffb60efe9b3c5afbf137fd035a6bc8d1f2eca829130314b
-source modules/trace-opentelemetry/src/main/resources/reference.conf 0caaaaf2b78e8d1e1cde0d415cb1758f36f673bdb928ebc5c2a075325e8bb7e4
+source modules/trace-opentelemetry/src/main/resources/reference.conf c41da8a195d55c15c8a6eccc909f511abda85848e2ff1b8a176523c23d355230
 source modules/vectorstore-elasticsearch/src/main/resources/reference.conf a87eff0908a8fa705b01109e104768dd4da0f0f95eb8d91d779aa0bb11ad6469
-source modules/vectorstore-redis/src/main/resources/reference.conf e33a52da149c04730d536a2176975e9d775a9eb9509d2e48f2d45908759aa322
+source modules/vectorstore-redis/src/main/resources/reference.conf 1d05a4f7e8bbb30d7e3bd235988a6e795bfcaef291f80e684fa68e3f22013b1d
 source modules/workspace/workspaceClient/src/main/resources/reference.conf dbbe5a3723d9727c0b187ebecd876977952c1f7c2177fa6924232d8c8942680e
-page 1332b31c20d4b7e162505b9f510114c13c550d9cb220a924c47afc3e2a0fe05e
+page cd9ce0d03e30b18e603b7da2bf9b9318084e60dc2ad72f83208f44b18c21641d
 -->
 
 # Configuration Keys
@@ -59,7 +59,7 @@ sections under `llm4s.providers`, which the application declares. Their keys are
 [configuration guide](../getting-started/configuration), and the same guide lists
 [every environment variable llm4s reads](../getting-started/configuration#environment-variables-llm4s-reads).
 
-217 keys from 28 `reference.conf` files.
+218 keys from 28 `reference.conf` files.
 
 1. TOC
 {:toc}
@@ -248,7 +248,8 @@ The tracing mode and each tracing backend's block.
 | `llm4s.tracing.langfuse.version` | - | - | `LANGFUSE_VERSION` | `llm4s-observability` | The version traces are tagged with; default "1.0.0". |
 | `llm4s.tracing.mode` | string | `"console"` | `TRACING_MODE` | `llm4s-core` | Where traces go: console, none, or a tracing backend's mode such as langfuse or opentelemetry. |
 | `llm4s.tracing.opentelemetry.captureContent` | boolean | `false` | `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` | `llm4s-observability-otel` | Record message content (prompts, completions, an agent's query, tool input and output) on spans, redacted, as gen_ai.input.messages / gen_ai.output.messages. |
-| `llm4s.tracing.opentelemetry.endpoint` | string | `"http://localhost:4317"` | `OTEL_EXPORTER_OTLP_ENDPOINT` | `llm4s-observability-otel` | The OTLP gRPC collector spans are exported to. |
+| `llm4s.tracing.opentelemetry.endpoint` | string | `"http://localhost:4317"` | `OTEL_EXPORTER_OTLP_ENDPOINT` | `llm4s-observability-otel` | The collector spans are exported to. |
+| `llm4s.tracing.opentelemetry.protocol` | string | `"grpc"` | `OTEL_EXPORTER_OTLP_PROTOCOL` | `llm4s-observability-otel` | How spans are sent: grpc, or http/protobuf for OTLP over HTTP (set the endpoint too). |
 | `llm4s.tracing.opentelemetry.serviceName` | string | `"llm4s-agent"` | `OTEL_SERVICE_NAME` | `llm4s-observability-otel` | The service.name resource attribute every span carries. |
 
 ## Metrics

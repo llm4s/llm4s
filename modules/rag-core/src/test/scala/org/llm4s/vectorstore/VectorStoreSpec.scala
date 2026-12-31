@@ -4,6 +4,8 @@ import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 import org.scalatest.BeforeAndAfterEach
 
+import scala.util.Random
+
 class VectorStoreSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach {
 
   var store: VectorStore = _
@@ -121,6 +123,40 @@ class VectorStoreSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach 
 
       // "similar-4" (opposite direction) should not be in top 3
       scored.map(_.record.id) should not contain "similar-4"
+    }
+
+    "return the same topK as a full sort, including ties and metadata filters" in {
+      val random      = new Random(42L)
+      val queryVector = Array(1.0f, 0.0f, 0.0f)
+      val records = (0 until 320).map { i =>
+        val embedding =
+          if (i < 20) queryVector.clone()
+          else Array.fill(3)(random.nextFloat() * 2.0f - 1.0f)
+        val category = if (i % 2 == 0) "a" else "b"
+        VectorRecord(f"v-$i%03d", embedding, Some(s"Content $i"), Map("cat" -> category))
+      }
+      store.upsertBatch(random.shuffle(records)) shouldBe Right(())
+
+      val cases = Seq(
+        (None, records),
+        (Some(MetadataFilter.Equals("cat", "a")), records.filter(_.metadata.get("cat").contains("a")))
+      )
+      for {
+        (filter, matching) <- cases
+        topK               <- Seq(1, 7, matching.size, records.size, records.size + 10).distinct
+      } {
+        val expected = matching
+          .map(record =>
+            ScoredRecord(
+              record,
+              SearchScores.cosine(queryVector, record.embedding).fold(0.0)(VectorScores.fromCosine)
+            )
+          )
+          .sortBy(r => (-r.score, r.record.id))
+          .take(topK)
+        val actual = store.search(queryVector, topK, filter).toOption.get
+        actual shouldBe expected
+      }
     }
 
     "filter records by metadata" in {

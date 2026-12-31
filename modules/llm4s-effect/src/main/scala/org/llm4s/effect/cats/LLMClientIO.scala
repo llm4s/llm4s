@@ -12,6 +12,7 @@ import org.llm4s.types.ProviderModelTypes.ProviderName
 import org.llm4s.types.Result
 import org.llm4s.llmconnect.{ LLMClient, LLMConnect }
 import org.llm4s.llmconnect.model.{ Completion, CompletionOptions, Conversation, StreamedChunk }
+import org.llm4s.toolapi.ObjectSchema
 
 /**
  * cats-effect wrapper for [[org.llm4s.llmconnect.LLMClient LLMClient]].
@@ -28,6 +29,22 @@ trait LLMClientIO[F[_]] {
     conversation: Conversation,
     options: CompletionOptions = CompletionOptions()
   ): F[Completion]
+
+  /**
+   * Sends the conversation with `schema` as the response format and returns the reply read into `A`, through
+   * [[org.llm4s.llmconnect.LLMClient.completeStructured]]. Like [[complete]], the blocking call runs on an
+   * interruptible blocking thread, so cancelling the fiber interrupts the provider thread and the call's blocking
+   * pool and cancellation handling are kept.
+   *
+   * A reply that is not JSON, or does not read as `A`, raises [[LLMException]] whose `error` is a
+   * `ValidationError` with field `structured_output`; any other `Left` is the provider call's own error, raised
+   * unchanged.
+   */
+  def completeStructured[A](
+    conversation: Conversation,
+    schema: ObjectSchema[A],
+    options: CompletionOptions = CompletionOptions()
+  )(using upickle.default.Reader[A]): F[A]
 
   /**
    * Streams chunks incrementally as an fs2 `Stream`.
@@ -102,6 +119,16 @@ object LLMClientIO {
     ): F[Completion] =
       F.interruptible(underlying.complete(conversation, options)).flatMap {
         case Right(c) => F.pure(c)
+        case Left(e)  => F.raiseError(new LLMException(e))
+      }
+
+    def completeStructured[A](
+      conversation: Conversation,
+      schema: ObjectSchema[A],
+      options: CompletionOptions
+    )(using upickle.default.Reader[A]): F[A] =
+      F.interruptible(underlying.completeStructured(conversation, schema, options)).flatMap {
+        case Right(a) => F.pure(a)
         case Left(e)  => F.raiseError(new LLMException(e))
       }
 

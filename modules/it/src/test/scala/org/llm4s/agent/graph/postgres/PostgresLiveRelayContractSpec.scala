@@ -61,6 +61,9 @@ final private[postgres] class RelayDrops extends MetricsCollector:
   override def increment(metric: Metric.Counter, labels: Seq[String], amount: Double): Unit =
     if metric.name == AgentMetrics.RelayDropped.name then counts.merge(labels.mkString, amount, (a, b) => a + b): Unit
 
+  /** Whether any were dropped since the last [[take]]. */
+  def any: Boolean = !counts.isEmpty
+
   /** Since the last call, by reason. */
   def take(): String =
     val seen = counts.asScala.toVector.sorted.map((reason, n) => s"$reason=${n.toLong}")

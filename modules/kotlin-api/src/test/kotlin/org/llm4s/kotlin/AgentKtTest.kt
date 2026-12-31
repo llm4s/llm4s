@@ -104,6 +104,19 @@ class AgentKtTest {
     }
 
     @Test
+    fun `run with a thread id runs the turn on that thread, and keeps the thread when it fails`() = runTest {
+        val state = mockk<JAgentResult>()
+        every { mockJAgent.stream("chat-1", "query", any()) } answers { started { it.onComplete(state) }(thirdArg()) }
+        assertEquals(state, agent.run("chat-1", "query"))
+
+        val err = mockk<LlmException>(relaxed = true)
+        every { err.message } returns "agent failed"
+        every { mockJAgent.stream("chat-1", "again", any()) } answers { started { it.onError(err) }(thirdArg()) }
+        assertEquals("agent failed", assertFailsWith<LLMException> { agent.run("chat-1", "again") }.message)
+        verify(exactly = 0) { mockJAgent.forget(any<String>()) }
+    }
+
+    @Test
     fun `continueConversation returns the next turn's JAgentResult on success`() = runTest {
         val previous = mockk<JAgentResult>()
         val next = mockk<JAgentResult>()

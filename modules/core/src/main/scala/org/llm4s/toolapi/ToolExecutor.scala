@@ -34,7 +34,9 @@ object ToolExecutor {
   /**
    * Executes a tool call on the calling thread with the timeout and retry policy of `config`.
    *
-   * With [[ToolExecutionConfig.default]] (no timeout, no retry) this is `registry.execute(request)`. A backoff
+   * With [[ToolExecutionConfig.default]] (no timeout, no retry) this delegates directly to `registry.execute(request)`
+   * on the calling thread, catching non-fatal exceptions as [[ToolCallError.ExecutionError]] with the original
+   * throwable preserved (and interruptions as [[ToolCallError.Cancelled]] with the interrupt flag restored). A backoff
    * between two attempts waits on the calling thread, interruptibly: an interruption ends the call as
    * [[ToolCallError.Cancelled]].
    */
@@ -87,7 +89,20 @@ object ToolExecutor {
   ): Outcome =
     timeoutOpt match {
       case None =>
-        registry.execute(request)
+        CancelledError.catchInterrupt(Try(registry.execute(request))) match {
+          case Left(_) =>
+            // InterruptedException cleared the flag; restore it so the caller still sees the cancellation.
+            Thread.currentThread().interrupt()
+            Left(ToolCallError.Cancelled(request.functionName))
+          case Right(_) if Thread.currentThread().isInterrupted =>
+            Left(ToolCallError.Cancelled(request.functionName))
+          case Right(Success(result)) => result
+          case Right(Failure(t)) if CancelledError.isCancellation(t) =>
+            Thread.currentThread().interrupt()
+            Left(ToolCallError.Cancelled(request.functionName))
+          case Right(Failure(t)) =>
+            Left(ToolCallError.ExecutionError(request.functionName, t))
+        }
       case Some(duration) if duration <= Duration.Zero =>
         Left(ToolCallError.Timeout(request.functionName, duration))
       case Some(duration) =>
@@ -312,7 +327,7 @@ object ToolExecutor {
           val request = tasks(idx)
           executeAsync(registry, request, config)
             .recover { case NonFatal(ex) =>
-              Left(ToolCallError.ExecutionError(request.functionName, new Exception(ex.getMessage)))
+              Left(ToolCallError.ExecutionError(request.functionName, ex))
             }
             .flatMap { result =>
               results(idx) = result

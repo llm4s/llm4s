@@ -253,8 +253,17 @@ private[llm4s] object Redaction {
    * stay one list.
    */
   private[llm4s] def isCredentialName(key: String): Boolean = {
-    val normalised = key.toLowerCase(Locale.ROOT).filter(_.isLetterOrDigit)
+    val normalised = normaliseName(key)
     SensitiveKeyWords.contains(normalised) || SensitiveKeySuffixes.exists(normalised.endsWith) ||
     SensitivePluralSuffixes.exists(normalised.endsWith)
   }
+
+  /**
+   * Whether HTTP header `name` names a credential: [[isCredentialName]], or a name ending in `token` (`X-Proxy-Token`,
+   * `PRIVATE-TOKEN`). For header names only: a JSON key ending so is often no credential (`next_page_token`).
+   */
+  private[llm4s] def isCredentialHeaderName(name: String): Boolean =
+    isCredentialName(name) || normaliseName(name).endsWith("token")
+
+  private def normaliseName(name: String): String = name.toLowerCase(Locale.ROOT).filter(_.isLetterOrDigit)
 }

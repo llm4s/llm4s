@@ -189,6 +189,52 @@ class Llm4sStarterBeansSpec extends AnyFlatSpec with Matchers {
     }
   }
 
+  "llm4s.agent.timeout" should "reject zero and negative durations at startup" in {
+    Seq("PT0S", "PT-1S").foreach { value =>
+      runner.withPropertyValues(s"llm4s.agent.timeout=$value").run { ctx =>
+        ctx.getStartupFailure should not be null
+        failure(ctx) should include("llm4s.agent.timeout must be positive")
+      }
+    }
+  }
+
+  "llm4s.agent.max-tokens" should "reject limits below 1 at startup" in {
+    Seq(0, -1).foreach { value =>
+      runner.withPropertyValues(s"llm4s.agent.max-tokens=$value").run { ctx =>
+        ctx.getStartupFailure should not be null
+        failure(ctx) should include("llm4s.agent.max-tokens must be at least 1")
+      }
+    }
+  }
+
+  "The agent" should "stop at the configured token limit" in {
+    runner.withUserConfiguration(classOf[WeatherTools]).withPropertyValues("llm4s.agent.max-tokens=1").run { ctx =>
+      ctx.getStartupFailure shouldBe null
+      val result = ctx.getBean(classOf[JAgent]).run("Weather?").get()
+      result.status().kind() shouldBe AgentStatusKind.TOKEN_LIMIT_REACHED
+    }
+  }
+
+  it should "complete the same turn when neither limit is configured" in {
+    runner.withUserConfiguration(classOf[WeatherTools]).run { ctx =>
+      ctx.getStartupFailure shouldBe null
+      val result = ctx.getBean(classOf[JAgent]).run("Weather?").get()
+      result.status().kind() shouldBe AgentStatusKind.COMPLETED
+    }
+  }
+
+  it should "fail a slow turn when the configured timeout expires" in {
+    runner.withUserConfiguration(classOf[WeatherTools]).withPropertyValues("llm4s.agent.timeout=100ms").run { ctx =>
+      ctx.getStartupFailure shouldBe null
+      ctx.getBean(classOf[Llm4sAgentAutoConfigurationSpec.Script]).replyDelayMillis = 500L
+
+      val result = ctx.getBean(classOf[JAgent]).run("Weather?")
+
+      result.isFailure shouldBe true
+      result.getError().getMessage should include("exceeded its deadline")
+    }
+  }
+
   "The llm4sTracing bean" should "be created from llm4s.tracing.* for a TracingBackend on the classpath" in {
     runner
       .withUserConfiguration(classOf[WeatherTools])

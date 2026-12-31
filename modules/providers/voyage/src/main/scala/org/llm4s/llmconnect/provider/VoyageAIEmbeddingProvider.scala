@@ -149,9 +149,13 @@ object VoyageAIEmbeddingProvider extends EmbeddingProviderDescriptor {
                 Try {
                   val json    = ujson.read(response.body)
                   val vectors = EmbeddingVectors.aligned(json("data").arr.toSeq, input.size)
+                  val usage = for {
+                    usageObj    <- json.obj.get("usage").flatMap(_.objOpt)
+                    totalTokens <- usageObj.get("total_tokens").flatMap(_.numOpt).map(_.toInt)
+                  } yield EmbeddingUsage(promptTokens = totalTokens, totalTokens = totalTokens)
                   val metadata =
                     Map("provider" -> "voyage", "model" -> model, "count" -> input.size.toString)
-                  EmbeddingResponse(embeddings = vectors, metadata = metadata)
+                  EmbeddingResponse(embeddings = vectors, metadata = metadata, usage = usage)
                 }.toEither.left
                   .map { ex =>
                     logger.error(s"[VoyageAIEmbeddingProvider] Parse error: ${ex.getMessage}")

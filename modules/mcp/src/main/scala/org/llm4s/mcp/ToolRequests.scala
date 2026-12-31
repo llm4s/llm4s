@@ -6,13 +6,22 @@ import org.slf4j.Logger
 final private[mcp] class ToolRequests(logger: Logger, serverName: String, serverVersion: String) {
 
   /**
-   * The capabilities this server implements: tools, with no list-changed notifications. Written out, not through
-   * `MCPCapabilities`, whose defaults are a client's (roots, sampling) and whose writer leaves out `tools` (#3071).
+   * The capabilities this server implements: tools, and `resources` and `prompts` when it has some, none with
+   * list-changed notifications. Written out, not through `MCPCapabilities`, whose defaults are a client's (roots,
+   * sampling) and whose writer leaves out `tools` (#3071).
    */
-  def initialize(protocolVersion: String, instructions: Option[String]): ujson.Value = {
+  def initialize(
+    protocolVersion: String,
+    instructions: Option[String],
+    resources: Boolean,
+    prompts: Boolean
+  ): ujson.Value = {
+    val capabilities = ujson.Obj("tools" -> ujson.Obj("listChanged" -> false))
+    if (resources) capabilities("resources") = ujson.Obj("listChanged" -> false)
+    if (prompts) capabilities("prompts") = ujson.Obj("listChanged" -> false)
     val result = ujson.Obj(
       "protocolVersion" -> protocolVersion,
-      "capabilities"    -> ujson.Obj("tools" -> ujson.Obj("listChanged" -> false)),
+      "capabilities"    -> capabilities,
       "serverInfo"      -> upickle.default.writeJs(ServerInfo(serverName, serverVersion))
     )
     instructions.foreach(text => result("instructions") = text)

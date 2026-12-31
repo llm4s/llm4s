@@ -4,6 +4,8 @@ import java.time.Duration;
 import java.util.List;
 import java.util.stream.Collectors;
 import org.llm4s.javaapi.ConversationBuilder;
+import org.llm4s.javaapi.JAgent;
+import org.llm4s.javaapi.JAgentResult;
 import org.llm4s.javaapi.JCompletionOptions;
 import org.llm4s.javaapi.JLlmClient;
 import org.llm4s.javaapi.LlmException;
@@ -74,5 +76,21 @@ final class ReactorGuideSnippets {
         .map(c -> c.answer().answer())
         .blockLast(Duration.ofMinutes(1));
     return answer;
+  }
+
+  /** "Stream an agent turn": print events and return its result. */
+  static JAgentResult agentTurn(JAgent agent) {
+    Flux<AgentTurnEvent> events = AgentStreams.toFlux(agent, "thread-1", "Explain monads");
+    JAgentResult result = events
+        .doOnNext(event -> {
+            switch (event) {
+                case AgentTurnEvent.Event e -> System.out.println(e.event());
+                case AgentTurnEvent.Complete c -> System.out.println("Turn complete");
+            }
+        })
+        .ofType(AgentTurnEvent.Complete.class)
+        .map(AgentTurnEvent.Complete::result)
+        .blockLast(Duration.ofMinutes(1));
+    return result;
   }
 }

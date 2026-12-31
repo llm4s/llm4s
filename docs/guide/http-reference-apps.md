@@ -340,12 +340,12 @@ error that failed the run, unwrapping the agent runtime's `GraphError.NodeFailed
 
 | Error | Status |
 |---|---|
-| a body that is not `{"message": "<non-blank>"}`, `ValidationError`, `InvalidInputError`, `ContextLengthError` | `400` |
+| a body that is not `{"message": "<non-blank>"}`, `ValidationError`, `InvalidInputError`, `ContentFilteredError`, `ContextLengthError` | `400` |
 | `RateLimitError` | `429`, with `Retry-After`: the provider's hint, else `RetryPolicy.DefaultRateLimitDelay` |
 | `TimeoutError` | `504` |
 | `AuthenticationError` | `502`: the provider refused the server's credential, which the caller cannot fix |
 | `ConfigurationError` | `500` |
-| a `CircuitOpenError`, and any other error that is `isRetryable` (network, provider 5xx) | `503` |
+| a `CircuitOpenError`, and any other error that is `isRetryable` (network, provider 5xx) | `503`; an open circuit sends `Retry-After` (the time until the circuit lets a call through), a half-open one does not |
 | anything else | `502` |
 
 The message is the library's, which can name the provider; a public service may want to log it and send less.

@@ -57,6 +57,17 @@ class MCPStdioServerProcessSpec extends AnyFlatSpec with Matchers with BeforeAnd
     } finally client.close()
   }
 
+  it should "have its resources and prompts listed and read by an MCP client that launches it" in {
+    val client = new MCPClientImpl(MCPServerConfig.stdio("stdio-tools", command(dir.resolve("read")), 60.seconds))
+    try {
+      client.listResources() shouldBe Right(Seq(MCPResource("test://note", "note")))
+      // the resource prints to System.out as it is read: the reply still parses
+      client.readResource("test://note") shouldBe Right(Seq(MCPResourceContents.Text("test://note", "a note")))
+      client.listPrompts() shouldBe Right(Seq(MCPPrompt("greet")))
+      client.getPrompt("greet", Map.empty).map(_.messages.map(_.content)) shouldBe Right(Seq("Say hello"))
+    } finally client.close()
+  }
+
   it should "write nothing but JSON-RPC to standard output, though Console was used before serve() and a tool printlns" in {
     val process =
       new ProcessBuilder(command(dir.resolve("raw"))*).redirectError(ProcessBuilder.Redirect.DISCARD).start()

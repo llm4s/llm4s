@@ -116,13 +116,13 @@ private[llm4s] object StructuredRedaction {
 
   /**
    * `headers` with the value of every credential-named header (`Authorization`, `Proxy-Authorization`, `Cookie`,
-   * `x-api-key`, `X-Api-Keys`, ...) replaced by `placeholder`; other values are kept.
+   * `x-api-key`, `X-Api-Keys`, `X-Proxy-Token`, ...) replaced by `placeholder`; other values are kept.
    */
   def redactHeaders(
     headers: Map[String, String],
     placeholder: String = Redaction.RedactionPlaceholder
   ): Map[String, String] =
-    headers.map { case (name, value) => name -> (if (Redaction.isCredentialName(name)) placeholder else value) }
+    headers.map { case (name, value) => name -> (if (Redaction.isCredentialHeaderName(name)) placeholder else value) }
 
   /**
    * A URL fit for a `toString` or a log line: scheme, host, port and path are kept; userinfo (`user:password@`), the

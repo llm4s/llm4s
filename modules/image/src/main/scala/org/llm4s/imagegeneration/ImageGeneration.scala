@@ -196,6 +196,16 @@ object ProviderImageEditOptions {
   case class StableDiffusion(
     denoisingStrength: Option[Double] = None
   ) extends ProviderImageEditOptions
+
+  /**
+   * Stability AI edit options.
+   *
+   * @param imageStrength How closely an unmasked edit adheres to the source image (`0.0` to `1.0`).
+   *                      Applies to unmasked edits only and cannot be combined with a mask.
+   */
+  case class StabilityAI(
+    imageStrength: Option[Double] = None
+  ) extends ProviderImageEditOptions
 }
 
 /** Options for image editing */

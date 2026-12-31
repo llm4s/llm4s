@@ -59,6 +59,13 @@ final class AgentStream private[javaapi] (
     buffer.close()
   }
 
+  /** Cancels the turn without waiting for it to end, for a caller that must not block, such as Reactor. */
+  private[llm4s] def stop(): Unit = {
+    cancelled.set(true)
+    run.cancel()
+    buffer.close()
+  }
+
   /**
    * Blocks until the listener has returned from its last call - [[AgentStreamListener.onComplete]] or
    * [[AgentStreamListener.onError]] - then returns the same outcome. A call whose thread is

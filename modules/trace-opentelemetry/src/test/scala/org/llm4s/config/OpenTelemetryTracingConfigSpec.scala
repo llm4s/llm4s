@@ -39,6 +39,14 @@ class OpenTelemetryTracingConfigSpec extends AnyWordSpec with Matchers with Eith
       otel("", env) shouldBe OpenTelemetryConfig("svc-from-env", "http://collector:4317")
     }
 
+    "export over gRPC unless OTEL_EXPORTER_OTLP_PROTOCOL or the protocol key says otherwise (#4573)" in {
+      val mode = Map("TRACING_MODE" -> "opentelemetry")
+
+      otel("", mode).protocol shouldBe "grpc"
+      otel("", mode + ("OTEL_EXPORTER_OTLP_PROTOCOL" -> "http/protobuf")).protocol shouldBe "http/protobuf"
+      otel("llm4s.tracing.opentelemetry.protocol = \"http/protobuf\"", mode).protocol shouldBe "http/protobuf"
+    }
+
     "leave content capture off, and bind OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT to it (#2275)" in {
       otel("", Map("TRACING_MODE" -> "opentelemetry")).captureContent shouldBe false
       otel(
@@ -94,6 +102,8 @@ class OpenTelemetryTracingConfigSpec extends AnyWordSpec with Matchers with Eith
 
   "OpenTelemetryConfig.fromExtras" should {
 
+    def protocolOf(raw: String) = OpenTelemetryConfig.fromExtras(Map("protocol" -> raw)).protocol
+
     "take the defaults for blank values (#4478)" in {
       OpenTelemetryConfig.fromExtras(Map("serviceName" -> " ", "endpoint" -> "")) shouldBe OpenTelemetryConfig()
     }
@@ -102,6 +112,23 @@ class OpenTelemetryTracingConfigSpec extends AnyWordSpec with Matchers with Eith
       OpenTelemetryConfig.fromExtras(
         Map("serviceName" -> " svc ", "endpoint" -> " http://collector:4317 ")
       ) shouldBe OpenTelemetryConfig("svc", "http://collector:4317")
+    }
+
+    "read the protocol trimmed and in any case, and default it when absent or blank (#4573)" in {
+      protocolOf("grpc") shouldBe "grpc"
+      protocolOf(" GRPC ") shouldBe "grpc"
+      protocolOf("HTTP/PROTOBUF") shouldBe "http/protobuf"
+      protocolOf(" http/protobuf ") shouldBe "http/protobuf"
+      protocolOf("  ") shouldBe "grpc"
+      OpenTelemetryConfig.fromExtras(Map.empty).protocol shouldBe "grpc"
+    }
+
+    "accept a protocol set in code with surrounding spaces, which no block has trimmed (#4573)" in {
+      OpenTelemetryConfig.checkedProtocol(" GRPC ") shouldBe Right("grpc")
+    }
+
+    "keep an unknown protocol, so that it is refused rather than exported over gRPC" in {
+      protocolOf("http/json") shouldBe "http/json"
     }
   }
 }

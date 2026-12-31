@@ -8,7 +8,7 @@ import org.sqlite.Function
 
 import java.sql.{ Connection, DriverManager, PreparedStatement, ResultSet }
 import scala.annotation.tailrec
-import scala.collection.mutable.ArrayBuffer
+import scala.collection.mutable.{ ArrayBuffer, PriorityQueue }
 import scala.util.{ Try, Using }
 
 /**
@@ -26,7 +26,7 @@ import scala.util.{ Try, Using }
  *
  * Limitations:
  * - Vector similarity computed in Scala (not accelerated)
- * - All embeddings loaded into memory for search
+ * - All matching embeddings scored during search
  * - No built-in sharding or replication
  *
  * For production with larger datasets, consider pgvector or Qdrant.
@@ -155,20 +155,18 @@ final class SQLiteVectorStore private (
         }
 
         Using.resource(stmt.executeQuery()) { rs =>
-          val candidates = ArrayBuffer.empty[VectorRecord]
-          while (rs.next()) candidates += rowToRecord(rs)
-          candidates
+          // The greatest element under the result ordering is the worst kept result.
+          // Ties stay in id order, including at the topK boundary.
+          val resultOrder = Ordering.by[ScoredRecord, (Double, String)](r => (-r.score, r.record.id))
+          val candidates  = PriorityQueue.empty[ScoredRecord](resultOrder)
+          while (rs.next()) {
+            val record = rowToRecord(rs)
             // vectors with no direction to compare (a zero vector, as pgvector's NaN distance, #3006) score 0
-            .map(record =>
-              ScoredRecord(
-                record,
-                SearchScores.cosine(queryVector, record.embedding).fold(0.0)(VectorScores.fromCosine)
-              )
-            )
-            // ties in id order, so which of two equal scores survives the cut is not arbitrary
-            .sortBy(r => (-r.score, r.record.id))
-            .take(topK)
-            .toSeq
+            val score = SearchScores.cosine(queryVector, record.embedding).fold(0.0)(VectorScores.fromCosine)
+            candidates.enqueue(ScoredRecord(record, score))
+            if (candidates.size > topK) candidates.dequeue()
+          }
+          candidates.toSeq.sorted(resultOrder)
         }
       }
     }.toEither.left

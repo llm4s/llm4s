@@ -34,11 +34,14 @@ On [Upgrading from 1.1 to 1.2](https://llm4s.org/migrations/1-1-to-1-2).
 - <a id="a-hybrid-search-returns-a-refused-filter-as-an-error-4284"></a>[A hybrid search returns a refused filter as an error](https://llm4s.org/migrations/1-1-to-1-2#a-hybrid-search-returns-a-refused-filter-as-an-error-4284) ([#4284](https://github.com/llm4s/llm4s/issues/4284))
 - <a id="mcpserveroptions-gains-instructions-4353"></a>[`MCPServerOptions` gains `instructions`](https://llm4s.org/migrations/1-1-to-1-2#mcpserveroptions-gains-instructions-4353) ([#4353](https://github.com/llm4s/llm4s/issues/4353))
 - <a id="rag-is-split-into-modules-4300"></a>[RAG is split into modules](https://llm4s.org/migrations/1-1-to-1-2#rag-is-split-into-modules-4300) ([#4300](https://github.com/llm4s/llm4s/issues/4300))
+- <a id="raganswercontext-gains-expansion-4641"></a>[`RAGAnswerContext` gains `expansion`](https://llm4s.org/migrations/1-1-to-1-2#raganswercontext-gains-expansion-4641) ([#4641](https://github.com/llm4s/llm4s/issues/4641))
 - <a id="pdf-page-limit-4422"></a>[A PDF page that draws over 300,000 characters is refused](https://llm4s.org/migrations/1-1-to-1-2#pdf-page-limit-4422) ([#4422](https://github.com/llm4s/llm4s/issues/4422))
 - <a id="postgresgraphstore-upgrades-its-schema-2985"></a>[`PostgresGraphStore` upgrades its schema](https://llm4s.org/migrations/1-1-to-1-2#postgresgraphstore-upgrades-its-schema-2985) ([#2985](https://github.com/llm4s/llm4s/issues/2985))
 - <a id="graphrag-finds-communities-by-modularity-651"></a>[GraphRAG finds communities by modularity](https://llm4s.org/migrations/1-1-to-1-2#graphrag-finds-communities-by-modularity-651) ([#651](https://github.com/llm4s/llm4s/issues/651))
 - <a id="imageratelimiterror-gains-retryafter-4569"></a>[`ImageRateLimitError` gains `retryAfter`](https://llm4s.org/migrations/1-1-to-1-2#imageratelimiterror-gains-retryafter-4569) ([#4569](https://github.com/llm4s/llm4s/issues/4569))
 - <a id="sttpllm4shttpclient-follows-no-redirect-3712"></a>[`SttpLlm4sHttpClient` follows no redirect](https://llm4s.org/migrations/1-1-to-1-2#sttpllm4shttpclient-follows-no-redirect-3712) ([#3712](https://github.com/llm4s/llm4s/issues/3712))
+- <a id="opentelemetryconfig-gains-protocol-4573"></a>[`OpenTelemetryConfig` gains `protocol`](https://llm4s.org/migrations/1-1-to-1-2#opentelemetryconfig-gains-protocol-4573) ([#4573](https://github.com/llm4s/llm4s/issues/4573))
+- <a id="mcpserver-serves-resources-and-prompts-4224"></a>[`MCPServer` serves resources and prompts](https://llm4s.org/migrations/1-1-to-1-2#mcpserver-serves-resources-and-prompts-4224) ([#4224](https://github.com/llm4s/llm4s/issues/4224))
 
 ## From 1.0.0 to 1.1 {#from-100-to-11}
 

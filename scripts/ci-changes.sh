@@ -33,6 +33,8 @@
 #                `modules`, with `reports` the ones of them `reached` holds (the reports the leg writes and uploads,
 #                #3208), and a row left with none dropped, as compact JSON (`[]` when no leg has work)
 #   full         true when every module is selected (a build file, the `ci:full` label, an unmapped path, --all)
+#   graph_determinism
+#                true when Quick Checks should run the second CI graph generation pass
 #   windows_modules, performance_modules, test_modules
 #                what the job runs when its decision is true: a space-separated list, or empty for everything the job
 #                knows (`sbt testPlatform`, `sbt testPerformance`, all of TEST_MODULES), which is what a full
@@ -73,8 +75,8 @@
 #
 # Usage: scripts/ci-changes.sh BASE HEAD    a pull request (CI passes HEAD^1 HEAD on its merge commit) or a merge group
 #                                           (its base_sha and head_sha); run from the repo root
-#        scripts/ci-changes.sh --all WHY    every module (push to main, nightly, manual, release): prints only
-#                                           modules, legs and full, so the decisions stay empty, which every job reads
+#        scripts/ci-changes.sh --all WHY    every module (push to main, nightly, manual, release): prints
+#                                           modules, legs, full and graph_determinism, leaving job decisions empty
 #                                           as "run"
 # Environment: CI_FULL=<why> selects everything (the PR's `ci:full` label); CI_EVENT=merge_group sets workspace=false
 # and mcp=false.
@@ -184,7 +186,7 @@ INTEGRATION=(
   '^config/'
   '^modules/(media|core|rag|rag-core|rag-documents|rag-s3|rag-loader-api|rag-loader-testkit|rag-testkit|vectorstore-elasticsearch|vectorstore-redis|knowledgegraph|knowledgegraph-neo4j|knowledgegraph-postgres)/'
   '^modules/(memory|memory-postgres|memory-testkit|observability|openai|openai-compatible|testkit|provider-testkit)/'
-  '^modules/(agent|agent-testkit|agent-memory|agent-checkpoint-sqlite|agent-checkpoint-postgres|deploy-service)/'
+  '^modules/(agent|agent-testkit|agent-memory|agent-checkpoint-sqlite|agent-checkpoint-postgres|deploy-service|java-api)/'
   '^modules/(secrets-vault|secrets-aws)/'
   # sources modules/it compiles into its own tests (`Test / unmanagedSources`): the Kafka pipeline sample
   '^modules/samples/src/main/scala/org/llm4s/samples/kafka/'
@@ -472,11 +474,19 @@ RUBY
 }
 
 if [ -n "$ALL" ]; then
+  echo "graph_determinism=true"
   select_modules "$ALL" ""
   exit 0
 fi
 
 files="$(git diff --name-only --no-renames "$BASE" "$HEAD")"
+# The second graph pass checks whether loading the build depends on HEAD or session settings (#3192).
+# Skip it only for known source and documentation paths. New or unfamiliar paths keep the check.
+if [ -n "${CI_FULL:-}" ] || [ -z "$files" ] || [ -n "$(printf '%s\n' "$files" | grep -vE '^(modules/.+/src/|docs/|changelog\.d/)|^[^/]+\.md$' || true)" ]; then
+  echo "graph_determinism=true"
+else
+  echo "graph_determinism=false"
+fi
 any() { # any PATTERN...: the changed files matching any of the patterns
   printf '%s\n' "$files" | grep -E "$(re "$@")" || true
 }
