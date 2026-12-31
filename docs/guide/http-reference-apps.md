@@ -348,7 +348,9 @@ error that failed the run, unwrapping the agent runtime's `GraphError.NodeFailed
 | a `CircuitOpenError`, and any other error that is `isRetryable` (network, provider 5xx) | `503`; an open circuit sends `Retry-After` (the time until the circuit lets a call through), a half-open one does not |
 | anything else | `502` |
 
-The message is the library's, which can name the provider; a public service may want to log it and send less.
+The http4s, Tapir and Play apps send the library's message, which can name the provider; a public service may want to
+log it and send less. The ZIO HTTP app answers from `llm4s-zio-http`, whose `HttpErrors` sends a fixed sentence for the
+status and hands the error itself to the routes' `onError` hook for the operator to log.
 
 ## Testing
 
@@ -373,6 +375,7 @@ sbt examplesHttp/test
 
 ## What a real service adds
 
-These apps leave out authentication, rate limiting, request size limits, conversation history (each request starts
-a new thread in the agent's in-memory store) and deployment. See [Production Deployment](production-deployment) for
+These apps leave out authentication, rate limiting, conversation history (each request starts a new thread in the
+agent's in-memory store) and deployment. The ZIO HTTP app's routes do limit the request body - one megabyte by default,
+with request streaming on so that the server's own smaller limit does not answer first. See [Production Deployment](production-deployment) for
 closing the client and the rest of running llm4s in production.

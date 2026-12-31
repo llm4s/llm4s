@@ -99,8 +99,8 @@ object Versions {
 
   // ZIO HTTP, for the published llm4s-zio-http module (#4518) and the unpublished reference app in
   // modules/examples-http (#1459). 3.2.0 is the last release
-  // built on the zio version above (3.3.0 needs 2.1.17); it brings Netty 4.1 and zio-schema, which no published
-  // module resolves.
+  // built on the zio version above (3.3.0 needs 2.1.17); it brings Netty 4.1 and zio-schema, and `llm4s-zio-http`
+  // publishes both, with the Netty artifacts it needs at the fixed version below.
   val zioHttp = "3.2.0"
 
   // Netty, for the published llm4s-zio-http module (#4518): zio-http 3.2.0 brings 4.1.119, which the dependency scan

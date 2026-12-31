@@ -89,8 +89,8 @@ val guarded: Routes[Any, Nothing] = authMiddleware(new ChatRoutes(agent).routes)
 
 Every request starts a new thread: `/chat` and `/chat/stream` do not remember the last one, so a client that wants a
 conversation carries the thread id and continues it with its own agent. The runtime's default in-memory store keeps each
-request's thread until `agent.forget` is called on it, so a service that does not call it accumulates one thread per
-request: give the agent a store and a retention policy of your own.
+request's thread until [`agent.forget`](agents/runs-and-results) is called on it, so a service that does not call it
+accumulates one thread per request: give the agent a store and a retention policy of your own.
 
 ## Errors
 
