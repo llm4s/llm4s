@@ -19,12 +19,31 @@ import org.llm4s.reliability.RetryPolicy
 import scala.concurrent.duration.FiniteDuration
 
 /**
- * How an [[org.llm4s.error.LLMError LLMError]] becomes an HTTP response: the status, the `Retry-After` delay when
- * there is one, and the error that decided them. Framework-neutral, so a route set, a controller or any other front
- * end maps errors the same way.
+ * Where a failure came from, which decides whether the caller reads the error's own text.
  */
 @Experimental
-final case class HttpFailure(status: Int, retryAfter: Option[FiniteDuration], error: LLMError) {
+enum FailureOrigin {
+
+  /** Raised by the routes while reading the request, so the text is about what the caller sent. */
+  case Request
+
+  /** Raised by the run the routes started, so the text can hold a provider's detail or the server's own. */
+  case Run
+}
+
+/**
+ * How an [[org.llm4s.error.LLMError LLMError]] becomes an HTTP response: the status, the `Retry-After` delay when
+ * there is one, the error that decided them, and where the error came from.
+ *
+ * Framework-neutral, so a route set, a controller or any other front end maps errors the same way.
+ */
+@Experimental
+final case class HttpFailure(
+  status: Int,
+  retryAfter: Option[FiniteDuration],
+  error: LLMError,
+  origin: FailureOrigin = FailureOrigin.Run
+) {
 
   /** `Retry-After` in whole seconds, rounded up: the header has no smaller unit, and `0` would mean "now". */
   def retryAfterSeconds: Option[Long] =
@@ -33,16 +52,17 @@ final case class HttpFailure(status: Int, retryAfter: Option[FiniteDuration], er
   /**
    * The response body: `{"error": {"type", "message", "retryable"}}`.
    *
-   * `message` is the error's own text only when the caller can act on it, which is a `400` about their request. Any
-   * other status can carry an internal detail - a provider URL, the name of a missing credential, a connection
-   * refusal - so it gets a fixed sentence for its status instead, and the error itself goes to the `onError` callback
-   * of [[ChatRoutes]] for the operator to log.
+   * `message` is the error's own text only when the routes raised it while reading the request, so that it is about
+   * what the caller sent ([[FailureOrigin.Request]]). Every error that comes out of a run - a provider's own `400`, a
+   * refused credential, a connection refusal, a provider URL - is answered with a fixed sentence for its status
+   * ([[FailureOrigin.Run]]), and the error itself goes to the `onError` callback of [[ChatRoutes]] for the operator to
+   * log.
    */
   def body: ujson.Obj =
     ujson.Obj(
       "error" -> ujson.Obj(
         "type"      -> error.getClass.getSimpleName,
-        "message"   -> HttpErrors.callerMessage(status, error),
+        "message"   -> HttpErrors.callerMessage(this),
         "retryable" -> error.isRetryable
       )
     )
@@ -51,8 +71,9 @@ final case class HttpFailure(status: Int, retryAfter: Option[FiniteDuration], er
 @Experimental
 object HttpErrors {
 
-  /** What the caller reads for a status whose error is not about their own request. */
+  /** What the caller reads for a failure that came out of a run, which never carries the error's own text. */
   private val FixedMessage: Map[Int, String] = Map(
+    400 -> "the model provider rejected the request",
     413 -> "the request body is too large",
     429 -> "the model provider is rate limiting this server; try again later",
     500 -> "the server is misconfigured",
@@ -62,11 +83,14 @@ object HttpErrors {
   )
 
   /**
-   * The `message` the caller reads: the error's own text for a `400`, which is about the request they sent, and a
-   * fixed sentence for every other status, so no internal detail reaches them.
+   * The `message` the caller reads. The error's own text is sent only for a failure the routes raised while reading
+   * the request, which is about what the caller sent; anything that came out of a run gets a fixed sentence for its
+   * status, a `400` included, so no internal detail reaches the caller.
    */
-  def callerMessage(status: Int, error: LLMError): String =
-    if (status == 400) error.message else FixedMessage.getOrElse(status, "the request failed")
+  def callerMessage(failure: HttpFailure): String = failure.origin match {
+    case FailureOrigin.Request => failure.error.message
+    case FailureOrigin.Run     => FixedMessage.getOrElse(failure.status, "the request failed")
+  }
 
   /**
    * The error a run failed with, without the agent runtime's wrapping: a failed model call reaches the caller as
@@ -79,6 +103,12 @@ object HttpErrors {
     case GraphError.StateUpdateFailed(_, cause) => rootCause(cause)
     case other                                  => other
   }
+
+  /**
+   * The failure for an error the routes raised while reading the request: the only one whose own text the caller
+   * reads, because it is about what they sent. A provider's `400` is not one of these - it comes out of a run.
+   */
+  def forRequest(error: LLMError): HttpFailure = of(error).copy(origin = FailureOrigin.Request)
 
   /**
    * The status for `error`:

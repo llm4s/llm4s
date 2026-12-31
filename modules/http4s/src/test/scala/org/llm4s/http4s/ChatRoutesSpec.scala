@@ -14,7 +14,8 @@ import org.llm4s.error.{
   LLMError,
   NetworkError,
   RateLimitError,
-  TimeoutError
+  TimeoutError,
+  ValidationError
 }
 import org.llm4s.testkit.{ Reply, ScriptedLLMClient }
 import org.llm4s.toolapi.{ Schema, ToolBuilder, ToolRegistry }
@@ -209,6 +210,24 @@ class ChatRoutesSpec extends AnyFlatSpec with Matchers {
     val response = post(agentOver(hello), "/chat", "not json")
     response.status shouldBe Status.BadRequest
     json(response)("error")("message").str should include("message")
+  }
+
+  it should "keep a provider's own 400 text from the caller, and give it to onError" in {
+    val seen         = scala.collection.mutable.ListBuffer.empty[String]
+    val providerText = "Invalid schema for function 'lookup_salary': http://10.0.3.7/v1"
+    val client = ScriptedLLMClient.always(
+      Reply.failure(ValidationError("request", providerText).withHttpStatus(400))
+    )
+    val routes   = new ChatRoutes(agentOver(client), onError = error => IO.delay(seen += error.message))
+    val response = post(routes, "/chat", """{"message": "hi"}""")
+    response.status shouldBe Status.BadRequest
+    val body = json(response)("error")("message").str
+    body shouldBe "the model provider rejected the request"
+    (body should not).include("10.0.3.7")
+    seen.toList shouldBe List(s"Invalid request: $providerText")
+    val streamed = events(post(routes, "/chat/stream", """{"message": "hi"}"""))
+    streamed.map(_._1) shouldBe Vector("error")
+    streamed.head._2("error")("message").str shouldBe "the model provider rejected the request"
   }
 
   it should "send the fixed sentence for a failed run's error event, and the error to onError" in {

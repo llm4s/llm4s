@@ -91,8 +91,21 @@ class HttpErrorsSpec extends AnyFlatSpec with Matchers {
     body("error")("retryable").bool shouldBe true
   }
 
-  it should "give the caller a 400's own text, which is about their request" in {
-    val body = HttpErrors.of(ValidationError("message", "must not be blank")).body
-    body("error")("message").str should include("must not be blank")
+  it should "give the caller a request's own text, and a fixed sentence for the same error out of a run" in {
+    val error = ValidationError("message", "must not be blank")
+    HttpErrors.forRequest(error).body("error")("message").str should include("must not be blank")
+    HttpErrors.of(error).body("error")("message").str shouldBe "the model provider rejected the request"
+  }
+
+  it should "keep a provider's own 400 text from the caller, as for any error out of a run" in {
+    // a provider's refusal of the request reaches the clients as a ValidationError, which is not about the caller's
+    // body as these routes read it: the provider's text stays on the server
+    val provider = ValidationError("request", "Invalid schema for function 'lookup_salary': http://10.0.3.7/v1")
+      .withHttpStatus(400)
+    val failure = HttpErrors.of(provider)
+    failure.status shouldBe 400
+    failure.origin shouldBe FailureOrigin.Run
+    failure.body("error")("message").str shouldBe "the model provider rejected the request"
+    (failure.body("error")("message").str should not).include("10.0.3.7")
   }
 }

@@ -59,9 +59,11 @@ Both take `{"message": "..."}`; a body that is not JSON, has no `message`, or ha
 the model. A body over `maxBodyBytes` (one megabyte by default) is a `413`.
 
 Every request starts a new thread: `/chat` and `/chat/stream` do not remember the last one, so a client that wants a
-conversation carries the thread id and continues it with its own agent. An error that is not about the request itself -
-a provider that refused the server's credentials, a connection that failed - reaches the caller as a fixed sentence for
-its status, never as the provider's own text; pass `onError` to `ChatRoutes` to log the error itself.
+conversation carries the thread id and continues it with its own agent. Only a body the routes could not read keeps
+its own text, because that text is about what the caller sent. Anything that comes out of a run - a provider's
+refusal of the request, a provider that refused the server's credentials, a connection that failed - reaches the
+caller as a fixed sentence for its status, a `400` included, never as the provider's own text; pass `onError` to
+`ChatRoutes` to log the error itself.
 
 The routes have no authentication of their own, and none of the above is a substitute for it. Mount them behind your
 application's own http4s middleware, so the same authentication, authorisation and rate limiting that guard your other
@@ -88,6 +90,11 @@ must change, `429` with `Retry-After` for a provider rate limit, `504` for a tim
 anything unexpected, `500` for a misconfigured server, and `503` for anything retryable. The body is
 `{"error": {"type", "message", "retryable"}}`. The agent runtime's `GraphError` wrappers are unwrapped first, so the
 status follows the cause rather than the wrapper.
+
+`HttpFailure` also records where the error came from, and that decides the `message`. `HttpErrors.forRequest(error)`
+is a failure the routes raised while reading the request: its own text is sent, because it is about what the caller
+sent. `HttpErrors.of(error)` is a failure that came out of a run, and its `message` is a fixed sentence for the
+status whatever the error says.
 
 ## Test it without a server
 

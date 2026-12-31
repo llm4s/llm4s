@@ -27,6 +27,10 @@ import scala.concurrent.duration.*
  * A request body longer than `maxBodyBytes` is answered `413` and never reaches the model. The routes have no
  * authentication of their own: mount them behind your application's own http4s middleware.
  *
+ * The caller reads an error's own text only for a body these routes could not read, since that text is about what
+ * they sent. Everything that comes out of a run is answered with a fixed sentence for its status, a `400` included,
+ * and the error itself goes to `onError`, so a provider's message or the server's own detail stays on the server.
+ *
  * @param agent        the agent a turn runs on
  * @param heartbeat    how often an idle stream sends a comment
  * @param maxBodyBytes the largest request body the routes read
@@ -64,7 +68,7 @@ final class ChatRoutes(
       case Right(text) =>
         ChatProtocol.message(text) match {
           case Right(message) => handle(message)
-          case Left(invalid)  => failed(HttpErrors.of(invalid))
+          case Left(invalid)  => failed(HttpErrors.forRequest(invalid))
         }
     }
 
