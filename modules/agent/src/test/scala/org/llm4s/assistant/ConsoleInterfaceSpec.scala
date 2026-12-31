@@ -125,6 +125,23 @@ class ConsoleInterfaceSpec extends AnyFlatSpec with Matchers {
     }
   }
 
+  it should "strip U+009B (C1 CSI) from styled text" in {
+    val config = ConsoleConfig()
+    val styles = ConsoleConfig.StyleConfig()
+    val input  = "a\u009b2Kb"
+
+    config.colorScheme(MessageType.Error)(input) shouldBe s"${AnsiColors.RED}a2Kb${AnsiColors.RESET}"
+    styles.highlight(input) shouldBe s"${AnsiColors.BOLD}${AnsiColors.GREEN}a2Kb${AnsiColors.RESET}"
+    styles.title(input) shouldBe s"${AnsiColors.BOLD}${AnsiColors.CYAN}a2Kb${AnsiColors.RESET}"
+    styles.prompt(input) shouldBe s"${AnsiColors.CYAN}a2Kb${AnsiColors.RESET}"
+    styles.command(input) shouldBe s"${AnsiColors.YELLOW}a2Kb${AnsiColors.RESET}"
+    styles.bold(input) shouldBe s"${AnsiColors.BOLD}a2Kb${AnsiColors.RESET}"
+    config.colorScheme.values.foreach { style =>
+      (style(input) should not).include("\u009b")
+      style(input) should include("a2Kb")
+    }
+  }
+
   // ============ ConsoleConfig.StyleConfig ============
 
   "ConsoleConfig.StyleConfig" should "have sensible defaults" in {

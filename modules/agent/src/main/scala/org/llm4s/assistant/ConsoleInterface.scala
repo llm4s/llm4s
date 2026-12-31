@@ -27,8 +27,9 @@ final private[assistant] case class ConsoleConfig(
 
 private[assistant] object ConsoleConfig {
   private val Esc = "\u001b"
+  private val Csi = "\u009b"
 
-  private def stripEscape(text: String): String = text.replace(Esc, "")
+  private def stripEscape(text: String): String = text.replace(Esc, "").replace(Csi, "")
 
   private[assistant] def colorize(color: String): String => String =
     s => AnsiColors.colorize(stripEscape(s), color)
