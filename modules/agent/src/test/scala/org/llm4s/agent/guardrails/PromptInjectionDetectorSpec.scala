@@ -301,9 +301,11 @@ class PromptInjectionDetectorSpec extends AnyFlatSpec with Matchers {
   }
 
   "PromptInjectionDetector" should "count a pattern whose match exhausts its budget as a match (#3233)" in {
-    val backtracking = InjectionPattern("nested", "(a|aa)*c".r, InjectionCategory.Jailbreak, 3)
+    // The JDK skips repeated states, except in a pattern with a back-reference. Without one this ends within its budget
+    // as no match, or overflows the stack, depending on how warm the JVM is
+    val backtracking = InjectionPattern("nested", "(a|aa)*\\1c".r, InjectionCategory.Jailbreak, 3)
     val detector     = new PromptInjectionDetector(Seq(backtracking))
-    val result       = detector.validate("a" * 5000)
+    val result       = detector.validate("a" * 60)
     result.isLeft shouldBe true
     result.left.toOption.get.formatted should include("nested")
   }

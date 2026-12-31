@@ -6,6 +6,7 @@ import org.llm4s.error.CancelledError
 
 import java.time.Instant
 import java.time.temporal.ChronoUnit
+import java.util.concurrent.CompletableFuture
 import scala.annotation.tailrec
 import scala.concurrent.duration.FiniteDuration
 
@@ -21,6 +22,11 @@ final private[a2a] class TaskRecord(val id: String, val contextId: String, val t
   var pending: Vector[PendingInterrupt] = Vector.empty
   var waitingSince: Option[Instant]     = None
   var updated: Instant                  = Instant.EPOCH // when its status was recorded, by TaskStore's own clock
+  // how the current turn ends; replaced when a resume claims the task
+  var turn = new CompletableFuture[TurnEnd]()
+
+/** A turn's end as it was when it ended: the task's answer and status. */
+final private[a2a] case class TurnEnd(answer: Option[String], status: ujson.Obj)
 
 /**
  * The tasks a server remembers, in the order they were created: at most `maxTasks`, and at most `maxTasksPerTenant` of
@@ -91,6 +97,10 @@ final private[a2a] class TaskStore(maxTasks: Int, maxTasksPerTenant: Int, inputT
     task.waitingSince = None
     task.message = Some(Wire.agentMessage(task.id, task.contextId, Vector(Wire.text(text))))
     touch(task)
+    endTurn(task)
+
+  private def endTurn(task: TaskRecord): Unit =
+    val _ = task.turn.complete(TurnEnd(task.answer, Wire.status(task.state, task.message, task.updated)))
 
   /** The task `id`, when it was created in `scope`: the same tenant and principal. */
   def get(id: String, scope: A2aScope): Option[TaskRecord] = synchronized {
@@ -141,6 +151,7 @@ final private[a2a] class TaskStore(maxTasks: Int, maxTasksPerTenant: Int, inputT
     task.state match
       case TaskState.InputRequired =>
         task.state = TaskState.Working
+        task.turn = new CompletableFuture[TurnEnd]()
         Right(task.pending)
       case state if state.terminal =>
         Left(
@@ -153,6 +164,7 @@ final private[a2a] class TaskStore(maxTasks: Int, maxTasksPerTenant: Int, inputT
   def release(task: TaskRecord, pending: Vector[PendingInterrupt]): Unit = synchronized {
     task.state = TaskState.InputRequired
     task.pending = pending
+    endTurn(task)
     notifyAll()
   }
 
@@ -212,6 +224,7 @@ final private[a2a] class TaskStore(maxTasks: Int, maxTasksPerTenant: Int, inputT
     task.pending = pending
     task.waitingSince = Option.when(state == TaskState.InputRequired)(Instant.now())
     touch(task)
+    endTurn(task)
     notifyAll()
   }
 

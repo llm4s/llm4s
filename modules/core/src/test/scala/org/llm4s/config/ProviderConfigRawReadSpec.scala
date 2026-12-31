@@ -57,6 +57,7 @@ class ProviderConfigRawReadSpec extends AnyWordSpec with Matchers:
             |    headers {
             |      Authorization = "Bearer gateway-token-0123456789"
             |      x-api-key = "gateway-key-0123456789"
+            |      X-Proxy-Token = "proxy-value-0123456789"
             |      X-Trace-Tag = "not-a-credential-0001"
             |    }
             |  }
@@ -68,6 +69,7 @@ class ProviderConfigRawReadSpec extends AnyWordSpec with Matchers:
         KnownSecrets.scrub("Bearer gateway-token-0123456789", p) shouldBe p // the whole header value
         KnownSecrets.scrub("gateway-token-0123456789", p) shouldBe p
         KnownSecrets.scrub("gateway-key-0123456789", p) shouldBe p
+        KnownSecrets.scrub("proxy-value-0123456789", p) shouldBe p
         KnownSecrets.scrub("not-a-credential-0001", p) shouldBe "not-a-credential-0001"
       }
 

@@ -2,20 +2,24 @@ package org.llm4s.zio
 
 import org.llm4s.types.ProviderModelTypes.{ ModelName, ProviderName }
 import org.llm4s.agent.testkit.Fixtures
-import org.llm4s.error.{ CancelledError, SimpleError }
+import org.llm4s.error.{ CancelledError, SimpleError, ValidationError }
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model.{
   AssistantMessage,
   Completion,
   CompletionOptions,
   Conversation,
+  ResponseFormat,
   StreamedChunk,
   UserMessage
 }
+import org.llm4s.testkit.{ Reply, ScriptedLLMClient }
+import org.llm4s.toolapi.{ ObjectSchema, Schema }
 import org.llm4s.types.Result
 import zio.{ Chunk, Ref, ZIO }
 import zio.durationInt
 import zio.test.*
+import upickle.default.{ macroRW, ReadWriter }
 import java.time.Instant
 
 object LLMClientZSpec extends ZIOSpecDefault {
@@ -28,6 +32,15 @@ object LLMClientZSpec extends ZIOSpecDefault {
   )
 
   private val testConversation = Conversation(Seq(UserMessage("ping")))
+
+  // #4564: the same small schema the core structured-output suite uses
+  case class Invoice(vendor: String, amount: Double)
+  object Invoice { implicit val rw: ReadWriter[Invoice] = macroRW }
+
+  private val invoiceSchema: ObjectSchema[Invoice] = Schema
+    .`object`[Invoice]("An invoice")
+    .withRequiredField("vendor", Schema.string("Vendor name"))
+    .withRequiredField("amount", Schema.number("Invoice amount"))
 
   private def mockClient(completion: Completion, chunks: Seq[StreamedChunk] = Seq.empty): LLMClient =
     new LLMClient {
@@ -165,6 +178,56 @@ object LLMClientZSpec extends ZIOSpecDefault {
             .attemptBlocking(interrupted.await(Fixtures.DeadlineSeconds, java.util.concurrent.TimeUnit.SECONDS))
             .orDie
         } yield assertTrue(taken.map(_.id) == Chunk("c1")) && assertTrue(ok) && assertTrue(sawInterrupt.get())
+      },
+      // #4564: completeStructured, the typed reply the effect bridge was missing
+      test("completeStructured returns the typed value from a valid reply (#4564)") {
+        val client = ScriptedLLMClient.sequence(Reply.text("""{"vendor":"Acme","amount":12.5}"""))
+        LLMClientZ(client)
+          .completeStructured(testConversation, invoiceSchema)
+          .map(invoice => assertTrue(invoice == Invoice("Acme", 12.5)))
+      },
+      test("completeStructured fails with a structured_output ValidationError for a reply that is not JSON (#4564)") {
+        val client = ScriptedLLMClient.sequence(Reply.text("not json at all"))
+        LLMClientZ(client)
+          .completeStructured(testConversation, invoiceSchema)
+          .flip
+          .map(error =>
+            assertTrue(error match {
+              case e: ValidationError => e.field == "structured_output"
+              case _                  => false
+            })
+          )
+      },
+      test("completeStructured requests the schema as a JSON-schema response format (#4564)") {
+        val client = ScriptedLLMClient.sequence(Reply.text("""{"vendor":"Acme","amount":1.0}"""))
+        for {
+          _ <- LLMClientZ(client).completeStructured(testConversation, invoiceSchema)
+        } yield assertTrue(
+          client.lastCall.exists(_.options.responseFormat.exists(_.isInstanceOf[ResponseFormat.JsonSchema]))
+        )
+      },
+      test("completeStructured interrupts the underlying call when the fiber is interrupted (#4564)") {
+        val started      = new java.util.concurrent.CountDownLatch(1)
+        val sawInterrupt = new java.util.concurrent.atomic.AtomicBoolean(false)
+        val client = new LLMClient {
+          def complete(c: Conversation, o: CompletionOptions): Result[Completion] = {
+            started.countDown()
+            sawInterrupt.set(Fixtures.parkUntilInterrupted())
+            Left(SimpleError("interrupted"))
+          }
+          def streamComplete(c: Conversation, o: CompletionOptions)(
+            onChunk: StreamedChunk => Unit
+          ): Result[Completion] = Right(testCompletion)
+          def contextWindow: Int     = 4096
+          def reserveCompletion: Int = 256
+        }
+        for {
+          fiber <- LLMClientZ(client).completeStructured(testConversation, invoiceSchema).fork
+          awaited <- ZIO
+            .attemptBlocking(started.await(Fixtures.DeadlineSeconds, java.util.concurrent.TimeUnit.SECONDS))
+            .orDie
+          interrupted <- fiber.interrupt.timeout(zio.Duration.fromSeconds(Fixtures.PromptSeconds))
+        } yield assertTrue(awaited) && assertTrue(interrupted.isDefined) && assertTrue(sawInterrupt.get())
       }
     ) @@ TestAspect.timeout(120.seconds)
 }

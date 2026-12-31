@@ -1,6 +1,6 @@
 # llm4s-observability-otel
 
-OpenTelemetry tracing backend for LLM4S. Exports spans via OTLP/gRPC to any OpenTelemetry
+OpenTelemetry tracing backend for LLM4S. Exports spans via OTLP, over gRPC or HTTP, to any OpenTelemetry
 collector - Jaeger, Grafana Tempo, Datadog and similar APM backends.
 
 ## Quick Start
@@ -29,7 +29,11 @@ Read from the `llm4s.tracing.opentelemetry` block (see
 |---|---|---|
 | `serviceName` | `OTEL_SERVICE_NAME` | `"llm4s-agent"` - attached to every span as `service.name` |
 | `endpoint` | `OTEL_EXPORTER_OTLP_ENDPOINT` | `"http://localhost:4317"` |
+| `protocol` | `OTEL_EXPORTER_OTLP_PROTOCOL` | `"grpc"`; `"http/protobuf"` for OTLP over HTTP |
 | `headers` | not bound by environment (see below) | none |
+
+With `http/protobuf`, set `endpoint` too, to the full URL: `http://localhost:4318/v1/traces`. The
+OpenTelemetry SDK appends `/v1/traces` to `OTEL_EXPORTER_OTLP_ENDPOINT`; llm4s uses it as given.
 
 `headers` sends additional HTTP headers with every OTLP export request - for example an
 authentication token for a hosted collector. It is not read from `OTEL_EXPORTER_OTLP_HEADERS`;

@@ -3,7 +3,7 @@ package org.llm4s.rag
 import org.llm4s.types.ProviderModelTypes.{ BaseUrl, ModelName, ProviderId }
 import org.llm4s.chunking.{ ChunkMetadata, ChunkerFactory, DocumentChunk, DocumentChunker }
 import org.llm4s.error.Safety
-import org.llm4s.error.{ ConfigurationError, LLMError, ProcessingError, ValidationError }
+import org.llm4s.error.{ ConfigurationError, ContextError, LLMError, ProcessingError, ValidationError }
 import org.llm4s.security.Secret
 import org.llm4s.knowledgegraph.{ DocumentProvenance, Edge }
 import org.llm4s.knowledgegraph.extraction.{ DocumentSource, MultiDocumentGraphBuilder, SourceTrackedGraph }
@@ -2471,7 +2471,7 @@ final class RAG private (
     if (contexts.isEmpty) Right(noContextResult(question, queryOptions, meter))
     else
       for {
-        selection  <- answerSelection(client, question, history, contexts, options)
+        selection  <- answerSelection(client, question, history, contexts, options, queryOptions.filter)
         completion <- meter.answering(client.complete(selection.conversation, options))
       } yield answerResult(question, selection, meter)(completion)
 
@@ -2500,7 +2500,7 @@ final class RAG private (
       } yield noContextResult(question, queryOptions, meter)
     else
       for {
-        selection  <- answerSelection(client, question, history, contexts, options)
+        selection  <- answerSelection(client, question, history, contexts, options, queryOptions.filter)
         _          <- Safety.safely(onContexts(selection.sent))
         completion <- meter.answering(client.streamComplete(selection.conversation, options)(onChunk))
       } yield answerResult(question, selection, meter)(completion)
@@ -2538,24 +2538,47 @@ final class RAG private (
 
   /**
    * The system prompt, the conversation so far, and the question with the numbered, fenced contexts that an answer is
-   * generated from: repeats dropped, and the lowest-ranked dropped until the prompt fits its budget (#3024).
+   * generated from: widened to their neighbours when [[RAGAnswerContext.expansion]] is on (#4641), read with the
+   * query's `filter`, then with repeats dropped, and the lowest-ranked dropped until the prompt fits its budget (#3024).
+   * Expansion never fails an answer: when the neighbours cannot be read, or the widened passages leave not even the
+   * first inside the budget, the chunks as found are used, with a warning.
    */
   private def answerSelection(
     client: LLMClient,
     question: String,
     history: Seq[Message],
     contexts: Seq[RAGSearchResult],
-    options: CompletionOptions
-  ): Result[AnswerContexts.Selection] =
-    AnswerContexts.select(
-      config.answerContext,
-      config.systemPrompt.getOrElse(AnswerContexts.DefaultSystemPrompt),
-      history,
-      question,
-      contexts,
-      client,
-      options
-    )
+    options: CompletionOptions,
+    filter: Option[MetadataFilter]
+  ): Result[AnswerContexts.Selection] = {
+    def selectFrom(candidates: Seq[RAGSearchResult]) =
+      AnswerContexts.select(
+        config.answerContext,
+        config.systemPrompt.getOrElse(AnswerContexts.DefaultSystemPrompt),
+        history,
+        question,
+        candidates,
+        client,
+        options
+      )
+    val widened = ContextWindows
+      .expand(contexts, config.answerContext.expansion, filter, hybridSearcher.vectorStore)
+      .fold(
+        error => {
+          RAG.logger
+            .warn(s"context expansion: the neighbours could not be read; using the chunks as found: ${error.message}")
+          contexts
+        },
+        identity
+      )
+    selectFrom(widened) match {
+      // a budget the widened passages overrun, but the chunks as found may fit
+      case Left(_: ContextError) if widened != contexts =>
+        RAG.logger.warn("context expansion: the widened passages exceed the token budget; using the chunks as found")
+        selectFrom(contexts)
+      case other => other
+    }
+  }
 
   /**
    * The question to search with: `question` itself, or, with a non-empty history and a question condenser configured,
@@ -2745,7 +2768,7 @@ object RAG {
     resolveRerankerConfig: () => Result[Option[RerankProviderConfig]],
     existingSearcher: Option[HybridSearcher],
     cohereReranker: RerankProviderConfig => Reranker = defaultCohereReranker
-  ): Result[RAG] = {
+  ): Result[RAG] = ContextWindows.checked(config).flatMap { _ =>
     val chunker = createChunker(config, embeddingClient, embeddingModelConfig)
     // a test's searcher is the pipeline's to close, as before
     existingSearcher.fold(createBackend(config))(s => Right(Backend(s, () => s.close()))).flatMap { backend =>

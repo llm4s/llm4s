@@ -9,6 +9,15 @@ import org.llm4s.syntax.toResult
 /**
  * Demonstrates the basic usage of the Workspace class
  */
+final case class DemoSettings(
+  workspaceDir: Option[String] = None,
+  image: Option[String] = None,
+  tag: Option[String] = None,
+  repo: String = ContainerisedWorkspaceDemo.DefaultRepo,
+  port: Int = ContainerisedWorkspaceDemo.DefaultPort,
+  help: Boolean = false
+)
+
 object ContainerisedWorkspaceDemo {
   private val logger = LoggerFactory.getLogger(getClass)
 
@@ -45,31 +54,67 @@ object ContainerisedWorkspaceDemo {
         |""".stripMargin
     )
 
-  private def parseArgs(args: Array[String]): Map[String, String] = {
-    val m = scala.collection.mutable.Map.empty[String, String]
-    var i = 0
-    while (i < args.length) {
-      val a = args(i)
-      if (a == "-h" || a == "--help") { m += ("help" -> "true"); i += 1 }
-      else if (a.startsWith("--") && a.contains("=")) {
-        val idx = a.indexOf('='); m += (a.substring(2, idx) -> a.substring(idx + 1)); i += 1
-      } else if (a.startsWith("--") && i + 1 < args.length && !args(i + 1).startsWith("--")) {
-        m += (a.substring(2) -> args(i + 1)); i += 2
-      } else i += 1
+  private[workspace] val DefaultRepo = "llm4s/workspace-runner"
+  private[workspace] val DefaultPort = 8080
+
+  private[workspace] def parseArgs(args: List[String]): Either[String, DemoSettings] = {
+    @scala.annotation.tailrec
+    def loop(rest: List[String], settings: DemoSettings): Either[String, DemoSettings] = rest match {
+      case Nil                       => Right(settings)
+      case ("-h" | "--help") :: tail => loop(tail, settings.copy(help = true))
+      case arg :: tail if arg.startsWith("--") =>
+        val eq                     = arg.indexOf('=')
+        val name                   = if (eq >= 0) arg.substring(2, eq) else arg.substring(2)
+        val inline: Option[String] = if (eq >= 0) Some(arg.substring(eq + 1)) else None
+        val valueAndRest: Either[String, (String, List[String])] = inline match {
+          case Some(value) => Right((value, tail))
+          case None =>
+            tail match {
+              case value :: remaining if !value.startsWith("--") => Right((value, remaining))
+              case _                                             => Left(s"--$name needs a value.")
+            }
+        }
+        valueAndRest match {
+          case Left(message) => Left(message)
+          case Right((value, remaining)) =>
+            val updated: Either[String, DemoSettings] = name match {
+              case "workspace" => Right(settings.copy(workspaceDir = Some(value)))
+              case "image"     => Right(settings.copy(image = Some(value)))
+              case "tag"       => Right(settings.copy(tag = Some(value)))
+              case "repo"      => Right(settings.copy(repo = value))
+              case "port" =>
+                value.toIntOption.filter(p => p >= 1 && p <= 65535) match {
+                  case Some(port) => Right(settings.copy(port = port))
+                  case None       => Left(s"--port must be a whole number from 1 to 65535, not '$value'.")
+                }
+              case other => Left(s"unknown argument '--$other'.")
+            }
+            updated match {
+              case Left(message) => Left(message)
+              case Right(next)   => loop(remaining, next)
+            }
+        }
+      case arg :: _ => Left(s"unknown argument '$arg'.")
     }
-    m.toMap
+    loop(args, DemoSettings())
   }
 
   def main(args: Array[String]): Unit = {
-    val parsed = parseArgs(args)
-    if (parsed.contains("help")) { usage(); return }
+    val settings = parseArgs(args.toList) match {
+      case Right(s) => s
+      case Left(message) =>
+        println(s"Error: $message\n")
+        usage()
+        return
+    }
+    if (settings.help) { usage(); return }
 
     val defaultWorkspace = System.getProperty("user.home") + "/workspace-demo"
-    val workspaceDir     = parsed.getOrElse("workspace", defaultWorkspace)
-    val imageOpt         = parsed.get("image")
-    val tagOpt           = parsed.get("tag")
-    val repo             = parsed.getOrElse("repo", "llm4s/workspace-runner")
-    val hostPort         = parsed.get("port").flatMap(s => scala.util.Try(s.toInt).toOption).getOrElse(8080)
+    val workspaceDir     = settings.workspaceDir.getOrElse(defaultWorkspace)
+    val imageOpt         = settings.image
+    val tagOpt           = settings.tag
+    val repo             = settings.repo
+    val hostPort         = settings.port
 
     val imageName =
       if (imageOpt.isDefined) imageOpt.get

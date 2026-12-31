@@ -176,6 +176,17 @@ enough), with the latest 10 user and assistant messages; a failed call fails the
 blank reply searches with the question asked. `questionCondenser((question, history) -> ...)` takes your own function;
 a `null` or blank return searches with the question asked.
 
+## Rewrite the query
+
+Query transformers run before the query is embedded and searched, on both `search` and `ask`. Give the builder your
+own named function, for example `queryTransformer("expand", query -> query.replace("JVM", "Java Virtual Machine"))`,
+or append the built-in rewriter with `llmQueryRewriter(client)` to ask a chat model for a more precise query.
+
+Each transformer receives the result of the previous one, in the order added. A function that returns `null` or a
+blank string leaves its input query unchanged; an exception fails the query (kind `OTHER`). A missing argument
+to either builder method is a failed build of kind `VALIDATION`. With a question condenser, transformers run
+on the condensed question. See [Query Transformers](rag-query-transformers) for the underlying Scala pipeline.
+
 ## Stream an answer
 
 `askStream` answers as `ask` does, but streams the answer to a listener as the model generates it, so a chat UI can

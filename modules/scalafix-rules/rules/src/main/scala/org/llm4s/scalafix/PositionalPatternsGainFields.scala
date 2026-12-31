@@ -76,6 +76,7 @@ object PositionalPatternsGainFields {
     "org/llm4s/agent/harness/memory/MemoryRecall"               -> 4,
     "org/llm4s/agent/harness/memory/MemoryConsolidation"        -> 3,
     "org/llm4s/rag/RAGConfig"                                   -> 35,
+    "org/llm4s/rag/RAGAnswerContext"                            -> 5,
     "org/llm4s/rag/loader/DirectoryLoader"                      -> 9,
     "org/llm4s/rag/RAGAnswerResult"                             -> 8,
     "org/llm4s/chunking/ChunkMetadata"                          -> 7,
@@ -137,6 +138,7 @@ object PositionalPatternsGainFields {
     "org/llm4s/vectorstore/PgKeywordIndex.Config"               -> 10,
     "org/llm4s/vectorstore/SQLiteKeywordIndex.Config"           -> 3,
     "org/llm4s/llmconnect/config/LangfuseConfig"                -> 8,
+    "org/llm4s/llmconnect/config/OpenTelemetryConfig"           -> 5,
     "org/llm4s/shared/ExecuteCommandResponse"                   -> 7,
     "org/llm4s/shared/GetWorkspaceInfoResponse"                 -> 6,
     "org/llm4s/shared/WorkspaceSandboxConfig"                   -> 15
@@ -244,7 +246,7 @@ object PositionalPatternsGainFields {
    * `maxQueryDepth`, `maxCompositeSteps` and `maxPaths` (#2974), `maxEntities`, `maxPropertyChars` and
    * `maxContextTokens` (#2975) and `maxNodeCitations` and `maxEdgeCitations` (#2979), and `GraphRAGConfig`
    * `routeToHybrid` (#3336) and `summaryConcurrency` and `summaryStore` (#2981), and, in the modules outside the
-   * frozen tier (mcp, image, speech, knowledgegraph, knowledgegraph-neo4j, rag, observability, workspace-shared), `MCPTool` `outputSchema`, `MCPServerConfig` `onToolChange` and `toolPrefix`, `MCPServerOptions` `allowedHosts`, `allowedOrigins`, `sessionIdleTimeout`, `maxSessions` and `instructions` (#4353), `StdioTransport` `env`, `workingDirectory` and `inheritEnvironment`, `SSETransport` `http`, `StreamableHTTPTransport` `http`, `GeneratedImage` `quality` and `usage`, `ImageRateLimitError` `retryAfter` (#4569), `imagegeneration.OpenAIConfig` `apiKeyProvider`, `HuggingFaceConfig` `apiKeyProvider`, `StabilityAIConfig` `apiKeyProvider`, `StableDiffusionConfig` `apiKeyProvider`, `OpenAIVisionConfig` `maxOutputTokens` and `apiKeyProvider`, `AnthropicVisionConfig` `maxOutputTokens` and `apiKeyProvider`, `GeminiVisionConfig` `maxOutputTokens` and `apiKeyProvider`, `ImageAnalysisResult` `usage`, `STTConfig` `apiKeyProvider`, `TTSConfig` `apiKeyProvider`, `ExtractionConfig` `maxChunkChars`, `maxDisambiguationCandidates` and `disambiguationBatchSize`, `SourceTrackedGraph` `propertyConflicts`, `GraphQuery.FindPath` `direction`, `GraphQueryResult` `missingNodeIds`, `GraphHybridSearchResult` `communities`, `Neo4jGraphStore.Config` `connectionTimeout`, `CrawlerConfig` `maxCrawlDelay`, `SyncStats` `failed` and `failures`, `BenchmarkRunnerOptions` `maxConcurrentExperiments` and `evaluatorOptions`, `MigrationStats` `vectorsSkipped`, `SearchIndex.PgConfig` `keywordSearch` and `PgKeywordIndex.Config` `url` and `searchOptions` (#4291), `SQLiteKeywordIndex.Config` `tokenizer`, `LangfuseConfig` `captureContent`, `ExecuteCommandResponse` `outOfMemory`, `GetWorkspaceInfoResponse` `protocolVersion` and `runnerVersion`, `WorkspaceSandboxConfig` `trustedLaunchers`, `readExecPaths`, `inheritedVariables`, `maxConcurrentCommands`, `commandMemoryBytes`, `commandPidsLimit` and `commandCpus`. Three of these also changed a field in place, which no `_` mends: `GeminiVisionConfig`'s two timeouts became `FiniteDuration`s and `ImageAnalysisResult.confidence` an `Option` (#3147), and `MigrationStats.defaultCollectionId` was renamed `collectionId`. 0.7.0 had the same arities, so
+   * frozen tier (mcp, image, speech, knowledgegraph, knowledgegraph-neo4j, rag, observability, workspace-shared), `MCPTool` `outputSchema`, `MCPServerConfig` `onToolChange` and `toolPrefix`, `MCPServerOptions` `allowedHosts`, `allowedOrigins`, `sessionIdleTimeout`, `maxSessions` and `instructions` (#4353), `StdioTransport` `env`, `workingDirectory` and `inheritEnvironment`, `SSETransport` `http`, `StreamableHTTPTransport` `http`, `GeneratedImage` `quality` and `usage`, `ImageRateLimitError` `retryAfter` (#4569), `imagegeneration.OpenAIConfig` `apiKeyProvider`, `HuggingFaceConfig` `apiKeyProvider`, `StabilityAIConfig` `apiKeyProvider`, `StableDiffusionConfig` `apiKeyProvider`, `OpenAIVisionConfig` `maxOutputTokens` and `apiKeyProvider`, `AnthropicVisionConfig` `maxOutputTokens` and `apiKeyProvider`, `GeminiVisionConfig` `maxOutputTokens` and `apiKeyProvider`, `ImageAnalysisResult` `usage`, `STTConfig` `apiKeyProvider`, `TTSConfig` `apiKeyProvider`, `ExtractionConfig` `maxChunkChars`, `maxDisambiguationCandidates` and `disambiguationBatchSize`, `SourceTrackedGraph` `propertyConflicts`, `GraphQuery.FindPath` `direction`, `GraphQueryResult` `missingNodeIds`, `GraphHybridSearchResult` `communities`, `Neo4jGraphStore.Config` `connectionTimeout`, `CrawlerConfig` `maxCrawlDelay`, `SyncStats` `failed` and `failures`, `BenchmarkRunnerOptions` `maxConcurrentExperiments` and `evaluatorOptions`, `MigrationStats` `vectorsSkipped`, `SearchIndex.PgConfig` `keywordSearch` and `PgKeywordIndex.Config` `url` and `searchOptions` (#4291), `SQLiteKeywordIndex.Config` `tokenizer`, `LangfuseConfig` `captureContent`, `OpenTelemetryConfig` `protocol` (#4573), `ExecuteCommandResponse` `outOfMemory`, `GetWorkspaceInfoResponse` `protocolVersion` and `runnerVersion`, `WorkspaceSandboxConfig` `trustedLaunchers`, `readExecPaths`, `inheritedVariables`, `maxConcurrentCommands`, `commandMemoryBytes`, `commandPidsLimit` and `commandCpus`. Three of these also changed a field in place, which no `_` mends: `GeminiVisionConfig`'s two timeouts became `FiniteDuration`s and `ImageAnalysisResult.confidence` an `Option` (#3147), and `MigrationStats.defaultCollectionId` was renamed `collectionId`. 0.7.0 had the same arities, so
    * [[Llm4sMigrateFrom_0_7]] and [[Llm4sMigrateFrom_1_0]] both run this map.
    */
   val arity10: Map[String, (Int, Int)] = toCurrent(
@@ -325,6 +327,7 @@ object PositionalPatternsGainFields {
       "org/llm4s/vectorstore/PgKeywordIndex.Config"               -> 8,
       "org/llm4s/vectorstore/SQLiteKeywordIndex.Config"           -> 2,
       "org/llm4s/llmconnect/config/LangfuseConfig"                -> 7,
+      "org/llm4s/llmconnect/config/OpenTelemetryConfig"           -> 4,
       "org/llm4s/shared/ExecuteCommandResponse"                   -> 6,
       "org/llm4s/shared/GetWorkspaceInfoResponse"                 -> 4,
       "org/llm4s/shared/WorkspaceSandboxConfig"                   -> 8
@@ -341,6 +344,7 @@ object PositionalPatternsGainFields {
       "org/llm4s/agent/agui/AguiInput"              -> 8,
       "org/llm4s/agent/agui/AguiOptions"            -> 10,
       "org/llm4s/mcp/MCPServerOptions"              -> 10,
+      "org/llm4s/rag/RAGAnswerContext"              -> 4,
       "org/llm4s/rag/RAGConfig"                     -> 34,
       "org/llm4s/vectorstore/PgKeywordIndex.Config" -> 9
     )

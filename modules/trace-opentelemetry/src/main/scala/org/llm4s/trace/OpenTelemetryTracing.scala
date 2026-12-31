@@ -5,6 +5,7 @@ import io.opentelemetry.api.common.AttributeKey
 import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.api.trace.{ Span, SpanContext, SpanKind, StatusCode, TraceFlags, TraceState, Tracer }
 import io.opentelemetry.context.Context
+import io.opentelemetry.exporter.otlp.http.trace.OtlpHttpSpanExporter
 import io.opentelemetry.exporter.otlp.trace.OtlpGrpcSpanExporter
 import io.opentelemetry.sdk.OpenTelemetrySdk
 import io.opentelemetry.sdk.resources.Resource
@@ -22,7 +23,9 @@ import org.llm4s.llmconnect.model.{
 }
 import org.llm4s.types.ProviderModelTypes.ProviderId
 import org.llm4s.types.Result
+import org.slf4j.LoggerFactory
 
+import java.net.URI
 import java.time.Instant
 import java.util.concurrent.TimeUnit
 import scala.concurrent.duration.FiniteDuration
@@ -30,7 +33,7 @@ import scala.jdk.CollectionConverters.*
 import scala.util.Try
 
 /**
- * Exports trace events as OpenTelemetry spans over OTLP/gRPC.
+ * Exports trace events as OpenTelemetry spans over OTLP/gRPC, or OTLP/HTTP with `protocol = "http/protobuf"` (#4573).
  *
  * An event placed in a trace ([[TraceEvent.span]], design 4.58) becomes a span with exactly the placement's ids: its
  * trace and span id, its parent - which may be a remote parent, a span another process exported - its start time and,
@@ -60,22 +63,21 @@ class OpenTelemetryTracing private[trace] (
 ) extends Tracing
     with TraceScrubbing.ScrubsKnownSecrets {
 
-  def this(serviceName: String, endpoint: String, headers: Map[String, String], captureContent: Boolean = false) =
+  def this(
+    serviceName: String,
+    endpoint: String,
+    headers: Map[String, String],
+    captureContent: Boolean = false,
+    protocol: String = OpenTelemetryConfig.GrpcProtocol
+  ) =
     this(
       serviceName,
-      _ => {
-        val spanExporterBuilder = OtlpGrpcSpanExporter
-          .builder()
-          .setEndpoint(endpoint)
-        headers.foreach { case (k, v) =>
-          spanExporterBuilder.addHeader(k, v)
-        }
+      _ =>
         BatchSpanProcessor
-          .builder(spanExporterBuilder.build())
+          .builder(OpenTelemetryTracing.otlpExporter(protocol, endpoint, headers))
           .setMaxExportBatchSize(512)
           .setScheduleDelay(5, TimeUnit.SECONDS)
-          .build()
-      },
+          .build(),
       captureContent
     )
 
@@ -113,7 +115,7 @@ class OpenTelemetryTracing private[trace] (
   // Log initialization failure if any
   initializationResult match {
     case Left(error) =>
-      org.slf4j.LoggerFactory.getLogger(getClass).error("Failed to initialize OpenTelemetry tracing", error)
+      LoggerFactory.getLogger(getClass).error("Failed to initialize OpenTelemetry tracing", error)
     case Right(_) => // Successfully initialized
   }
 
@@ -697,8 +699,37 @@ object OpenTelemetryTracing {
    */
   val SemconvVersion: String = "1.37.0"
 
+  private val logger = LoggerFactory.getLogger(classOf[OpenTelemetryTracing])
+
   /** The schema URL of [[SemconvVersion]], set on the tracer. */
   val SemconvSchemaUrl: String = s"https://opentelemetry.io/schemas/$SemconvVersion"
+
+  /**
+   * The exporter for `protocol`. Called while the SDK starts, where a throw becomes the tracing's
+   * `initializationFailure`: an unknown protocol is reported as an endpoint the exporter cannot parse is.
+   * An HTTP endpoint with no path is only warned about, since a proxy may accept spans at its root.
+   */
+  private[trace] def otlpExporter(protocol: String, endpoint: String, headers: Map[String, String]): SpanExporter =
+    OpenTelemetryConfig.checkedProtocol(protocol) match {
+      case Right(OpenTelemetryConfig.HttpProtobufProtocol) =>
+        val builder = OtlpHttpSpanExporter.builder().setEndpoint(endpoint)
+        if (hasNoPath(endpoint)) logger.warn(NoPathWarning)
+        headers.foreach { case (k, v) => builder.addHeader(k, v) }
+        builder.build()
+      case Right(_) =>
+        val builder = OtlpGrpcSpanExporter.builder().setEndpoint(endpoint)
+        headers.foreach { case (k, v) => builder.addHeader(k, v) }
+        builder.build()
+      case Left(error) => throw new IllegalArgumentException(error.message)
+    }
+
+  // The endpoint is left out: it may hold a credential.
+  private val NoPathWarning =
+    "llm4s.tracing.opentelemetry.endpoint has no path, so with protocol http/protobuf spans are posted to '/', which " +
+      "most collectors refuse. Set it to the full URL, for example http://localhost:4318/v1/traces"
+
+  private def hasNoPath(endpoint: String): Boolean =
+    Try(new URI(endpoint)).toOption.exists(uri => Option(uri.getPath).forall(path => path.isEmpty || path == "/"))
 
   /** A tracing that hands each span, as it ends, to `exporter`: for tests that read the spans back. */
   private[trace] def exportingTo(
@@ -739,6 +770,7 @@ object OpenTelemetryTracing {
       serviceName = config.serviceName,
       endpoint = config.endpoint,
       headers = config.headers,
-      captureContent = config.captureContent
+      captureContent = config.captureContent,
+      protocol = config.protocol
     )
 }

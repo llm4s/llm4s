@@ -50,11 +50,13 @@ object RedisVectorStoreConfigLoader {
     algorithm: Option[String],
     distanceMetric: Option[String],
     dimensions: Option[Int],
+    m: Option[Int],
+    efConstruction: Option[Int],
     timeout: Option[FiniteDuration]
   )
 
   implicit private val settingsReader: PureConfigReader[Settings] =
-    PureConfigReader.forProduct12(
+    PureConfigReader.forProduct14(
       "host",
       "port",
       "tls",
@@ -66,6 +68,8 @@ object RedisVectorStoreConfigLoader {
       "algorithm",
       "distanceMetric",
       "dimensions",
+      "m",
+      "efConstruction",
       "timeout"
     )(Settings.apply)
 
@@ -78,7 +82,8 @@ object RedisVectorStoreConfigLoader {
   def load(source: ConfigSource): Result[RedisConfig] = {
     val at = source.at(Section)
     val settings: Result[Settings] =
-      if (at.value().isLeft) Right(Settings(None, None, None, None, None, None, None, None, None, None, None, None))
+      if (at.value().isLeft)
+        Right(Settings(None, None, None, None, None, None, None, None, None, None, None, None, None, None))
       else
         at.load[Settings]
           .left
@@ -121,6 +126,8 @@ object RedisVectorStoreConfigLoader {
         algorithm = algorithm,
         distanceMetric = metric,
         dimensions = s.dimensions,
+        m = s.m,
+        efConstruction = s.efConstruction,
         timeout = s.timeout.getOrElse(RedisConfig.DefaultTimeout)
       ).validate.left.map(e => ConfigurationError(s"$Section: ${e.message}"))
     } yield config

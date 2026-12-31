@@ -55,6 +55,20 @@ class AssistantSessionsSpec extends AnyFlatSpec with Matchers {
     agent.processInput(s"/load ${second.stripPrefix("Session saved as: ")}", withContent(dir)).isRight shouldBe true
   }
 
+  it should "load a title saved with quotes, with or without them" in {
+    val dir   = Files.createTempDirectory("assistant-quoted")
+    val agent = assistant(dir)
+    agent.processInput("/save \"My Chat\"", withContent(dir)).map(_._2) shouldBe Right("Session saved as: My Chat")
+    Seq("/load \"My Chat\"", "/load My Chat").foreach { load =>
+      withClue(load)(agent.processInput(load, withContent(dir)).map(_._2.contains("restored")) shouldBe Right(true))
+    }
+  }
+
+  it should "run a command that has leading spaces instead of calling the model" in {
+    val dir = Files.createTempDirectory("assistant-spaces")
+    assistant(dir).processInput("  /save notes", withContent(dir)).map(_._2) shouldBe Right("Session saved as: notes")
+  }
+
   "/quit" should "end the loop in any case and with words after it, and nothing else should" in {
     val agent = assistant(Files.createTempDirectory("assistant-quit"))
     Seq("/quit", "/QUIT", "/quit now", "  /Quit  ").foreach(i => withClue(i)(agent.isQuit(i) shouldBe true))

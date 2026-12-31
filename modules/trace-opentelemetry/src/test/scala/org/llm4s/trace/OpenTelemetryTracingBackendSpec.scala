@@ -1,8 +1,14 @@
 package org.llm4s.trace
 
+import ch.qos.logback.classic.{ Level, Logger as LogbackLogger }
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.read.ListAppender
+import io.opentelemetry.exporter.otlp.http.trace.OtlpHttpSpanExporter
+import io.opentelemetry.exporter.otlp.trace.OtlpGrpcSpanExporter
 import io.opentelemetry.sdk.common.CompletableResultCode
 import io.opentelemetry.sdk.trace.`export`.SpanExporter
 import io.opentelemetry.sdk.trace.data.SpanData
+import org.llm4s.error.ConfigurationError
 import org.llm4s.types.ProviderModelTypes.ModelName
 import org.llm4s.llmconnect.config.{ OpenTelemetryConfig, TracingSettings }
 import org.llm4s.llmconnect.model.{ TokenUsage, ToolCallId, UsageSummary, UserMessage }
@@ -10,6 +16,9 @@ import org.llm4s.trace.spi.TracingBackends
 import org.scalatest.EitherValues
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
+import org.slf4j.LoggerFactory
+
+import scala.jdk.CollectionConverters.*
 
 /**
  * Proves this module registers itself for `TracingMode.Named("opentelemetry")` through
@@ -67,7 +76,65 @@ class OpenTelemetryTracingBackendSpec extends AnyWordSpec with Matchers with Eit
     }
   }
 
+  "OpenTelemetryTracingBackend.create" should {
+
+    def create(protocol: String) =
+      new OpenTelemetryTracingBackend().create(settings.withExtras(settings.extras + ("protocol" -> protocol)))
+
+    "refuse an unknown protocol, naming the setting and the accepted values (#4573)" in {
+      Seq("http/json", "http", "grpcs").foreach { unknown =>
+        val error = create(unknown).left.value
+        error shouldBe a[ConfigurationError]
+        error.message shouldBe
+          s"llm4s.tracing.opentelemetry.protocol is '$unknown': it must be 'grpc' or 'http/protobuf'"
+      }
+    }
+
+    "accept both protocols" in {
+      Seq("grpc", "HTTP/PROTOBUF").foreach(known => create(known).value.close())
+    }
+  }
+
   "OpenTelemetryTracing" should {
+
+    "build the exporter its protocol names, with the endpoint and headers (#4573)" in {
+      val headers = Map("Authorization" -> "Bearer t", "X-Team" -> "search")
+
+      val grpc = OpenTelemetryTracing.otlpExporter("grpc", "http://collector:4317", headers)
+      grpc shouldBe an[OtlpGrpcSpanExporter]
+      val http = OpenTelemetryTracing.otlpExporter("http/protobuf", "http://collector:4318/v1/traces", headers)
+      http shouldBe an[OtlpHttpSpanExporter]
+
+      // an exporter prints its endpoint and header names, with the header values hidden
+      grpc.toString should include("http://collector:4317")
+      http.toString should include("http://collector:4318/v1/traces")
+      Seq(grpc, http).foreach { exporter =>
+        exporter.toString should include("Authorization=")
+        exporter.toString should include("X-Team=")
+        exporter.shutdown()
+      }
+    }
+
+    "warn once at startup when http/protobuf is given an endpoint with no path (#4573)" in {
+      Seq("http://user:s3cret@collector:4318", "http://user:s3cret@collector:4318/").foreach { endpoint =>
+        val warnings = warningsStarting("http/protobuf", endpoint)
+        warnings should have size 1
+        warnings.head should include("llm4s.tracing.opentelemetry.endpoint")
+        (warnings.head should not).include("s3cret")
+      }
+    }
+
+    "not warn about an endpoint with a path, or over grpc, which takes none" in {
+      warningsStarting("http/protobuf", "http://collector:4318/v1/traces") shouldBe empty
+      warningsStarting("grpc", "http://collector:4317") shouldBe empty
+    }
+
+    "not start with an unknown protocol set in code, and say so on each event (#4573)" in {
+      val tracing = OpenTelemetryTracing.from(OpenTelemetryConfig(protocol = "http/json"))
+      tracing.initializationFailure.map(_.getMessage).getOrElse(fail("it started")) should include("http/json")
+      tracing.traceEvent(TraceEvent.CustomEvent("x", ujson.Obj())).isLeft shouldBe true
+      tracing.close()
+    }
 
     "map an ended agent run to an invoke_agent span" in {
       val tracing = inMemory()
@@ -157,6 +224,16 @@ class OpenTelemetryTracingBackendSpec extends AnyWordSpec with Matchers with Eit
       tracing.close()
     }
   }
+
+  /** What a tracing with `protocol` and `endpoint` logs at WARN or above while it starts. */
+  private def warningsStarting(protocol: String, endpoint: String): List[String] =
+    val logger   = LoggerFactory.getLogger(classOf[OpenTelemetryTracing]).asInstanceOf[LogbackLogger]
+    val appender = new ListAppender[ILoggingEvent]()
+    appender.start()
+    logger.addAppender(appender)
+    OpenTelemetryTracing.from(OpenTelemetryConfig(endpoint = endpoint, protocol = protocol)).close()
+    logger.detachAppender(appender)
+    appender.list.asScala.toList.filter(_.getLevel.isGreaterOrEqual(Level.WARN)).map(_.getFormattedMessage)
 
   private def key(name: String) = io.opentelemetry.api.common.AttributeKey.stringKey(name)
 

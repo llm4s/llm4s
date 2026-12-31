@@ -147,6 +147,23 @@ pick() {
   if [ "$got" = "$want" ]; then ok "$1"; else bad "$1" "expected: $want; got: $got"; fi
 }
 touchp() { mkdir -p "$(dirname "$1")" && echo x >> "$1"; }
+
+# Check the second graph pass independently of module selection.
+graph_pass() {
+  change "$3"
+  local got
+  got="$(cd "$repo" && CI_FULL="${4:-}" scripts/ci-changes.sh HEAD^1 HEAD 2>/dev/null | grep '^graph_determinism=' || true)"
+  if [ "$got" = "graph_determinism=$2" ]; then ok "$1"; else bad "$1" "got: $got"; fi
+}
+graph_pass 'source changes skip the second graph pass' false "touchp modules/core/src/main/scala/Graph.scala"
+graph_pass 'the ci:full label runs the second graph pass for source changes' true "touchp modules/core/src/main/scala/Graph.scala" label
+graph_pass 'unreadable merge-group labels run the second graph pass' true "touchp modules/core/src/main/scala/Graph.scala" unknown
+graph_pass 'docs and changelog skip the second graph pass' false "touchp docs/guide/x.md; touchp changelog.d/core/1.md"
+graph_pass 'build.sbt runs the second graph pass' true "echo '// change' >> build.sbt"
+graph_pass 'project files run the second graph pass' true "touchp project/NewPlugin.scala"
+graph_pass 'unknown paths run the second graph pass' true "touchp unexpected/file"
+graph_pass 'mixed source and build changes run the second graph pass' true "touchp modules/core/src/main/scala/Graph.scala; touchp project/NewPlugin.scala"
+graph_pass 'an empty diff runs the second graph pass' true ":"
 ALL_BUT_WS='code docs integration windows consumers spring performance other'
 # what the graph decides: windows, consumers (javaApi, springBootStarter here), spring (the starter, boot4),
 # performance (core, agent) and other (TEST_MODULES: samples, it and boot4 here) follow the projects a change reaches
@@ -350,7 +367,8 @@ label='--all: no decisions, every module, the legs in full'
 (cd "$repo" && scripts/ci-changes.sh --all "a push run" > "$WORK/sel.out" 2>/dev/null)
 got="$(summary "$WORK/sel.out")"
 if [ "$got" = "modules=ALL legs=ALL full=true" ] && ! grep -qE "^($(echo "$ORDER" | tr ' ' '|'))=" "$WORK/sel.out" &&
-   [ "$(grep -c '' "$WORK/sel.out")" = 3 ]; then ok "$label"; else bad "$label" "$got; $(cat "$WORK/sel.out")"; fi
+   grep -qx 'graph_determinism=true' "$WORK/sel.out" &&
+   [ "$(grep -c '' "$WORK/sel.out")" = 4 ]; then ok "$label"; else bad "$label" "$got; $(cat "$WORK/sel.out")"; fi
 
 # The rule on this repository's own graph and legs.
 real() { # real <label> <ruby condition on `sel` (selected ids), `legs` (rows) and `full` (legs file rows)> <command>
@@ -662,6 +680,9 @@ if out="$(ruby -ryaml -e '
     q["if"] == "github.event_name == '"'"'push'"'"' && github.ref == '"'"'refs/heads/main'"'"'" &&
     q["run"].to_s.include?("scripts/merge-queue-tested.sh") && step.dig("env", "QUEUE_TESTED") == "${{ steps.queue.outputs.tested }}"
   errs << "the changes job cannot read the queue runs (actions: read)" unless ch.dig("permissions", "actions") == "read"
+  errs << "changes does not expose the graph determinism decision" unless ch.dig("outputs", "graph_determinism") == "${{ steps.diff.outputs.graph_determinism }}"
+  graph_step = jobs["quick-checks"]["steps"].find { |s| s["name"] == "Check the CI project graph is up to date" }
+  errs << "Quick Checks does not read the graph determinism decision" unless graph_step&.dig("env", "GRAPH_DETERMINISM") == "${{ needs.changes.outputs.graph_determinism }}"
   errs << "Quick Checks does not skip a push the queue tested" unless jobs["quick-checks"]["if"].to_s.include?("needs.changes.outputs.queued != '"'"'true'"'"'")
   names.each do |n|
     errs << "changes has no output #{n}" unless ch.dig("outputs", n) == "${{ steps.diff.outputs.#{n} }}"

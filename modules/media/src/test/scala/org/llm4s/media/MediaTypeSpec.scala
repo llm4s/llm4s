@@ -105,6 +105,28 @@ class MediaTypeSpec extends AnyFlatSpec with Matchers {
     MediaType.imageFromPath("https://x/y.png?sig=a") shouldBe Some(MediaType.Png)
   }
 
+  it should "not read a URL's host as a file name" in {
+    MediaType.fromPath("https://example.md") shouldBe None
+    MediaType.fromPath("https://example.md?page=2") shouldBe None
+    MediaType.fromPath("https://example.md#top") shouldBe None
+    MediaType.fromPath("https://user@cdn.example.png") shouldBe None
+    MediaType.fromPath("https://example.md/notes.md") shouldBe Some(MediaType.Markdown)
+    MediaType.fromPath("https://example.com:8080/a.png") shouldBe Some(MediaType.Png)
+    MediaType.fromPath("file:///tmp/photo.png") shouldBe Some(MediaType.Png)
+  }
+
+  it should "not read the host of a URL with no scheme as a file name" in {
+    MediaType.fromPath("//example.md") shouldBe None
+    MediaType.fromPath("//cdn.example.com/a.png?v=1") shouldBe Some(MediaType.Png)
+  }
+
+  it should "not take a URL inside a path or query for the URL's own host" in {
+    MediaType.fromPath("/img/photo.png?src=https://cdn.x.com/raw") shouldBe Some(MediaType.Png)
+    MediaType.fromPath("/img/photo.png?next=https://x.com/b.gif") shouldBe Some(MediaType.Png)
+    MediaType.fromPath("/img/photo.png#https://x.com/b.gif") shouldBe Some(MediaType.Png)
+    MediaType.fromPath("/proxy/https://example.md") shouldBe Some(MediaType.Markdown)
+  }
+
   it should "preserve literal query and fragment characters in a local path" in {
     MediaType.fromPath("/tmp/photo#1.png") shouldBe Some(MediaType.Png)
   }

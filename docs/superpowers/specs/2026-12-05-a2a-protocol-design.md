@@ -301,10 +301,29 @@ object A2aSse:
 | Slice | Delivers |
 |---|---|
 | **A1** (this) | The module and its checklist; the card; JSON-RPC handling; `SendMessage`, `SendStreamingMessage`, `GetTask`, `CancelTask`; input-required and resume; tenancy; offline specs. |
-| **A2** queue and durability | `returnImmediately` (in process first, built; the queue later: decision 3) and `SubscribeToTask` over `RunSubmitter` (a task as a queue entry, cancel as `RunSubmitter.cancel`, durable-fidelity streaming); a durable task store (task id to thread and entry), which `ListTasks` (built on the in-memory store, paged by the time of a task's last status) then reads; `historyLength` read from the thread. |
+| **A2** queue and durability | `returnImmediately` (in process first, built; the queue later: decision 3) and `SubscribeToTask` (on the in-memory store first, built: the task, then its answer and status; with no text deltas, specification 3.5.2, every stream of a task gets the same events, is not met yet) over `RunSubmitter` (a task as a queue entry, cancel as `RunSubmitter.cancel`, durable-fidelity streaming); a durable task store (task id to thread and entry), which `ListTasks` (built on the in-memory store, paged by the time of a task's last status) then reads; `historyLength` read from the thread. |
 | **A3** client side | A remote A2A agent as a tool (`A2aTool`: a message in, the artifact's text out) and as a subagent; its card fetched and validated; its failures as `GraphError`s (unreachable and `FAILED` a tool error the model sees, `REJECTED` a refusal, `INPUT_REQUIRED` a question raised in the calling thread, cancel propagated as `CancelTask`); the wire model made public. |
 | **A4** example and auth | `POST /a2a` and the well-known card in `modules/deploy-service` (built); the card's `securitySchemes` and `securityRequirements` (built); the `A2A-Version` header (`VersionNotSupported` for anything but 1.0; built); the parity row moved to *Supported*. |
 | **A5** the rest | Push notifications; file parts (`raw`, `url`) as media content parts; extensions; the REST binding. |
+
+## Slice A3, first step: the client
+
+`A2aClient` (built) is what `A2aTool` will stand on: card, send, stream, cancel. It answers no question of the remote
+agent, signs in nowhere (`AUTH_REQUIRED` is an error) and refuses an endpoint for one tenant.
+
+- **The card is untrusted, and credentials follow it.** The endpoint it names must be https (or loopback) and on the
+  origin the card came from, unless the application allows another. This is Google ADK's rule; the A2A SDKs use the URL
+  as it is.
+- **Limits of its own.** Core's client gives up after 10 seconds without a byte, less than the 15 seconds between a
+  server's keep-alives. There is a short limit for the card, `GetTask` and `CancelTask`, one for the silence in a stream,
+  and one for the call.
+- **A lost stream is never an answer.** The client asks for the task once with `GetTask`; an unfinished one is an error
+  that names its state and id, not retryable, since the message was received. Following it further needs
+  `SubscribeToTask` (A2).
+- **An interrupt cancels.** That is how llm4s cancels work. Core's client sends nothing from an interrupted thread, so
+  `CancelTask` has a thread of its own and a short limit.
+- **The wire model stays `private[a2a]`.** `A2aAnswer`, `A2aUpdate`, `A2aTaskState` and `A2aError` are what a caller
+  needs of it.
 
 ## Prior art
 

@@ -17,9 +17,10 @@ import scala.util.Try
  * component. Every property is required, as `completeStructured` sends schemas strictly.
  *
  * Reading is strict too: a missing or `null` field that is not an `Optional`, a value of the wrong JSON type, a
- * fraction or an out-of-range number for an integer, and an enum name that is not a constant each fail with a message
- * naming the field's path (`items[2].sku`). Extra fields are ignored. Numbers pass through a `double`, so a `long`
- * above 2^53 is rounded; ask for large identifiers as `String`s.
+ * fraction or an out-of-range number for an integer, a number too large for a `float` (which would otherwise arrive as
+ * `Infinity`), and an enum name that is not a constant each fail with a message naming the field's path
+ * (`items[2].sku`). Extra fields are ignored. Numbers pass through a `double`, so a `long` above 2^53 is rounded; ask
+ * for large identifiers as `String`s.
  */
 private[javaapi] object JavaRecords {
 
@@ -71,9 +72,9 @@ private[javaapi] object JavaRecords {
         json.strOpt.toRight(mismatch(path, "a string", json))
       case c: Class[?] if isInteger(c) => readInteger(c, json, path)
       case c: Class[?] if isNumber(c) =>
-        json.numOpt
-          .toRight(mismatch(path, "a number", json))
-          .map(d => if (c == classOf[Float] || c == classOf[java.lang.Float]) d.toFloat else d)
+        json.numOpt.toRight(mismatch(path, "a number", json)).flatMap { d =>
+          if (c == classOf[Float] || c == classOf[java.lang.Float]) readFloat(d, path) else Right(d)
+        }
       case c: Class[?] if isBoolean(c) => json.boolOpt.toRight(mismatch(path, "a boolean", json))
       case c: Class[?] if c.isEnum =>
         json.strOpt.toRight(mismatch(path, "a string", json)).flatMap { name =>
@@ -117,6 +118,16 @@ private[javaapi] object JavaRecords {
         }
     }
 
+  /**
+   * A JSON number as a `float`. A double is wider than a float, so a number beyond the float range would become
+   * `Infinity` rather than the number the model sent; that one is refused. A number just past `Float.MaxValue`
+   * still rounds to it, as any other double rounds to the nearest float.
+   */
+  private def readFloat(d: Double, path: String): Either[String, Any] = {
+    val f = d.toFloat
+    if (f.isInfinite) Left(s"${label(path)}: $d is not a number that fits a float") else Right(f)
+  }
+
   private def readInteger(c: Class[?], json: ujson.Value, path: String): Either[String, Any] = {
     val (min, max, box) = Integers(c)
     json.numOpt.toRight(mismatch(path, "an integer", json)).flatMap { d =>
@@ -128,8 +139,10 @@ private[javaapi] object JavaRecords {
 
   /** Each integer type, primitive and boxed: its range, and how a whole `double` becomes one. */
   private val Integers: Map[Class[?], (Double, Double, Double => Any)] = {
-    val int: (Double, Double, Double => Any)   = (Int.MinValue.toDouble, Int.MaxValue.toDouble, _.toInt)
-    val long: (Double, Double, Double => Any)  = (Long.MinValue.toDouble, Long.MaxValue.toDouble, _.toLong)
+    val int: (Double, Double, Double => Any) = (Int.MinValue.toDouble, Int.MaxValue.toDouble, _.toInt)
+    // `Long.MaxValue.toDouble` is 2^63, one past the largest `Long`, so the top is the double below it
+    val long: (Double, Double, Double => Any) =
+      (Long.MinValue.toDouble, Math.nextDown(-Long.MinValue.toDouble), _.toLong)
     val short: (Double, Double, Double => Any) = (Short.MinValue.toDouble, Short.MaxValue.toDouble, _.toShort)
     val byte: (Double, Double, Double => Any)  = (Byte.MinValue.toDouble, Byte.MaxValue.toDouble, _.toByte)
     Map(

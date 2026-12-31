@@ -248,6 +248,18 @@
       "defaultValue": 50
     },
     {
+      "name": "llm4s.agent.timeout",
+      "type": "java.time.Duration",
+      "sourceType": "org.llm4s.spring.AgentProperties",
+      "description": "Maximum duration of one agent turn. Must be positive when set."
+    },
+    {
+      "name": "llm4s.agent.max-tokens",
+      "type": "java.lang.Long",
+      "sourceType": "org.llm4s.spring.AgentProperties",
+      "description": "Maximum number of tokens one agent turn may consume. Must be at least 1 when set."
+    },
+    {
       "name": "llm4s.default-provider",
       "type": "java.lang.String",
       "description": "The name of the llm4s.providers.<name> section the starter uses. Each section sets provider (a provider id such as gemini, azure, bedrock or openai-compatible), model and, as the provider needs, api-key, base-url and the provider's own keys."

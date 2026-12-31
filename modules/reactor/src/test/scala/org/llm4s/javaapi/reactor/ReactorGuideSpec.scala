@@ -1,7 +1,7 @@
 package org.llm4s.javaapi.reactor
 
 import org.llm4s.error.{ CancelledError, RateLimitError, ServiceError }
-import org.llm4s.javaapi.{ GuideDocs, JLlmClient, Llm4s }
+import org.llm4s.javaapi.{ GuideDocs, JAgentResult, JLlmClient, Llm4s }
 import org.llm4s.javaapi.StreamFixtures.*
 import org.llm4s.javaapi.rag.{ JRag, RagFakes }
 import org.llm4s.llmconnect.model.StreamedChunk
@@ -59,7 +59,7 @@ class ReactorGuideSpec extends AnyWordSpec with Matchers {
 
     "all be in ReactorGuideSnippets.java, so javac compiles each one" in {
       val blocks = blocksIn("java")
-      blocks should have size 5
+      blocks should have size 6
       blocks.foreach { block =>
         withClue(s"This block of $GuideFile is not in ReactorGuideSnippets.java:\n$block\n") {
           snippets should include(squash(block))
@@ -110,6 +110,11 @@ class ReactorGuideSpec extends AnyWordSpec with Matchers {
           s"[refund-policy]${System.lineSeparator}Within 14 days.${System.lineSeparator}"
         answer shouldBe "Within 14 days."
       } finally rag.close()
+    }
+
+    "stream an agent turn and return its result" in {
+      val result: JAgentResult = ReactorGuideSnippets.agentTurn(jAgentOf(answering("agent answer"))())
+      result.answer().orElse("") shouldBe "agent answer"
     }
 
     "react to each kind of failure" in {
