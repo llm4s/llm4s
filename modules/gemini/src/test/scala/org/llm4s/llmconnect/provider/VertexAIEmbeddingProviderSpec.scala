@@ -238,6 +238,21 @@ class VertexAIEmbeddingProviderSpec extends AnyFlatSpec with Matchers {
     providerFor(charsOnly).embed(EmbeddingRequest(Seq("a"), modelCfg005)).toOption.get.usage shouldBe None
   }
 
+  it should "log a warning without logging the text when statistics.truncated is true" in {
+    val secretInput = "SENSITIVE-LONG-TEXT-DO-NOT-LOG"
+    val raw =
+      """{"predictions":[{"embeddings":{"values":[0.1,0.2],"statistics":{"truncated":true,"token_count":2048}}}]}"""
+    val (res, lines) = EchoedCredentials.logged(
+      providerFor(new RecordingHttp((_, _) => HttpResponse(200, raw, Map.empty)))
+        .embed(EmbeddingRequest(Seq(secretInput), modelCfg005))
+    )
+    res.toOption.get.embeddings shouldBe Seq(Vector(0.1, 0.2))
+    res.toOption.get.usage shouldBe Some(EmbeddingUsage(promptTokens = 2048, totalTokens = 2048))
+    val warnings = lines.filter(_.contains("truncated"))
+    warnings should not be empty
+    warnings.foreach(w => (w should not).include(secretInput))
+  }
+
   it should "return a parse error on count mismatch, missing fields, or invalid JSON" in {
     val short = new RecordingHttp((_, _) => ok(Seq(Seq(0.1))))
     providerFor(short).embed(EmbeddingRequest(Seq("a", "b"), modelCfg005)).left.toOption.get shouldBe an[EmbeddingError]
@@ -276,16 +291,49 @@ class VertexAIEmbeddingProviderSpec extends AnyFlatSpec with Matchers {
     h251.textsOf(1).size shouldBe 1
   }
 
-  it should "send one input text per request for gemini-embedding-001, preserve order, and sum usage" in {
-    val texts = (1 to 3).map(i => s"t$i")
-    val http  = new RecordingHttp((_, sent) => ok(vectorsFor(sent), sent.map(_ => Some(5))))
-    val res =
-      providerFor(http, cfg(model = "gemini-embedding-001")).embed(EmbeddingRequest(texts, modelCfgGem)).toOption.get
+  it should "split fewer than 250 long texts at the 20,000 estimated-token limit using UTF-8 bytes, preserving order and usage" in {
+    VertexAIEmbeddingProvider.MaxEstimatedTokensPerRequest shouldBe 20000
+    // 4 texts of 6,000 ASCII bytes each -> 3 fit in the first request (18,000 <= 20,000), 1 in the second
+    val texts = (1 to 4).map(i => s"$i" + "a" * 5999)
+    val http = new RecordingHttp((_, sent) => ok(sent.map(t => Seq(t.head.asDigit.toDouble)), sent.map(_ => Some(100))))
+    val res  = providerFor(http).embed(EmbeddingRequest(texts, modelCfg005)).toOption.get
 
-    http.requests.size shouldBe 3
-    (0 until 3).foreach(i => http.textsOf(i).size shouldBe 1)
-    res.embeddings.map(_.head) shouldBe Seq(1.0, 2.0, 3.0)
-    res.usage shouldBe Some(EmbeddingUsage(promptTokens = 15, totalTokens = 15))
+    http.requests.size shouldBe 2
+    http.textsOf(0).size shouldBe 3
+    http.textsOf(1).size shouldBe 1
+    res.embeddings.map(_.head) shouldBe Seq(1.0, 2.0, 3.0, 4.0)
+    res.usage shouldBe Some(EmbeddingUsage(promptTokens = 400, totalTokens = 400))
+
+    // Multi-byte UTF-8: 4,000 chars of 'é' are 8,000 bytes each, so 3 texts (24,000 bytes) split into 2 + 1
+    val utf8Texts = (1 to 3).map(_ => "é" * 4000)
+    val utf8Http  = new RecordingHttp((_, sent) => ok(sent.zipWithIndex.map { case (_, i) => Seq(i.toDouble) }))
+    providerFor(utf8Http).embed(EmbeddingRequest(utf8Texts, modelCfg005)).isRight shouldBe true
+    utf8Http.requests.size shouldBe 2
+    utf8Http.textsOf(0).size shouldBe 2
+    utf8Http.textsOf(1).size shouldBe 1
+
+    // A single text over 20,000 bytes still goes out in its own request rather than being dropped or looping
+    val huge     = "x" * 21000
+    val hugeHttp = new RecordingHttp((_, sent) => ok(sent.map(_ => Seq(9.0))))
+    val hugeRes  = providerFor(hugeHttp).embed(EmbeddingRequest(Seq(huge), modelCfg005)).toOption.get
+    hugeHttp.requests.size shouldBe 1
+    hugeRes.embeddings shouldBe Seq(Vector(9.0))
+  }
+
+  it should "send one input text per request for every gemini-embedding-* model, preserve order, and sum usage" in {
+    Seq("gemini-embedding-001", "gemini-embedding-2").foreach { model =>
+      val texts = (1 to 3).map(i => s"t$i")
+      val http  = new RecordingHttp((_, sent) => ok(vectorsFor(sent), sent.map(_ => Some(5))))
+      val mCfg  = if (model == "gemini-embedding-001") modelCfgGem else EmbeddingModelConfig(ModelName(model), 3072)
+      val res   = providerFor(http, cfg(model = model)).embed(EmbeddingRequest(texts, mCfg)).toOption.get
+
+      withClue(model) {
+        http.requests.size shouldBe 3
+        (0 until 3).foreach(i => http.textsOf(i).size shouldBe 1)
+        res.embeddings.map(_.head) shouldBe Seq(1.0, 2.0, 3.0)
+        res.usage shouldBe Some(EmbeddingUsage(promptTokens = 15, totalTokens = 15))
+      }
+    }
   }
 
   it should "stop at the first failing batch and fail the whole call" in {

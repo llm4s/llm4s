@@ -94,5 +94,6 @@ llm4s.embeddings {
 ```
 
 See [Google Gemini — Vertex AI Embeddings](gemini#vertex-ai-embeddings) for the full key table,
-`VertexAITaskType` values, batch limits (`1` for `gemini-embedding-001`, `250` for multi-instance models),
+`outputDimensionality` note, `VertexAITaskType` values, batch limits (`1` for `gemini-embedding-*`,
+`250` for multi-instance models, and 20,000 estimated tokens per request), truncation warnings,
 and usage reporting from `statistics.token_count`.

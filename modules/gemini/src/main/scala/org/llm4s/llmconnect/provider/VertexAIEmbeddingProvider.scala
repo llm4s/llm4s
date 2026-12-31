@@ -85,14 +85,18 @@ object VertexAITaskType:
  * with HTTP 401 is invalidated and the request retried once with a fresh token, matching [[VertexAIClient]].
  *
  * Batching follows Vertex AI's documented online prediction limits:
- *  - `gemini-embedding-001` accepts only 1 input text per request on Vertex AI.
+ *  - `gemini-embedding-*` models (such as `gemini-embedding-001`; Google does not document a higher batch limit
+ *    for `gemini-embedding-2`) are sent 1 input text per request.
  *  - Other text embedding models (e.g. `text-embedding-005`, `text-multilingual-embedding-002`) accept up
  *    to [[MaxTextsPerRequest]] (250) input texts per request.
+ *  - Every request is also capped at [[MaxEstimatedTokensPerRequest]] (20,000) estimated input tokens, using
+ *    each text's UTF-8 byte length as a conservative upper bound (since llm4s has no Vertex tokenizer).
  *
  * Larger inputs are split into sequential requests, results are concatenated in input order, and token
  * usage is summed from `predictions[].embeddings.statistics.token_count`. If any prediction omits
  * `statistics.token_count`, `EmbeddingResponse.usage` is left `None` rather than fabricated (for example
- * from `metadata.billableCharacterCount`).
+ * from `metadata.billableCharacterCount`). Vertex AI truncates individual inputs at 2,048 tokens and reports
+ * `statistics.truncated`; a warning is logged (without the input text) when `true`.
  *
  * Official API reference:
  * [[https://cloud.google.com/vertex-ai/generative-ai/docs/embeddings/get-text-embeddings]]
@@ -120,6 +124,12 @@ object VertexAIEmbeddingProvider extends EmbeddingProviderDescriptor {
 
   /** Maximum input texts per online `:predict` request for multi-instance models such as `text-embedding-005`. */
   val MaxTextsPerRequest: Int = 250
+
+  /**
+   * Vertex AI's maximum combined input tokens per `:predict` request. Since llm4s has no Vertex tokenizer,
+   * [[batchInputs]] estimates each text's tokens conservatively using its UTF-8 byte length.
+   */
+  val MaxEstimatedTokensPerRequest: Int = 20000
 
   /** Default request timeout, matching [[VertexAIClient.DefaultRequestTimeout]]. */
   val DefaultTimeout: FiniteDuration = 120.seconds
@@ -157,10 +167,36 @@ object VertexAIEmbeddingProvider extends EmbeddingProviderDescriptor {
    * Maximum number of texts accepted in one `:predict` request for `model`.
    *
    * Per Google Cloud docs, `gemini-embedding-001` allows only 1 input text per online prediction request on
-   * Vertex AI; `text-embedding-005` and `text-multilingual-embedding-002` accept up to [[MaxTextsPerRequest]] (250).
+   * Vertex AI, and `gemini-embedding-2` has no documented multi-text limit, so every `gemini-embedding-*`
+   * model is sent 1 text per request. Other models (e.g. `text-embedding-005`, `text-multilingual-embedding-002`)
+   * accept up to [[MaxTextsPerRequest]] (250).
    */
   private[provider] def batchSizeFor(model: String): Int =
-    if (model == "gemini-embedding-001") 1 else MaxTextsPerRequest
+    if (model.startsWith("gemini-embedding-")) 1 else MaxTextsPerRequest
+
+  /**
+   * Splits `texts` into sequential request batches respecting both [[batchSizeFor]] and
+   * [[MaxEstimatedTokensPerRequest]] (using UTF-8 byte length as an upper bound for token count).
+   * A single text that exceeds [[MaxEstimatedTokensPerRequest]] is sent alone in its own batch.
+   */
+  private[provider] def batchInputs(texts: Seq[String], model: String): Vector[Seq[String]] = {
+    val maxTexts = batchSizeFor(model)
+    val batches  = Vector.newBuilder[Seq[String]]
+    var current  = Vector.empty[String]
+    var tokens   = 0L
+    texts.foreach { text =>
+      val cost = text.getBytes(StandardCharsets.UTF_8).length.toLong
+      if (current.nonEmpty && (current.size >= maxTexts || tokens + cost > MaxEstimatedTokensPerRequest)) {
+        batches += current
+        current = Vector.empty
+        tokens = 0L
+      }
+      current :+= text
+      tokens += cost
+    }
+    if (current.nonEmpty) batches += current
+    batches.result()
+  }
 
   /**
    * Regional Vertex AI REST base URL: `https://aiplatform.googleapis.com/v1` for `global`, else
@@ -286,22 +322,26 @@ object VertexAIEmbeddingProvider extends EmbeddingProviderDescriptor {
           .map(_ => BaseUrl(url.asUrl.stripSuffix("/")))
     }
 
-  private def parseBatch(body: String, expected: Int): Batch = {
+  private def parseBatch(body: String, expected: Int, model: String): Batch = {
     val json        = ujson.read(body)
     val predictions = json("predictions").arr
     if (predictions.size != expected)
       throw new IllegalStateException(
         s"expected $expected embeddings for $expected inputs but received ${predictions.size}"
       )
-    val parsed = predictions.map { pred =>
+    val parsed = predictions.zipWithIndex.map { case (pred, idx) =>
       val emb    = pred("embeddings").obj
       val values = emb.getOrElse("values", throw new IllegalStateException("prediction has no embeddings.values")).arr
       val vector = values.map(_.num).toVector
+      val stats  = emb.get("statistics").flatMap(_.objOpt)
+      if (stats.flatMap(_.get("truncated")).flatMap(_.boolOpt).contains(true))
+        logger.warn(
+          s"[VertexAIEmbeddingProvider] Input ${idx + 1} of $expected was truncated by Vertex AI " +
+            s"for model=$model (2,048-token input limit)"
+        )
       // Vertex AI returns token counts per prediction under embeddings.statistics.token_count.
       // Protobuf JSON may serialize numeric fields as int or float; read safely via numOpt.
-      val tokenCount = emb
-        .get("statistics")
-        .flatMap(_.objOpt)
+      val tokenCount = stats
         .flatMap(_.get("token_count"))
         .flatMap(_.numOpt)
         .map(_.toInt)
@@ -405,7 +445,7 @@ object VertexAIEmbeddingProvider extends EmbeddingProviderDescriptor {
           if (input.isEmpty) Right(EmbeddingResponse(embeddings = Seq.empty, metadata = metadata))
           else {
             val url     = s"$baseUrl/projects/$projectId/locations/$location/publishers/google/models/$model:predict"
-            val batches = input.grouped(batchSizeFor(model)).toVector
+            val batches = batchInputs(input, model)
             batches
               .foldLeft[Result[Vector[Batch]]](Right(Vector.empty))((done, texts) =>
                 done.flatMap(acc => sendBatch(url, model, texts, taskType).map(acc :+ _))
@@ -444,7 +484,7 @@ object VertexAIEmbeddingProvider extends EmbeddingProviderDescriptor {
 
           postWithToken(url, payload.render()).flatMap { response =>
             if (response.statusCode == 200)
-              Try(parseBatch(response.body, texts.size)).toEither.left.map { ex =>
+              Try(parseBatch(response.body, texts.size, model)).toEither.left.map { ex =>
                 logger.error(s"[VertexAIEmbeddingProvider] Parse error: ${ex.getMessage}")
                 EmbeddingError(
                   code = None,
