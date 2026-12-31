@@ -96,6 +96,20 @@ class ZioChatServerSpec extends AnyFlatSpec with Matchers {
     withClue("the provider call was never interrupted: ")(provider.interrupted.getCount shouldBe 0L)
   }
 
+  it should "accept a 200 KB message, which the server's own limit would refuse without request streaming" in {
+    val message        = "a" * 200000
+    val (status, body) = unsafeRun(serving(ServerSettings.fakeClient).flatMap(chat(_, "/chat", message)))
+    status shouldBe 200
+    ujson.read(body)("answer").str shouldBe s"You said: $message"
+  }
+
+  it should "answer 413 with the PayloadTooLarge JSON for a message over the module's one-megabyte limit" in {
+    val message        = "a" * 1100000
+    val (status, body) = unsafeRun(serving(ServerSettings.fakeClient).flatMap(chat(_, "/chat", message)))
+    status shouldBe 413
+    ujson.read(body)("error")("type").str shouldBe "PayloadTooLarge"
+  }
+
   /** Streams one chunk, then parks until its thread is interrupted - which only cancelling the run does. */
   final private class ParksAfterFirstChunk extends LLMClient {
     val interrupted = new CountDownLatch(1)

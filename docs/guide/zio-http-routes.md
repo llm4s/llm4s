@@ -40,11 +40,16 @@ artifact comes with. It serves nothing by itself: you mount the routes on the se
 ```scala
 import org.llm4s.zio.LLMClientZ
 import org.llm4s.ziohttp.ChatRoutes
+import zio.Scope
 import zio.http.Server
 
 for {
   chatAgent <- LLMClientZ(client).agent("chat")(_.withStreaming()) // client: any org.llm4s.llmconnect.LLMClient
-  _         <- Server.install(new ChatRoutes(chatAgent).routes)   // mount it under any prefix you like
+  // `enableRequestStreaming`: without it the server refuses a body of about 100 KiB or more itself, before the
+  // routes see it. Mount the routes under any prefix you like.
+  _ <- Server
+         .install(new ChatRoutes(chatAgent).routes)
+         .provideSomeLayer[Scope](Server.defaultWith(_.enableRequestStreaming))
 } yield ()
 ```
 
@@ -56,9 +61,12 @@ to. A comment is sent every `heartbeat` (15 seconds by default) so a proxy does 
 that has gone away cancels the run.
 
 Both take `{"message": "..."}`; a body that is not JSON, has no `message`, or has a blank one is a `400` without calling
-the model. A body over `maxBodyBytes` (one megabyte by default) is a `413`. An error that is not about the request itself
-- a provider that refused the server's credentials, a connection that failed - reaches the caller as a fixed sentence
-for its status, never as the provider's own text; pass `onError` to `ChatRoutes` to log the error itself.
+the model. A body over `maxBodyBytes` (one megabyte by default) is a `413` with a `PayloadTooLarge` body. The server's
+own limit applies first: with request streaming off, ZIO HTTP refuses a body of about 100 KiB or more before a route
+sees it, as a `413` with no body at all, which is why the block above turns streaming on; with it on, the routes read
+the body and answer that `413` themselves. An error that is not about the request itself - a provider that refused the
+server's credentials, a connection that failed - reaches the caller as a fixed sentence for its status, never as the
+provider's own text; pass `onError` to `ChatRoutes` to log the error itself.
 
 The routes have no authentication of their own, and none of the above is a substitute for it. Mount them behind your
 application's own middleware, so the same authentication, authorisation and rate limiting that guard your other routes

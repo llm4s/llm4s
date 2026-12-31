@@ -27,7 +27,10 @@ import java.nio.charset.StandardCharsets
  *
  * @param agent        the agent a turn runs on
  * @param heartbeat    how often an idle stream sends a comment
- * @param maxBodyBytes the largest request body the routes read
+ * @param maxBodyBytes the largest request body the routes read. The server's own limit applies first: ZIO HTTP
+ *                     refuses a body of about 100 KiB or more before a route sees it unless the server has request
+ *                     streaming on (`Server.Config#enableRequestStreaming`), so a server that wants this limit to
+ *                     decide must turn it on.
  * @param onError      called with every error a response or an `error` event reports, before it is written: the
  *                     operator logs the error itself here, while the caller reads only the fixed sentence of its
  *                     status. The default writes it to standard error.
