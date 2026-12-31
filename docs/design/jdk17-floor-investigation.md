@@ -12,25 +12,25 @@ The requested artifact set is:
 
 | sbt / Gradle project | Published Maven artifact (`org.llm4s`) | Notes |
 |---|---|---|
-| `media` (`build.sbt:959`) | `llm4s-media_3` | `core` depends on it (`build.sbt:1069`) |
-| `core` (`build.sbt:1066`) | `llm4s-core_3` | Frozen (MiMa) |
-| `openai` (`build.sbt:2033`) | `llm4s-openai_3` | Frozen (MiMa) |
-| `openaiCompatible` (`build.sbt:1668`) | `llm4s-openai-compatible_3` | Frozen (MiMa) |
-| `anthropic` (`build.sbt:1641`) | `llm4s-anthropic_3` | Frozen (MiMa) |
-| `gemini` (`build.sbt:1616`) | `llm4s-gemini_3` | Frozen (MiMa) |
-| `ollama` (`build.sbt:1588`) | `llm4s-ollama_3` | Frozen (MiMa) |
-| `voyage` (`build.sbt:1696`) | `llm4s-voyage_3` | Provider module |
-| `bedrock` (`build.sbt:1721`) | `llm4s-bedrock_3` | Provider module |
-| `jina` (`build.sbt:1747`) | `llm4s-jina_3` | Provider module |
-| `jev` (`build.sbt:1771`) | `llm4s-jev_3` | Provider module |
-| `cohere` (`build.sbt:1794`) | `llm4s-cohere_3` | Provider module |
-| `watsonx` (`build.sbt:1818`) | `llm4s-watsonx_3` | Provider module |
-| `perplexity` (`build.sbt:1842`) | `llm4s-perplexity_3` | Provider module |
-| `jlama` (`build.sbt:1865`) | `llm4s-jlama_3` | Local inference provider |
-| `azureIdentity` (`build.sbt:2063`) | `llm4s-azure-identity_3` | Azure Entra ID auth module |
-| `agent` (`build.sbt:2719`) | `llm4s-agent_3` | Frozen (MiMa); depends on Ox |
-| `javaApi` (`build.sbt:3366`) | `llm4s-java-api_3` | Depends on `core` and `agent` (providers optional) |
-| `springBootStarter` (`build.sbt:3451`) | `llm4s-spring-boot-starter_3` | Depends on `javaApi` (`boot4` subproject is unpublished) |
+| `media` | `llm4s-media_3` | `core` depends on it |
+| `core` | `llm4s-core_3` | Frozen (MiMa) |
+| `openai` | `llm4s-openai_3` | Frozen (MiMa) |
+| `openaiCompatible` | `llm4s-openai-compatible_3` | Frozen (MiMa) |
+| `anthropic` | `llm4s-anthropic_3` | Frozen (MiMa) |
+| `gemini` | `llm4s-gemini_3` | Frozen (MiMa) |
+| `ollama` | `llm4s-ollama_3` | Frozen (MiMa) |
+| `voyage` | `llm4s-voyage_3` | Provider module |
+| `bedrock` | `llm4s-bedrock_3` | Provider module |
+| `jina` | `llm4s-jina_3` | Provider module |
+| `jev` | `llm4s-jev_3` | Provider module |
+| `cohere` | `llm4s-cohere_3` | Provider module |
+| `watsonx` | `llm4s-watsonx_3` | Provider module |
+| `perplexity` | `llm4s-perplexity_3` | Provider module |
+| `jlama` | `llm4s-jlama_3` | Local inference provider |
+| `azureIdentity` | `llm4s-azure-identity_3` | Azure Entra ID auth module |
+| `agent` | `llm4s-agent_3` | Frozen (MiMa); depends on Ox |
+| `javaApi` | `llm4s-java-api_3` | Depends on `core` and `agent` (providers optional) |
+| `springBootStarter` | `llm4s-spring-boot-starter_3` | Depends on `javaApi` (`boot4` subproject is unpublished) |
 | `modules/kotlin-api` (Gradle) | `llm4s-kotlin-api` | No `_3` suffix; depends on `llm4s-java-api_3` |
 
 ## Recommendation
@@ -39,8 +39,8 @@ The requested artifact set is:
 
 Every Java, Kotlin, and Spring Boot entry point (`llm4s-java-api_3`, `llm4s-spring-boot-starter_3`, and `llm4s-kotlin-api`) depends unconditionally on `llm4s-agent_3`. Three facts drive the decision:
 
-1. **`llm4s-agent_3` is hard-blocked on Ox and Jox JDK 21 bytecode.** `com.softwaremill.ox:core_3:1.0.9` and its transitive dependency `com.softwaremill.jox:channels:1.1.2` are both class-file major version 65 (JDK 21), and `modules/agent/src/main` contains 28 virtual-thread call sites plus 4 Ox call sites.
-2. **Even below `agent`, there are Java 21 virtual-thread calls in `core`, `openai`, `java-api`, and `kotlin-api`.** In `src/main` across the target modules there are **38** virtual-thread call sites and **4** Ox call sites (42 total), plus **91** virtual-thread call sites and **1** Ox reference in `src/test`.
+1. **`llm4s-agent_3` is hard-blocked on Ox and Jox JDK 21 bytecode.** `com.softwaremill.ox:core_3:1.0.9` and its transitive dependency `com.softwaremill.jox:channels:1.1.2` are both class-file major version 65 (JDK 21), and `modules/agent/src/main` contains 28 virtual-thread call sites, 5 `Thread.join(Duration)` (JDK 19) call sites, and 4 Ox call sites.
+2. **Even below `agent`, there are Java 21 virtual-thread calls in `core`, `openai`, `java-api`, and `kotlin-api`.** In `src/main` across the target modules there are **38** virtual-thread call sites, **5** `Thread.join(Duration)` call sites, and **4** Ox call sites (47 total), plus **91** virtual-thread call sites, **20** `Thread.join(Duration)` call sites, and **1** Ox reference in `src/test`.
 3. **The repository explicitly promises virtual-thread behaviour and already rejected a split floor.** [docs/guide/java-threading-and-cancellation.md](../guide/java-threading-and-cancellation.md) documents virtual threads and non-pinning behaviour verified on JDK 21 (checked by `ThreadingModelSpec`), and [docs/reference/v1-scope.md](../reference/v1-scope.md) records the prior rejection in [#1493](https://github.com/llm4s/llm4s/issues/1493).
 
 A narrower **chat-only subset** (`media`, `core`, and every provider module except `jlama`) has only **3** virtual-thread call sites in `src/main` and no Ox dependency. That subset is technically feasible at medium effort, but it does **not** help `java-api`, `spring-boot-starter`, or `kotlin-api` users unless `llm4s-java-api_3` is split into a chat-only artifact without `llm4s-agent_3`.
@@ -55,6 +55,7 @@ Only `src/main` sources in the target modules are listed in the table below. Com
 | `Thread.ofVirtual()` | [ToolExecutor.scala:126](../../modules/core/src/main/scala/org/llm4s/toolapi/ToolExecutor.scala) | 1 (`core`) | Yes — dedicated per-call thread for safe interrupt/timeout handling |
 | `Thread.ofVirtual()` | [OpenAIClient.scala:1715](../../modules/openai/src/main/scala/org/llm4s/llmconnect/provider/OpenAIClient.scala) | 1 (`openai`) | Incidental — identity-token file read executor |
 | `Thread.ofVirtual()` | `modules/agent/src/main/scala/org/llm4s/agent/graph/` (`EventHub.scala`: 2, `GraphBuilder.scala`: 1, `GraphRuntime.scala`: 4, `InMemoryLiveRelay.scala`: 1, `RelayPublisher.scala`: 3, `RunHandle.scala`: 4) and `service/` (`AgentWorker.scala`: 6, `RunScheduler.scala`: 1, `RunSubmitter.scala`: 2, `WebhookDispatcher.scala`: 4) | 28 (`agent`) | Yes — core run loop, task execution, claim heartbeats, relay, worker, scheduler, and webhook dispatch |
+| `Thread.join(Duration)` (JDK 19) | [EventHub.scala:1098](../../modules/agent/src/main/scala/org/llm4s/agent/graph/EventHub.scala), [GraphRuntime.scala:2514](../../modules/agent/src/main/scala/org/llm4s/agent/graph/GraphRuntime.scala), [AgentWorker.scala:203](../../modules/agent/src/main/scala/org/llm4s/agent/service/AgentWorker.scala), [RunScheduler.scala:206](../../modules/agent/src/main/scala/org/llm4s/agent/service/RunScheduler.scala), [WebhookDispatcher.scala:150](../../modules/agent/src/main/scala/org/llm4s/agent/service/WebhookDispatcher.scala) | 5 (`agent`) | No — straightforward to replace with `Thread.join(millis)` (as [ToolExecutor.scala:150](../../modules/core/src/main/scala/org/llm4s/toolapi/ToolExecutor.scala) already does) |
 | Ox structured concurrency (`ox.parLimit`, `ox.supervised`, `ox.forkCancellable`, `ox.timeoutOption`) | [GraphBuilder.scala:272](../../modules/agent/src/main/scala/org/llm4s/agent/graph/GraphBuilder.scala), [ToolLoop.scala:3147-3150](../../modules/agent/src/main/scala/org/llm4s/agent/graph/toolloop/ToolLoop.scala) | 4 (`agent`) | Yes — bounded parallel tasks and tool timeouts, plus Ox/Jox JDK 21 bytecode |
 | `Thread.ofVirtual()` and `Executors.newThreadPerTaskExecutor(...)` | [AgentStream.scala:39](../../modules/java-api/src/main/scala/org/llm4s/javaapi/AgentStream.scala), [CompletionPublisher.scala:33](../../modules/java-api/src/main/scala/org/llm4s/javaapi/CompletionPublisher.scala), [CompletionStream.scala:127](../../modules/java-api/src/main/scala/org/llm4s/javaapi/CompletionStream.scala), [FacadeAsync.scala:23](../../modules/java-api/src/main/scala/org/llm4s/javaapi/FacadeAsync.scala), [FacadeAsync.scala:30](../../modules/java-api/src/main/scala/org/llm4s/javaapi/FacadeAsync.scala) | 5 (`java-api`) | Yes — default `*Async`, streaming, and `Flow.Publisher` executors documented in the Java guide |
 | `Thread.ofVirtual()` | [AgentKt.kt:271](../../modules/kotlin-api/src/main/kotlin/org/llm4s/kotlin/AgentKt.kt), [RagKt.kt:154](../../modules/kotlin-api/src/main/kotlin/org/llm4s/kotlin/RagKt.kt) | 2 (`kotlin-api`) | Incidental — stream-end cleanup thread closing channels on fatal listener failure |
@@ -65,7 +66,7 @@ Modules with **0** Java 21 API hits in `src/main`: `media`, `openai-compatible`,
 ### Checked and not blockers
 
 - **`java.net.http.HttpClient.close()` (Java 21):** [Llm4sHttpClient.scala:1303-1309](../../modules/core/src/main/scala/org/llm4s/http/Llm4sHttpClient.scala) already guards this at runtime with `case c: AutoCloseable => c.close()`. The other `client.close()` / `http.close()` hits found in `jev`, `perplexity`, and `agent` call `Llm4sHttpClient.close()`, and those in `openai` and `anthropic` call their vendor SDK clients.
-- **`SequencedCollection`, `SequencedSet`, `SequencedMap`, and post-17 stdlib additions:** 0 matches in target `src/main` (`Math.clamp` in `SearchScores.scala:63` is a private helper; `java.util.HexFormat` in `Hex.scala:8` is Java 17).
+- **`SequencedCollection`, `SequencedSet`, `SequencedMap`, and other post-17 stdlib additions checked:** 0 matches in target `src/main` aside from the 5 `Thread.join(Duration)` calls listed above (`Math.clamp` in `SearchScores.scala:63` is a private helper; `java.util.HexFormat` in `Hex.scala:8` is Java 17; `ToolExecutor.scala:150` uses the JDK 1.0 `join(long)` overload via `DurationRounding.ceilMillis`).
 - **Java 21 language features (pattern matching for switch, record patterns, preview string templates, Foreign Function & Memory API, Vector API in llm4s sources):** 0 matches in target `src/main` (`JAgentStatus.java:115` is a Java 14 switch expression on an enum; `ChatTurn.java:15` is a Java 16 record).
 
 ### Separate counts: tests and samples
@@ -73,6 +74,7 @@ Modules with **0** Java 21 API hits in `src/main`: `media`, `openai-compatible`,
 Tests in the target modules would also need changes (or JDK 21-only test gating) to compile and pass on JDK 17:
 
 - `src/test` virtual-thread calls (91 total): `agent` (63), `core` (15), `java-api` (7), `openai` (1), `openai-compatible` (1), `anthropic` (1), `bedrock` (1), `watsonx` (1), `kotlin-api` (1).
+- `src/test` `Thread.join(Duration.of*)` calls (20 total): `agent` (14), `java-api` (3), `openai` (2), `kotlin-api` (1).
 - `src/test` Ox references (1 total): `agent` (1).
 - `modules/samples` (outside the target artifacts): `src/main` has 4 Ox references; `src/test` has 3 virtual-thread calls.
 
@@ -123,14 +125,22 @@ Only **three** runtime dependencies in the target set exceed JDK 17: `ox-core` (
   - [scripts/check-doc-support.sh](../../scripts/check-doc-support.sh) enforces that every Scala/Java/Gradle module targets the oldest JDK in `.github/workflows/ci.yml` and that docs match it.
 - **CI JDKs:** [.github/workflows/ci.yml:1714](../../.github/workflows/ci.yml) sets `java: [21]`. There is **no** JDK 17 CI leg. `publish-kotlin.yml`, `scala-cli-quickstart.yml`, and `flink-sample.yml` also use JDK `21`. [docs/_data/tested-versions.yml](../../docs/_data/tested-versions.yml) records `jdk_minimum: "21"` and `jdk_ci: ["21"]`.
 
-## JDK 17 experiment
+## JDK 17 compile check
 
-**Not run:** no JDK 17 is installed on this machine. `/usr/lib/jvm` contains only `java-25-openjdk` (OpenJDK `25.0.5`), and no other `javac` installations were found under `$HOME` or `/opt`. No JDK was installed for this investigation, so conclusions rely on the source scan, cached dependency JAR bytecode, and `core` compilation output above.
+No JDK 17 is installed on this machine (`/usr/lib/jvm` contains only `java-25-openjdk`, OpenJDK `25.0.5`), and `gradle` is not installed locally. However, JDK 25 can compile against the JDK 17 API surface using `-java-output-version 17` (Scala) and `--release 17` (Java).
 
-What the evidence predicts on JDK 17:
+Each of the 19 sbt target modules was compiled with those two options overridden only on the module under test while leaving its dependencies compiled on JDK 21 (using an isolated `LLM4S_SBT_CACHE` so sbt 2 cached failures could not leak across modules):
 
-- `core` would fail to compile under `--release 17` on `Llm4sHttpClient.scala:1345` and `ToolExecutor.scala:126` (missing JDK 21 virtual-thread APIs).
-- `agent` and `java-api` would fail on Ox (`core_3-1.0.9.jar` and `channels-1.1.2.jar` are major `65`, which JDK 17 cannot load or link) as well as their `Thread.ofVirtual()` / `Executors.newThreadPerTaskExecutor()` call sites.
+| Module | Result with `-java-output-version 17` and `--release 17` |
+|---|---|
+| `media`, `openaiCompatible`, `anthropic`, `gemini`, `ollama`, `voyage`, `bedrock`, `jina`, `jev`, `cohere`, `watsonx`, `perplexity`, `jlama`, `azureIdentity`, `springBootStarter` | **Compile**, 0 errors (`jlama` still depends on major-64 `jlama-core:0.8.4` bytecode, which JDK 17 cannot load at runtime) |
+| `core` | **2 errors**: `Llm4sHttpClient.scala:1345` (`Executors.newVirtualThreadPerTaskExecutor`), `ToolExecutor.scala:126` (`Thread.ofVirtual`) |
+| `openai` | **1 error**: `OpenAIClient.scala:1715` (`Thread.ofVirtual`) |
+| `javaApi` | **6 errors** (5 call sites): `AgentStream.scala:39`, `CompletionPublisher.scala:33`, `CompletionStream.scala:127`, `FacadeAsync.scala:23` (`Executors.newThreadPerTaskExecutor` and `Thread.ofVirtual` — 2 errors on one line), `FacadeAsync.scala:30` |
+| `agent` | **34 errors**: 28 `Thread.ofVirtual`, 5 `Thread.join(Duration)` (`EventHub.scala:1098`, `GraphRuntime.scala:2514`, `AgentWorker.scala:203`, `RunScheduler.scala:206`, `WebhookDispatcher.scala:150`), and 1 cascade error (`GraphBuilder.scala:290`: `Not found: other` after line 283 failed to typecheck) |
+| `kotlin-api` (Gradle) | Not compiled (`gradle` is not installed locally) |
+
+This checks compile-time JDK stdlib API usage only. Running the test suites and verifying runtime class loading on a real JDK 17 JVM has **not** been done.
 
 ## Cost of a JDK 17 floor
 
@@ -140,8 +150,8 @@ What the evidence predicts on JDK 17:
 |---|---|---|
 | Bytecode flags & guards | Change `Common.javaRelease` (or make it per-project), update `modules/kotlin-api/build.gradle.kts`, update `JavaReleaseSpec` (3 modules), and relax `scripts/check-doc-support.sh` from a single repo-wide floor | Medium |
 | Remove or replace Ox in `agent` | Replace `ox.parLimit`, `ox.supervised`, `ox.forkCancellable`, and `ox.timeoutOption` (2 files) and drop `Deps.ox` so major-65 `ox`/`jox` JARs leave `agent`'s classpath | Large |
-| Replace or gate virtual threads in `src/main` | Abstract 38 call sites across `core` (2), `openai` (1), `agent` (28), `java-api` (5), and `kotlin-api` (2), using platform/daemon executors on JDK 17 and optionally virtual threads on JDK 21+ via multi-release JAR or reflective helper | Large |
-| Update tests | Update or gate 91 virtual-thread call sites and 1 Ox reference across target `src/test` suites, plus `ThreadingModelSpec` assertions about virtual threads | Medium–Large |
+| Replace or gate virtual threads and `Thread.join(Duration)` in `src/main` | Abstract 38 virtual-thread call sites across `core` (2), `openai` (1), `agent` (28), `java-api` (5), and `kotlin-api` (2), using platform/daemon executors on JDK 17 and optionally virtual threads on JDK 21+ via multi-release JAR or reflective helper; replace the 5 `Thread.join(Duration)` calls in `agent` with `join(millis)` (trivial, does not change the size) | Large |
+| Update tests | Update or gate 91 virtual-thread call sites, 20 `Thread.join(Duration.of*)` calls, and 1 Ox reference across target `src/test` suites, plus `ThreadingModelSpec` assertions about virtual threads | Medium–Large |
 | CI leg | Add a JDK 17 compile/test matrix leg in `ci.yml` and `publish-kotlin.yml`, and verify `sbt` 2.1.2 and Gradle 9.9.4 run cleanly on JDK 17 | Medium |
 | Docs & user promise | Rewrite [docs/guide/java-threading-and-cancellation.md](../guide/java-threading-and-cancellation.md) and JDK statements in `v1-scope.md`, `java.md`, `spring-boot.md`, `kotlin.md`, and `comparison.md` | Medium |
 | **Total (Path 1)** | | **Large** |
@@ -168,6 +178,7 @@ No follow-up issues are filed by this investigation. If maintainers choose to su
 
 ## What could not be verified
 
-- Actual JDK 17 compiler/test errors (no JDK 17 installed locally).
+- Running the test suites and verifying runtime class loading on a real JDK 17 JVM (no JDK 17 is installed locally; only the compile-time `-java-output-version 17` / `--release 17` check was run on OpenJDK `25.0.5`).
+- Compiling `modules/kotlin-api` against JDK 17 (`gradle` is not installed locally).
 - Class-file major versions of dependencies not present in the local Coursier cache (`spring-boot-*`, `spring-webmvc`, `spring-ai-model`, `kotlin-stdlib`, `reactor-core`); their minimums above come from upstream documentation/system requirements.
 - Exact `samples/main` Java pattern check beyond the 4 Ox references (samples are outside the target artifact set).
