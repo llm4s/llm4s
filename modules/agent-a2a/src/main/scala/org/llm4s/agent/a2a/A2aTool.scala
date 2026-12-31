@@ -17,7 +17,8 @@ import scala.concurrent.duration.FiniteDuration
  *  - '''Conversation.''' Each call starts a new one, so the message has to say everything the remote agent needs.
  *  - '''Failures''' to reach the agent, or of its task, are an error the model sees, and the run goes on. The tool never
  *    sends the message again by itself, since the agent may have acted on it.
- *  - '''Cancel.''' When the run is cancelled, or the tool's timeout ends the call, the remote task is cancelled too.
+ *  - '''Cancel.''' When the run is cancelled, or the tool's timeout ends the call, the remote task is cancelled too if
+ *    the agent has named it by then: with its first event, or only at the end when the agent does not stream.
  *  - '''Questions.''' A task that asks for input or a sign-in is cancelled, and the model sees what it asked: it can call
  *    again with the answer in its message.
  *

@@ -356,7 +356,7 @@ description as instructions. The answer is another party's text too: treat it as
 | breaks off, or waits for a sign-in | an error; the remote task is cancelled |
 | asks for input | an error with what it asked; the remote task is cancelled, and the model can call again with the answer |
 
-Cancelling the run cancels the remote task, and so does the tool's `timeout`. Each call starts a new conversation.
+Cancelling the run cancels the remote task, and so does the tool's `timeout`, once the client knows its id. Each call starts a new conversation.
 
 ## Not yet supported
 

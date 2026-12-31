@@ -13,9 +13,9 @@ import org.llm4s.types.Result
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
-import java.io.ByteArrayInputStream
+import java.io.{ ByteArrayInputStream, FilterInputStream }
 import java.nio.charset.StandardCharsets.UTF_8
-import java.util.concurrent.{ CopyOnWriteArrayList, LinkedBlockingQueue, TimeUnit }
+import java.util.concurrent.{ CopyOnWriteArrayList, CountDownLatch, LinkedBlockingQueue, TimeUnit }
 import scala.concurrent.duration.{ DurationInt, FiniteDuration }
 import scala.jdk.CollectionConverters._
 import scala.util.Using
@@ -49,10 +49,27 @@ class A2aToolSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
 
   private def withClient[A](agent: Agent)(test: (A2aClient, Served) => A): A =
     Using.resource(new Served(agent)) { served =>
-      Using.resource(Llm4sHttpClient.create()) { http =>
-        test(A2aClient.connect(served.url, http).fold(e => fail(e.message), identity), served)
-      }
+      Using.resource(Llm4sHttpClient.create())(http => test(connected(served, http), served))
     }
+
+  private def connected(served: Served, http: Llm4sHttpClient): A2aClient =
+    A2aClient.connect(served.url, http).fold(e => fail(e.message), identity)
+
+  /** `http`, whose `waiting` opens when the client has read an event, and so the task's id, and waits for another. */
+  final private class Watched(http: Llm4sHttpClient) extends Llm4sHttpClient:
+    val waiting = new CountDownLatch(1)
+
+    def send(request: HttpRequest): Result[StreamingHttpResponse] =
+      http.send(request).map { response =>
+        response.withBody(new FilterInputStream(response.body):
+          private var last = ""
+          override def read(bytes: Array[Byte], offset: Int, length: Int): Int =
+            if last.endsWith("\n\n") then waiting.countDown()
+            val n = super.read(bytes, offset, length)
+            if n > 0 then last = (last + new String(bytes, offset, n, UTF_8)).takeRight(2)
+            n
+        )
+      }
 
   "An agent" should "use a remote agent as a tool and read its answer" in {
     val greeter = AgentFixture.built(Agent.builder("assistant", new StreamingClient("Hel", "lo")).withStreaming())
@@ -69,15 +86,19 @@ class A2aToolSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
 
   "A cancelled run" should "cancel the remote task" in {
     val slow = new Slow
-    withClient(slow.agent) { (client, served) =>
-      val caller = new Caller(client)
-      val run    = caller.agent.start(ThreadId("t"), "go").fold(e => fail(e.message), identity)
-      slow.entered.await(20, TimeUnit.SECONDS) shouldBe true
-      run.cancel()
-      slow.stopped.await(20, TimeUnit.SECONDS) shouldBe true
-      // a cancellation, not an error that a retrying wrapper would run again
-      caller.outcomes.poll(20, TimeUnit.SECONDS) should matchPattern { case ToolOutcome.Fatal(_: CancelledError) => }
-      served.methods.asScala shouldBe Seq("SendStreamingMessage", "CancelTask")
+    withClient(slow.agent) { (_, served) =>
+      Using.resource(Llm4sHttpClient.create()) { http =>
+        val watched = new Watched(http)
+        val caller  = new Caller(connected(served, watched))
+        val run     = caller.agent.start(ThreadId("t"), "go").fold(e => fail(e.message), identity)
+        slow.entered.await(20, TimeUnit.SECONDS) shouldBe true
+        watched.waiting.await(20, TimeUnit.SECONDS) shouldBe true
+        run.cancel()
+        slow.stopped.await(20, TimeUnit.SECONDS) shouldBe true
+        // a cancellation, not an error that a retrying wrapper would run again
+        caller.outcomes.poll(20, TimeUnit.SECONDS) should matchPattern { case ToolOutcome.Fatal(_: CancelledError) => }
+        served.methods.asScala shouldBe Seq("SendStreamingMessage", "CancelTask")
+      }
     }
   }
 
