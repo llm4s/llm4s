@@ -163,9 +163,16 @@ before a run continues it. Mount these behind the same middleware as the chat ro
 before anything runs; an error from it is answered as a refused request, with no run started:
 
 ```scala
+import org.llm4s.agent.agui.AguiScope
+import org.llm4s.ziohttp.AgentRunRoutes
+
 new AgentRunRoutes(
   agent,
-  scopeOf = request => AguiScope.Tenant(TenantId(tenantOf(request)), Principal(userOf(request))),
-  beforeRun = (request, input) => threads.claim(input.threadId, userOf(request))
+  // Whose run it is, per request: AguiScope.Tenant(TenantId(...), Principal(...)) when the service has tenants.
+  scopeOf = request => AguiScope.Unscoped,
+  // Before anything runs, with the request and the parsed input: refuse a thread this caller does not own.
+  beforeRun = (request, input) =>
+    if input.threadId == threadId then zio.ZIO.unit
+    else zio.ZIO.fail(org.llm4s.error.ValidationError("thread", "the caller does not own this thread"))
 )
 ```
