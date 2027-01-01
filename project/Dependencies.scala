@@ -13,7 +13,7 @@ object Versions {
   val junitJupiter            = "5.12.2"
   // MIT. Only llm4s-testcontainers (#4495) and optional @ServiceConnection support in llm4s-spring-boot-starter.
   val testcontainers = "1.21.4"
-  val reactor                 = "3.8.8"
+  val reactor        = "3.8.8"
   // MIT. Test-only, llm4s-mcp: the official MCP Java SDK's client drives MCPServer as a reference client (#3200)
   val mcpJavaSdk = "2.2.0"
   // Apache-2.0. Test-only, llm4s-agent-agui: validates the mapper's events against AG-UI's published 1.0 JSON Schema
@@ -211,12 +211,12 @@ object Deps {
   // Only the annotations and assertions, so the Java guide's JUnit 5 example compiles; ScalaTest runs it (#1497)
   val junitJupiterApi = "org.junit.jupiter" % "junit-jupiter-api" % Versions.junitJupiter
   // Testcontainers (MIT), for llm4s-testcontainers (#4495) and optional @ServiceConnection support in the starter.
-  val testcontainersCore          = "org.testcontainers" % "testcontainers"  % Versions.testcontainers
-  val testcontainersOllama        = "org.testcontainers" % "ollama"          % Versions.testcontainers
-  val testcontainersPostgresql    = "org.testcontainers" % "postgresql"      % Versions.testcontainers
-  val testcontainersQdrant        = "org.testcontainers" % "qdrant"          % Versions.testcontainers
-  val testcontainersElasticsearch = "org.testcontainers" % "elasticsearch"   % Versions.testcontainers
-  val testcontainersJunitJupiter  = "org.testcontainers" % "junit-jupiter"   % Versions.testcontainers
+  val testcontainersCore          = "org.testcontainers" % "testcontainers" % Versions.testcontainers
+  val testcontainersOllama        = "org.testcontainers" % "ollama"         % Versions.testcontainers
+  val testcontainersPostgresql    = "org.testcontainers" % "postgresql"     % Versions.testcontainers
+  val testcontainersQdrant        = "org.testcontainers" % "qdrant"         % Versions.testcontainers
+  val testcontainersElasticsearch = "org.testcontainers" % "elasticsearch"  % Versions.testcontainers
+  val testcontainersJunitJupiter  = "org.testcontainers" % "junit-jupiter"  % Versions.testcontainers
   // llm4s-reactor (#1492): the Flux adapter over the Java facade's Flow.Publisher, and StepVerifier for its specs
   val reactorCore = "io.projectreactor" % "reactor-core" % Versions.reactor
   val reactorTest = "io.projectreactor" % "reactor-test" % Versions.reactor

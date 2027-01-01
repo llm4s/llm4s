@@ -34,10 +34,10 @@ import scala.util.{ Try, Using }
  * }
  * }}}
  *
- * @param image Docker image name (defaults to [[Llm4sContainerDefaults.OllamaImage]]).
+ * @param configuredImage Docker image name (defaults to [[Llm4sContainerDefaults.OllamaImage]]).
  */
 @Experimental
-class OllamaLlm4sContainer(image: DockerImageName) extends OllamaContainer(image) {
+class OllamaLlm4sContainer(val configuredImage: DockerImageName) extends OllamaContainer(configuredImage) {
 
   private val logger = LoggerFactory.getLogger(getClass)
 

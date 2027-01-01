@@ -99,7 +99,8 @@ class PgKeywordContainerContractSpec extends AnyFunSuite with KeywordIndexContra
   }
 
   override protected def unsupported: Map[String, String] = Map(
-    "CJK text is searchable" -> "PostgreSQL's built-in parser treats a run of CJK as one word (see PgKeywordIndexContractSpec)"
+    "unsegmented text is found by a word inside it" ->
+      "the built-in text search parser makes a run of CJK one word; it needs a CJK parser's configuration, such as zhparser's"
   )
 }
 

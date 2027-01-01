@@ -55,7 +55,10 @@ class Llm4sContainersSpec extends AnyFlatSpec with Matchers {
     c.chatModel shouldBe None
     c.getModel() shouldBe null
     c.modelCacheVolume shouldBe None
-    c.configuredModels shouldBe Seq("nomic-embed-text", "all-minilm")
+    // llama3.2:1b remains because it was also passed explicitly to withModels(...) above.
+    c.configuredModels shouldBe Seq("nomic-embed-text", "llama3.2:1b", "all-minilm")
+
+    OllamaLlm4sContainer().withoutChatModel().configuredModels shouldBe empty
   }
 
   it should "reject blank model or volume names" in {
@@ -86,7 +89,8 @@ class Llm4sContainersSpec extends AnyFlatSpec with Matchers {
   it should "accept a custom mirror image tag" in {
     assume(dockerAvailable, "OllamaContainer constructor requires Docker daemon")
     val c = OllamaLlm4sContainer("mirror.example.com/ai/ollama:0.40.15")
-    c.getDockerImageName shouldBe "mirror.example.com/ai/ollama:0.40.15"
+    // Use configuredImage rather than getDockerImageName, which triggers a Docker pull in Testcontainers.
+    c.configuredImage.asCanonicalNameString shouldBe "mirror.example.com/ai/ollama:0.40.15"
   }
 
   "PgVectorLlm4sContainer" should "use CI defaults, reject invalid inputs and guard unstarted access" in {
