@@ -30,7 +30,8 @@ import scala.util.{ Failure, Success, Try, Using }
  * == Failures in `getTools` ==
  * `getTools()` returns a `Left` for any failure during tool discovery (network error, JSON-RPC error,
  * unreadable listing, missing transport), so "the server has no tools" (`Right(Seq.empty)`) is distinct from
- * "the server could not be reached". An interrupted call returns `Left(CancelledError)` with the thread's
+ * "the server could not be reached". A server that declared no `tools` and does not know `tools/list` has none (#4224). An
+ * interrupted call returns `Left(CancelledError)` with the thread's
  * interrupt flag still set (design section 4.4).
  *
  * == Lost sessions ==
@@ -420,20 +421,31 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
     result
   }
 
-  /** Every page of the server's `tools/list` (#3075), as [[listAll]] reads any list. */
+  /**
+   * Every page of the server's `tools/list` (#3075), as [[listAll]] reads any list. A server that declared no `tools`
+   * need not know the method: one that says it does not has none, and may have resources or prompts (#4224). It is
+   * asked all the same, as some servers have tools without declaring them.
+   */
   private def listAllTools(transportImpl: MCPTransportImpl): Result[Seq[Value]] =
-    listAll(transportImpl, "tools/list", "tools")
+    listAll(transportImpl, "tools/list", "tools", none = e => isMethodNotFound(e) && declared("tools").isLeft)
+
+  private def isMethodNotFound(error: LLMError): Boolean =
+    error.message.startsWith(s"JSON-RPC Error ${MCPErrorCodes.METHOD_NOT_FOUND}")
 
   /**
    * Every page of the list `method` answers under `key` (#3075, #3082): the request is sent again with each
    * `nextCursor` until a page has none. A cursor seen before, or more than [[MCPClientImpl.MaxToolPages]] pages, ends
    * the listing with the entries read so far and a warning: a server that pages for ever cannot hang discovery.
+   *
+   * @param none whether an error in answer to the first page says that the list is empty; one on a later page never
+   *             does, since the server has listed some
    */
   private def listAll(
     transportImpl: MCPTransportImpl,
     method: String,
     key: String,
-    needs: Option[String] = None
+    needs: Option[String] = None,
+    none: LLMError => Boolean = _ => false
   ): Result[Seq[Value]] = {
     def page(cursor: Option[String]): Result[(Seq[Value], Option[String])] =
       for {
@@ -458,7 +470,8 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
     @scala.annotation.tailrec
     def loop(cursor: Option[String], seen: Set[String], pages: Int, acc: Seq[Value]): Result[Seq[Value]] =
       page(cursor) match {
-        case Left(error) => Left(error)
+        case Left(error) if cursor.isEmpty && none(error) => Right(Seq.empty)
+        case Left(error)                                  => Left(error)
         case Right((tools, next)) =>
           val all = acc ++ tools
           next match {
@@ -570,7 +583,7 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
       _             <- initialize()
       transportImpl <- transport.toRight(SimpleError(s"No transport available for ${config.name}"): LLMError)
       _ <- sendRecovering(transportImpl, () => JsonRpcRequest("2.0", generateId(), "ping", Some(ujson.Obj()))) match {
-        case Left(error) if error.message.startsWith("JSON-RPC Error -32601") =>
+        case Left(error) if isMethodNotFound(error) =>
           sendRecovering(transportImpl, () => MCPClientImpl.listRequest.copy(id = generateId())).map(_ => ())
         case other => other.map(_ => ())
       }
@@ -628,6 +641,8 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
       )
       result <- response.result.toRight(SimpleError(s"No $method result from ${config.name} for $what"): LLMError)
     } yield result
+
+  override private[mcp] def hasResources: Boolean = declared("resources").isRight
 
   override def listResources(): Result[Seq[MCPResource]] =
     listed("resources", "resources/list", "resources")(MCPResources.resource)
@@ -717,6 +732,9 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
           case Right(response) =>
             response.result match {
               case Some(result) =>
+                // the resources it gives can then be read by the model (#4224)
+                if (config.resourceTool)
+                  pins.linked.addFrom(result.objOpt.flatMap(_.get("content")).flatMap(_.arrOpt).toSeq.flatten)
                 // Per the MCP spec a tool-level failure is a normal result flagged `isError: true`
                 val isToolError = result.objOpt.flatMap(_.get("isError")).flatMap(_.boolOpt).contains(true)
                 Try {
@@ -850,6 +868,9 @@ object MCPClientImpl {
    * keeps the pins and a server cannot reset them by failing a listing. The server chooses the names, so the store
    * pins at most `maxPins` of them; a name beyond that is [[Pin.Unpinned]], never pinned, so a server that lists new
    * names at every refresh cannot grow it without bound.
+   *
+   * It keeps the resources the server's tool results gave too (`linked`, #4224), which outlive a client for the same
+   * reason: the model still has the result.
    */
   final private[mcp] class ToolPins(maxPins: Int = MaxPinnedTools) {
     private val first = scala.collection.mutable.Map.empty[String, String]
@@ -857,6 +878,8 @@ object MCPClientImpl {
     // warns at each new value without the store growing
     private val reported = scala.collection.mutable.Map.empty[String, String]
     private var full     = false
+
+    val linked: MCPResourceTool.Linked = new MCPResourceTool.Linked
 
     def check(name: String, digest: String): Pin = synchronized {
       first.get(name) match {

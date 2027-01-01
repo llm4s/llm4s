@@ -75,6 +75,9 @@ trait MCPClient {
    */
   def ping(): Result[Unit] = initialize().flatMap(_ => getTools().map(_ => ()))
 
+  /** Whether the server declared, in the last handshake, that it has resources. */
+  private[mcp] def hasResources: Boolean = false
+
   /**
    * The resources the server lists (`resources/list`, #3082), page after page: at most 100, and none after a cursor the
    * server repeats. An entry that cannot be read is left out; both are logged. A server whose reply to `initialize`

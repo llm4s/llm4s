@@ -239,8 +239,35 @@ class UsageSummarySpec extends AnyFlatSpec with Matchers {
 
     formatted should include("Requests: 1")
     formatted should include("Input tokens: 100")
+    formatted should include("Cached input tokens: 0")
+    formatted should include("Cache write tokens: 0")
     formatted should include("Output tokens: 50")
+    formatted should include("Thinking tokens: 0")
     formatted should include("Total cost")
+
+    val withCache = summary.withCachedTokens(40).withCacheCreationTokens(10).formattedSummary
+    withCache should include("Cached input tokens: 40")
+    withCache should include("Cache write tokens: 10")
+  }
+
+  it should "show summed cache read and write tokens in formattedSummary after adding calls" in {
+    val summary = UsageSummary()
+      .add(
+        ModelName("anthropic/claude"),
+        TokenUsage(100, 20, 120, cachedTokens = Some(40), cacheCreationTokens = Some(15)),
+        Some(0.02)
+      )
+      .add(
+        ModelName("anthropic/claude"),
+        TokenUsage(80, 10, 90, cachedTokens = Some(25)),
+        Some(0.01)
+      )
+
+    val formatted = summary.formattedSummary
+    formatted should include("Input tokens: 180")
+    formatted should include("Cached input tokens: 65")
+    formatted should include("Cache write tokens: 15")
+    formatted should include("Output tokens: 30")
   }
 
   it should "handle unexpected JSON values for BigDecimal deserialization" in {

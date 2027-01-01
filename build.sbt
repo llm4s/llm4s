@@ -292,7 +292,7 @@ lazy val commonSettings = Seq(
   // backend for an application on log4j2, and a conflict with `log4j-core` (#1133). They are
   // test-scoped here, for test output and the specs that attach a logback appender, and
   // `appLogging` adds them to the unpublished applications. `monocle` (imported nowhere) and
-  // `fansi` (only core's `assistant` uses it) were dropped from this list at the same time.
+  // `fansi` (only `assistant` used it; since dropped in #3928) were dropped from this list at the same time.
   libraryDependencies ++= Seq(
     Deps.upickle,
     Deps.slf4jApi,
@@ -2611,6 +2611,12 @@ lazy val workspaceSamples = (project in file("modules/workspace/workspaceSamples
     name := "llm4s-workspace-samples",
     commonSettings,
     publish / skip := true,
+    // `org.llm4s.samples.workspace.ScalaFixerOfflineExample` (#4524) compiles a small project with the real compiler and
+    // runs its MUnit suite in process, so it needs no Scala CLI and no network.
+    libraryDependencies ++= Seq(
+      Deps.munit,
+      "org.scala-lang" %% "scala3-compiler" % scalaVersion.value
+    ),
     // Not measured: unpublished example code for the workspace modules.
     coverageDisabled
   )
@@ -2727,7 +2733,7 @@ lazy val traceOpentelemetry = (project in file("modules/trace-opentelemetry"))
 // ---- slice 7 of the modularisation programme (#1242) ----
 // `llm4s-agent` is the agent runtime: `org.llm4s.agent` (the `Agent`, guardrails, handoffs, the
 // typed graph runtime and streaming events) and `org.llm4s.assistant` (the console
-// assistant, tiered Beta, and the only user of fansi). `agent.memory` was already carved into
+// assistant, tiered Beta). `agent.memory` was already carved into
 // `llm4s-memory`, which does not depend on this module. Package names are unchanged.
 //
 // Nothing in core imports either package, and neither reads config, so the carve is a move.
@@ -2756,7 +2762,6 @@ lazy val agent = (project in file("modules/agent"))
     libraryDependencies ++= Seq(
       Deps.cats,
       Deps.ujson,
-      Deps.fansi,
       Deps.ox,
       Deps.scalamock % Test
     )
@@ -3062,6 +3067,8 @@ lazy val it = (project in file("modules/it"))
     vectorstoreRedis,
     // the VectorStoreContract and KeywordIndexContract suites of the Postgres, Qdrant, search-engine and Redis stores (#3000)
     ragTestkit % Test,
+    // JRagPostgresIntegrationSpec (#4501), a @Docker suite: the Java RAG pipeline on the pgvector service
+    javaRag % Test,
     knowledgegraph,
     memory,
     memoryPostgres,

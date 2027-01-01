@@ -375,6 +375,7 @@ Which models honour it, and what each provider sends, is in the [Providers guide
 | [BuiltinToolsAgentExample](/examples/#agent-examples) | Built-in tools |
 | [DeepResearchExample](/examples/#deep-research) | The harness on state files: plan, offload, summary, memory, recover after a stop |
 | [CodingWorkspaceExample](/examples/#coding-workspace) | The harness in a workspace: permissions, approval of `execute`, resume |
+| [ScalaFixerOfflineExample](coding-agent) | A coding agent that fixes a Scala project: compile, edit on approval, test; scripted or on a real model |
 | [ParallelDeepResearchExample](/examples/#parallel-deep-research) | Typed subagents in parallel: bounds, a child's approval through the lead, nested streams, recover after a stop |
 | [PermissionRulesExample](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/agent/PermissionRulesExample.scala) | Allow, deny and ask permission rules on a file tool, with a scripted model |
 | [TodoPlanOfflineExample](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/agent/TodoPlanOfflineExample.scala) | A plan written with `write_todos`, carried to the next turn, and a list over `maxTodos` refused, with a scripted model |

@@ -42,6 +42,7 @@ object DocSnippets {
     "guide/agents/checkpoint-encryption.md",
     "guide/agents/checkpoint-history.md",
     "guide/agents/checkpointer-claims.md",
+    "guide/agents/coding-agent.md",
     "guide/agents/context-and-history.md",
     "guide/agents/contract-suites.md",
     "guide/agents/delegation.md",

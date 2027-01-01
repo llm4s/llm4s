@@ -46,7 +46,7 @@ class UpgradeGuideSpec extends AnyFlatSpec with Matchers with EitherValues {
     "Llm4sOllamaModule"    -> (Set("ollama"), Set("ollama")),
     "Llm4sOpenAICompatibleModule" -> (
       Set("openai-compatible", "deepseek", "zai", "openrouter", "mistral", "cohere", "xai"),
-      Set.empty[String]
+      Set("mistral")
     ),
     "Llm4sBedrockModule"    -> (Set("bedrock"), Set("bedrock")),
     "Llm4sWatsonXModule"    -> (Set("watsonx"), Set.empty[String]),
