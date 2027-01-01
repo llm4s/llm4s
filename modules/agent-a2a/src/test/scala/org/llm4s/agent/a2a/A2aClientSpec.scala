@@ -1,6 +1,5 @@
 package org.llm4s.agent.a2a
 
-import com.sun.net.httpserver.{ HttpExchange, HttpServer }
 import org.llm4s.agent.{ Agent, AgentFixture, CompletionFixture, ScriptedLLMClient, SpecTools }
 import org.llm4s.agent.SpecTools.{ call, calling }
 import org.llm4s.agent.graph.middleware.ApprovalMiddleware
@@ -12,9 +11,7 @@ import org.llm4s.types.Result
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
-import java.net.{ InetAddress, InetSocketAddress }
-import java.nio.charset.StandardCharsets.UTF_8
-import java.util.concurrent.{ CopyOnWriteArrayList, CountDownLatch, Executors, TimeUnit }
+import java.util.concurrent.{ CopyOnWriteArrayList, CountDownLatch, TimeUnit }
 import java.util.concurrent.atomic.AtomicReference
 import scala.jdk.CollectionConverters._
 import scala.util.Using
@@ -22,52 +19,7 @@ import scala.util.Using
 /** [[A2aClient]] against this module's own [[A2aServer]], over core's HTTP client and a loopback port. */
 class A2aClientSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
 
-  import A2aTestSupport.StreamingClient
-
-  /** `agent` served as a transport serves it, on a free port. `methods` are the JSON-RPC methods called so far. */
-  final private class Served(agent: Agent, streaming: Boolean = true) extends AutoCloseable:
-    private val http     = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress, 0), 0)
-    private val executor = Executors.newVirtualThreadPerTaskExecutor()
-    val url: String      = s"http://127.0.0.1:${http.getAddress.getPort}"
-    val methods          = new CopyOnWriteArrayList[String]()
-    val server: A2aServer =
-      A2aServer(agent, A2aAgentCard("Helper", "Answers questions", s"$url/a2a")).fold(e => fail(e.message), identity)
-
-    http.setExecutor(executor)
-    http.createContext(A2aAgentCard.WellKnownPath, x => answer(x, ujson.write(card)))
-    http.createContext("/a2a", x => rpc(x))
-    http.start()
-
-    private def card =
-      val json = server.card.toJson
-      json("capabilities")("streaming") = streaming
-      json
-
-    private def rpc(x: HttpExchange): Unit =
-      val body = new String(x.getRequestBody.readAllBytes(), UTF_8)
-      methods.add(ujson.read(body)("method").str)
-      server.handle(body, A2aScope.Unscoped, Option(x.getRequestHeaders.getFirst("A2A-Version"))) match
-        case A2aReply.Single(json) => answer(x, json)
-        case A2aReply.NoReply      => x.sendResponseHeaders(204, -1)
-        case A2aReply.Events(write) =>
-          x.getResponseHeaders.set("Content-Type", A2aSse.ContentType)
-          x.sendResponseHeaders(200, 0)
-          Using.resource(x.getResponseBody) { out =>
-            write { json =>
-              out.write(A2aSse.frame(json).getBytes(UTF_8))
-              out.flush()
-            }
-          }
-
-    private def answer(x: HttpExchange, json: String): Unit =
-      val bytes = json.getBytes(UTF_8)
-      x.getResponseHeaders.set("Content-Type", "application/json")
-      x.sendResponseHeaders(200, bytes.length)
-      Using.resource(x.getResponseBody)(_.write(bytes))
-
-    def close(): Unit =
-      http.stop(0)
-      executor.shutdownNow(): Unit
+  import A2aTestSupport.{ Served, Slow, StreamingClient }
 
   private def withClient[A](agent: Agent, streaming: Boolean = true)(test: (A2aClient, Served) => A): A =
     Using.resource(new Served(agent, streaming)) { served =>
@@ -132,19 +84,6 @@ class A2aClientSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
         served.methods.asScala.last shouldBe "CancelTask"
       }
   }
-
-  /** An agent whose tool runs until it is cancelled: `entered` when it starts, `stopped` when it is interrupted. */
-  final private class Slow:
-    val entered = new CountDownLatch(1)
-    val stopped = new CountDownLatch(1)
-    private val tool = SpecTools.tool("slow") { (_, _) =>
-      entered.countDown()
-      if CancelledError.attempt("slow")(Right(Thread.sleep(60_000))).isLeft then stopped.countDown()
-      ToolOutcome.success(ToolContent.Json(ujson.Str("never")))
-    }
-    val agent: Agent = AgentFixture.built(
-      Agent.builder("assistant", ScriptedLLMClient.of(calling(call("c1", "slow")))).withToolSet(SpecTools.set(tool))
-    )
 
   "A call whose thread is interrupted" should "cancel the remote task and keep the interrupt" in {
     // an interrupt ends a blocked read in another way on a virtual thread

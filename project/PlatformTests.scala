@@ -155,6 +155,8 @@ object PlatformTests {
       "org.llm4s.doctor.DoctorSpec",
       "org.llm4s.doctor.DoctorClassLoaderSpec"
     ),
+    // The offline example's own Windows code: `/` in the paths it lists, and deleting classes it has loaded (#4524).
+    "workspaceSamples" -> Seq("org.llm4s.samples.workspace.ScalaFixerOfflineExampleSpec"),
     // `it` holds integration suites by tier. Only `@Local` ones (no Docker, model server or API key) belong here, as
     // in `sbt test`; of those, the vision clients' file-encoding paths create, write, read and delete temp files.
     // The other Local suites (OpenTelemetry, MCP, smoke contract, OkHttp classpath, tier helpers) are pure logic or

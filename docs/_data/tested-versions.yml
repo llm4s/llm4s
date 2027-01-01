@@ -70,7 +70,7 @@ stacks:
     versions: ["1.11.20"]
     note: ""
   - name: "ZIO HTTP"
-    artifact: "modules/examples-http (unpublished)"
+    artifact: "llm4s-zio-http, modules/examples-http (unpublished)"
     versions: ["3.2.0"]
     note: ""
   - name: "Play Framework"

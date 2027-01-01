@@ -134,8 +134,11 @@ providers:
     tool_calling: true
     chat_api_key: "required"
     chat_workload_identity: false
-    embeddings: false
-    cloud_smoke: ["MistralSmokeSpec"]
+    embeddings: true
+    embedding_artifact: "llm4s-openai-compatible"
+    embedding_module: "org.llm4s.llmconnect.provider.Llm4sOpenAICompatibleModule"
+    embedding_api_key: "required"
+    cloud_smoke: ["MistralEmbeddingsSmokeSpec", "MistralSmokeSpec"]
     structured_output: "not declared"
     vision_input: "not declared"
     reasoning_effort: "not declared"
@@ -245,7 +248,10 @@ providers:
     tool_calling: true
     chat_api_key: "not required"
     chat_workload_identity: false
-    embeddings: false
+    embeddings: true
+    embedding_artifact: "llm4s-gemini"
+    embedding_module: "org.llm4s.llmconnect.provider.Llm4sGeminiModule"
+    embedding_api_key: "not required"
     cloud_smoke: ["VertexAISmokeSpec"]
     structured_output: "not declared"
     vision_input: "not declared"

@@ -9,6 +9,7 @@ import org.llm4s.types.Result
 import org.llm4s.vectorstore.MetadataFilter
 
 import java.nio.file.{ Files, Path }
+import javax.sql.DataSource
 import scala.jdk.CollectionConverters.*
 import scala.jdk.OptionConverters.*
 
@@ -36,8 +37,9 @@ import scala.jdk.OptionConverters.*
  * returns a failed result of kind `CANCELLED`, with the interrupt flag still set.
  *
  * Different documents may be ingested from several threads at once; ingesting the same document id from two threads
- * at once is not supported. `close()` releases the store - the SQLite connections, or the memory of an in-memory store
- * - and not the clients it was built with, which stay the caller's to close.
+ * at once is not supported. `close()` releases the store - the SQLite connections, the PostgreSQL pool the pipeline
+ * opened, or the memory of an in-memory store - and not the clients or the `DataSource` it was built with, which stay
+ * the caller's to close.
  */
 final class JRag private[rag] (token: RagFacadeToken, rag: RAG, resources: Option[AutoCloseable] = None)
     extends AutoCloseable {
@@ -282,10 +284,10 @@ final class JRag private[rag] (token: RagFacadeToken, rag: RAG, resources: Optio
    * read is listed in its failures and keeps what was indexed before.
    *
    * A SQLite store remembers what each sync indexed in a third file beside its two (`docs-registry.db` for
-   * `docs.db`), so a sync after a restart changes only what changed. An in-memory store starts empty, so its first
-   * sync ingests everything. The same as `sync(path, "default")`: syncing two directories into one store needs a
-   * `sourceId` each, or each deletes what the other indexed. A `null` path or one that does not exist is a failed
-   * result of kind `VALIDATION`.
+   * `docs.db`), and a PostgreSQL store in a third table, so a sync after a restart changes only what changed. An
+   * in-memory store starts empty, so its first sync ingests everything. The same as `sync(path, "default")`: syncing
+   * two directories into one store needs a `sourceId` each, or each deletes what the other indexed. A `null` path or
+   * one that does not exist is a failed result of kind `VALIDATION`.
    */
   def sync(path: Path): LlmResult[JRagSyncStats] = syncing(path, None)
 
@@ -371,6 +373,29 @@ object JRag {
    * created. A `null` file makes `build()` a failed result of kind `VALIDATION`.
    */
   def sqlite(file: Path): JRagStore = JRagStore.sqlite(file)
+
+  /**
+   * A store in a PostgreSQL database with the pgvector extension, which several processes can share (#4501). `table`
+   * names its three tables: the vectors in `table`, the keyword index in `<table>_keyword`, and what `sync` has indexed
+   * in `<table>_registry`. Tables that do not exist are created. The pipeline opens a connection pool of up to 20
+   * connections and closes it with `close()`; to use the pool the application already has, pass its `DataSource`.
+   *
+   * `table` is letters, digits and underscores, and does not start with a digit. A `null` argument or a `table` that is
+   * not such a name makes `build()` a failed result of kind `VALIDATION`; so does an empty `jdbcUrl`. A database that
+   * cannot be reached makes it a failed result too.
+   *
+   * @param jdbcUrl such as `jdbc:postgresql://localhost:5432/mydb`
+   * @param password the user's password; empty if the server asks for none
+   */
+  def postgres(jdbcUrl: String, user: String, password: String, table: String): JRagStore =
+    JRagStore.postgres(jdbcUrl, user, password, table)
+
+  /**
+   * A store in a PostgreSQL database, as the other `postgres` is, over a connection pool the application owns, such
+   * as Spring Boot's `DataSource` bean (#4501). `close()` leaves the pool open. Its connections need auto-commit on,
+   * as they have by default: with it off, `build()` is a failed result of kind `CONFIGURATION`.
+   */
+  def postgres(dataSource: DataSource, table: String): JRagStore = JRagStore.postgres(dataSource, table)
 
   private val NoChatClient: ConfigurationError =
     ConfigurationError(

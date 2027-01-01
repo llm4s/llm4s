@@ -295,10 +295,9 @@ final class WatsonXClient private[provider] (
 
   private def unsent(options: CompletionOptions): List[RequestAdjustment] = {
     val adjustments =
-      WatsonXClient.reasoningAdjustments(config.model.asString, options) ++ UnmappedOptions.serviceTier(
-        "watsonx",
-        options
-      )
+      WatsonXClient.reasoningAdjustments(config.model.asString, options) ++
+        UnmappedOptions.serviceTier("watsonx", options) ++
+        UnmappedOptions.promptCache(config.model.asString, options)
     adjustmentLog.record(config.model.asString, adjustments)
     adjustments
   }

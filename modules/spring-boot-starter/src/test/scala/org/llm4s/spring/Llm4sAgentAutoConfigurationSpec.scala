@@ -25,10 +25,12 @@ object Llm4sAgentAutoConfigurationSpec {
    */
   final class Script {
     val sent: ConcurrentLinkedQueue[Conversation] = new ConcurrentLinkedQueue[Conversation]()
+    @volatile var replyDelayMillis: Long          = 0L
 
     val client: LLMClient = new LLMClient {
       override def complete(c: Conversation, o: CompletionOptions): Result[Completion] = {
         sent.add(c)
+        if (replyDelayMillis > 0L) Thread.sleep(replyDelayMillis)
         c.messages.lastOption match {
           case Some(t: ToolMessage) =>
             Right(
@@ -42,7 +44,8 @@ object Llm4sAgentAutoConfigurationSpec {
           case _ =>
             val call    = ToolCall(ToolCallId("c1"), "weather", ujson.Obj("city" -> "Paris"))
             val message = AssistantMessage(text = None, toolCalls = Seq(call))
-            Right(Completion("id", Instant.EPOCH, ModelName("m"), message))
+            val usage   = TokenUsage(promptTokens = 1, completionTokens = 1, totalTokens = 2)
+            Right(Completion("id", Instant.EPOCH, ModelName("m"), message).withUsage(usage))
         }
       }
       override def streamComplete(c: Conversation, o: CompletionOptions)(f: StreamedChunk => Unit): Result[Completion] =

@@ -1,7 +1,7 @@
 package org.llm4s.llmconnect.provider
 
 import org.llm4s.annotation.Stable
-import org.llm4s.llmconnect.spi.{ Llm4sProviderModule, ProviderDescriptor }
+import org.llm4s.llmconnect.spi.{ EmbeddingProviderDescriptor, Llm4sProviderModule, ProviderDescriptor }
 
 /**
  * Registers `llm4s-openai-compatible`'s providers: the generic
@@ -9,7 +9,8 @@ import org.llm4s.llmconnect.spi.{ Llm4sProviderModule, ProviderDescriptor }
  * `/chat/completions` API, DeepSeek (`deepseek`), Z.ai (`zai`), OpenRouter
  * (`openrouter`), Mistral (`mistral`), Cohere (`cohere`, through its
  * OpenAI-compatibility API) and xAI (`xai`), each running on
- * [[OpenAICompatibleClient]] with its own [[OpenAICompatibleDialect]].
+ * [[OpenAICompatibleClient]] with its own [[OpenAICompatibleDialect]]. Mistral
+ * (`mistral`) is an embedding provider too.
  *
  * Declared in this module's
  * `META-INF/services/org.llm4s.llmconnect.spi.Llm4sProviderModule`, so adding
@@ -38,3 +39,5 @@ final class Llm4sOpenAICompatibleModule extends Llm4sProviderModule:
       CohereProvider,
       XaiProvider
     )
+
+  override def embeddingProviders: Seq[EmbeddingProviderDescriptor] = Seq(MistralEmbeddingProvider)

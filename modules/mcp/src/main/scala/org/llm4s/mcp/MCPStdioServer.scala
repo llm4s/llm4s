@@ -8,7 +8,7 @@ import scala.concurrent.duration.*
 /**
  * An llm4s tool set served over stdio (#3403), so a desktop MCP client can launch it as a subprocess: the client
  * writes newline-delimited JSON-RPC to the process's standard input and reads the replies from its standard output.
- * It speaks what [[MCPServer]] speaks over HTTP - `initialize`, `ping`, `tools/list` and `tools/call`, with
+ * It speaks what [[MCPServer]] speaks over HTTP - `initialize`, `ping`, its tools, and any resources and prompts, with
  * `notifications/cancelled` interrupting a running call - with no session and no authentication: the client that
  * started the process is the only one that can reach it.
  *
@@ -65,6 +65,8 @@ object MCPStdioServer {
    * @param outputSchemas the `outputSchema` to list, by tool name (#3406)
    * @param drain         the longest to wait, once the input ends, for cancelled calls to finish
    * @param instructions  how to use the server as a whole, for the client's model: sent in the `initialize` result
+   * @param resources     the resources to list and read (#4224)
+   * @param prompts       the prompts to list and fill in (#4224)
    */
   def apply(
     name: String,
@@ -73,10 +75,12 @@ object MCPStdioServer {
     annotations: Map[String, MCPToolAnnotations] = Map.empty,
     outputSchemas: Map[String, ujson.Value] = Map.empty,
     drain: FiniteDuration = 5.seconds,
-    instructions: Option[String] = None
+    instructions: Option[String] = None,
+    resources: Seq[MCPServedResource] = Seq.empty,
+    prompts: Seq[MCPServedPrompt] = Seq.empty
   ): MCPStdioServer =
     new MCPStdioServer(
-      () => new MCPServer(options(name, version, instructions), tools, annotations, outputSchemas),
+      () => new MCPServer(options(name, version, instructions), tools, annotations, outputSchemas, resources, prompts),
       drain
     )
 
@@ -90,10 +94,20 @@ object MCPStdioServer {
     annotations: Map[String, MCPToolAnnotations] = Map.empty,
     outputSchemas: Map[String, ujson.Value] = Map.empty,
     drain: FiniteDuration = 5.seconds,
-    instructions: Option[String] = None
+    instructions: Option[String] = None,
+    resources: Seq[MCPServedResource] = Seq.empty,
+    prompts: Seq[MCPServedPrompt] = Seq.empty
   ): MCPStdioServer =
     new MCPStdioServer(
-      () => MCPServer.fromRegistry(options(name, version, instructions), registry, annotations, outputSchemas),
+      () =>
+        MCPServer.fromRegistry(
+          options(name, version, instructions),
+          registry,
+          annotations,
+          outputSchemas,
+          resources,
+          prompts
+        ),
       drain
     )
 

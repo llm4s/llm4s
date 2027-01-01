@@ -1,7 +1,7 @@
 ---
 layout: page
 title: Redis and Valkey
-description: "Use Redis (Redis Stack, Redis 8+) or Valkey with valkey-search as an LLM4S vector store with KNN search, from llm4s-vectorstore-redis."
+description: "Use Redis (Redis 8+, Redis Stack) or Valkey as an LLM4S vector store with KNN search, and Redis as its BM25 keyword index for hybrid RAG."
 search_title: "Redis and Valkey vector store for Scala RAG"
 nav_order: 5
 parent: Vector Store
@@ -68,6 +68,8 @@ llm4s.vectorstore.redis {
   distanceMetric = COSINE                # COSINE | IP | L2
   algorithm      = HNSW                  # HNSW | FLAT
   dimensions     = 1536
+  # m              = 24                  # HNSW links per node; unset: the server's default (index creation and HNSW only)
+  # efConstruction = 256                 # HNSW build effort; unset: the server's default (index creation and HNSW only); Valkey refuses values above 4096
   # keyPrefix    = "my-vectors:"         # default "<index>:"
   # database     = 0
   # timeout      = 10 seconds
@@ -129,3 +131,49 @@ connects to one standalone server, not a cluster, and the Redis Query Engine ind
 deployments. `deleteByPrefix` and `clear()` scan the keyspace. Without `tls` the password crosses the network in clear
 text: keep that to a trusted network. `RedisVectorStoreSpec` and `ValkeyVectorStoreSpec` in `modules/it` (`@Docker`
 tier, `REDIS_TEST_URL` and `VALKEY_TEST_URL`) run every operation against real servers.
+
+## Keyword search for hybrid RAG
+
+`RedisKeywordIndex`, in the same module, is a `KeywordIndex` over a full-text search index of its own on the same
+Redis: the keyword leg of a hybrid search, so a RAG over Redis needs no second database for it, and its keyword index
+outlives the process ([#4598](https://github.com/llm4s/llm4s/issues/4598)). Give it an index name of its own:
+
+```scala
+import org.llm4s.rag.RAG
+import org.llm4s.vectorstore.redis._
+
+val vectors  = config.withIndex("docs-vectors")
+val keywords = config.withIndex("docs-keywords") // never the vector store's index
+
+for {
+  store <- RedisVectorStore(vectors)
+  index <- RedisKeywordIndex(keywords)
+} yield RAG.builder().withVectorStore(store).withKeywordIndex(index)
+```
+
+- **Documents**: each is a hash at `llm4s-keyword-index:<keyPrefix><id>`. The fixed namespace in front keeps the keys
+  apart from the vector store's, even when both configs share a `keyPrefix`, so indexing a chunk's keywords never
+  replaces its vector. A hash holds the ID, the content and the metadata as written, which
+  `get` and search read back, and what is searched: `terms`, the content's words, `grams`, the two-character
+  sequences of its Chinese, Japanese and Korean text, and the metadata tags the vector store writes, so a filter
+  selects the same chunks in both legs. Re-indexing an ID replaces its document.
+- **Words**: llm4s cuts documents and queries into words itself, at any character that is not a letter, a digit, a
+  combining mark or `_`, rather than leaving it to the server's tokenizer, which splits only at ASCII punctuation:
+  so a word in curly quotes or guillemets is found by the word alone. A run of `_` alone is no word. Words are
+  matched without regard to case (llm4s lower-cases a query's ASCII letters, since the server leaves `5E3` or `INF`
+  as typed, and the server folds every other letter), with English stemming and no stopwords. Han, Hiragana, Katakana and Hangul are written without spaces, so their text is
+  indexed as overlapping character pairs, and a word anywhere inside it is found.
+- **Index**: created on the first write when it does not exist (`FT.CREATE ... STOPWORDS 0`). An index that holds
+  vectors is refused with a `ConfigurationError` by every write and delete, `clear()` included, so a keyword index
+  pointed at the vector store's index never touches its records.
+- **Search**: the query is read as words, never as query syntax, so quotes, `AND`, `*` and `:` are searched for, and a
+  document needs only one of the words. Results are ranked by BM25 (`BM25STD`, or `BM25` on a server before Redis 7.4),
+  highest first and not normalised; fusion by rank, the default, does not need them to be. `searchWithHighlights`
+  marks the matched words with `<b>` in one fragment of about `snippetLength` characters, taken from the indexed words,
+  so without the content's punctuation. `topK` is at most `search-max-search-results` (10,000 by default).
+- **Deletes**: `deleteByPrefix` and `clear()` walk the index's keys with `SCAN`; `clear()` also drops the index.
+  `count()` and `stats()` lift the server's query time limit, as the vector store's `count` does, so they never
+  return part of the index as the whole.
+
+The full-text search needs Redis: `valkey-search` has none. `RedisKeywordIndexContractSpec` and
+`HybridRAGOnRedisSpec` in `modules/it` (`REDIS_TEST_URL`) run it against a real server.

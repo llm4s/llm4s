@@ -228,10 +228,10 @@ class RepeatsSpec extends AnyFlatSpec with Matchers with EitherValues {
   }
 
   it should "bound each repeat, not the whole case, by caseTimeout" in {
-    // three repeats of 150 ms each: the case takes 450 ms, each repeat well under 400 ms
-    val target = new ByRepeat((s, _) => { Thread.sleep(150); Right(s) })
+    // three repeats of 1 s each: the case takes 3 s, each repeat well under 2.5 s
+    val target = new ByRepeat((s, _) => { Thread.sleep(1000); Right(s) })
     val run = Eval
-      .run(dataset(("a", "x", None)), target, Seq(exact), EvalOptions().withRepeats(3).withCaseTimeout(400.millis))
+      .run(dataset(("a", "x", None)), target, Seq(exact), EvalOptions().withRepeats(3).withCaseTimeout(2500.millis))
       .value
     run.cases.head.error shouldBe None
     run.cases.head.outputs.size shouldBe 3
@@ -254,11 +254,12 @@ class RepeatsSpec extends AnyFlatSpec with Matchers with EitherValues {
         dataset(("a", "slow", None), ("b", "fast", None)),
         target,
         Seq(exact),
-        EvalOptions().withRepeats(3).withCaseTimeout(200.millis)
+        // the fast case has this limit too, so it leaves room for a slow machine
+        EvalOptions().withRepeats(3).withCaseTimeout(2.seconds)
       )
       .value
     (System.nanoTime() - started).nanos should be < 10.seconds
-    run.cases.head.error shouldBe Some("repeat 1: timed out after 200 milliseconds")
+    run.cases.head.error shouldBe Some("repeat 1: timed out after 2 seconds")
     run.cases.head.outputs shouldBe Vector.empty
     target.count("slow", 2) shouldBe 0
     run.cases(1).outputs.size shouldBe 3
