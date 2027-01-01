@@ -6,12 +6,17 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import java.util.List;
 import java.util.Map;
+import org.jboss.logging.Logger;
 import org.llm4s.javaapi.FrameworkConfig;
 import org.llm4s.javaapi.JLlmClient;
+import org.llm4s.javaapi.LlmException;
 import org.llm4s.javaapi.LlmResult;
+import org.llm4s.util.Redaction;
 
 /** JSON-RPC actions installed by Quarkus Dev UI in local dev mode. */
 public class Llm4sDevUIService {
+
+    private static final Logger LOG = Logger.getLogger(Llm4sDevUIService.class);
 
     @Inject
     @Any
@@ -20,11 +25,10 @@ public class Llm4sDevUIService {
     public List<Provider> providers() {
         Map<String, String> properties = Llm4sProperties.current();
         String defaultSection = FrameworkConfig.defaultSection(properties).orElse(null);
-        return FrameworkConfig.sections(properties).stream().map(section -> {
-            String prefix = "llm4s.providers." + section;
-            return new Provider(section, properties.get(prefix + ".provider"), properties.get(prefix + ".model"),
-                section.equals(defaultSection));
-        }).toList();
+        return FrameworkConfig.sections(properties).stream().map(section -> new Provider(section,
+            FrameworkConfig.providerProperty(properties, section, "provider").orElse(null),
+            FrameworkConfig.providerProperty(properties, section, "model").orElse(null),
+            section.equals(defaultSection))).toList();
     }
 
     public PromptResult tryPrompt(String section, String prompt) {
@@ -40,8 +44,11 @@ public class Llm4sDevUIService {
         }
         LlmResult<String> result = selected.get().complete(prompt);
         if (result.isFailure()) {
-            // Provider errors can include request details. Keep them out of the Dev UI response.
-            return new PromptResult(null, "The provider could not complete the prompt. Check the application logs.");
+            LlmException error = result.getError();
+            String message = Redaction.safeBody(error.getMessage(), 2048).replace('\r', ' ').replace('\n', ' ');
+            LOG.warnf("Dev UI prompt failed for provider section '%s': %s", section, message);
+            return new PromptResult(null, "The provider could not complete the prompt (" + error.getKind()
+                + "). Check the application logs.");
         }
         return new PromptResult(result.get(), null);
     }

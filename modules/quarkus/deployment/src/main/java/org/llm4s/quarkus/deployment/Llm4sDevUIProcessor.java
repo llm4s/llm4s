@@ -19,9 +19,8 @@ class Llm4sDevUIProcessor {
         return card;
     }
 
-    @BuildStep
+    @BuildStep(onlyIf = IsLocalDevelopment.class)
     JsonRPCProvidersBuildItem providerActions() {
-        // Quarkus registers and exposes these methods only in local dev mode.
         return new JsonRPCProvidersBuildItem(Llm4sDevUIService.class);
     }
 }

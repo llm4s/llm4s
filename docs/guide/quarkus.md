@@ -260,8 +260,9 @@ the response. The picker shows the provider, model and default section. If Ollam
 select `ollama-dev`.
 
 The form sends the prompt through the selected application's CDI chat client. Prompts go to the configured provider
-and may incur usual provider charges. The card is available in local dev mode on applications with Quarkus HTTP
-support ([#2725](https://github.com/llm4s/llm4s/issues/2725)).
+and may incur usual provider charges. If the provider fails, the form shows the error kind and the application logs a
+redacted warning with the section name and provider error message. The card is available in local dev mode on
+applications with Quarkus HTTP support ([#2725](https://github.com/llm4s/llm4s/issues/2725)).
 
 ## Testing
 

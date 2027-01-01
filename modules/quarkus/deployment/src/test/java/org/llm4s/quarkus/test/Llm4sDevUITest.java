@@ -10,6 +10,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import io.quarkus.devui.tests.DevUIJsonRPCTest;
 import io.quarkus.test.QuarkusDevModeTest;
 import java.util.Map;
+import java.util.logging.Level;
+import org.jboss.logmanager.ExtLogRecord;
 import org.jboss.shrinkwrap.api.asset.StringAsset;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -24,14 +26,16 @@ public class Llm4sDevUITest extends DevUIJsonRPCTest {
         llm4s.providers.main.provider=ollama
         llm4s.providers.main.model=main-model
         llm4s.providers.main.base-url=%s/missing
-        llm4s.providers.other.provider=ollama
-        llm4s.providers.other.model=other-model
-        llm4s.providers.other.base-url=%s
-        llm4s.providers.other.headers.X-Private-Token=fixture-secret
+        llm4s.providers."other.team".provider=ollama
+        llm4s.providers."other.team".model=other-model
+        llm4s.providers."other.team".base-url=%s
+        llm4s.providers."other.team".headers.X-Private-Token=fixture-secret
         """;
 
     @RegisterExtension
     static final QuarkusDevModeTest app = new QuarkusDevModeTest()
+        .setLogRecordPredicate(record ->
+            "org.llm4s.quarkus.runtime.Llm4sDevUIService".equals(record.getLoggerName()))
         .withApplicationRoot(jar -> {
             String url = System.getProperty(OllamaStub.URL_PROPERTY);
             jar.addAsResource(new StringAsset(CHAT_CONFIG.formatted(url, url)), "application.properties");
@@ -62,21 +66,27 @@ public class Llm4sDevUITest extends DevUIJsonRPCTest {
         assertEquals("ollama", providers.get(0).get("provider").asText());
         assertEquals("main-model", providers.get(0).get("model").asText());
         assertTrue(providers.get(0).get("defaultProvider").asBoolean());
-        assertEquals("other", providers.get(1).get("section").asText());
+        assertEquals("other.team", providers.get(1).get("section").asText());
+        assertEquals("ollama", providers.get(1).get("provider").asText());
+        assertEquals("other-model", providers.get(1).get("model").asText());
         assertFalse(providers.get(1).get("defaultProvider").asBoolean());
         assertEquals(4, providers.get(1).size());
     }
 
     @Test
     void sendsThePromptThroughTheSelectedClient() throws Exception {
-        assertEquals(OllamaStub.REPLY, prompt("other", "Hi").get("response").asText());
-        assertEquals("The provider could not complete the prompt. Check the application logs.",
+        assertEquals(OllamaStub.REPLY, prompt("other.team", "Hi").get("response").asText());
+        assertEquals("The provider could not complete the prompt (SERVICE). Check the application logs.",
             prompt("main", "Hi").get("error").asText());
+        assertTrue(app.getLogRecords().stream()
+            .filter(record -> record.getLevel().intValue() == Level.WARNING.intValue())
+            .map(record -> ExtLogRecord.wrap(record).getFormattedMessage())
+            .anyMatch(message -> message.contains("provider section 'main'") && message.contains("HTTP 404")));
     }
 
     @Test
     void rejectsBlankPromptsAndUnconfiguredSections() throws Exception {
-        assertEquals("Enter a prompt.", prompt("other", "  ").get("error").asText());
+        assertEquals("Enter a prompt.", prompt("other.team", "  ").get("error").asText());
         assertEquals("Choose a configured chat provider.", prompt("unknown", "Hi").get("error").asText());
     }
 
