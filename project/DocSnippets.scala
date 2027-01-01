@@ -123,6 +123,7 @@ object DocSnippets {
     "guide/vector-store-redis.md",
     "guide/vector-store.md",
     "guide/writing-a-connector.md",
+    "guide/zio-http-routes.md",
     "guide/zio.md",
     "index.md",
     "reference/doctor.md",
