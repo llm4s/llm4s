@@ -32,6 +32,9 @@ object Tools {
    * method (a model cannot tell two tools of one name apart: rename one, give it a [[toolName]], or mark it
    * [[notATool]]), and two methods whose tool names are the same.
    *
+   * Supported return types match [[Tool.fromMethod]]: `Result[R]`, `Either[String, R]`, `Try[R]`, `Future[R]` (awaited
+   * up to 30 seconds; a failure or timeout becomes the tool's error), or any other `R` with a `ReadWriter`.
+   *
    * @param service the instance whose methods the tools call
    * @tparam S the trait or class whose methods are the tools; its Scaladoc and annotations describe them
    * @return the tools, or the first `ValidationError` a parameter's schema gave (see [[SchemaOf]])

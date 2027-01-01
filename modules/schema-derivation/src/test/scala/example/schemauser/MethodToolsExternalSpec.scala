@@ -5,6 +5,8 @@ import org.llm4s.toolapi.ToolCallError
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
+import scala.concurrent.Future
+
 /**
  * Tools derived from methods in a package outside `org.llm4s`, as a user's are: the code the macros generate must
  * compile and run there (#2326).
@@ -44,5 +46,17 @@ class MethodToolsExternalSpec extends AnyFlatSpec with Matchers {
     val tool = Tool.fromMethod(Converter.toFahrenheit).fold(e => fail(e.formatted), identity)
     tool.name shouldBe "to_fahrenheit"
     tool.execute(ujson.Obj("celsius" -> 0)) shouldBe Right(ujson.Num(32))
+  }
+
+  it should "support Future results outside org.llm4s" in {
+    trait AsyncEcho {
+      def echo(text: String): Future[String]
+    }
+    object LiveAsyncEcho extends AsyncEcho {
+      def echo(text: String): Future[String] = Future.successful(s"echo:$text")
+    }
+    val tools = Tools.derive[AsyncEcho](LiveAsyncEcho).fold(e => fail(e.formatted), identity)
+    tools.map(_.name) shouldBe Seq("echo")
+    tools.head.execute(ujson.Obj("text" -> "hi")) shouldBe Right(ujson.Str("echo:hi"))
   }
 }

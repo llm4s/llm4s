@@ -308,12 +308,14 @@ private[schema] object ToolMacros {
         .unzip
 
       // The method's result as `Either[String, R]`, and `R`.
-      val either = TypeRepr.of[Either].typeSymbol
-      val tryCls = TypeRepr.of[scala.util.Try].typeSymbol
+      val either    = TypeRepr.of[Either].typeSymbol
+      val tryCls    = TypeRepr.of[scala.util.Try].typeSymbol
+      val futureCls = TypeRepr.of[scala.concurrent.Future].typeSymbol
       val (kind, value) = result.dealias match {
         case AppliedType(c, List(l, r)) if c.typeSymbol == either && l <:< TypeRepr.of[LLMError] => ("result", r)
         case AppliedType(c, List(l, r)) if c.typeSymbol == either && l =:= TypeRepr.of[String]   => ("either", r)
         case AppliedType(c, List(r)) if c.typeSymbol == tryCls                                   => ("try", r)
+        case AppliedType(c, List(r)) if c.typeSymbol == futureCls                                => ("future", r)
         case other                                                                               => ("value", other)
       }
 
@@ -339,6 +341,7 @@ private[schema] object ToolMacros {
                 case "result" => '{ MethodTools.fromResult[r](${ called.asExprOf[Result[r]] }) }
                 case "either" => called.asExprOf[Either[String, r]]
                 case "try"    => '{ MethodTools.fromTry[r](${ called.asExprOf[scala.util.Try[r]] }) }
+                case "future" => '{ MethodTools.fromFuture[r](${ called.asExprOf[scala.concurrent.Future[r]] }) }
                 case _        => '{ Right[String, r](${ called.asExprOf[r] }) }
               }
               wrapped.asTerm.changeOwner(owner)

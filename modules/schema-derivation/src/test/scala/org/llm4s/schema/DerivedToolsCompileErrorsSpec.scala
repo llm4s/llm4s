@@ -75,6 +75,14 @@ class DerivedToolsCompileErrorsSpec extends AnyFlatSpec with Matchers {
     ) should include("Cannot derive a tool from Unwritable.connection: its result InputStream")
   }
 
+  it should "refuse a Future whose result has no ReadWriter, naming the method" in {
+    messages(
+      scala.compiletime.testing.typeCheckErrors(
+        "Tools.derive[MethodFixtures.UnwritableFuture](null.asInstanceOf[MethodFixtures.UnwritableFuture])"
+      )
+    ) should include("Cannot derive a tool from UnwritableFuture.download: its result InputStream")
+  }
+
   it should "refuse two methods whose tool names are the same" in {
     messages(
       scala.compiletime.testing.typeCheckErrors(

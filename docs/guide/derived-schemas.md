@@ -280,9 +280,9 @@ def cancelTool(service: CustomerService): Result[ToolFunction[Cancellation]] =
 | Description | the method's `@description`, else its Scaladoc's text before the first tag, else its name |
 | A parameter's description | its `@description`, else its Scaladoc `@param`, else its type's `@description`, else its name |
 | Parameters | the method's parameters: the schema, the checks and the errors `Tool.of` gives a case class with those fields |
-| The error the model sees | a `Left(message)`; a `Result`'s `LLMError`, formatted; a `Try`'s failure, its message. Any other result is the answer. |
+| The error the model sees | a `Left(message)`; a `Result`'s `LLMError`, formatted; a `Try`'s failure, its message; a `Future`'s failure or timeout (after 30 seconds), its message. Any other result is the answer. |
 
-Methods inherited from `Any`, `Object`, `Product`, `Equals` and `Serializable`, synthetic, private, protected and extension methods, `val`s and methods marked `@notATool` are left out; the tools come in the order of their names. A parameter with a default value is still required, as a case class field with one is.
+Methods inherited from `Any`, `Object`, `Product`, `Equals` and `Serializable`, synthetic, private, protected and extension methods, `val`s and methods marked `@notATool` are left out; the tools come in the order of their names. A parameter with a default value is still required, as a case class field with one is. Because `ToolFunction` is synchronous, a `Future` blocks the calling thread while it runs (an `InterruptedException` still propagates); wrap slow work with its own deadline or use the agent runtime's timeout middleware.
 
 Everything is read at compile time, with no reflection at run time. A method no tool can take is refused when it compiles, with a message naming it: a parameter whose type has no `SchemaOf` (a `Map`, say), a result without a `ReadWriter`, an overloaded method (a model cannot tell two tools of one name apart), a polymorphic method, a by-name, repeated or context parameter, several parameter lists, two methods with one tool name, a `@toolName` providers do not accept, and a `@toolName` or `@description` that is not a [constant string](#descriptions). Mark a method the model should not call `@notATool`.
 
