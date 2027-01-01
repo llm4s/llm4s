@@ -82,7 +82,7 @@ final class AgentRunRoutes(
       ZIO.succeed(Left(json(Status.RequestEntityTooLarge, ChatProtocol.tooLarge(maxBodyBytes))))
     request.body.asStream.take(maxBodyBytes + 1).runCollect.map(_.toArray).either.flatMap {
       case Left(_) =>
-        failed(ValidationError("body", "the body could not be read")).map(Left(_))
+        ZIO.succeed(Left(failed(ValidationError("body", "the body could not be read"))))
       case Right(bytes) if bytes.length > maxBodyBytes => tooLarge
       case Right(bytes) =>
         ZIO.succeed(Right(new String(bytes, StandardCharsets.UTF_8)))
