@@ -31,7 +31,7 @@ import java.nio.charset.StandardCharsets
  *
  * @param agent        the agent a run runs on
  * @param scope        whose run it is; [[AguiScope.Unscoped]] for a server with no tenants
- * @param options      how the run is shown to the client; [[AguiOptions.default]] unless the service chooses more
+ * @param options      how the run is shown to the client; `AguiOptions.default` unless the service chooses more
  * @param heartbeat    how often an idle stream sends a comment
  * @param maxBodyBytes the largest request body the routes read
  */

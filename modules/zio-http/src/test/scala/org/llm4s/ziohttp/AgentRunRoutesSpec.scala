@@ -28,8 +28,9 @@ object AgentRunRoutesSpec extends ZIOSpecDefault {
         .split("\n\n")
         .toVector
         .flatMap(frame =>
-          frame.linesIterator.collectFirst { case line if line.startsWith("data: ") =>
-            ujson.read(line.stripPrefix("data: "))
+          frame.linesIterator.collectFirst {
+            case line if line.startsWith("data: ") =>
+              ujson.read(line.stripPrefix("data: "))
           }
         )
 
@@ -155,15 +156,15 @@ object AgentRunRoutesSpec extends ZIOSpecDefault {
         val agent     = agentOf(new StallingClient(started, cancelled))
         for {
           ended <- ZIO.scoped {
-                     for {
-                       response <- new AgentRunRoutes(agent).routes
-                                     .runZIO(Request.post("/agent/run", Body.fromString(input("Hi"))))
-                       fiber    <- response.body.asStream.runDrain.fork
-                       _        <- ZIO.attemptBlocking(started.await(10, TimeUnit.SECONDS))
-                       _        <- fiber.interrupt
-                       stopped  <- ZIO.attemptBlocking(cancelled.await(10, TimeUnit.SECONDS))
-                     } yield stopped
-                   }
+            for {
+              response <- new AgentRunRoutes(agent).routes
+                .runZIO(Request.post("/agent/run", Body.fromString(input("Hi"))))
+              fiber   <- response.body.asStream.runDrain.fork
+              _       <- ZIO.attemptBlocking(started.await(10, TimeUnit.SECONDS))
+              _       <- fiber.interrupt
+              stopped <- ZIO.attemptBlocking(cancelled.await(10, TimeUnit.SECONDS))
+            } yield stopped
+          }
         } yield assertTrue(ended)
       } @@ TestAspect.withLiveClock,
       test("refuses a body over maxBodyBytes with a 413") {
