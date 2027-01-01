@@ -65,7 +65,7 @@ class MarkdownChunker extends DocumentChunker {
     chunks
       .filter(_.content.trim.nonEmpty)
       .zipWithIndex
-      .map { case (chunk, idx) => chunk.toDocumentChunk(idx) }
+      .map { case (chunk, idx) => chunk.toDocumentChunk(idx, config.preserveHeadings) }
   }
 
   /**
@@ -415,14 +415,14 @@ private case class MarkdownChunk(
     )
 
   // a section under no heading adds no hierarchy
-  def toDocumentChunk(index: Int): DocumentChunk =
-    DocumentChunk(
-      content,
-      index,
-      ChunkMetadata(isCodeBlock = isCodeBlock, language = language)
-        .withSectionHeadings(headingPaths.map(_._1).filter(_.nonEmpty))
-        .withOffsets(start, end)
-    )
+  def toDocumentChunk(index: Int, preserveHeadings: Boolean = true): DocumentChunk = {
+    val base = ChunkMetadata(isCodeBlock = isCodeBlock, language = language)
+      .withOffsets(start, end)
+    val metadata =
+      if (preserveHeadings) base.withSectionHeadings(headingPaths.map(_._1).filter(_.nonEmpty))
+      else base
+    DocumentChunk(content, index, metadata)
+  }
 }
 
 private object MarkdownChunk {
