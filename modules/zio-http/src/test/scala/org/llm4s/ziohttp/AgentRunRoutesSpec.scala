@@ -1,10 +1,16 @@
 package org.llm4s.ziohttp
 
 import org.llm4s.agent.Agent
+import org.llm4s.error.ValidationError
+import org.llm4s.llmconnect.LLMClient
+import org.llm4s.llmconnect.model.{ Completion, CompletionOptions, Conversation, StreamedChunk }
 import org.llm4s.testkit.{ Reply, ScriptedLLMClient }
+import org.llm4s.types.Result
 import zio.{ Task, ZIO }
 import zio.http.{ Body, Request, Response, Status }
 import zio.test.*
+
+import java.util.concurrent.{ CountDownLatch, TimeUnit }
 
 /**
  * `POST /agent/run` in memory (`Routes.runZIO`), against a scripted client: no server, no network, no API key.
@@ -31,8 +37,41 @@ object AgentRunRoutesSpec extends ZIOSpecDefault {
     def types: Vector[String] = frames.flatMap(_.objOpt).flatMap(_.get("type")).flatMap(_.strOpt)
   }
 
+  /**
+   * A client whose streaming call does not return until its thread is interrupted: the run a client can walk away
+   * from. `started` counts down when the model call begins, `cancelled` when the call is interrupted.
+   */
+  final private class StallingClient(started: CountDownLatch, cancelled: CountDownLatch) extends LLMClient {
+
+    val contextWindow: Int     = 4096
+    val reserveCompletion: Int = 1024
+
+    def complete(conversation: Conversation, options: CompletionOptions): Result[Completion] =
+      Left(ValidationError("stalled", "this client only streams"))
+
+    def streamComplete(conversation: Conversation, options: CompletionOptions)(
+      onChunk: StreamedChunk => Unit
+    ): Result[Completion] = {
+      started.countDown()
+      try {
+        Thread.sleep(StallingClient.WaitMillis)
+        Left(ValidationError("stalled", "the run was not cancelled"))
+      } catch {
+        case _: InterruptedException =>
+          cancelled.countDown()
+          Left(ValidationError("stalled", "the run was cancelled"))
+      }
+    }
+  }
+
+  private object StallingClient {
+
+    /** Longer than any test waits: only an interrupt ends the call. */
+    val WaitMillis: Long = 60000L
+  }
+
   /** A streaming agent over `client`, as `AgentRunRoutes` takes one. */
-  private def agentOf(client: ScriptedLLMClient): Agent =
+  private def agentOf(client: LLMClient): Agent =
     Agent.builder("agent", client).withStreaming().build() match {
       case Right(agent) => agent
       case Left(error)  => throw new IllegalStateException(error.message)
@@ -110,6 +149,23 @@ object AgentRunRoutesSpec extends ZIOSpecDefault {
           !answer.body.contains("RUN_STARTED")
         )
       },
+      test("cancels the run when the client goes away") {
+        val started   = new CountDownLatch(1)
+        val cancelled = new CountDownLatch(1)
+        val agent     = agentOf(new StallingClient(started, cancelled))
+        for {
+          ended <- ZIO.scoped {
+                     for {
+                       response <- new AgentRunRoutes(agent).routes
+                                     .runZIO(Request.post("/agent/run", Body.fromString(input("Hi"))))
+                       fiber    <- response.body.asStream.runDrain.fork
+                       _        <- ZIO.attemptBlocking(started.await(10, TimeUnit.SECONDS))
+                       _        <- fiber.interrupt
+                       stopped  <- ZIO.attemptBlocking(cancelled.await(10, TimeUnit.SECONDS))
+                     } yield stopped
+                   }
+        } yield assertTrue(ended)
+      } @@ TestAspect.withLiveClock,
       test("refuses a body over maxBodyBytes with a 413") {
         val agent = agentOf(hello)
         for {
@@ -120,7 +176,5 @@ object AgentRunRoutesSpec extends ZIOSpecDefault {
         )
       }
     )
-    // Still to add: a client that disconnects mid-run cancels the run and leaves no thread behind. It needs an
-    // `Agent` whose stream stalls after its first event, which the scripted client does not offer as it stands.
   )
 }

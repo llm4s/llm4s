@@ -357,8 +357,8 @@ areas:
         tier: "Experimental"
         other_tiers: []
         usage: "library"
-        purpose: "Mountable ZIO HTTP routes for a chat completion and a streamed one, with the HTTP status and Retry-After of every LLMError."
-        depends_on: ["llm4s-agent", "llm4s-core", "llm4s-zio"]
+        purpose: "Mountable ZIO HTTP routes for a chat completion, a streamed one, and an agent run as AG-UI events with resume, with the HTTP status and Retry-After of every LLMError."
+        depends_on: ["llm4s-agent", "llm4s-agent-agui", "llm4s-core", "llm4s-zio"]
         optional: []
         since: "1.2.0"
         released: false
