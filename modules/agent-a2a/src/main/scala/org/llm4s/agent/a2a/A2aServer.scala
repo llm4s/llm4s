@@ -265,11 +265,12 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
       Left(RpcError.internal("too many tasks are unfinished; send the message again when one has ended"))
     else
       val config = scope.runConfig
-      val run = started(out match
-        case Some(o) => agent.stream(thread, message.text, config)(o.listener(task))
-        case None    => agent.start(thread, message.text, config)
+      val run = undoUnlessStarted(tasks.remove(task))(
+        started(out match
+          case Some(o) => agent.stream(thread, message.text, config)(o.listener(task))
+          case None    => agent.start(thread, message.text, config)
+        )
       )
-      run.left.foreach(_ => tasks.remove(task))
       run.left.map(refused(contextId, _)).map { r =>
         tasks.started(task, r)
         task -> r
@@ -286,14 +287,11 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
         )
       )
       pending <- tasks.claim(task)
-      answers <- Interrupts.answers(pending, message.parts).left.map { e =>
-        tasks.release(task, pending)
-        e
-      }
-      run <- startResume(task, answers, scope, out).left.map { e =>
-        tasks.release(task, pending)
-        refused(task.contextId, e)
-      }
+      run <- undoUnlessStarted(tasks.release(task, pending))(
+        Interrupts
+          .answers(pending, message.parts)
+          .flatMap(startResume(task, _, scope, out).left.map(refused(task.contextId, _)))
+      )
     yield
       tasks.resumed(task, run)
       task -> run
@@ -303,6 +301,17 @@ final class A2aServer private (agent: Agent, val card: A2aAgentCard, options: A2
       case Some(o) => agent.streamResume(task.thread, answers, scope.runConfig)(o.listener(task))
       case None    => agent.startResume(task.thread, answers, scope.runConfig)
     )
+
+  /** `run`, with `undo` when it starts none: on a `Left`, and on a throw `started` lets through, which goes on up. */
+  private def undoUnlessStarted[E](undo: => Unit)(run: => Either[E, AgentRun]): Either[E, AgentRun] =
+    var ok = false
+    // scalafix:off DisableSyntax.NoKeywordFinally
+    try
+      val result = run
+      ok = result.isRight
+      result
+    finally if !ok then undo
+    // scalafix:on DisableSyntax.NoKeywordFinally
 
   /** A refused start or resume as the JSON-RPC error a client can act on, hiding internals unless `exposeErrors`. */
   private def refused(contextId: String, error: LLMError): RpcError = error match
