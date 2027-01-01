@@ -1022,7 +1022,7 @@ lazy val llm4sZio = (project in file("modules/llm4s-zio"))
 // routes on the server it already runs.
 lazy val zioHttp = (project in file("modules/zio-http"))
   // `testkit % Test`: the specs serve a real `AgentZ` over a scripted client, with no model and no key.
-  .dependsOn(core, agent, llm4sZio, testkit % Test)
+  .dependsOn(core, agent, llm4sZio, agentAgui, testkit % Test)
   .settings(
     name := "llm4s-zio-http",
     commonSettings,
