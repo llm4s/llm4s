@@ -113,6 +113,7 @@ object DocSnippets {
     "guide/secrets.md",
     "guide/speech.md",
     "guide/stt-domain-model.md",
+    "guide/caliban-tools.md",
     "guide/tapir-tools.md",
     "guide/vector-store-elasticsearch.md",
     "guide/vector-store-opensearch.md",

@@ -77,6 +77,7 @@ object SamplesCatalogue {
     Category("pekko", "Pekko Streams", "pekko-examples"),
     Category("kafka", "Kafka", "kafka-examples"),
     Category("tapir", "Tapir", "tapir-examples"),
+    Category("caliban", "Caliban", "caliban-examples"),
     Category("springai", "Spring AI", "spring-ai-examples"),
     Category("java", "Java", "java-examples"),
     Category("sidecar", "Replacing a Python sidecar", "sidecar-examples"),

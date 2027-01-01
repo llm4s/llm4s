@@ -147,6 +147,8 @@ object PomDescriptions {
       "An sttp 4 synchronous backend as the HTTP transport of the LLM4S provider clients.",
     "llm4s-tapir" ->
       "Tapir endpoints as LLM4S tools: each tool's parameter schema derived from its endpoint, called through sttp.",
+    "llm4s-caliban" ->
+      "Caliban GraphQL APIs as LLM4S tools: field tools derived from introspection and a guarded graphql_query tool with depth, cost, and opt-in mutation checks.",
     "llm4s-testkit" ->
       "Scriptable fake LLM client and recorded calls for testing applications built with LLM4S.",
     "llm4s-vectorstore-elasticsearch" ->

@@ -96,6 +96,10 @@ object Versions {
   // ZIO
   val zio = "2.1.16"
 
+  // Caliban (Apache 2.0), for llm4s-caliban (#4512). 2.10.0 is built on the zio version above (2.1.16) and
+  // tapir-core 1.11.20 (optional).
+  val caliban = "2.10.0"
+
   // ZIO HTTP, for the published llm4s-zio-http module (#4518) and the unpublished reference app in
   // modules/examples-http (#1459). 3.2.0 is the last release
   // built on the zio version above (3.3.0 needs 2.1.17); it brings Netty 4.1 and zio-schema, and `llm4s-zio-http`
@@ -336,6 +340,9 @@ object Deps {
   val zioStreams = "dev.zio" %% "zio-streams"  % Versions.zio
   val zioTest    = "dev.zio" %% "zio-test"     % Versions.zio
   val zioTestSbt = "dev.zio" %% "zio-test-sbt" % Versions.zio
+
+  // llm4s-caliban (#4512): GraphQL API introspection, validation, cost/depth guards, and execution.
+  val caliban = "com.github.ghostdogpr" %% "caliban" % Versions.caliban
 
   // Apache Pekko Streams
   val pekkoStream = "org.apache.pekko" %% "pekko-stream" % Versions.pekko

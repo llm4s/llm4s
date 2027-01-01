@@ -131,6 +131,7 @@ llm4s/
 │   ├── agent/                 # Agent runtime: Agent, graph runtime, guardrails, handoffs, streaming; assistant (published)
 │   ├── agent-tools/           # Built-in tools: core utilities, filesystem, HTTP, shell, web search (published)
 │   ├── tapir/                 # llm4s-tapir: tapir endpoints as tools, schemas derived from the endpoints (published)
+│   ├── caliban/               # llm4s-caliban: Caliban GraphQL APIs as field tools or a guarded graphql_query tool (published, experimental)
 │   ├── agent-testkit/         # CheckpointerContract, LongTermStoreContract: the suites every store must pass (published)
 │   ├── agent-checkpoint-sqlite/ # SqliteCheckpointer: the first durable Checkpointer, one SQLite file (published)
 │   ├── agent-checkpoint-postgres/ # PostgresCheckpointer: threads, run queue and LongTermStore shared across machines (published)
