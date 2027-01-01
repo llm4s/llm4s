@@ -206,7 +206,7 @@ MCP_REFERENCE=(
 # llm4s-java-api, the BOM, the doctor and the REPL, plus the Cats Effect and Tapir consumers, against the published
 # library: a change it can see is one an affected project of CONSUMER_ROOTS reaches (their dependencies, by the
 # graph), or one of the files outside the sbt build it reads.
-CONSUMER_ROOTS='javaApi javaRag reactor springBootStarter springAi bom doctor repl llm4sEffect llm4sTapir'
+CONSUMER_ROOTS='javaApi javaRag reactor springBootStarter springAi bom doctor repl llm4sEffect llm4sTapir micronaut'
 CONSUMER_PATHS=(
   '^modules/(kotlin-api|quarkus)/'
   '^modules/samples/(gradle-java|maven-java|quarkus-java|micronaut-java|helidon-java|jakarta-ee-java)/'

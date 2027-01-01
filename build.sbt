@@ -523,6 +523,7 @@ lazy val llm4s = (project in file("."))
     javaApi,
     javaRag,
     reactor,
+    micronaut,
     springBootStarter,
     springBootStarterBoot4,
     springAi,
@@ -3305,6 +3306,7 @@ lazy val docs = (project in file("modules/docs"))
     javaApi,
     javaRag,
     reactor,
+    micronaut,
     springBootStarter,
     springAi
   )
@@ -3312,12 +3314,13 @@ lazy val docs = (project in file("modules/docs"))
     name := "llm4s-docs",
     commonSettings,
     publish / skip := true,
-    // Provided-scope in spring-boot-starter and spring-ai, so not on the classpath they export.
+    // Provided-scope in spring-boot-starter, spring-ai and micronaut, so not on the classpath they export.
     libraryDependencies ++= Seq(
       Deps.springBootActuator,
       Deps.springBoot4HealthApi,
       Deps.springWebmvc,
-      Deps.springAiModel
+      Deps.springAiModel,
+      Deps.micronautManagement
     ),
     // Not measured: no sources of its own - it exists only to host the aggregate `doc` task.
     coverageDisabled,
@@ -3395,6 +3398,7 @@ lazy val docs = (project in file("modules/docs"))
       (javaApi / Compile / sources).value,
       (javaRag / Compile / sources).value,
       (reactor / Compile / sources).value,
+      (micronaut / Compile / sources).value,
       (springBootStarter / Compile / sources).value,
       (springAi / Compile / sources).value
     ).flatten,
@@ -3619,6 +3623,30 @@ lazy val springBootStarterBoot4 = (project in file("modules/spring-boot-starter/
 // an llm4s `LLMClient`, and an auto-configuration that exposes the starter's client as a `ChatModel` bean. Spring AI is
 // `provided`: the application brings the Spring AI release it uses (2.0.x, so Spring Boot 4 / Spring Framework 7), and
 // no other module depends on this one. Experimental, as Spring AI's API still moves between minors.
+// `llm4s-micronaut` (#4507): the clients, an embedding client, an agent, a health indicator and metrics as Micronaut beans.
+// Its main sources are Java, because Micronaut writes bean definitions with a javac annotation processor, which does not
+// see Scala classes. `observabilityMicrometer` and Micronaut's management module are provided: the metrics and the health
+// indicator are registered only in an application that has them. `core`'s test classes carry `MockMetricsCollector`.
+lazy val micronaut = (project in file("modules/micronaut"))
+  .dependsOn(javaApi, observabilityMicrometer % "provided", core % "test->test", ollama % Test)
+  .settings(
+    name := "llm4s-micronaut",
+    commonSettings,
+    // scoverage measures Scala statements, and this module has none.
+    coverageDisabled,
+    Compile / mainClass             := None,
+    Compile / discoveredMainClasses := Seq.empty,
+    // JDK 23 and later run a processor found on the classpath only when asked to.
+    Compile / compile / javacOptions += "-proc:full",
+    Test / compile / javacOptions += "-proc:full",
+    libraryDependencies ++= Seq(
+      Deps.micronautContext,
+      Deps.micronautManagement % Provided,
+      Deps.micronautInjectJava % Provided,
+      Deps.scalatest           % Test
+    )
+  )
+
 lazy val springAi = (project in file("modules/spring-ai"))
   // core's test classes carry the `fixturechat` provider; the starter builds the client the auto-configuration adapts.
   .dependsOn(

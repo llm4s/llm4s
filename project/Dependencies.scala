@@ -145,6 +145,9 @@ object Versions {
   // Prometheus (1.x stable)
   val prometheus = "1.8.0"
 
+  // Micronaut core (Apache-2.0), only llm4s-micronaut (#4507): the version Micronaut Platform 4.10.23 manages. Micronaut 5
+  // needs Java 25.
+  val micronaut = "4.10.36"
   // Micrometer (1.x). `micrometer-core` is class-file version 52 (Java 8) up to 1.17.1, so it does not
   // raise the JDK floor. Used by `llm4s-observability-micrometer` only; a frozen module may not resolve it.
   val micrometer = "1.17.1"
@@ -372,6 +375,12 @@ object Deps {
   val prometheusHttp = "io.prometheus" % "prometheus-metrics-exporter-httpserver" % Versions.prometheus
 
   // Micrometer metrics
+  // llm4s-micronaut (#4507): the bean context, the health endpoint's types, and the javac annotation processor that
+  // writes the module's bean definitions
+  val micronautContext    = "io.micronaut" % "micronaut-context"     % Versions.micronaut
+  val micronautManagement = "io.micronaut" % "micronaut-management"  % Versions.micronaut
+  val micronautInjectJava = "io.micronaut" % "micronaut-inject-java" % Versions.micronaut
+
   val micrometerCore = "io.micrometer" % "micrometer-core" % Versions.micrometer
   // Test only: renders a Micrometer registry as Prometheus text, to prove the series names match the ones
   // `llm4s-observability-prometheus` exposes.

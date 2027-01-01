@@ -17,8 +17,8 @@ import scala.jdk.OptionConverters._
 import scala.util.Try
 
 /**
- * Not part of the API: what the Quarkus extension (`modules/quarkus`, built by Maven, in Java) needs from llm4s to turn
- * the application's `llm4s.*` properties into clients (#2280). The properties are spelt as in the Spring Boot starter:
+ * Not part of the API: what the Quarkus extension (`modules/quarkus`, built by Maven, in Java) and `llm4s-micronaut`
+ * need from llm4s to turn the application's `llm4s.*` properties into clients (#2280, #4507). The properties are spelt as in the Spring Boot starter:
  *
  * {{{
  * llm4s.default-provider=main                      # the default section (llm4s.defaultProvider is read too)

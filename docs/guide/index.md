@@ -128,7 +128,7 @@ contributor section: [Writing a Provider](writing-a-provider), as is a connector
 - **[Spring Boot](spring-boot)** - `llm4s-spring-boot-starter`: properties, an `LLM4STemplate` bean, asynchronous calls and a health indicator
 - **[Spring AI](spring-ai)** - Any llm4s client as a Spring AI `ChatModel` or `EmbeddingModel`, and a Spring AI `ChatModel` as an llm4s client
 - **[Quarkus](quarkus)** - The `quarkus-llm4s` extension: `JLlmClient` beans from `application.properties`, checked at build time
-- **[Micronaut](micronaut)** - A `@Factory` bean for `JLlmClient` configured from `application.yml`, blocking and streamed endpoints and tests
+- **[Micronaut](micronaut)** - `llm4s-micronaut`: clients, an agent, a health indicator and metrics as beans, configured in `application.yml`
 - **[Helidon](helidon)** - Helidon SE 4: the client built from `application.yaml`, routes on virtual threads, a health check and tests
 - **[Jakarta EE and MicroProfile](jakarta-ee)** - Open Liberty: a CDI-produced client from MicroProfile Config, REST endpoints, a health check and tests on the server
 - **[Kotlin](kotlin)** - `llm4s-kotlin-api`: suspend functions, `Flow` streaming, agents with tools and the Kotlin DSL (experimental)
