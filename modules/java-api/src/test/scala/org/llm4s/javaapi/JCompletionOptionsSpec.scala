@@ -216,10 +216,10 @@ class JCompletionOptionsSpec extends AnyFlatSpec with TestTimeLimit with Matcher
   it should "print every setting" in {
     CompletionOptionsCheck.everySetting().toString shouldBe
       "JCompletionOptions(temperature=0.2, topP=0.9, maxTokens=512, presencePenalty=0.5, frequencyPenalty=-0.5, " +
-      "reasoning=HIGH, thinking=JThinking.budget(4096), serviceTier=FLEX)"
+      "reasoning=HIGH, thinking=JThinking.budget(4096), serviceTier=FLEX, promptCache=unset)"
     JCompletionOptions.builder().build().toString shouldBe
       "JCompletionOptions(temperature=unset, topP=unset, maxTokens=unset, presencePenalty=unset, frequencyPenalty=unset, " +
-      "reasoning=unset, thinking=unset, serviceTier=unset)"
+      "reasoning=unset, thinking=unset, serviceTier=unset, promptCache=unset)"
     JCompletionOptions.builder().thinking(JThinking.off()).build().toString should include("thinking=JThinking.off(),")
   }
 
@@ -305,5 +305,22 @@ class JCompletionOptionsSpec extends AnyFlatSpec with TestTimeLimit with Matcher
     Llm4s.wrapClient(viaJava).complete(conv, options)
     Llm4s.wrapClient(viaScala).complete(conv, options.underlying)
     viaJava.received.toList shouldBe viaScala.received.toList
+  }
+
+  "prompt cache options" should "reach the client as core's promptCache, set directly or through Optional, and clear" in {
+    val scopes = new java.util.HashSet[JPromptCacheScope]()
+    scopes.add(JPromptCacheScope.SYSTEM)
+    val cache = JPromptCache.of(scopes, JPromptCacheTtl.LONG)
+
+    val withCache = JCompletionOptions.builder().promptCache(cache).build()
+    withCache.underlying.promptCache shouldBe Some(PromptCache(Set(PromptCache.Scope.System), PromptCache.Ttl.Long))
+    withCache.promptCache shouldBe Optional.of(cache)
+
+    val viaOptional = JCompletionOptions.builder().promptCache(Optional.of(cache)).build()
+    viaOptional.underlying.promptCache shouldBe Some(PromptCache(Set(PromptCache.Scope.System), PromptCache.Ttl.Long))
+
+    val cleared = viaOptional.toBuilder.promptCache(Optional.empty[JPromptCache]()).build()
+    cleared.underlying.promptCache shouldBe None
+    cleared.promptCache shouldBe Optional.empty()
   }
 }

@@ -55,6 +55,10 @@ final class JCompletionOptions private (token: FacadeToken, private[javaapi] val
   def serviceTier: Optional[JServiceTier] =
     underlying.serviceTier.collect(JCompletionOptions.toJavaTier).fold(Optional.empty[JServiceTier]())(Optional.of)
 
+  /** The prompt cache configured, or empty if none. */
+  def promptCache: Optional[JPromptCache] =
+    underlying.promptCache.map(c => Optional.of(JPromptCache.from(c))).getOrElse(Optional.empty())
+
   /** A builder that starts from these options. */
   def toBuilder: JCompletionOptions.Builder = new JCompletionOptions.Builder(FacadeToken.INSTANCE, underlying)
 
@@ -69,7 +73,8 @@ final class JCompletionOptions private (token: FacadeToken, private[javaapi] val
     s"JCompletionOptions(temperature=${text(temperature)}, topP=${text(topP)}, maxTokens=${text(maxTokens)}, " +
       s"presencePenalty=${text(presencePenalty)}, frequencyPenalty=${text(frequencyPenalty)}, " +
       s"reasoning=${reasoning.map[String](_.name).orElse("unset")}, thinking=${thinking.map[String](_.toString).orElse("unset")}, " +
-      s"serviceTier=${serviceTier.map[String](_.name).orElse("unset")})"
+      s"serviceTier=${serviceTier.map[String](_.name).orElse("unset")}, " +
+      s"promptCache=${promptCache.map[String](_.toString).orElse("unset")})"
 
   private def text(value: OptionalInt): String =
     if (value.isPresent) value.getAsInt.toString else "unset"
@@ -172,6 +177,18 @@ object JCompletionOptions {
       next(
         options.withServiceTier(
           Option(Objects.requireNonNull(tier, "serviceTier must not be null").orElse(null)).map(toCore)
+        )
+      )
+
+    /** Sets the prompt cache. */
+    def promptCache(cache: JPromptCache): Builder =
+      next(options.withPromptCache(Some(Objects.requireNonNull(cache, "promptCache must not be null").underlying)))
+
+    /** Sets the prompt cache, or clears it when the value is empty. */
+    def promptCache(cache: Optional[JPromptCache]): Builder =
+      next(
+        options.withPromptCache(
+          Option(Objects.requireNonNull(cache, "promptCache must not be null").orElse(null)).map(_.underlying)
         )
       )
 

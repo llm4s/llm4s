@@ -27,6 +27,7 @@ class JavaInteropSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     classOf[JLlmClient]         -> "underlying",
     classOf[Answer]             -> "underlying",
     classOf[JCompletionOptions] -> "underlying",
+    classOf[JPromptCache]       -> "underlying",
     classOf[JThinking]          -> "underlying",
     classOf[JTool]              -> "function",
     classOf[JOutputGuardrail]   -> "output",
@@ -214,6 +215,9 @@ class JavaInteropSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     classOf[JOutputGuardrail],
     classOf[JGuardrail],
     classOf[JContextWindow],
+    classOf[JPromptCache],
+    classOf[JPromptCacheScope],
+    classOf[JPromptCacheTtl],
     classOf[AiServiceBuilder[?]]
   )
 
@@ -448,6 +452,7 @@ class JavaInteropSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     classOf[LlmResult[_]]        -> Set("success(Object)", "failure(LLMError)"),
     classOf[ConversationBuilder] -> Set("create()"),
     classOf[JCompletionOptions]  -> Set("builder()"),
+    classOf[JPromptCache]        -> Set("defaults()", "of(Set,JPromptCacheTtl)", "from(PromptCache)"),
     classOf[JThinking]           -> Set("off()", "adaptive()", "budget(int)"),
     classOf[Answer] -> Set(
       "approve(String)",
@@ -542,6 +547,7 @@ class JavaInteropSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     classOf[JEmbeddingClient],
     classOf[JCompletionOptions],
     classOf[JCompletionOptions.Builder],
+    classOf[JPromptCache],
     classOf[JThinking],
     classOf[JAgent],
     classOf[AgentStream],
