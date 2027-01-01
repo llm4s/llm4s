@@ -41,6 +41,13 @@ import scala.concurrent.duration._
  *                     server's tools gave, and no other. Its hints are llm4s's: read-only, so
  *                     `ApprovalMiddleware.unlessReadOnly` runs it without asking, whatever [[trustAnnotations]] says.
  *                     `false` by default
+ * @param maxResultChars The most characters of one result of this server's that a model is given: of a tool's result,
+ *                       of the error of a call that failed, and of what the [[resourceTool]] reads. A longer one is cut,
+ *                       and starts with a note of its whole length; a structured result becomes the text of its JSON,
+ *                       cut. A value below 1 leaves only the note. [[MCPServerConfig.DefaultMaxResultChars]] by
+ *                       default, which most models' context cannot hold: set it lower for an agent that does not keep
+ *                       large results out of the conversation some other way. What the application reads itself with
+ *                       [[MCPClient.readResource]] is not cut
  */
 case class MCPServerConfig(
   name: String,
@@ -49,7 +56,8 @@ case class MCPServerConfig(
   trustAnnotations: Boolean = false,
   onToolChange: ToolChangePolicy = ToolChangePolicy.Report,
   toolPrefix: Option[String] = None,
-  resourceTool: Boolean = false
+  resourceTool: Boolean = false,
+  maxResultChars: Int = MCPServerConfig.DefaultMaxResultChars
 ) {
 
   /** This config with `prefix` prepended to the names its tools are offered under (#3404); see [[toolPrefix]]. */
@@ -57,6 +65,9 @@ case class MCPServerConfig(
 
   /** This config with a tool by which the model reads the server's resources (#4224); see [[resourceTool]]. */
   def withResourceTool: MCPServerConfig = copy(resourceTool = true)
+
+  /** This config with at most `chars` characters of one result given to the model; see [[maxResultChars]]. */
+  def withMaxResultChars(chars: Int): MCPServerConfig = copy(maxResultChars = chars)
 }
 
 /**
@@ -98,6 +109,12 @@ enum ToolChangePolicy {
 }
 
 object MCPServerConfig {
+
+  /**
+   * The default for `maxResultChars`: 1,048,576. An agent's `ToolOutputOffload` stores up to 1 MiB of a large result
+   * by default for the model to read in pages, so a lower default would lose it text that it would have kept.
+   */
+  val DefaultMaxResultChars: Int = 1024 * 1024
 
   /**
    * Creates configuration for stdio-based MCP server.

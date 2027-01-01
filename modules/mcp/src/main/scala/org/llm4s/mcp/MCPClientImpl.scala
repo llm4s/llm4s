@@ -4,6 +4,7 @@ import cats.implicits._
 import org.llm4s.error.{ CancelledError, LLMError, SimpleError, TimeoutError }
 import org.llm4s.toolapi._
 import org.llm4s.types.Result
+import org.llm4s.util.CodePointBoundary
 import org.slf4j.LoggerFactory
 import ujson.Value
 
@@ -705,8 +706,21 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
       description = description,
       schema = schema,
       handler = createMCPToolHandler(name, MCPClientImpl.outputSchemaOf(toolJson))
+        .andThen(limited)
         .andThen(_.left.map(ToolHandlerError.failed))
     )
+  }
+
+  // A call's outcome within `maxResultChars`. A value over it can only be cut as the text of its JSON.
+  private def limited(outcome: Either[String, Value]): Either[String, Value] = {
+    val max = config.maxResultChars
+    outcome match {
+      case Left(error)            => Left(MCPClientImpl.limited(error, max))
+      case Right(ujson.Str(text)) => Right(ujson.Str(MCPClientImpl.limited(text, max)))
+      case Right(value) =>
+        val json = value.render()
+        Right(if (json.length <= max) value else ujson.Str(MCPClientImpl.limited(json, max)))
+    }
   }
 
   // Creates tool execution handler that delegates to MCP server
@@ -815,6 +829,18 @@ object MCPClientImpl {
    */
   private[mcp] def contentText(blocks: Seq[Value]): String =
     blocks.map(contentBlockText).mkString("\n\n")
+
+  /**
+   * `text` as a model is given it: whole when it has at most `max` characters, else a note with its whole length
+   * and its first `max`, never ending inside a surrogate pair ([[MCPServerConfig.maxResultChars]]). The note is first, as
+   * an agent that stores a large result may cut the end again.
+   */
+  private[mcp] def limited(text: String, max: Int): String = {
+    val limit = math.max(0, max)
+    if (text.length <= limit) text
+    else
+      s"[cut at $limit characters: the whole result has ${text.length}]\n${CodePointBoundary.take(text, limit)}"
+  }
 
   private def contentBlockText(block: Value): String = {
     val fields                = block.objOpt.getOrElse(scala.collection.mutable.LinkedHashMap.empty[String, Value])

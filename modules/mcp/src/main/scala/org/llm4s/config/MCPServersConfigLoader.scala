@@ -69,7 +69,7 @@ object MCPServersConfigLoader {
   private val MaxListed = 20
 
   private val CommonKeys =
-    Vector("transport", "timeout", "trustAnnotations", "onToolChange", "toolPrefix", "resourceTool")
+    Vector("transport", "timeout", "trustAnnotations", "onToolChange", "toolPrefix", "resourceTool", "maxResultChars")
   private val StdioKeys = Vector("command", "env", "workingDirectory", "inheritEnvironment")
   private val HttpKeys  = Vector("url", "headers", "apiKey", "apiKeyFile")
 
@@ -176,7 +176,8 @@ object MCPServersConfigLoader {
       fields.boolean("trustAnnotations", default = false),
       fields.onToolChange,
       fields.optionalString("toolPrefix"),
-      fields.resourceTool
+      fields.resourceTool,
+      fields.maxResultChars
     ).parTupled
 
     fields.kind match {
@@ -207,7 +208,8 @@ object MCPServersConfigLoader {
             trustAnnotations = c._2,
             onToolChange = c._3,
             toolPrefix = c._4,
-            resourceTool = c._5
+            resourceTool = c._5,
+            maxResultChars = c._6
           )
         }
     }
@@ -310,6 +312,19 @@ object MCPServersConfigLoader {
         if (on && optionalString("toolPrefix") == Right(None))
           problem("resourceTool", "needs a toolPrefix: its tool is offered as read_resource after the prefix")
         else Right(on)
+      }
+
+    def maxResultChars: Checked[Int] =
+      value("maxResultChars") match {
+        case None    => Right(MCPServerConfig.DefaultMaxResultChars)
+        case Some(v) =>
+          // from the text written: `getInt` reads 1.5 as 1
+          text(v)
+            .flatMap(_.trim.toIntOption)
+            .filter(_ > 0)
+            .fold[Checked[Int]](problem("maxResultChars", s"must be a whole number from 1 to ${Int.MaxValue}"))(
+              Right(_)
+            )
       }
 
     def onToolChange: Checked[ToolChangePolicy] =

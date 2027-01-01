@@ -228,6 +228,24 @@ class MCPServersConfigLoaderSpec extends AnyWordSpec with Matchers with EitherVa
     }
   }
 
+  "maxResultChars" should {
+
+    def section(more: String) = s"""llm4s.mcp.servers.x { transport = "stdio", command = ["s"]$more }"""
+
+    "be read, and be the config's default when it is not set" in {
+      one("x", section(", maxResultChars = 40000")).maxResultChars shouldBe 40000
+      one("x", section("")).maxResultChars shouldBe MCPServerConfig.DefaultMaxResultChars
+    }
+
+    "be refused when it is not a whole number above 0" in {
+      for (bad <- Seq("0", "-1", "1.5", "many", "3000000000"))
+        withClue(bad) {
+          val error = refused("x", section(s", maxResultChars = $bad"))
+          error.message should include("llm4s.mcp.servers.x.maxResultChars must be a whole number")
+        }
+    }
+  }
+
   // ---- credentials
 
   "apiKey" should {
