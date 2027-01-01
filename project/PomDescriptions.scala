@@ -151,6 +151,8 @@ object PomDescriptions {
       "Scriptable fake LLM client and recorded calls for testing applications built with LLM4S.",
     "llm4s-testcontainers" ->
       "Ready-to-use Testcontainers for Ollama, pgvector, Qdrant, Redis Stack, Valkey, Elasticsearch and OpenSearch in LLM4S tests.",
+    "llm4s-vectorstore-chroma" ->
+      "Chroma vector store for LLM4S RAG: similarity search, metadata filters and batched upserts over the Chroma REST API v2.",
     "llm4s-vectorstore-elasticsearch" ->
       "Elasticsearch and OpenSearch vector stores for LLM4S RAG: kNN search (dense_vector, knn_vector), metadata filters and bulk upserts over the REST API.",
     "llm4s-vectorstore-redis" ->

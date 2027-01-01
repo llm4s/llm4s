@@ -11,9 +11,9 @@ import org.testcontainers.utility.DockerImageName
  * JVM heap, matching `.github/workflows/ci.yml` (`opensearchproject/opensearch:2.19.1`,
  * `OPENSEARCH_JAVA_OPTS=-Xms512m -Xmx512m`).
  *
- * Returns a typed [[OpenSearchConfig]] pointing at the container's mapped HTTP port.
+ * Returns a typed `OpenSearchConfig` pointing at the container's mapped HTTP port.
  *
- * @param image Docker image name (defaults to [[Llm4sContainerDefaults.OpenSearchImage]]).
+ * @param configuredImage Docker image name (defaults to [[Llm4sContainerDefaults.OpenSearchImage]]).
  */
 @Experimental
 class OpenSearchLlm4sContainer(val configuredImage: DockerImageName)
@@ -41,7 +41,7 @@ class OpenSearchLlm4sContainer(val configuredImage: DockerImageName)
   override def start(): Unit =
     if (!isRunning) super.start()
 
-  /** Mapped HTTP port for OpenSearch's REST API (throws [[IllegalStateException]] if not running). */
+  /** Mapped HTTP port for OpenSearch's REST API (throws `IllegalStateException` if not running). */
   def port: Int = {
     ContainerChecks.requireRunning("OpenSearchLlm4sContainer", isRunning)
     getMappedPort(Llm4sContainerDefaults.OpenSearchPort)
@@ -54,9 +54,9 @@ class OpenSearchLlm4sContainer(val configuredImage: DockerImageName)
   }
 
   /**
-   * [[OpenSearchConfig]] pointing at this running container for `index`.
+   * `OpenSearchConfig` pointing at this running container for `index`.
    *
-   * Throws [[IllegalStateException]] if the container is not running or [[IllegalArgumentException]] if `index` is
+   * Throws `IllegalStateException` if the container is not running or `IllegalArgumentException` if `index` is
    * blank.
    */
   def config(index: String): OpenSearchConfig = {
@@ -64,7 +64,7 @@ class OpenSearchLlm4sContainer(val configuredImage: DockerImageName)
     OpenSearchConfig(baseUrl = baseUrl, index = validIndex)
   }
 
-  /** [[OpenSearchConfig]] pointing at this running container with [[OpenSearchConfig.DefaultIndex]]. */
+  /** `OpenSearchConfig` pointing at this running container with `OpenSearchConfig.DefaultIndex`. */
   def config: OpenSearchConfig = config(OpenSearchConfig.DefaultIndex)
 }
 
@@ -77,7 +77,7 @@ object OpenSearchLlm4sContainer {
   /** Creates a container using the given Docker image name or tag. */
   def apply(image: String): OpenSearchLlm4sContainer = new OpenSearchLlm4sContainer(image)
 
-  /** Creates a container using a pre-parsed [[DockerImageName]]. */
+  /** Creates a container using a pre-parsed `DockerImageName`. */
   def apply(image: DockerImageName): OpenSearchLlm4sContainer = new OpenSearchLlm4sContainer(image)
 
   /** Java-friendly factory using the default OpenSearch image. */

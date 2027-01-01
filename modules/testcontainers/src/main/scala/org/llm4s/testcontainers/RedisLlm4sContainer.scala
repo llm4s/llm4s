@@ -11,14 +11,14 @@ import scala.util.Try
 
 /**
  * Testcontainers wrapper for Redis Stack (with the Redis Query Engine) or Valkey (with `valkey-search`), returning a
- * typed [[RedisConfig]] pointing at the container's mapped port.
+ * typed `RedisConfig` pointing at the container's mapped port.
  *
  * Uses the same images and ping health checks as `.github/workflows/ci.yml`:
  *   - Redis Stack: `redis/redis-stack-server:7.4.0-v8` (`redis-cli ping`)
  *   - Valkey: `valkey/valkey-bundle:9.0.6` (`valkey-cli ping`) via [[RedisLlm4sContainer.valkey]]
  *
- * @param image    Docker image name.
- * @param pingCli  CLI binary inside the container used to verify readiness (`redis-cli` or `valkey-cli`).
+ * @param configuredImage Docker image name.
+ * @param pingCli         CLI binary inside the container used to verify readiness (`redis-cli` or `valkey-cli`).
  */
 @Experimental
 class RedisLlm4sContainer(val configuredImage: DockerImageName, val pingCli: String)
@@ -43,7 +43,7 @@ class RedisLlm4sContainer(val configuredImage: DockerImageName, val pingCli: Str
   override def start(): Unit =
     if (!isRunning) super.start()
 
-  /** Mapped host port for Redis / Valkey (throws [[IllegalStateException]] if not running). */
+  /** Mapped host port for Redis / Valkey (throws `IllegalStateException` if not running). */
   def port: Int = {
     ContainerChecks.requireRunning("RedisLlm4sContainer", isRunning)
     getMappedPort(Llm4sContainerDefaults.RedisPort)
@@ -56,9 +56,9 @@ class RedisLlm4sContainer(val configuredImage: DockerImageName, val pingCli: Str
   }
 
   /**
-   * [[RedisConfig]] pointing at this running container for `index`.
+   * `RedisConfig` pointing at this running container for `index`.
    *
-   * Throws [[IllegalStateException]] if the container is not running or [[IllegalArgumentException]] if `index` is
+   * Throws `IllegalStateException` if the container is not running or `IllegalArgumentException` if `index` is
    * blank.
    */
   def config(index: String): RedisConfig = {
@@ -66,7 +66,7 @@ class RedisLlm4sContainer(val configuredImage: DockerImageName, val pingCli: Str
     RedisConfig(host = getHost, port = port, index = validIndex)
   }
 
-  /** [[RedisConfig]] pointing at this running container with [[RedisConfig.DefaultIndex]]. */
+  /** `RedisConfig` pointing at this running container with `RedisConfig.DefaultIndex`. */
   def config: RedisConfig = config(RedisConfig.DefaultIndex)
 }
 
@@ -79,7 +79,7 @@ object RedisLlm4sContainer {
   /** Creates a Redis container using the given Docker image name or tag. */
   def apply(image: String): RedisLlm4sContainer = new RedisLlm4sContainer(image)
 
-  /** Creates a Redis container using a pre-parsed [[DockerImageName]]. */
+  /** Creates a Redis container using a pre-parsed `DockerImageName`. */
   def apply(image: DockerImageName): RedisLlm4sContainer = new RedisLlm4sContainer(image, "redis-cli")
 
   /** Creates a Valkey container (with `valkey-search`) using [[Llm4sContainerDefaults.ValkeyImage]]. */

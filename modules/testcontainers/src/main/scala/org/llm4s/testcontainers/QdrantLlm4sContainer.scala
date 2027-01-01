@@ -7,12 +7,12 @@ import org.testcontainers.qdrant.QdrantContainer
 import org.testcontainers.utility.DockerImageName
 
 /**
- * Testcontainers wrapper for Qdrant, returning a typed [[QdrantVectorStore.Config]] pointing at the container's mapped
+ * Testcontainers wrapper for Qdrant, returning a typed `QdrantVectorStore.Config` pointing at the container's mapped
  * HTTP port.
  *
  * Uses the same image tag as `.github/workflows/ci.yml` (`qdrant/qdrant:v1.13.0`).
  *
- * @param image Docker image name (defaults to [[Llm4sContainerDefaults.QdrantImage]]).
+ * @param configuredImage Docker image name (defaults to [[Llm4sContainerDefaults.QdrantImage]]).
  */
 @Experimental
 class QdrantLlm4sContainer(val configuredImage: DockerImageName) extends QdrantContainer(configuredImage) {
@@ -34,7 +34,7 @@ class QdrantLlm4sContainer(val configuredImage: DockerImageName) extends QdrantC
   override def start(): Unit =
     if (!isRunning) super.start()
 
-  /** Mapped HTTP port for Qdrant's REST API (throws [[IllegalStateException]] if not running). */
+  /** Mapped HTTP port for Qdrant's REST API (throws `IllegalStateException` if not running). */
   def port: Int = {
     ContainerChecks.requireRunning("QdrantLlm4sContainer", isRunning)
     getMappedPort(Llm4sContainerDefaults.QdrantHttpPort)
@@ -47,9 +47,9 @@ class QdrantLlm4sContainer(val configuredImage: DockerImageName) extends QdrantC
   }
 
   /**
-   * [[QdrantVectorStore.Config]] pointing at this running container for `collectionName`.
+   * `QdrantVectorStore.Config` pointing at this running container for `collectionName`.
    *
-   * Throws [[IllegalStateException]] if the container is not running or [[IllegalArgumentException]] if
+   * Throws `IllegalStateException` if the container is not running or `IllegalArgumentException` if
    * `collectionName` is blank.
    */
   def config(collectionName: String): QdrantVectorStore.Config = {
@@ -63,7 +63,7 @@ class QdrantLlm4sContainer(val configuredImage: DockerImageName) extends QdrantC
     )
   }
 
-  /** [[QdrantVectorStore.Config]] pointing at this running container with the default `"vectors"` collection name. */
+  /** `QdrantVectorStore.Config` pointing at this running container with the default `"vectors"` collection name. */
   def config: QdrantVectorStore.Config = config("vectors")
 }
 
@@ -76,7 +76,7 @@ object QdrantLlm4sContainer {
   /** Creates a container using the given Docker image name or tag. */
   def apply(image: String): QdrantLlm4sContainer = new QdrantLlm4sContainer(image)
 
-  /** Creates a container using a pre-parsed [[DockerImageName]]. */
+  /** Creates a container using a pre-parsed `DockerImageName`. */
   def apply(image: DockerImageName): QdrantLlm4sContainer = new QdrantLlm4sContainer(image)
 
   /** Java-friendly factory using the default Qdrant image. */

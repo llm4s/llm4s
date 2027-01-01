@@ -19,10 +19,10 @@ import scala.util.{ Try, Using }
 
 /**
  * Testcontainers wrapper for Ollama that pulls the requested models once, caches them in a named Docker volume across
- * runs, and returns typed llm4s [[OllamaConfig]] / [[ProviderConfig]] and [[EmbeddingProviderConfig]] values pointing
+ * runs, and returns typed llm4s `OllamaConfig` / `ProviderConfig` and `EmbeddingProviderConfig` values pointing
  * at the container's mapped port.
  *
- * Extends Testcontainers' [[OllamaContainer]] so it works directly with JUnit 5 `@Testcontainers` / `@Container`,
+ * Extends Testcontainers' `OllamaContainer` so it works directly with JUnit 5 `@Testcontainers` / `@Container`,
  * Scala `Using.resource`, and Spring Boot `@ServiceConnection`.
  *
  * Example (Scala):
@@ -62,7 +62,7 @@ class OllamaLlm4sContainer(image: DockerImageName) extends OllamaContainer(image
   )
 
   /**
-   * Configures the chat model pulled on [[start]] and returned by [[providerConfig]] / [[ollamaConfig]].
+   * Configures the chat model pulled on `start()` and returned by [[providerConfig]] / [[ollamaConfig]].
    *
    * Replaces any previously configured chat model.
    */
@@ -71,21 +71,21 @@ class OllamaLlm4sContainer(image: DockerImageName) extends OllamaContainer(image
     this
   }
 
-  /** Disables automatic pulling of a default chat model on [[start]]. */
+  /** Disables automatic pulling of a default chat model on `start()`. */
   def withoutChatModel(): this.type = {
     chatModelName = None
     this
   }
 
   /**
-   * Configures the embedding model pulled on [[start]] and returned by [[embeddingConfig]].
+   * Configures the embedding model pulled on `start()` and returned by [[embeddingConfig]].
    */
   def withEmbeddingModel(model: String): this.type = {
     embeddingModelName = Some(ContainerChecks.requireToken("Ollama embedding model", model))
     this
   }
 
-  /** Adds extra models to pull once on [[start]] (in addition to chat and embedding models). */
+  /** Adds extra models to pull once on `start()` (in addition to chat and embedding models). */
   def withModels(models: String*): this.type = {
     extraModels = extraModels ++ models.map(m => ContainerChecks.requireToken("Ollama model", m))
     this
@@ -119,7 +119,7 @@ class OllamaLlm4sContainer(image: DockerImageName) extends OllamaContainer(image
   /** The named cache volume, if caching is enabled. */
   def modelCacheVolume: Option[String] = cacheVolume
 
-  /** All distinct models configured to be pulled on [[start]]. */
+  /** All distinct models configured to be pulled on `start()`. */
   def configuredModels: Seq[String] =
     (chatModelName.toSeq ++ embeddingModelName.toSeq ++ extraModels).distinct
 
@@ -190,7 +190,7 @@ class OllamaLlm4sContainer(image: DockerImageName) extends OllamaContainer(image
   /**
    * HTTP base URL pointing at the container's mapped Ollama port (e.g. `http://localhost:49152`).
    *
-   * Throws [[IllegalStateException]] if the container is not running.
+   * Throws `IllegalStateException` if the container is not running.
    */
   def baseUrl: String = {
     ContainerChecks.requireRunning("OllamaLlm4sContainer", isRunning)
@@ -198,9 +198,9 @@ class OllamaLlm4sContainer(image: DockerImageName) extends OllamaContainer(image
   }
 
   /**
-   * Typed [[OllamaConfig]] pointing at this container for `model`.
+   * Typed `OllamaConfig` pointing at this container for `model`.
    *
-   * Throws [[IllegalStateException]] if the container is not running or if `model` is blank.
+   * Throws `IllegalStateException` if the container is not running or if `model` is blank.
    */
   def ollamaConfig(model: String): OllamaConfig = {
     val valid = ContainerChecks.requireToken("Ollama chat model", model)
@@ -208,10 +208,10 @@ class OllamaLlm4sContainer(image: DockerImageName) extends OllamaContainer(image
   }
 
   /**
-   * Typed [[OllamaConfig]] pointing at this container using the configured chat model (default
+   * Typed `OllamaConfig` pointing at this container using the configured chat model (default
    * [[Llm4sContainerDefaults.OllamaDefaultChatModel]]).
    *
-   * Throws [[IllegalStateException]] if the container is not running or if no chat model was configured.
+   * Throws `IllegalStateException` if the container is not running or if no chat model was configured.
    */
   def ollamaConfig: OllamaConfig = {
     val model = chatModelName.getOrElse(
@@ -223,21 +223,21 @@ class OllamaLlm4sContainer(image: DockerImageName) extends OllamaContainer(image
   }
 
   /**
-   * [[ProviderConfig]] pointing at this container for the configured chat model.
+   * `ProviderConfig` pointing at this container for the configured chat model.
    *
    * Convenience alias for [[ollamaConfig]] matching the generic llm4s provider API.
    */
   def providerConfig: ProviderConfig = ollamaConfig
 
   /**
-   * [[ProviderConfig]] pointing at this container for `model`.
+   * `ProviderConfig` pointing at this container for `model`.
    */
   def providerConfig(model: String): ProviderConfig = ollamaConfig(model)
 
   /**
-   * [[EmbeddingProviderConfig]] pointing at this container for `model`.
+   * `EmbeddingProviderConfig` pointing at this container for `model`.
    *
-   * Throws [[IllegalStateException]] if the container is not running or if `model` is blank.
+   * Throws `IllegalStateException` if the container is not running or if `model` is blank.
    */
   def embeddingConfig(model: String): EmbeddingProviderConfig = {
     val valid = ContainerChecks.requireToken("Ollama embedding model", model)
@@ -250,10 +250,10 @@ class OllamaLlm4sContainer(image: DockerImageName) extends OllamaContainer(image
   }
 
   /**
-   * [[EmbeddingProviderConfig]] pointing at this container for the configured embedding model, or
+   * `EmbeddingProviderConfig` pointing at this container for the configured embedding model, or
    * [[Llm4sContainerDefaults.OllamaDefaultEmbeddingModel]] if none was explicitly set.
    *
-   * Throws [[IllegalStateException]] if the container is not running.
+   * Throws `IllegalStateException` if the container is not running.
    */
   def embeddingConfig: EmbeddingProviderConfig =
     embeddingConfig(embeddingModelName.getOrElse(Llm4sContainerDefaults.OllamaDefaultEmbeddingModel))
@@ -284,7 +284,7 @@ object OllamaLlm4sContainer {
   /** Creates a container using the given Docker image name or tag. */
   def apply(image: String): OllamaLlm4sContainer = new OllamaLlm4sContainer(image)
 
-  /** Creates a container using a pre-parsed [[DockerImageName]]. */
+  /** Creates a container using a pre-parsed `DockerImageName`. */
   def apply(image: DockerImageName): OllamaLlm4sContainer = new OllamaLlm4sContainer(image)
 
   /** Java-friendly factory using the default image and chat model. */

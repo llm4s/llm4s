@@ -7,13 +7,13 @@ import org.testcontainers.containers.PostgreSQLContainer
 import org.testcontainers.utility.DockerImageName
 
 /**
- * Testcontainers wrapper for PostgreSQL with the `pgvector` extension, returning typed [[PgVectorStore.Config]] and
- * [[PgKeywordIndex.Config]] instances pointing at the container's mapped port.
+ * Testcontainers wrapper for PostgreSQL with the `pgvector` extension, returning typed `PgVectorStore.Config` and
+ * `PgKeywordIndex.Config` instances pointing at the container's mapped port.
  *
  * Uses the same image, database, username and password defaults as `.github/workflows/ci.yml` and
  * `modules/it/README.md` (`pgvector/pgvector:pg16`, `postgres` / `postgres`).
  *
- * @param image Docker image name (defaults to [[Llm4sContainerDefaults.PgVectorImage]]).
+ * @param configuredImage Docker image name (defaults to [[Llm4sContainerDefaults.PgVectorImage]]).
  */
 @Experimental
 class PgVectorLlm4sContainer(val configuredImage: DockerImageName)
@@ -33,16 +33,16 @@ class PgVectorLlm4sContainer(val configuredImage: DockerImageName)
   override def start(): Unit =
     if (!isRunning) super.start()
 
-  /** Mapped host port for PostgreSQL (throws [[IllegalStateException]] if not running). */
+  /** Mapped host port for PostgreSQL (throws `IllegalStateException` if not running). */
   def port: Int = {
     ContainerChecks.requireRunning("PgVectorLlm4sContainer", isRunning)
     getMappedPort(Llm4sContainerDefaults.PgVectorPort)
   }
 
   /**
-   * [[PgVectorStore.Config]] pointing at this running container for `tableName`.
+   * `PgVectorStore.Config` pointing at this running container for `tableName`.
    *
-   * Throws [[IllegalStateException]] if the container is not running or [[IllegalArgumentException]] if `tableName` is
+   * Throws `IllegalStateException` if the container is not running or `IllegalArgumentException` if `tableName` is
    * blank.
    */
   def config(tableName: String): PgVectorStore.Config = {
@@ -57,13 +57,13 @@ class PgVectorLlm4sContainer(val configuredImage: DockerImageName)
     )
   }
 
-  /** [[PgVectorStore.Config]] pointing at this running container with the default `"vectors"` table name. */
+  /** `PgVectorStore.Config` pointing at this running container with the default `"vectors"` table name. */
   def config: PgVectorStore.Config = config("vectors")
 
   /**
-   * [[PgKeywordIndex.Config]] pointing at this running container for `tableName`.
+   * `PgKeywordIndex.Config` pointing at this running container for `tableName`.
    *
-   * Throws [[IllegalStateException]] if the container is not running or [[IllegalArgumentException]] if `tableName` is
+   * Throws `IllegalStateException` if the container is not running or `IllegalArgumentException` if `tableName` is
    * blank.
    */
   def keywordIndexConfig(tableName: String): PgKeywordIndex.Config = {
@@ -72,7 +72,7 @@ class PgVectorLlm4sContainer(val configuredImage: DockerImageName)
     PgKeywordIndex.Config.fromJdbc(getJdbcUrl, getUsername, Secret(getPassword), validTable)
   }
 
-  /** [[PgKeywordIndex.Config]] pointing at this running container with the default `"vectors"` table name. */
+  /** `PgKeywordIndex.Config` pointing at this running container with the default `"vectors"` table name. */
   def keywordIndexConfig: PgKeywordIndex.Config = keywordIndexConfig("vectors")
 }
 
@@ -85,7 +85,7 @@ object PgVectorLlm4sContainer {
   /** Creates a container using the given Docker image name or tag. */
   def apply(image: String): PgVectorLlm4sContainer = new PgVectorLlm4sContainer(image)
 
-  /** Creates a container using a pre-parsed [[DockerImageName]]. */
+  /** Creates a container using a pre-parsed `DockerImageName`. */
   def apply(image: DockerImageName): PgVectorLlm4sContainer = new PgVectorLlm4sContainer(image)
 
   /** Java-friendly factory using the default pgvector image. */

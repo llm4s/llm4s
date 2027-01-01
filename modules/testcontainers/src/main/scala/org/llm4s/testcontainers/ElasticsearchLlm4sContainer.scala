@@ -10,9 +10,9 @@ import org.testcontainers.utility.DockerImageName
  * Testcontainers wrapper for a single-node Elasticsearch cluster with security disabled and a small JVM heap, matching
  * `.github/workflows/ci.yml` (`docker.elastic.co/elasticsearch/elasticsearch:8.15.3`, `ES_JAVA_OPTS=-Xms512m -Xmx512m`).
  *
- * Returns a typed [[ElasticsearchConfig]] pointing at the container's mapped HTTP port.
+ * Returns a typed `ElasticsearchConfig` pointing at the container's mapped HTTP port.
  *
- * @param image Docker image name (defaults to [[Llm4sContainerDefaults.ElasticsearchImage]]).
+ * @param configuredImage Docker image name (defaults to [[Llm4sContainerDefaults.ElasticsearchImage]]).
  */
 @Experimental
 class ElasticsearchLlm4sContainer(val configuredImage: DockerImageName)
@@ -38,7 +38,7 @@ class ElasticsearchLlm4sContainer(val configuredImage: DockerImageName)
   override def start(): Unit =
     if (!isRunning) super.start()
 
-  /** Mapped HTTP port for Elasticsearch's REST API (throws [[IllegalStateException]] if not running). */
+  /** Mapped HTTP port for Elasticsearch's REST API (throws `IllegalStateException` if not running). */
   def port: Int = {
     ContainerChecks.requireRunning("ElasticsearchLlm4sContainer", isRunning)
     getMappedPort(Llm4sContainerDefaults.ElasticsearchPort)
@@ -51,9 +51,9 @@ class ElasticsearchLlm4sContainer(val configuredImage: DockerImageName)
   }
 
   /**
-   * [[ElasticsearchConfig]] pointing at this running container for `index`.
+   * `ElasticsearchConfig` pointing at this running container for `index`.
    *
-   * Throws [[IllegalStateException]] if the container is not running or [[IllegalArgumentException]] if `index` is
+   * Throws `IllegalStateException` if the container is not running or `IllegalArgumentException` if `index` is
    * blank.
    */
   def config(index: String): ElasticsearchConfig = {
@@ -61,7 +61,7 @@ class ElasticsearchLlm4sContainer(val configuredImage: DockerImageName)
     ElasticsearchConfig(baseUrl = baseUrl, index = validIndex)
   }
 
-  /** [[ElasticsearchConfig]] pointing at this running container with [[ElasticsearchConfig.DefaultIndex]]. */
+  /** `ElasticsearchConfig` pointing at this running container with `ElasticsearchConfig.DefaultIndex`. */
   def config: ElasticsearchConfig = config(ElasticsearchConfig.DefaultIndex)
 }
 
@@ -74,7 +74,7 @@ object ElasticsearchLlm4sContainer {
   /** Creates a container using the given Docker image name or tag. */
   def apply(image: String): ElasticsearchLlm4sContainer = new ElasticsearchLlm4sContainer(image)
 
-  /** Creates a container using a pre-parsed [[DockerImageName]]. */
+  /** Creates a container using a pre-parsed `DockerImageName`. */
   def apply(image: DockerImageName): ElasticsearchLlm4sContainer = new ElasticsearchLlm4sContainer(image)
 
   /** Java-friendly factory using the default Elasticsearch image. */
