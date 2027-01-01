@@ -201,7 +201,11 @@ final class OllamaClient private[provider] (
       case Right(response) =>
         val result =
           if (response.statusCode >= 200 && response.statusCode < 300) {
-            Try(ujson.read(response.body)).toResult
+            // a tool call's `arguments` is the model's JSON, native in the envelope (an object, never a string): this
+            // parse is the boundary it crosses, so a reply nested too deeply is refused unparsed (#4687), as Gemini's
+            // functionCall.args is (#1643); read, the arguments overflow the stack of whatever renders them
+            OllamaClient
+              .envelope(response.body)
               .flatMap(json => Try(parseCompletion(json)).toResult.flatMap(identity))
               // RFC 0009, Part 3: a reply `length` cut while it called a tool runs no call
               .flatMap(ToolCallRules.checked)
@@ -327,7 +331,12 @@ final class OllamaClient private[provider] (
               line =>
                 rawResponse.append(line).append('\n')
                 val trimmed = line.trim
-                if (trimmed.nonEmpty) {
+                if (trimmed.nonEmpty && BoundedJson.exceedsDepth(trimmed)) {
+                  // a line nested too deeply, a call's native arguments, ends the stream as `complete` refuses it (#4687)
+                  OllamaClient.logger
+                    .warn(s"Stream refused: a line is nested more than ${BoundedJson.MaxDepth} levels deep")
+                  failure = Some(OllamaClient.tooDeep)
+                } else if (trimmed.nonEmpty) {
                   val json = ujson.read(trimmed)
                   // Ollama streams incremental content in json lines
                   val done = json.obj.get("done").exists(_.bool)
@@ -639,6 +648,14 @@ object OllamaClient {
 
   private def malformed(detail: String): org.llm4s.error.LLMError =
     org.llm4s.error.ProcessingError("ollama-tool-calls", s"malformed tool call: $detail")
+
+  /** The error of a reply, or a streamed line, nested more than [[BoundedJson.MaxDepth]] levels deep (#4687). */
+  private[provider] val tooDeep: org.llm4s.error.LLMError =
+    org.llm4s.error.ProcessingError("ollama", s"the reply is nested more than ${BoundedJson.MaxDepth} levels deep")
+
+  /** A chat reply's envelope, refused unparsed when it is nested too deeply to read (#4687). */
+  private[provider] def envelope(body: String): Result[ujson.Value] =
+    if (BoundedJson.exceedsDepth(body)) Left(tooDeep) else Try(ujson.read(body)).toResult
 
   /**
    * Arguments of a call as a JSON object; Ollama's request side takes an object, never a string.

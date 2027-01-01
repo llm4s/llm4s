@@ -172,6 +172,9 @@ class StreamableHTTPTransportImpl(
         logger.debug(s"StreamableHTTPTransport($name) received JSON response")
         body.readAll() match {
           case Left(error) => Left(transportFailure(error))
+          case Right(text) if JsonRpcReplies.tooDeep(text) =>
+            logger.warn(s"StreamableHTTPTransport($name) refusing a reply: ${JsonRpcReplies.TooDeepReason}")
+            Left(SimpleError(s"Transport error: ${JsonRpcReplies.TooDeepReason}"))
           case Right(text) =>
             Try(read[JsonRpcResponse](text)) match {
               case Success(r) => Right(r)
@@ -243,18 +246,26 @@ class StreamableHTTPTransportImpl(
         case Right(None) => noResponse(events)
         case Right(Some(event)) =>
           replyIn(request, event) match {
-            case Some(response) => Right(response)
-            case None           => loop(events + 1)
+            case Some(reply) => reply
+            case None        => loop(events + 1)
           }
       }
 
     loop(0)
   }
 
-  /** The response to `request` if `event` carries it; answers a server request it carries instead. */
-  private def replyIn(request: JsonRpcRequest, event: SseEvents.Event): Option[JsonRpcResponse] =
+  /**
+   * The response to `request` if `event` carries it; answers a server request it carries instead. A response to
+   * `request` nested too deep to decode fails the call; any other message that deep is skipped unread (#4687).
+   */
+  private def replyIn(request: JsonRpcRequest, event: SseEvents.Event): Option[Result[JsonRpcResponse]] =
     if (event.data.isEmpty || event.data == "[DONE]") None
-    else {
+    else if (JsonRpcReplies.tooDeep(event.data)) {
+      logger.warn(s"StreamableHTTPTransport($name) refusing an SSE message: ${JsonRpcReplies.TooDeepReason}")
+      Option.when(JsonRpcReplies.responseIdOf(event.data).contains(request.id))(
+        Left(SimpleError(s"Transport error: ${JsonRpcReplies.TooDeepReason}"))
+      )
+    } else {
       val parsed = Try(ujson.read(event.data)).toOption
       // A request the server sends while it works on this one is answered at once (#3079); it is not the reply
       parsed.flatMap(JsonRpcReplies.serverRequest).foreach { case (id, method) => answerServer(id, method) }
@@ -267,7 +278,7 @@ class StreamableHTTPTransportImpl(
           None
         case Some(json) =>
           Try(read[JsonRpcResponse](json)) match {
-            case Success(response) => Some(response)
+            case Success(response) => Some(Right(response))
             case Failure(e)        =>
               // Shaped like the response but not readable as one, e.g. a malformed error object
               logger.debugPayload(
