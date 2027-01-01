@@ -1,7 +1,7 @@
 ---
 layout: page
 title: ZIO HTTP Routes
-description: "Mount a chat or agent endpoint on ZIO HTTP: llm4s-zio-http serves a completion as JSON, a streamed one as server-sent events, and an agent run as AG-UI events, with the status and Retry-After of each LLMError."
+description: "Mount a chat or agent endpoint on ZIO HTTP: llm4s-zio-http serves a completion as JSON, a streamed one as SSE, and an agent run as AG-UI events."
 search_title: "Serve an LLM4S agent over ZIO HTTP routes"
 parent: Frameworks and Runtimes
 nav_order: 508
@@ -9,7 +9,7 @@ grand_parent: User Guide
 type: guide
 module: llm4s-zio-http
 since: 1.2.0
-cites_open_issues: [4518]
+cites_open_issues: []
 ---
 
 # ZIO HTTP routes
