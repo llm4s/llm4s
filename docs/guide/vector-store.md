@@ -8,7 +8,7 @@ nav_order: 302
 grand_parent: User Guide
 has_children: true
 type: guide
-module: [llm4s-vectorstore-elasticsearch, llm4s-vectorstore-redis, llm4s-rag-testkit]
+module: [llm4s-vectorstore-chroma, llm4s-vectorstore-elasticsearch, llm4s-vectorstore-redis, llm4s-rag-testkit]
 ---
 
 # Vector Store
@@ -29,7 +29,7 @@ Low-level vector storage abstraction for RAG and semantic search.
 
 The {% include api.html t="org.llm4s.vectorstore.VectorStore" %} trait provides a backend-agnostic interface for storing and searching vector embeddings. This is the foundation layer for building RAG (Retrieval-Augmented Generation) applications.
 
-The stores, hybrid search, reranking, chunking and the RAG pipeline are in `llm4s-rag`; Elasticsearch, OpenSearch and
+The stores, hybrid search, reranking, chunking and the RAG pipeline are in `llm4s-rag`; Chroma, Elasticsearch, OpenSearch and
 Redis are separate modules (below):
 
 ```sbt
@@ -50,6 +50,7 @@ libraryDependencies += "org.llm4s" %% "llm4s-rag" % "{{ site.data.project.latest
 - **Elasticsearch** - `dense_vector` kNN search in a cluster you already run, in the separate module `llm4s-vectorstore-elasticsearch` (Experimental); see [Elasticsearch](vector-store-elasticsearch)
 - **OpenSearch** - `knn_vector` search with the k-NN plugin, in the same module (Experimental); see [OpenSearch](vector-store-opensearch)
 - **Redis and Valkey** - KNN search over a vector index in the Redis (Redis Stack, Redis 8+) or Valkey (`valkey-search`) you already run, in the separate module `llm4s-vectorstore-redis` (Experimental); see [Redis and Valkey](vector-store-redis)
+- **Chroma** - Similarity search and metadata filtering over Chroma's REST API v2, in the separate module `llm4s-vectorstore-chroma` (Experimental); see [Chroma](vector-store-chroma)
 
 **Keyword Backends (for [hybrid search](hybrid-search)):**
 - **SQLite FTS5** - File-based or in-memory BM25 search (default)
@@ -465,7 +466,7 @@ store.deleteByFilter(Equals("archived", "true"))
 ### Using VectorStoreFactory
 
 `VectorStoreFactory` covers the backends inside `llm4s-rag` (SQLite, pgvector, Qdrant). A backend in a module of its
-own, such as [Elasticsearch](vector-store-elasticsearch), [OpenSearch](vector-store-opensearch) or [Redis](vector-store-redis), is built with its own constructor, and any `VectorStore` can be passed
+own, such as [Chroma](vector-store-chroma), [Elasticsearch](vector-store-elasticsearch), [OpenSearch](vector-store-opensearch) or [Redis](vector-store-redis), is built with its own constructor, and any `VectorStore` can be passed
 wherever one is taken.
 
 ```scala

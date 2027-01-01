@@ -476,6 +476,7 @@ lazy val llm4s = (project in file("."))
     ragS3,
     rag,
     ragTestkit,
+    vectorstoreChroma,
     vectorstoreElasticsearch,
     vectorstoreRedis,
     knowledgegraph,
@@ -1367,6 +1368,28 @@ lazy val ragTestkit = (project in file("modules/rag-testkit"))
     Compile / discoveredMainClasses := Seq.empty,
     libraryDependencies ++= Seq(
       Deps.scalatest
+    )
+  )
+
+// `llm4s-vectorstore-chroma` (#4496): `ChromaVectorStore`, a `VectorStore` over the Chroma REST API v2 through core's
+// `Llm4sHttpClient` - no Chroma client library. Its own module so that `llm4s-rag` does not grow a backend list; it
+// depends on `llm4s-rag-core` for the trait. Experimental, like any new module until it has users. Its contract suite
+// against a real server is `ChromaVectorStoreContractSpec` in `modules/it` (@Docker tier).
+lazy val vectorstoreChroma = (project in file("modules/vectorstore-chroma"))
+  // core's test classes: `EchoedCredentials`, for the redaction of an error body that echoes a credential
+  .dependsOn(ragCore, core % "test->test")
+  .settings(
+    name := "llm4s-vectorstore-chroma",
+    commonSettings,
+    // Measured 92.70% statement coverage
+    // (`sbt "coverage; vectorstoreChroma/test; vectorstoreChroma/coverageReport"`) on its first version.
+    // Floor is the measured value rounded down to the nearest 5. Never lower it.
+    coverageFloor(90),
+    Compile / mainClass             := None,
+    Compile / discoveredMainClasses := Seq.empty,
+    libraryDependencies ++= Seq(
+      Deps.ujson,
+      Deps.scalatest % Test
     )
   )
 
@@ -2428,7 +2451,8 @@ lazy val samples = (project in file("modules//samples"))
     // `org.llm4s.samples.prompt.TypedPromptExample` script their model with it, so they need no API key.
     testkit,
     agentTestkit % Test,
-    // Test scope: docs/guide/vector-store.md's Elasticsearch, OpenSearch and Redis snippets are compiled (#2359).
+    // Test scope: docs/guide/vector-store.md's Chroma, Elasticsearch, OpenSearch and Redis snippets are compiled (#2359).
+    vectorstoreChroma        % Test,
     vectorstoreElasticsearch % Test,
     vectorstoreRedis         % Test,
     // Test scope: docs/guide/secrets.md's Vault and AWS Secrets Manager snippets are compiled.
@@ -3074,6 +3098,8 @@ lazy val it = (project in file("modules/it"))
   .dependsOn(
     core,
     rag,
+    // ChromaVectorStoreContractSpec (#4496), a @Docker suite against Chroma REST API v2
+    vectorstoreChroma,
     // ElasticsearchVectorStoreSpec (#1469), a @Docker suite against a real cluster
     vectorstoreElasticsearch,
     // RedisVectorStoreSpec (#1470), a @Docker suite against Redis Stack
@@ -3218,6 +3244,7 @@ lazy val docs = (project in file("modules/docs"))
     ragS3,
     rag,
     ragTestkit,
+    vectorstoreChroma,
     vectorstoreElasticsearch,
     vectorstoreRedis,
     knowledgegraph,
@@ -3307,6 +3334,7 @@ lazy val docs = (project in file("modules/docs"))
       (ragS3 / Compile / sources).value,
       (rag / Compile / sources).value,
       (ragTestkit / Compile / sources).value,
+      (vectorstoreChroma / Compile / sources).value,
       (vectorstoreElasticsearch / Compile / sources).value,
       (vectorstoreRedis / Compile / sources).value,
       (knowledgegraph / Compile / sources).value,
