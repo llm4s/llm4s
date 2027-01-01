@@ -107,6 +107,7 @@ val portableCoreFiles = Seq(
   "toolapi/ToolHints.scala",
   "toolapi/ToolParameterError.scala",
   "toolapi/ToolRegistry.scala",
+  "toolapi/ToolThrowables.scala",
   "types/ProviderModelTypes.scala",
   "types/package.scala"
 )
