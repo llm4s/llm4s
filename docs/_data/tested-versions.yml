@@ -89,6 +89,10 @@ stacks:
     artifact: "llm4s-observability-prometheus"
     versions: ["1.8.0"]
     note: ""
+  - name: "Testcontainers"
+    artifact: "llm4s-testcontainers, llm4s-spring-boot-starter"
+    versions: ["1.21.3"]
+    note: ""
   - name: "circe"
     artifact: "docs/guide/json-libraries.md (tested recipe)"
     versions: ["0.14.17"]

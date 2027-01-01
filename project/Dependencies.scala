@@ -11,6 +11,8 @@ object Versions {
   val scalamock               = "7.5.5"
   val scalatestplusScalacheck = "3.2.19.0"
   val junitJupiter            = "5.12.2"
+  // MIT. Only llm4s-testcontainers (#4495) and optional @ServiceConnection support in llm4s-spring-boot-starter.
+  val testcontainers = "1.21.3"
   val reactor                 = "3.8.8"
   // MIT. Test-only, llm4s-mcp: the official MCP Java SDK's client drives MCPServer as a reference client (#3200)
   val mcpJavaSdk = "2.2.0"
@@ -208,6 +210,13 @@ object Deps {
   val scalatestplusScalacheck = "org.scalatestplus" %% "scalacheck-1-18"       % Versions.scalatestplusScalacheck
   // Only the annotations and assertions, so the Java guide's JUnit 5 example compiles; ScalaTest runs it (#1497)
   val junitJupiterApi = "org.junit.jupiter" % "junit-jupiter-api" % Versions.junitJupiter
+  // Testcontainers (MIT), for llm4s-testcontainers (#4495) and optional @ServiceConnection support in the starter.
+  val testcontainersCore          = "org.testcontainers" % "testcontainers"  % Versions.testcontainers
+  val testcontainersOllama        = "org.testcontainers" % "ollama"          % Versions.testcontainers
+  val testcontainersPostgresql    = "org.testcontainers" % "postgresql"      % Versions.testcontainers
+  val testcontainersQdrant        = "org.testcontainers" % "qdrant"          % Versions.testcontainers
+  val testcontainersElasticsearch = "org.testcontainers" % "elasticsearch"   % Versions.testcontainers
+  val testcontainersJunitJupiter  = "org.testcontainers" % "junit-jupiter"   % Versions.testcontainers
   // llm4s-reactor (#1492): the Flux adapter over the Java facade's Flow.Publisher, and StepVerifier for its specs
   val reactorCore = "io.projectreactor" % "reactor-core" % Versions.reactor
   val reactorTest = "io.projectreactor" % "reactor-test" % Versions.reactor
@@ -390,6 +399,7 @@ object Deps {
     "org.springframework.boot" % "spring-boot-actuator-autoconfigure" % Versions.springBoot
   val springBootStarterTest       = "org.springframework.boot" % "spring-boot-starter-test"       % Versions.springBoot
   val springBootTestAutoConfigure = "org.springframework.boot" % "spring-boot-test-autoconfigure" % Versions.springBoot
+  val springBootTestcontainers    = "org.springframework.boot" % "spring-boot-testcontainers"     % Versions.springBoot
   // Spring Boot 4's HealthIndicator, for the starter's Boot 4 indicator. Without its dependencies: the starter
   // compiles against Boot 3, and this jar's own dependencies are Boot 4's. A `*:*` exclusion rather than
   // `.intransitive()`, which a Maven POM cannot express, so sbt warned about it on every resolution (#1967).
@@ -427,7 +437,8 @@ object Deps {
     "spring-boot-health",
     "spring-boot-micrometer-metrics",
     "spring-boot-starter-test",
-    "spring-boot-test-autoconfigure"
+    "spring-boot-test-autoconfigure",
+    "spring-boot-testcontainers"
   ).map(name => "org.springframework.boot" % name % Versions.springBoot4)
   // Spring AI's model API (ChatModel, EmbeddingModel, messages, tool callbacks), for llm4s-spring-ai (#2278), and its
   // ChatClient, which the module's specs and the sample build over the adapted model.

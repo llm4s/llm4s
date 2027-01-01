@@ -149,6 +149,8 @@ object PomDescriptions {
       "Tapir endpoints as LLM4S tools: each tool's parameter schema derived from its endpoint, called through sttp.",
     "llm4s-testkit" ->
       "Scriptable fake LLM client and recorded calls for testing applications built with LLM4S.",
+    "llm4s-testcontainers" ->
+      "Ready-to-use Testcontainers for Ollama, pgvector, Qdrant, Redis Stack, Valkey, Elasticsearch and OpenSearch in LLM4S tests.",
     "llm4s-vectorstore-elasticsearch" ->
       "Elasticsearch and OpenSearch vector stores for LLM4S RAG: kNN search (dense_vector, knn_vector), metadata filters and bulk upserts over the REST API.",
     "llm4s-vectorstore-redis" ->

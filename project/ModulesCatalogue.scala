@@ -168,6 +168,7 @@ object ModulesCatalogue {
       "llm4s-spring-boot-starter"      -> Meta("Java, Kotlin and Spring", "guide/spring-boot", "0.5.0"),
       "llm4s-spring-ai"                -> Meta("Java, Kotlin and Spring", "guide/spring-ai", "0.6.0"),
       "llm4s-testkit"                  -> Meta("Testing", "guide/testing-with-the-testkit", "0.5.0", Test),
+      "llm4s-testcontainers"           -> Meta("Testing", "guide/testing-with-the-testkit", NextRelease, Test),
       "llm4s-provider-testkit"         -> Meta("Testing", "guide/writing-a-provider", "0.5.0", Test),
       "llm4s-rag-testkit"              -> Meta("Testing", "guide/vector-store", "1.1.0", Test),
       "llm4s-rag-loader-testkit"       -> Meta("Testing", "guide/writing-a-connector", NextRelease, Test),

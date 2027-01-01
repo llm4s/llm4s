@@ -507,6 +507,7 @@ lazy val llm4s = (project in file("."))
     schemaIron,
     prompt,
     testkit,
+    testcontainers,
     capabilities,
     agentTestkit,
     agentCheckpointSqlite,
@@ -2029,6 +2030,31 @@ lazy val testkit = (project in file("modules/testkit"))
     )
   )
 
+// `llm4s-testcontainers` (#4495): ready-to-use Testcontainers for Ollama and the vector stores that need a server
+// (pgvector, Qdrant, Redis Stack / Valkey, Elasticsearch, OpenSearch), test-scope for users. Docker lifecycle suites
+// live in `modules/it` under `@Docker`.
+lazy val testcontainers = (project in file("modules/testcontainers"))
+  .dependsOn(core, ollama, ragCore, vectorstoreRedis, vectorstoreElasticsearch)
+  .settings(
+    name := "llm4s-testcontainers",
+    commonSettings,
+    // Measured 48.85% statement and 48.33% branch coverage without Docker
+    // (`sbt "set testcontainers / coverageEnabled := true; testcontainers/testFull; testcontainers/coverageReport"`).
+    // Floor is the measured value rounded down to the nearest 5. Docker lifecycle methods live in modules/it @Docker.
+    coverageFloor(45),
+    Compile / mainClass             := None,
+    Compile / discoveredMainClasses := Seq.empty,
+    libraryDependencies ++= Seq(
+      Deps.testcontainersCore,
+      Deps.testcontainersOllama,
+      Deps.testcontainersPostgresql,
+      Deps.testcontainersQdrant,
+      Deps.testcontainersElasticsearch,
+      Deps.ujson,
+      Deps.scalatest % Test
+    )
+  )
+
 // `llm4s-capabilities` (#2331, experimental): capability-typed clients. `client.requireCapabilities[Vision & Tools](provider,
 // model)` checks the model's `ModelMetadata` once, at the application's edge, and returns a `Capable[Vision & Tools]`;
 // operations that need a capability take a `Capable[...]` of it, so passing a client not checked for it is a compile
@@ -3132,7 +3158,9 @@ lazy val it = (project in file("modules/it"))
     // AwsSecretsManagerApiKeyProviderIntegrationSpec (#2479), a @Docker suite against moto's Secrets Manager
     secretsAws % Test,
     // JCheckpointersPostgresSpec (#4499), a @Docker suite: a Java agent's conversations on the pgvector service
-    javaApi % Test
+    javaApi % Test,
+    // Container contract suites and ScalaTest/JUnit 5 examples for llm4s-testcontainers (#4495), @Docker tier
+    testcontainers % Test
   )
   .settings(
     name := "llm4s-it",
@@ -3184,10 +3212,12 @@ lazy val it = (project in file("modules/it"))
     // noticed rather than by quietly running nothing.
     Test / test := (Test / test).dependsOn(itTierCheck).evaluated,
     libraryDependencies ++= Seq(
-      Deps.cats         % Test,
-      Deps.scalatest    % Test,
-      Deps.fs2Kafka     % Test,
-      Deps.kafkaClients % Test
+      Deps.cats                       % Test,
+      Deps.scalatest                  % Test,
+      Deps.fs2Kafka                   % Test,
+      Deps.kafkaClients               % Test,
+      Deps.junitJupiterApi            % Test,
+      Deps.testcontainersJunitJupiter % Test
     )
   )
 
@@ -3249,6 +3279,7 @@ lazy val docs = (project in file("modules/docs"))
     schemaIron,
     prompt,
     testkit,
+    testcontainers,
     capabilities,
     doctor,
     repl,
@@ -3338,6 +3369,7 @@ lazy val docs = (project in file("modules/docs"))
       (schemaIron / Compile / sources).value,
       (prompt / Compile / sources).value,
       (testkit / Compile / sources).value,
+      (testcontainers / Compile / sources).value,
       (capabilities / Compile / sources).value,
       (doctor / Compile / sources).value,
       (repl / Compile / sources).value,
@@ -3533,9 +3565,13 @@ lazy val springBootStarter = (project in file("modules/spring-boot-starter"))
     Test / fork := true,
     libraryDependencies ++= Seq(
       Deps.springBootAutoConfigure,
-      Deps.springBootActuator          % Provided,
-      Deps.scalatest                   % Test,
-      Deps.springBootStarterTest       % Test,
+      Deps.springBootActuator       % Provided,
+      Deps.springBootTestcontainers % Provided,
+      Deps.testcontainersOllama     % Provided,
+      Deps.scalatest                % Test,
+      Deps.springBootStarterTest    % Test,
+      Deps.springBootTestcontainers % Test,
+      Deps.testcontainersOllama     % Test,
       Deps.springBootTestAutoConfigure % Test,
       Deps.springBootActuator          % Test,
       // MeterRegistry and /actuator/metrics as an application gets them, for LlmMetricsAutoConfigurationSpec.
@@ -3579,7 +3615,10 @@ lazy val springBootStarterBoot4 = (project in file("modules/spring-boot-starter/
     publish / skip := true,
     // Coverage of the starter is measured on its own specs (springBootStarter's floor); these run the same specs.
     coverageDisabled,
-    libraryDependencies ++= Seq(Deps.scalatest % Test) ++ (Deps.springBoot4 ++ Deps.springBoot4Web).map(_ % Test),
+    libraryDependencies ++= Seq(
+      Deps.scalatest            % Test,
+      Deps.testcontainersOllama % Test
+    ) ++ (Deps.springBoot4 ++ Deps.springBoot4Web).map(_ % Test),
     Test / unmanagedSourceDirectories ++= {
       val starterTest = (springBootStarter / Test / sourceDirectory).value
       Seq(starterTest / "scala", starterTest / "java")

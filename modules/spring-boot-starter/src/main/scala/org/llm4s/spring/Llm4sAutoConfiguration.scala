@@ -94,10 +94,11 @@ class Llm4sAutoConfiguration {
   def llm4sClient(
     properties: Llm4sProperties,
     environment: ConfigurableEnvironment,
-    metrics: ObjectProvider[MetricsCollector]
+    metrics: ObjectProvider[MetricsCollector],
+    ollamaConnectionDetails: ObjectProvider[OllamaConnectionDetails]
   ): JLlmClient =
     ProviderSelection
-      .resolve(properties, environment)
+      .resolve(properties, environment, Option(ollamaConnectionDetails.getIfAvailable()))
       .map(config =>
         Llm4sAutoConfiguration.client(config, Llm4sAutoConfiguration.collector(metrics), properties.reliability).get()
       )
