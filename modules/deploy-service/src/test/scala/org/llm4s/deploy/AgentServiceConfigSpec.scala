@@ -106,6 +106,10 @@ class AgentServiceConfigSpec extends AnyFlatSpec with Matchers {
       "agui.keepAlive = 29 seconds"  -> "agui.keepAlive",
       "agui.keepAlive = 30 seconds"  -> "agui.keepAlive",
       "agui.keepAlive = 0 seconds"   -> "agui.keepAlive",
+      "a2a.keepAlive = 16 seconds"   -> "a2a.keepAlive",
+      "a2a.keepAlive = 0 seconds"    -> "a2a.keepAlive",
+      "a2a.keepAlive = -1 seconds"   -> "a2a.keepAlive",
+      """a2a.keepAlive = "often""""  -> "a2a.keepAlive",
       "events.wait = 16 seconds"     -> "events.wait",
       "events.wait = 29 seconds"     -> "events.wait",
       "events.wait = 45 seconds"     -> "events.wait",
@@ -137,9 +141,23 @@ class AgentServiceConfigSpec extends AnyFlatSpec with Matchers {
     }
   }
 
+  it should "keep an A2A stream less silent than the official Python client allows, apart from AG-UI's" in {
+    // a2a-sdk leaves httpx's default, which gives up on a read after 5 seconds without data
+    val PythonClientReadTimeout = 5.seconds
+    def keepAlives(settings: String) =
+      AgentServiceConfig.load(source(settings)).map(c => (c.a2aKeepAlive, c.aguiKeepAlive))
+    keepAlives("") shouldBe Right((3.seconds, 15.seconds))
+    AgentServiceConfig.default.a2aKeepAlive should be < PythonClientReadTimeout
+    // what the packaged reference.conf says, which a deployment runs with
+    AgentServiceConfig.load(ConfigSource.default).map(_.a2aKeepAlive) shouldBe Right(3.seconds)
+    keepAlives("agui.keepAlive = 10 seconds") shouldBe Right((3.seconds, 10.seconds))
+    keepAlives("a2a.keepAlive = 15 seconds") shouldBe Right((15.seconds, 15.seconds))
+  }
+
   it should "refuse the same silences in a configuration built in code" in {
     an[IllegalArgumentException] should be thrownBy AgentServiceConfig.default.copy(eventsWait = 16.seconds)
     an[IllegalArgumentException] should be thrownBy AgentServiceConfig.default.copy(aguiKeepAlive = 29.seconds)
+    an[IllegalArgumentException] should be thrownBy AgentServiceConfig.default.copy(a2aKeepAlive = 16.seconds)
     AgentServiceConfig.default.copy(eventsWait = 15.seconds, aguiKeepAlive = 15.seconds).eventsWait shouldBe 15.seconds
   }
 

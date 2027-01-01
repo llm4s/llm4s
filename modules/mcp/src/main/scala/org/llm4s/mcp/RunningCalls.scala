@@ -7,9 +7,10 @@ import java.util.concurrent.ConcurrentHashMap
 import scala.util.{ Failure, Success, Try }
 
 /**
- * The `tools/call`s a server is running, by the channel they came on (a session or a stream) and their id as sent (a
- * number and a string are different ids), so that a `notifications/cancelled` on the same channel can interrupt one
- * (#3081). A call without a channel is not kept: nothing would tell two such clients' calls apart.
+ * The [[RunningCalls.Cancellable]] requests a server is running, by the channel they came on (a session or a stream)
+ * and their id as sent (a number and a string are different ids), so that a `notifications/cancelled` on the same
+ * channel can interrupt one (#3081). A call without a channel is not kept: nothing would tell two such clients' calls
+ * apart.
  *
  * @param channelOpen     whether a channel still takes calls
  * @param beforeCompletes run after a call and before it is marked completed; a spec forces an interleaving here
@@ -51,7 +52,7 @@ final private[mcp] class RunningCalls(
   private def cancelWhere(selected: String => Boolean, why: String): Unit =
     calls.forEach { (key, call) =>
       if (selected(key._1) && call.cancel())
-        logger.info(s"Cancelled tool call ${JsonRpcMessages.idText(key._2)}: $why")
+        logger.info(s"Cancelled call ${JsonRpcMessages.idText(key._2)}: $why")
     }
 
   /** Registers the call, then runs it: see [[runRegistered]]. */
@@ -60,7 +61,7 @@ final private[mcp] class RunningCalls(
   ): Option[JsonRpcResponse] = runRegistered(register(channel, id), request)(run)
 
   /**
-   * Runs a registered `tools/call` so that a `notifications/cancelled` for it on the same channel can interrupt it.
+   * Runs a registered call so that a `notifications/cancelled` for it on the same channel can interrupt it.
    * `Some` of the reply, or `None` when the call was cancelled, before it started or while it ran: the specification
    * says no reply is sent for a cancelled request.
    */
@@ -69,7 +70,7 @@ final private[mcp] class RunningCalls(
   ): Option[JsonRpcResponse] =
     if (!registration.forall(_._2.start())) {
       unregister(registration)
-      logger.info(s"Tool call ${request.id} was cancelled before it ran")
+      logger.info(s"${request.method} ${request.id} was cancelled before it ran")
       None
     } else {
       var completed = false
@@ -82,7 +83,7 @@ final private[mcp] class RunningCalls(
         finally completed = end(registration)
       // scalafix:on DisableSyntax.NoKeywordFinally
       if (!completed) {
-        logger.info(s"Tool call ${request.id} was cancelled; its reply is not sent")
+        logger.info(s"${request.method} ${request.id} was cancelled; its reply is not sent")
         None
       } else
         reply match {
@@ -94,7 +95,7 @@ final private[mcp] class RunningCalls(
             Some(
               JsonRpcResponse(
                 id = request.id,
-                error = Some(JsonRpcError(MCPErrorCodes.INTERNAL_ERROR, "Tool call interrupted", None))
+                error = Some(JsonRpcError(MCPErrorCodes.INTERNAL_ERROR, interruptedMessage(request), None))
               )
             )
         }
@@ -130,7 +131,7 @@ final private[mcp] class RunningCalls(
       case (Some(c), Some(id)) =>
         Option(calls.get(c -> id)).foreach { call =>
           if (call.cancel())
-            logger.info(s"Cancelled tool call ${JsonRpcMessages.idText(id)} at the client's request")
+            logger.info(s"Cancelled call ${JsonRpcMessages.idText(id)} at the client's request")
         }
       case (None, _) => logger.debug("notifications/cancelled without a session: calls without one cannot be cancelled")
       case (_, None) => logger.debug("notifications/cancelled without a requestId")
@@ -139,11 +140,17 @@ final private[mcp] class RunningCalls(
 
 private[mcp] object RunningCalls {
 
+  /** The methods that run the application's code, which may take long: a client can cancel them. */
+  val Cancellable: Set[String] = Set("tools/call", "resources/read", "prompts/get")
+
+  private def interruptedMessage(request: JsonRpcRequest): String =
+    if (request.method == "tools/call") "Tool call interrupted" else s"${request.method} interrupted"
+
   /** A call registered for cancellation, on a channel; `None` for a call on none, which cannot be cancelled. */
   type Registration = Option[((String, ujson.Value), RunningCall)]
 
   /**
-   * One `tools/call` that may be cancelled: registered (so a cancel for it is never lost), then running on a thread,
+   * One call that may be cancelled: registered (so a cancel for it is never lost), then running on a thread,
    * then completed, or cancelled at any point before completion. Every change is decided under the call's lock, so
    * cancelling and completing are mutually exclusive: an interrupt is delivered only by a cancellation that won while
    * the call ran, never to a completed call's reply or the next request on the pooled thread. A call cancelled

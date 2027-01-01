@@ -45,6 +45,49 @@ class AgentProperties {
 
   /** The most model calls and tool rounds one turn may take before it ends `STEP_LIMIT_REACHED`; at least 1. */
   @BeanProperty var maxSteps: Int = 50
+
+  /** Maximum duration of one agent turn. An unset value keeps the agent's default timeout. */
+  @BeanProperty var timeout: Duration = null
+
+  /** Maximum tokens one agent turn may consume. An unset value keeps the agent's default token limit. */
+  @BeanProperty var maxTokens: java.lang.Long = null
+}
+
+/** When the client sends a failed call again (`llm4s.reliability.retry.*`, #4502). */
+class RetryProperties {
+
+  /** The most attempts one call makes, the first included; 1, the default, never sends a call again. */
+  @BeanProperty var maxAttempts: Int = 1
+
+  /** The wait before the second attempt, doubled before each one after it; a provider's `Retry-After` replaces it. */
+  @BeanProperty var baseDelay: Duration = Duration.ofSeconds(1)
+
+  /** The longest wait between two attempts. */
+  @BeanProperty var maxDelay: Duration = Duration.ofSeconds(32)
+}
+
+/** When the client stops calling a provider that keeps failing (`llm4s.reliability.circuit-breaker.*`, #4502). */
+class CircuitBreakerProperties {
+
+  /** The calls in a row that must fail to open the circuit; 0, the default, is no circuit breaker. */
+  @BeanProperty var failureThreshold: Int = 0
+
+  /** How long the open circuit refuses calls before it lets one through. */
+  @BeanProperty var recoveryTimeout: Duration = Duration.ofSeconds(30)
+
+  /** The calls let through after that which must succeed to close the circuit. */
+  @BeanProperty var successThreshold: Int = 2
+}
+
+/** The auto-configured client's retries, circuit breaker and deadline (`llm4s.reliability.*`, #4502): none unless set. */
+class ReliabilityProperties {
+
+  @BeanProperty var retry: RetryProperties = new RetryProperties
+
+  @BeanProperty var circuitBreaker: CircuitBreakerProperties = new CircuitBreakerProperties
+
+  /** How long the attempts of one call and the waits between them may take together; no limit when unset. */
+  @BeanProperty var deadline: Duration = scala.compiletime.uninitialized
 }
 
 @ConfigurationProperties(prefix = "llm4s")
@@ -78,6 +121,8 @@ class Llm4sProperties {
   @BeanProperty var async: AsyncProperties = new AsyncProperties
 
   @BeanProperty var health: HealthProperties = new HealthProperties
+
+  @BeanProperty var reliability: ReliabilityProperties = new ReliabilityProperties
 
   @BeanProperty var agent: AgentProperties = new AgentProperties
 

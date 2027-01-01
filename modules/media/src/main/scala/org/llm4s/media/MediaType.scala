@@ -153,8 +153,13 @@ object MediaType {
     all.map(t => t.mimeType -> t).toMap ++ Map(
       // Registered alternates that appear in the wild for types we already model.
       "image/jpg"       -> Jpeg,
+      "image/x-bmp"     -> Bmp,
+      "image/x-ms-bmp"  -> Bmp,
       "audio/x-wav"     -> Wav,
+      "audio/wave"      -> Wav,
+      "audio/vnd.wave"  -> Wav, // Apache Tika's name for WAV
       "audio/mp3"       -> Mp3,
+      "audio/x-mpeg"    -> Mp3,
       "audio/x-flac"    -> Flac,
       "text/x-markdown" -> Markdown
     )
@@ -163,15 +168,21 @@ object MediaType {
   def fromExtension(extension: String): Option[MediaType] =
     byExtension.get(extension.trim.toLowerCase(Locale.ROOT).stripPrefix("."))
 
+  // An optional scheme, then `//` and the host, only at the start (RFC 3986): a `://` further on is not the URL's own.
+  private val UrlHost = "^([A-Za-z][A-Za-z0-9+.-]*:)?//[^/]*"
+
   /**
    * The media type named by the extension of a file path or URL.
    *
-   * A URL's query string and fragment are ignored.
+   * A URL's host, query string and fragment are ignored: a URL with no path names no file.
    */
   def fromPath(path: String): Option[MediaType] = {
-    val trimmed  = path.trim
-    val pathOnly = if (trimmed.contains("://")) trimmed.takeWhile(char => char != '?' && char != '#') else trimmed
-    val name     = pathOnly.substring(pathOnly.lastIndexOf('/') + 1)
+    val trimmed = path.trim
+    val isUrl   = trimmed.contains("://") || trimmed.startsWith("//")
+    val pathOnly =
+      if (isUrl) trimmed.takeWhile(char => char != '?' && char != '#').replaceFirst(UrlHost, "")
+      else trimmed
+    val name = pathOnly.substring(pathOnly.lastIndexOf('/') + 1)
     if (name.contains('.')) fromExtension(name.substring(name.lastIndexOf('.') + 1)) else None
   }
 

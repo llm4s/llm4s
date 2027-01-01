@@ -110,6 +110,7 @@ jobs:
       modules: ${{ steps.diff.outputs.modules }}
       legs: ${{ steps.diff.outputs.legs }}
       full: ${{ steps.diff.outputs.full }}
+      graph_determinism: ${{ steps.diff.outputs.graph_determinism }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -566,11 +567,18 @@ jobs:
       - name: Check the CI project graph is up to date
         # A hang fails here, naming the step, instead of at the job's limit (#3191: it once took the whole 20 minutes)
         timeout-minutes: 10
+        env:
+          GRAPH_DETERMINISM: ${{ needs.changes.outputs.graph_determinism }}
         run: |
           sbt --client generateCiGraph
           if ! git diff --exit-code -- .github/ci-graph.json; then
             echo "::error::.github/ci-graph.json is stale: run 'sbt generateCiGraph' and commit it."
             exit 1
+          fi
+          # Always check freshness above. Only skip the session check for known non-build changes (#3192).
+          if [ "$GRAPH_DETERMINISM" = false ]; then
+            echo "No build definition changes; skipping the second graph pass"
+            exit 0
           fi
           # The graph must not depend on the session that writes it (#3455): this server loaded the build at the
           # checked-out commit, so a commit made now leaves it holding a version that is no longer the build's, and a
@@ -1082,6 +1090,17 @@ jobs:
           fail_ci_if_error: false
           verbose: true
 
+      - name: Upload vectorstore-chroma coverage to Codecov
+        if: contains(matrix.reports, 'vectorstoreChroma')
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: target/out/jvm/scala-3.7.1/llm4s-vectorstore-chroma/scoverage-report/scoverage.xml
+          flags: vectorstore-chroma
+          slug: llm4s/llm4s
+          fail_ci_if_error: false
+          verbose: true
+
       - name: Upload vectorstore-elasticsearch coverage to Codecov
         if: contains(matrix.reports, 'vectorstoreElasticsearch')
         uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
@@ -1568,6 +1587,17 @@ jobs:
           fail_ci_if_error: false
           verbose: true
 
+      - name: Upload zio-http coverage to Codecov
+        if: contains(matrix.reports, 'zioHttp')
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: target/out/jvm/scala-3.7.1/llm4s-zio-http/scoverage-report/scoverage.xml
+          flags: zio-http
+          slug: llm4s/llm4s
+          fail_ci_if_error: false
+          verbose: true
+
       - name: Upload llm4s-pekko coverage to Codecov
         if: contains(matrix.reports, 'llm4sPekko')
         uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
@@ -1936,6 +1966,12 @@ jobs:
         ports:
           - 6333:6333
 
+      # ChromaVectorStoreContractSpec (#4496): Chroma REST API v2.
+      chroma:
+        image: chromadb/chroma:1.5.5
+        ports:
+          - 8000:8000
+
       # ElasticsearchVectorStoreSpec (#1469): one node, security off, a small heap.
       # Elasticsearch and OpenSearch start only when the change reaches their stores (`integration_search`, #3188; an
       # empty image skips a service container): together ~53 s of the containers' start. On every event that prints no
@@ -2053,6 +2089,7 @@ jobs:
             return 1
           }
           wait_for Qdrant http://localhost:6333/readyz
+          wait_for Chroma http://localhost:8000/api/v2/heartbeat
           wait_for Neo4j http://localhost:7474
           if [ "$SEARCH" = true ]; then
             wait_for Elasticsearch "http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s"
@@ -2099,7 +2136,7 @@ jobs:
 
       - name: Run containerised integration tests
         env:
-          COVERAGE_MODULES: ragCore vectorstoreElasticsearch vectorstoreRedis memoryPostgres knowledgegraphNeo4j knowledgegraphPostgres agentCheckpointPostgres secretsVault secretsAws
+          COVERAGE_MODULES: ragCore vectorstoreChroma vectorstoreElasticsearch vectorstoreRedis memoryPostgres knowledgegraphNeo4j knowledgegraphPostgres agentCheckpointPostgres secretsVault secretsAws
           LLM4S_IT_STRICT: "true"
           PGVECTOR_TEST_URL: jdbc:postgresql://localhost:5432/postgres
           PGVECTOR_USER: postgres
@@ -2114,6 +2151,7 @@ jobs:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
           QDRANT_TEST_URL: http://localhost:6333
+          CHROMA_TEST_URL: http://localhost:8000
           ELASTICSEARCH_TEST_URL: http://localhost:9200
           OPENSEARCH_TEST_URL: http://localhost:9201
           REDIS_TEST_URL: redis://localhost:6379
@@ -2157,6 +2195,16 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-rag-core/scoverage-report/scoverage.xml
           flags: rag-core
+          slug: llm4s/llm4s
+          fail_ci_if_error: false
+          verbose: true
+
+      - name: Upload vectorstore-chroma integration coverage to Codecov
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: target/out/jvm/scala-3.7.1/llm4s-vectorstore-chroma/scoverage-report/scoverage.xml
+          flags: vectorstore-chroma
           slug: llm4s/llm4s
           fail_ci_if_error: false
           verbose: true
@@ -2408,6 +2456,12 @@ jobs:
         env:
           REQUIRE_MAVEN: '1'
         run: scripts/check-bom-consumers.sh 0.1.0-SNAPSHOT
+
+      # A downstream Cats Effect 3.5 library must run with the upgraded runtime, while a Tapir-only
+      # consumer must not acquire Cats Effect or FS2 (#4606).
+      - name: Check Cats Effect and Tapir downstream compatibility
+        if: ${{ !cancelled() && steps.publish.outcome == 'success' }}
+        run: scripts/check-effect-consumers.sh 0.1.0-SNAPSHOT
 
       # The doctor as docs/reference/doctor.md tells a user to run it, against the library just published and from
       # empty directories: `cs launch` with llm4s-ollama only (whose report must register `ollama` alone), and a Maven

@@ -382,6 +382,29 @@ class ConsoleTracingSpec extends AnyFlatSpec with Matchers {
     output should include("Prompt Tokens: 20")
     output should include("Completion Tokens: 10")
     output should include("Total Tokens: 30")
+    (output should not).include("Cached Tokens")
+    (output should not).include("Cache Write Tokens")
+  }
+
+  it should "show the prompt cache read and write counts for TokenUsage (#4485)" in {
+    val usage = TokenUsage(20, 10, 30).withCachedTokens(12).withCacheCreationTokens(5)
+    val output =
+      printed(new ConsoleTracing().traceTokenUsage(usage, ModelName("test-model"), "agent_completion"))
+
+    output should include("Cached Tokens: 12")
+    output should include("Cache Write Tokens: 5")
+  }
+
+  it should "show the prompt cache counts of a failed call's usage (#4485)" in {
+    val usage = TokenUsage(20, 4, 24).withCachedTokens(12).withCacheCreationTokens(5)
+    val output = printed(
+      new ConsoleTracing().traceEvent(
+        TraceEvent.ErrorOccurred("filtered", "ContentFilteredError", "chat", usage = Some(usage))
+      )
+    )
+
+    output should include("Cached Tokens: 12")
+    output should include("Cache Write Tokens: 5")
   }
 
   it should "show the error's type, message and context for traceError" in {

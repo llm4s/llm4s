@@ -90,6 +90,7 @@ llm4s/
 │   ├── rag-loader-api/        # llm4s-rag-loader-api: SourceConnector, DocumentSource; core only, what a connector depends on (published, experimental)
 │   ├── rag-loader-testkit/    # SourceConnectorContract: the suite every connector must pass (published, experimental)
 │   ├── rag-testkit/           # VectorStoreContract, KeywordIndexContract: the suites every store must pass (published)
+│   ├── vectorstore-chroma/    # ChromaVectorStore over Chroma REST API v2, via Llm4sHttpClient (published)
 │   ├── vectorstore-elasticsearch/ # ElasticsearchVectorStore and OpenSearchVectorStore over their REST APIs (published)
 │   ├── vectorstore-redis/     # RedisVectorStore over Redis Query Engine or valkey-search, via Jedis (published)
 │   ├── knowledgegraph/        # Knowledge graph model, storage, query (published)
@@ -107,7 +108,7 @@ llm4s/
 │   ├── openai-compatible/     # One SDK-free chat-completions client: DeepSeek, Z.ai, OpenRouter, Mistral, Cohere, xAI, generic (published)
 │   ├── providers/             # Community provider modules, one `llm4s-<name>` each (published)
 │   │   ├── voyage/            # Voyage AI embedding provider
-│   │   ├── bedrock/           # AWS Bedrock chat provider + AWS SDK bedrockruntime (Converse, ConverseStream)
+│   │   ├── bedrock/           # AWS Bedrock chat (Converse, ConverseStream) + embedding provider (Titan V2, Cohere) + AWS SDK bedrockruntime
 │   │   ├── jina/              # Jina AI embedding provider (typed JinaTask)
 │   │   ├── jev/               # Jev decision client (TypeSafe System One: typed Noul/Choice/Score questions); not an LLMClient
 │   │   ├── cohere/            # Cohere embedding provider, native /v2/embed (typed CohereInputType)
@@ -135,11 +136,12 @@ llm4s/
 │   ├── agent-checkpoint-sqlite/ # SqliteCheckpointer: the first durable Checkpointer, one SQLite file (published)
 │   ├── agent-checkpoint-postgres/ # PostgresCheckpointer: threads, run queue and LongTermStore shared across machines (published)
 │   ├── agent-memory/          # SemanticMemoryMiddleware: per-tenant recall and replay-safe recording on llm4s-memory (published)
-│   ├── agent-a2a/             # A2aServer: an agent over A2A (Agent2Agent) 1.0 JSON-RPC, transport-free (published, experimental)
+│   ├── agent-a2a/             # A2aServer: an agent over A2A (Agent2Agent) 1.0 JSON-RPC, transport-free; A2aClient calls a remote one, A2aTool offers it as a tool (published, experimental)
 │   ├── agent-agui/            # llm4s-agent-agui: AG-UI protocol support, a run's events as AG-UI events and SSE frames (published, experimental)
 │   ├── bom/                   # llm4s-bom: POM-only bill of materials pinning every published artifact, generated (published)
 │   ├── llm4s-effect/          # cats-effect IO / fs2 wrappers over LLMClient and Agent (published)
 │   ├── llm4s-zio/             # ZIO 2 / ZIO Streams wrappers over LLMClient and Agent (published)
+│   ├── zio-http/              # llm4s-zio-http: mountable ZIO HTTP routes for a chat completion and a streamed one (published, experimental)
 │   ├── llm4s-pekko/           # Apache Pekko Streams Sources over LLMClient.streamComplete and Agent runs (published)
 │   ├── llm4s-ox/              # Ox direct style: a streamed reply as a Flow, parComplete, raceProviders, RetrySchedule (published)
 │   ├── java-api/              # Java facade over the client and agent (published)

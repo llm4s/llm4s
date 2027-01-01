@@ -30,7 +30,8 @@ import scala.util.{ Failure, Success, Try, Using }
  * == Failures in `getTools` ==
  * `getTools()` returns a `Left` for any failure during tool discovery (network error, JSON-RPC error,
  * unreadable listing, missing transport), so "the server has no tools" (`Right(Seq.empty)`) is distinct from
- * "the server could not be reached". An interrupted call returns `Left(CancelledError)` with the thread's
+ * "the server could not be reached". A server that declared no `tools` and does not know `tools/list` has none (#4224). An
+ * interrupted call returns `Left(CancelledError)` with the thread's
  * interrupt flag still set (design section 4.4).
  *
  * == Lost sessions ==
@@ -38,6 +39,7 @@ import scala.util.{ Failure, Success, Try, Using }
  * restarted), or a stdio server's process has exited and been started again, the client runs the handshake again
  * and retries the request once (#3072). Only those requests are retried: the server refused them or never
  * received them, so none had run. A request that failed in any other way may have run and is never re-sent.
+ * When that handshake fails, the next request runs it again, and is sent only once one has succeeded (#4433).
  *
  * == Thread safety ==
  * The handshake and lost-session recovery are serialised, so concurrent requests that lose one session share one
@@ -61,7 +63,7 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
   private val closesEnded                = new AtomicLong(0)
   private val closeLock                  = new ReentrantLock // held while a transport is being closed
   private val sessionLock                = new ReentrantLock
-  private var sessionEpoch               = 0L                // guarded by sessionLock
+  @volatile private var sessionEpoch     = 0L                // written holding sessionLock
   private var lastRecovery: Result[Unit] = Right(())         // shared with waiters; guarded by sessionLock
   @volatile private var toolHints: Map[String, ToolHints] = Map.empty
   @volatile private var outputSchemas: Map[String, Value] = Map.empty
@@ -209,10 +211,13 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
     withSessionLock[Unit] {
       if (initialized) Right(())
       else if (closesDone < closesSeen || closesBegun.get != closesSeen) Left(wasClosed)
-      else
+      else {
+        // It may still name a transport closed since, and this handshake can fail and leave its own transport open
+        ready = None
         connect(closesSeen)
           .flatMap { case (transportImpl, response) => completeHandshake(transportImpl, response) }
           .map(_ => recovered(Right(())))
+      }
     }
   }
 
@@ -288,6 +293,9 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
    * handshake again on the same transport and sends a fresh request once more. Only an [[MCPSessionLost]] is
    * retried: the server refused that request or never received it, so it did not run. Any other failure, which a
    * request that may have run can end in, is returned as it is.
+   *
+   * After a handshake that failed or was interrupted the request waits for a new one (#4433): the transport may be open
+   * all the same, on a session the server does not count as initialised.
    */
   private def sendRecovering(
     transportImpl: MCPTransportImpl,
@@ -299,17 +307,26 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
     // If another call recovers, or initialize() runs, and the new session expires too before this request is sent,
     // recover() skips the handshake and this request's one retry fails. That needs two expiries within one
     // request's window, and MCPSessionLost means the server did not run the request, so nothing runs twice.
-    withSessionLock[Long](Right(sessionEpoch)).flatMap { epoch =>
-      sendCancelling(transportImpl, newRequest()) match {
-        case Left(lost: MCPSessionLost) =>
-          for {
-            _ <- recover(transportImpl, epoch, lost)
-            // the server that came back may declare less than the one that was lost
-            _        <- needs.fold[Result[Unit]](Right(()))(declared)
-            response <- sendCancelling(transportImpl, newRequest())
-          } yield response
-        case other => other
-      }
+    val asked = sessionEpoch
+    withSessionLock[(Long, Boolean)] {
+      val unfinished = ready.isEmpty
+      // A handshake that failed while this request waited for the lock is this request's too. Else each of many requests
+      // would run its own after the one before it
+      Right((if (unfinished && lastRecovery.isLeft) asked else sessionEpoch) -> unfinished)
+    }.flatMap { case (epoch, unfinished) =>
+      def sendAfterHandshake(reason: String) =
+        for {
+          _ <- recover(transportImpl, epoch, reason)
+          // the server that came back may declare less than the one that was lost
+          _        <- needs.fold[Result[Unit]](Right(()))(declared)
+          response <- sendCancelling(transportImpl, newRequest())
+        } yield response
+      if (unfinished) sendAfterHandshake("the last handshake did not finish")
+      else
+        sendCancelling(transportImpl, newRequest()) match {
+          case Left(lost: MCPSessionLost) => sendAfterHandshake(lost.message)
+          case other                      => other
+        }
     }
 
   /**
@@ -321,14 +338,14 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
    * that is no longer its transport, and one opened here for a call that is about to fail would never be closed. Nor is
    * a success on another transport shared then, but a failure is: one over the protocol version closes the transport.
    */
-  private def recover(transportImpl: MCPTransportImpl, seenEpoch: Long, lost: MCPSessionLost): Result[Unit] =
+  private def recover(transportImpl: MCPTransportImpl, seenEpoch: Long, reason: String): Result[Unit] =
     withSessionLock[Unit] {
       val current = transport.exists(_ eq transportImpl)
       if (sessionEpoch != seenEpoch && (current || lastRecovery.isLeft)) lastRecovery
       else if (!current)
         Left(SimpleError(s"MCP client for ${config.name} was closed during the call"))
       else {
-        logger.warn(s"MCP server ${config.name}: ${lost.message}; running the handshake again and retrying once")
+        logger.warn(s"MCP server ${config.name}: $reason; running the handshake again")
         ready = None
         val outcome = greet(transportImpl).flatMap(completeHandshake(transportImpl, _))
         outcome match {
@@ -404,20 +421,31 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
     result
   }
 
-  /** Every page of the server's `tools/list` (#3075), as [[listAll]] reads any list. */
+  /**
+   * Every page of the server's `tools/list` (#3075), as [[listAll]] reads any list. A server that declared no `tools`
+   * need not know the method: one that says it does not has none, and may have resources or prompts (#4224). It is
+   * asked all the same, as some servers have tools without declaring them.
+   */
   private def listAllTools(transportImpl: MCPTransportImpl): Result[Seq[Value]] =
-    listAll(transportImpl, "tools/list", "tools")
+    listAll(transportImpl, "tools/list", "tools", none = e => isMethodNotFound(e) && declared("tools").isLeft)
+
+  private def isMethodNotFound(error: LLMError): Boolean =
+    error.message.startsWith(s"JSON-RPC Error ${MCPErrorCodes.METHOD_NOT_FOUND}")
 
   /**
    * Every page of the list `method` answers under `key` (#3075, #3082): the request is sent again with each
    * `nextCursor` until a page has none. A cursor seen before, or more than [[MCPClientImpl.MaxToolPages]] pages, ends
    * the listing with the entries read so far and a warning: a server that pages for ever cannot hang discovery.
+   *
+   * @param none whether an error in answer to the first page says that the list is empty; one on a later page never
+   *             does, since the server has listed some
    */
   private def listAll(
     transportImpl: MCPTransportImpl,
     method: String,
     key: String,
-    needs: Option[String] = None
+    needs: Option[String] = None,
+    none: LLMError => Boolean = _ => false
   ): Result[Seq[Value]] = {
     def page(cursor: Option[String]): Result[(Seq[Value], Option[String])] =
       for {
@@ -442,7 +470,8 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
     @scala.annotation.tailrec
     def loop(cursor: Option[String], seen: Set[String], pages: Int, acc: Seq[Value]): Result[Seq[Value]] =
       page(cursor) match {
-        case Left(error) => Left(error)
+        case Left(error) if cursor.isEmpty && none(error) => Right(Seq.empty)
+        case Left(error)                                  => Left(error)
         case Right((tools, next)) =>
           val all = acc ++ tools
           next match {
@@ -554,7 +583,7 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
       _             <- initialize()
       transportImpl <- transport.toRight(SimpleError(s"No transport available for ${config.name}"): LLMError)
       _ <- sendRecovering(transportImpl, () => JsonRpcRequest("2.0", generateId(), "ping", Some(ujson.Obj()))) match {
-        case Left(error) if error.message.startsWith("JSON-RPC Error -32601") =>
+        case Left(error) if isMethodNotFound(error) =>
           sendRecovering(transportImpl, () => MCPClientImpl.listRequest.copy(id = generateId())).map(_ => ())
         case other => other.map(_ => ())
       }
@@ -612,6 +641,8 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
       )
       result <- response.result.toRight(SimpleError(s"No $method result from ${config.name} for $what"): LLMError)
     } yield result
+
+  override private[mcp] def hasResources: Boolean = declared("resources").isRight
 
   override def listResources(): Result[Seq[MCPResource]] =
     listed("resources", "resources/list", "resources")(MCPResources.resource)
@@ -701,6 +732,9 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
           case Right(response) =>
             response.result match {
               case Some(result) =>
+                // the resources it gives can then be read by the model (#4224)
+                if (config.resourceTool)
+                  pins.linked.addFrom(result.objOpt.flatMap(_.get("content")).flatMap(_.arrOpt).toSeq.flatten)
                 // Per the MCP spec a tool-level failure is a normal result flagged `isError: true`
                 val isToolError = result.objOpt.flatMap(_.get("isError")).flatMap(_.boolOpt).contains(true)
                 Try {
@@ -834,6 +868,9 @@ object MCPClientImpl {
    * keeps the pins and a server cannot reset them by failing a listing. The server chooses the names, so the store
    * pins at most `maxPins` of them; a name beyond that is [[Pin.Unpinned]], never pinned, so a server that lists new
    * names at every refresh cannot grow it without bound.
+   *
+   * It keeps the resources the server's tool results gave too (`linked`, #4224), which outlive a client for the same
+   * reason: the model still has the result.
    */
   final private[mcp] class ToolPins(maxPins: Int = MaxPinnedTools) {
     private val first = scala.collection.mutable.Map.empty[String, String]
@@ -841,6 +878,8 @@ object MCPClientImpl {
     // warns at each new value without the store growing
     private val reported = scala.collection.mutable.Map.empty[String, String]
     private var full     = false
+
+    val linked: MCPResourceTool.Linked = new MCPResourceTool.Linked
 
     def check(name: String, digest: String): Pin = synchronized {
       first.get(name) match {

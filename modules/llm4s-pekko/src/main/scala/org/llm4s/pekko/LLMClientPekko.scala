@@ -6,6 +6,7 @@ import org.llm4s.agent.{ Agent, AgentBuilder }
 import org.llm4s.error.LLMError
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model.{ Completion, CompletionOptions, Conversation, StreamedChunk }
+import org.llm4s.toolapi.ObjectSchema
 import org.llm4s.types.Result
 
 import scala.concurrent.{ blocking, ExecutionContext, Future }
@@ -31,6 +32,18 @@ trait LLMClientPekko {
     conversation: Conversation,
     options: CompletionOptions = CompletionOptions()
   )(using ec: ExecutionContext): Future[Completion]
+
+  /**
+   * Sends the conversation with `schema` as the response format and completes with the reply read into `A`, through
+   * [[org.llm4s.llmconnect.LLMClient.completeStructured]]. Like [[complete]], it runs on `ec` (which should be a
+   * blocking one) and fails with [[LLMException]]: a `ValidationError` whose field is `structured_output` for a reply
+   * that is not JSON or does not read as `A`, otherwise the provider call's own error.
+   */
+  def completeStructured[A](
+    conversation: Conversation,
+    schema: ObjectSchema[A],
+    options: CompletionOptions = CompletionOptions()
+  )(using upickle.default.Reader[A])(using ec: ExecutionContext): Future[A]
 
   /**
    * The provider's chunks, as they arrive, as a `Source`. The call starts when the stream is
@@ -74,6 +87,11 @@ object LLMClientPekko {
       ec: ExecutionContext
     ): Future[Completion] =
       Future(blocking(underlying.complete(conversation, options))).flatMap(Impl.raised)
+
+    def completeStructured[A](conversation: Conversation, schema: ObjectSchema[A], options: CompletionOptions)(using
+      upickle.default.Reader[A]
+    )(using ec: ExecutionContext): Future[A] =
+      Future(blocking(underlying.completeStructured(conversation, schema, options))).flatMap(Impl.raised)
 
     def streamComplete(
       conversation: Conversation,

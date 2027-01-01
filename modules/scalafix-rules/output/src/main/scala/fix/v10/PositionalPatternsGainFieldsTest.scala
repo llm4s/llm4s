@@ -44,7 +44,7 @@ object PositionalPatternsGainFieldsTest {
   // RAGConfig gained `legFailurePolicy` (#2995), `embeddingBatching` (#3001), `answerContext` (#3024), `vectorStore`
   // and `keywordIndex` (#3023)
   def topK(config: RAGConfig): Int = config match {
-    case RAGConfig(_, _, _, _, _, _, topK, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) => topK
+    case RAGConfig(_, _, _, _, _, _, topK, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) => topK
   }
 
   // DirectoryLoader gained `includeHidden`, `excludedDirectories` and `relativeIdPrefix` (#3027)
@@ -207,9 +207,9 @@ object PositionalPatternsGainFieldsTest {
     case org.llm4s.mcp.MCPTool(first, _, _, _, _) => first
   }
 
-  // MCPServerConfig gained `onToolChange` and `toolPrefix`
+  // MCPServerConfig gained `onToolChange`, `toolPrefix` and `resourceTool` (#4224)
   def gained19(value: org.llm4s.mcp.MCPServerConfig): Any = value match {
-    case org.llm4s.mcp.MCPServerConfig(first, _, _, _, _, _) => first
+    case org.llm4s.mcp.MCPServerConfig(first, _, _, _, _, _, _) => first
   }
 
   // MCPServerOptions gained `allowedHosts`, `allowedOrigins`, `sessionIdleTimeout`, `maxSessions` and `instructions` (#4353)
@@ -394,5 +394,10 @@ object PositionalPatternsGainFieldsTest {
   // SearchIndex.PgConfig gained `keywordSearch` (#4291)
   def gained51(value: org.llm4s.rag.permissions.SearchIndex.PgConfig): Any = value match {
     case org.llm4s.rag.permissions.SearchIndex.PgConfig(first, _, _, _, _, _, _, _, _) => first
+  }
+
+  // ImageRateLimitError gained `retryAfter` (#4569)
+  def gained52(value: org.llm4s.imagegeneration.ImageRateLimitError): Any = value match {
+    case org.llm4s.imagegeneration.ImageRateLimitError(first, _) => first
   }
 }

@@ -64,6 +64,10 @@ flags:
     paths:
       - modules/eval/src/main/scala
     carryforward: true
+  vectorstore-chroma:
+    paths:
+      - modules/vectorstore-chroma/src/main/scala
+    carryforward: true
   vectorstore-elasticsearch:
     paths:
       - modules/vectorstore-elasticsearch/src/main/scala
@@ -111,6 +115,10 @@ flags:
   llm4s-zio:
     paths:
       - modules/llm4s-zio/src/main/scala
+    carryforward: true
+  zio-http:
+    paths:
+      - modules/zio-http/src/main/scala
     carryforward: true
   llm4s-pekko:
     paths:

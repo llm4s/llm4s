@@ -53,7 +53,7 @@ object GraphQueryToolResult {
  */
 object GraphQueryTool {
 
-  private val schema = Schema
+  private def schema(config: GraphQAConfig) = Schema
     .`object`[Map[String, Any]]("Graph query parameters")
     .withProperty(
       Schema.property(
@@ -64,7 +64,7 @@ object GraphQueryTool {
     .withProperty(
       Schema.property(
         "max_hops",
-        Schema.integer("Maximum number of relationship hops for traversal (default: 3)"),
+        Schema.integer(s"Maximum number of relationship hops for traversal (default: ${config.maxHops})"),
         required = false
       )
     )
@@ -122,11 +122,11 @@ object GraphQueryTool {
         "Finds entities, traverses relationships, and generates answers with citations. " +
         "Use this tool when you need to find information about entities and their relationships " +
         "in the knowledge graph.",
-      schema = schema
+      schema = schema(config)
     ).withHandler { extractor =>
       for {
         question <- extractor.getString("question")
-        maxHops = extractor.getInt("max_hops").toOption
+        maxHops  <- extractor.getOptionalInt("max_hops")
         pipeline = new GraphQAPipeline(
           llmClient,
           graphStore,

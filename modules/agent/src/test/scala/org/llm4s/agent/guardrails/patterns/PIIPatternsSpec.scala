@@ -534,8 +534,8 @@ class PIIPatternsSpec extends AnyFlatSpec with Matchers {
     )
   }
 
-  "PIIType.all" should "contain 7 types (excluding BankAccount from val)" in {
-    PIIType.all should have size 7
+  "PIIType.all" should "contain 8 types (excluding BankAccount from val)" in {
+    PIIType.all should have size 8
     PIIType.all should contain(PIIType.SSN)
     PIIType.all should contain(PIIType.CreditCard)
     PIIType.all should contain(PIIType.Email)
@@ -543,15 +543,17 @@ class PIIPatternsSpec extends AnyFlatSpec with Matchers {
     PIIType.all should contain(PIIType.IPAddress)
     PIIType.all should contain(PIIType.Passport)
     PIIType.all should contain(PIIType.DateOfBirth)
+    PIIType.all should contain(PIIType.Iban)
   }
 
-  "PIIType.sensitive" should "contain SSN, CreditCard, Email, Phone, BankAccount" in {
+  "PIIType.sensitive" should "contain SSN, CreditCard, Email, Phone, BankAccount, Iban" in {
     PIIType.sensitive should contain theSameElementsAs Seq(
       PIIType.SSN,
       PIIType.CreditCard,
       PIIType.Email,
       PIIType.Phone,
-      PIIType.BankAccount
+      PIIType.BankAccount,
+      PIIType.Iban
     )
   }
 

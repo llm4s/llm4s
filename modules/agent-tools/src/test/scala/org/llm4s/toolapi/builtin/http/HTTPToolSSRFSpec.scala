@@ -68,6 +68,23 @@ class HTTPToolSSRFSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll 
       }
     )
 
+    // /docs/list → 302 Location: ?page=2  (a query only); any other request says what was asked for
+    server.createContext(
+      "/docs",
+      { (ex: HttpExchange) =>
+        val asked = ex.getRequestURI.toString
+        if (asked == "/docs/list") {
+          ex.getResponseHeaders.set("Location", "?page=2")
+          ex.sendResponseHeaders(302, -1)
+        } else {
+          val body = s"asked for $asked".getBytes("UTF-8")
+          ex.sendResponseHeaders(200, body.length.toLong)
+          ex.getResponseBody.write(body)
+        }
+        ex.close()
+      }
+    )
+
     // /redirect-to-api → 302 Location: /api/v2  (absolute path)
     server.createContext(
       "/redirect-to-api",
@@ -344,6 +361,13 @@ class HTTPToolSSRFSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll 
     )
     result.isLeft shouldBe true
     result.swap.toOption.get should include("Too many redirects")
+  }
+
+  // ── A Location that is only a query ──────────────────────────────────────
+
+  it should "stay on the page when the Location is only a query" in {
+    val result = invoke(testConfig(followRedirects = true), s"http://127.0.0.1:$port/docs/list")
+    result.map(_.body) shouldBe Right("asked for /docs/list?page=2")
   }
 
   // ── Case-insensitive Location header ─────────────────────────────────────

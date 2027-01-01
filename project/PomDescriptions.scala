@@ -37,10 +37,12 @@ object PomDescriptions {
     "llm4s-anthropic" ->
       "Anthropic Claude chat provider for LLM4S, built on the Anthropic Java SDK.",
     "llm4s-spiffe" -> "SPIFFE Workload API identity tokens for llm4s workload identity.",
+    "llm4s-zio-http" ->
+      "Mountable ZIO HTTP routes for a chat completion and a streamed one, with the HTTP status and Retry-After of every LLMError.",
     "llm4s-azure-identity" ->
       "Microsoft Entra ID for LLM4S's Azure OpenAI provider: keyless DefaultAzureCredential or any TokenCredential.",
     "llm4s-bedrock" ->
-      "AWS Bedrock chat provider for LLM4S, using the Converse and ConverseStream APIs.",
+      "AWS Bedrock chat and embedding provider for LLM4S, using the Converse, ConverseStream and InvokeModel APIs.",
     "llm4s-capabilities" ->
       "Capability-typed LLM4S clients: check a model's capabilities once, and passing a client not checked for one fails to compile.",
     "llm4s-cohere" ->
@@ -98,7 +100,7 @@ object PomDescriptions {
     "llm4s-openai" ->
       "OpenAI, Azure OpenAI and Requesty chat providers and OpenAI embeddings for LLM4S.",
     "llm4s-openai-compatible" ->
-      "Chat client for OpenAI-compatible APIs in LLM4S: DeepSeek, Z.ai, OpenRouter, Mistral, Cohere and any generic endpoint.",
+      "Chat client for OpenAI-compatible APIs in LLM4S: DeepSeek, Z.ai, OpenRouter, Mistral, Cohere and any generic endpoint; also Mistral embeddings.",
     "llm4s-ox" ->
       "Direct-style LLM4S on JDK 21 virtual threads with Ox: streamed completions as a Flow, fan-out, races and retries.",
     "llm4s-pekko" ->
@@ -147,6 +149,8 @@ object PomDescriptions {
       "Tapir endpoints as LLM4S tools: each tool's parameter schema derived from its endpoint, called through sttp.",
     "llm4s-testkit" ->
       "Scriptable fake LLM client and recorded calls for testing applications built with LLM4S.",
+    "llm4s-vectorstore-chroma" ->
+      "Chroma vector store for LLM4S RAG: similarity search, metadata filters and batched upserts over the Chroma REST API v2.",
     "llm4s-vectorstore-elasticsearch" ->
       "Elasticsearch and OpenSearch vector stores for LLM4S RAG: kNN search (dense_vector, knn_vector), metadata filters and bulk upserts over the REST API.",
     "llm4s-vectorstore-redis" ->

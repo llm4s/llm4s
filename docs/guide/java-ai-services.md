@@ -162,7 +162,8 @@ where `Concierge` declares `String chat(@MemoryId String guest, @UserMessage Str
 `equals`. The default store, `ChatMemoryStore.inMemory()`, keeps every turn in this JVM; implement `ChatMemoryStore`
 (`load`, `append`, `clear`) over a database to keep conversations across restarts. A store keeps each turn's user
 message and answer - the JSON of a structured answer - not the tool calls made on the way. A method without a
-`@MemoryId` parameter remembers nothing.
+`@MemoryId` parameter remembers nothing. If you use a `JAgent` instead of an AI service, llm4s has the store: SQLite or
+PostgreSQL, by the same kind of id ([a conversation that survives a restart](java#a-conversation-that-survives-a-restart)).
 
 ## Tools
 
@@ -189,8 +190,8 @@ return assistant.ask("Where is order 42?");
 ```
 
 With tools, an enum or record answer is asked for in the system prompt, as JSON matching its schema, and read from the
-turn's final answer. A turn that ends without an answer - its step limit reached - fails. `JCompletion` and
-`Flow.Publisher` methods cannot be used with tools.
+turn's final answer, passing over a code fence or text around the JSON as a service without tools does. A turn that ends
+without an answer - its step limit reached - fails. `JCompletion` and `Flow.Publisher` methods cannot be used with tools.
 
 ## Mistakes fail at build()
 

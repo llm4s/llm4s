@@ -1,7 +1,7 @@
 package org.llm4s.rag.loader.internal
 
 import org.llm4s.error.NetworkError
-import org.llm4s.http.UrlAuthority
+import org.llm4s.http.{ UrlAuthority, UrlReference }
 import org.llm4s.rag.loader.UrlPolicy
 import org.llm4s.util.{ Deadlines, DurationRounding, Redaction }
 
@@ -96,7 +96,7 @@ private[loader] object PinnedHttpClient {
                 case None => Left(http(s"HTTP ${resp.status} redirect without Location header"))
                 case Some(_) if redirectsLeft <= 0 => Left(http("Too many redirects"))
                 case Some(location) =>
-                  Try(current.resolve(location.trim)) match {
+                  Try(UrlReference.resolve(current, location.trim)) match {
                     case Failure(e) => Left(http(s"Invalid redirect location '$location': ${e.getMessage}"))
                     case Success(next) if hasCredentials && isDowngrade(current, next) =>
                       Left(http(s"Refusing to follow a redirect from https to http with credentials: $next"))

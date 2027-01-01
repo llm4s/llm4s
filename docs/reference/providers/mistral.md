@@ -1,7 +1,7 @@
 ---
 layout: page
 title: Mistral
-description: "Configure the Mistral provider in LLM4S: API key, named section, Magistral thinking and what the Mistral dialect supports."
+description: "Configure the Mistral provider in LLM4S: API key, named section, embeddings, Magistral thinking and what the Mistral dialect supports."
 search_title: "Mistral provider reference (LLM4S)"
 parent: Providers
 grand_parent: Reference
@@ -62,3 +62,26 @@ Chat, **streaming** (text, tool calls and token usage), **tool calling**, struct
 - **Reasoning models** (Magistral) return their reasoning as `Completion.thinking`, and stream it
   as thinking deltas.
 - `CompletionOptions.reasoning` is not sent: only some Mistral models accept `reasoning_effort`.
+
+## Embeddings
+
+The same module and the same key embed text, through Mistral's `/v1/embeddings`:
+
+```bash
+export EMBEDDING_MODEL=mistral/mistral-embed
+export MISTRAL_API_KEY=your-key
+```
+
+| Model | For | Vector size |
+|---|---|---|
+| `mistral-embed` | text | 1024 |
+| `codestral-embed` | code | 1536 |
+
+- Texts are sent in calls of at most 64 texts and 32,000 characters, one after the other, because Mistral refuses a
+  call that is too large. A longer text goes alone. The first call that fails fails the request.
+- A query and a document are embedded alike, so a request's `purpose` is not sent.
+- `codestral-embed` can also return vectors of another size. The provider does not ask for one, so you get its default.
+- `MISTRAL_EMBEDDING_BASE_URL` (`llm4s.embeddings.mistral.baseUrl`) sends embeddings to another address. It is read as
+  the `baseUrl` of a chat section is, with or without `/v1` at the end.
+
+How to use embeddings is in the [Embeddings guide](../../guide/embeddings).

@@ -174,7 +174,7 @@ Each row is something a module does only when you use it. "Configured by" is whe
 | Chat providers (`llm4s-openai`, `-anthropic`, `-gemini`, `-ollama`, `-openai-compatible`, `-bedrock`, `-watsonx`, `-perplexity`) | The conversation: system prompt, messages, tool definitions, tool calls and results, attached images and documents | The provider's API | `llm4s.providers.<name>` (`baseUrl`, provider extras such as `endpoint`, `location`, `region`) | No |
 | Jev decision client (`llm4s-jev`) | The question and the context you ask about | TypeSafe's Jev API | `llm4s.jev` | No |
 | Jlama (`llm4s-jlama`) | No conversation: the model runs inside the JVM. Its weights are downloaded once from Hugging Face | `huggingface.co` | `llm4s.providers.<name>` (`model`, `modelDir`) | The weights, in `modelDir` (`~/.cache/llm4s/jlama` by default) |
-| Embeddings (`llm4s-openai`, `-ollama`, `-voyage`, `-jina`, `-cohere`) | The text being embedded: documents at indexing, queries at search | The embedding provider's API | `llm4s.embeddings.<id>` | No |
+| Embeddings (`llm4s-openai`, `-openai-compatible`, `-ollama`, `-voyage`, `-jina`, `-cohere`, `-bedrock`) | The text being embedded: documents at indexing, queries at search | The embedding provider's API | `llm4s.embeddings.<id>` | No |
 | Reranking (`llm4s-rag`) | The query and candidate passages | Cohere's rerank API (`CohereReranker`), or your chat provider (`LLMReranker`) | `llm4s.rerank.cohere`, or the client you pass | No |
 | Image generation and vision (`llm4s-image`) | Prompts and images | OpenAI, Stability AI, Hugging Face, a Stable Diffusion server you run; OpenAI, Anthropic or Gemini for vision | The client config you build | No |
 | Speech (`llm4s-speech`) | Audio (speech-to-text) or text (text-to-speech) | OpenAI, ElevenLabs or Azure Speech; Vosk, Whisper and Tacotron 2 run locally | `SPEECH_TTS_MODEL`, `SPEECH_STT_MODEL` and the selected provider's key | No |
@@ -184,7 +184,7 @@ Each row is something a module does only when you use it. "Configured by" is whe
 | Workspace (`llm4s-workspace-client`) | Commands and files the agent works on | A container you run | `llm4s.workspace.*` | In the container's file system |
 | Agent runtime (`llm4s-agent`) | Nothing on its own | - | - | Thread history, events and usage in the `Checkpointer`: in memory by default, SQLite (`llm4s-agent-checkpoint-sqlite`) or PostgreSQL (`llm4s-agent-checkpoint-postgres`) when configured |
 | Memory (`llm4s-memory`, `-memory-postgres`) | Memory text to the embedding provider, when the store embeds | Your embedding provider | The store you build | Memories: in memory, SQLite or PostgreSQL |
-| RAG and vector stores (`llm4s-rag`, `-vectorstore-elasticsearch`, `-vectorstore-redis`) | Chunks, embeddings and metadata | pgvector, Qdrant, SQLite, Elasticsearch/OpenSearch or Redis | The store you build | Yes, in that store |
+| RAG and vector stores (`llm4s-rag`, `-vectorstore-chroma`, `-vectorstore-elasticsearch`, `-vectorstore-redis`) | Chunks, embeddings and metadata | pgvector, Qdrant, SQLite, Chroma, Elasticsearch/OpenSearch or Redis | The store you build | Yes, in that store |
 | Knowledge graph (`llm4s-knowledgegraph-neo4j`) | Entities and relations extracted from text | Neo4j | The store you build | Yes, in Neo4j |
 | Response cache (`CachingLLMClient`, `CachedEmbeddingClient`) | Nothing | - | - | Completions and embeddings in process memory, until evicted or cleared |
 | Provider exchange logging (`llm4s-core`) | Nothing over the network | A JSON Lines file, or your sink | `llm4s.exchangeLogging` (off by default) | Raw request and response bodies, in the file |
@@ -241,7 +241,7 @@ Allow only what your configuration uses. The defaults below are what a section g
 | Anthropic | `api.anthropic.com` | `provider = "anthropic"`, Anthropic vision |
 | Gemini API | `generativelanguage.googleapis.com` | `provider = "gemini"`, Gemini vision |
 | Vertex AI | `<location>-aiplatform.googleapis.com`, plus `oauth2.googleapis.com` or the GCE metadata server for tokens | `provider = "vertexai"` |
-| AWS Bedrock | `bedrock-runtime.<region>.amazonaws.com` | `provider = "bedrock"` |
+| AWS Bedrock | `bedrock-runtime.<region>.amazonaws.com` | `provider = "bedrock"`, Bedrock embeddings |
 | IBM watsonx.ai | `us-south.ml.cloud.ibm.com` and `iam.cloud.ibm.com` | `provider = "watsonx"` |
 | DeepSeek, Z.ai, OpenRouter, Mistral, Cohere, xAI, Requesty | `api.deepseek.com`, `api.z.ai`, `openrouter.ai`, `api.mistral.ai`, `api.cohere.ai`, `api.x.ai`, `router.requesty.ai` | The matching provider |
 | Perplexity | `api.perplexity.ai` | `provider = "perplexity"` |
@@ -326,8 +326,9 @@ and before an answer is returned:
 - `PIIDetector` blocks the turn by default, or masks (`GuardrailAction.Fix`) or only warns (`GuardrailAction.Warn`; the
   warning names the types found, never the text).
 
-Both cover `SSN`, `CreditCard`, `Email` and `Phone` by default; `PIIType.all` adds `IPAddress`, `Passport` and
-`DateOfBirth`, and `BankAccount` can be listed explicitly.
+Both cover `SSN`, `CreditCard`, `Email` and `Phone` by default; `PIIType.all` adds `IPAddress`, `Passport`,
+`DateOfBirth` and `Iban`, and `BankAccount` can be listed explicitly. `Iban` reports only an account whose check
+digits pass, so a run of letters and digits that merely looks like one is left alone.
 
 ```scala
 import org.llm4s.agent.Agent

@@ -6,6 +6,8 @@ import org.scalatest.matchers.should.Matchers
 
 import java.net.URI
 import java.net.http.{ HttpClient, WebSocket }
+import java.nio.ByteBuffer
+import java.nio.charset.StandardCharsets.UTF_8
 import java.util.concurrent.{ CompletableFuture, CompletionStage, ConcurrentLinkedQueue, LinkedBlockingQueue, TimeUnit }
 import scala.jdk.CollectionConverters._
 import scala.util.Try
@@ -28,6 +30,7 @@ class BoundedWebSocketSpec extends AnyFlatSpec with Matchers with BeforeAndAfter
         cask.WsActor {
           case cask.Ws.Text(m)  => events.add(s"text:${m.length}"); channel.send(cask.Ws.Text(s"echo:${m.length}"))
           case cask.Ws.Error(_) => events.add("error"): Unit
+          case cask.Ws.Ping(p)  => events.add(s"ping:${new String(p, UTF_8)}"): Unit
           case cask.Ws.ChannelClosed() => events.add("closed"): Unit
           case cask.Ws.Close(code, _)  => events.add(s"close:$code"): Unit
           case _                       => ()
@@ -57,6 +60,11 @@ class BoundedWebSocketSpec extends AnyFlatSpec with Matchers with BeforeAndAfter
     val listener = new WebSocket.Listener {
       override def onText(ws: WebSocket, data: CharSequence, last: Boolean): CompletionStage[?] = {
         received.put(data.toString)
+        ws.request(1)
+        null
+      }
+      override def onPong(ws: WebSocket, payload: ByteBuffer): CompletionStage[?] = {
+        received.put(s"pong:${UTF_8.decode(payload)}")
         ws.request(1)
         null
       }
@@ -110,6 +118,35 @@ class BoundedWebSocketSpec extends AnyFlatSpec with Matchers with BeforeAndAfter
     (1 to 3).foreach(_ => ws.sendText("w" * 1000, false).get(10, TimeUnit.SECONDS))
     ws.sendText("w", true).get(10, TimeUnit.SECONDS)
     Option(received.poll(10, TimeUnit.SECONDS)) shouldBe Some("echo:3001")
+    ws.sendClose(WebSocket.NORMAL_CLOSURE, "").get(10, TimeUnit.SECONDS)
+  }
+
+  it should "answer each ping with a pong of the same payload, and tell the actor (#4649)" in {
+    events.clear()
+    val (ws, received, closed) = connect()
+    // empty, as Java-WebSocket's check of a lost connection sends it, and the longest a control frame carries
+    val payloads = Seq("", "are you there?", "p" * 125)
+    payloads.foreach { payload =>
+      ws.sendPing(ByteBuffer.wrap(payload.getBytes(UTF_8))).get(10, TimeUnit.SECONDS)
+      Option(received.poll(10, TimeUnit.SECONDS)) shouldBe Some(s"pong:$payload")
+    }
+    ws.sendText("still open", true).get(10, TimeUnit.SECONDS)
+    Option(received.poll(10, TimeUnit.SECONDS)) shouldBe Some("echo:10")
+    closed.isDone shouldBe false
+    // only pings and texts: an earlier test's connection may still be reporting its error or its close
+    events.asScala.toList.filter(e => e.startsWith("ping:") || e.startsWith("text:")) shouldBe payloads.map(p =>
+      s"ping:$p"
+    ) :+ "text:10"
+    ws.sendClose(WebSocket.NORMAL_CLOSURE, "").get(10, TimeUnit.SECONDS)
+  }
+
+  it should "answer a ping that arrives between a message's fragments (#4649)" in {
+    val (ws, received, _) = connect()
+    ws.sendText("v" * 10, false).get(10, TimeUnit.SECONDS)
+    ws.sendPing(ByteBuffer.wrap("mid".getBytes(UTF_8))).get(10, TimeUnit.SECONDS)
+    Option(received.poll(10, TimeUnit.SECONDS)) shouldBe Some("pong:mid")
+    ws.sendText("v" * 10, true).get(10, TimeUnit.SECONDS)
+    Option(received.poll(10, TimeUnit.SECONDS)) shouldBe Some("echo:20")
     ws.sendClose(WebSocket.NORMAL_CLOSURE, "").get(10, TimeUnit.SECONDS)
   }
 

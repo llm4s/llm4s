@@ -192,8 +192,8 @@ val chatStream = ChatEndpoints.chatStream.serverLogicPure[IO] { body =>
 val routes = Http4sServerInterpreter[IO]().toRoutes(List(chat, chatStream) ++ docs)
 ```
 
-It is served on the http4s app's Ember server. Tapir 1.11.20 is the last release built on the cats-effect (3.5.7),
-fs2 (3.11.0) and http4s (0.23.30) versions the module uses; a later Tapir needs cats-effect 3.6.
+It is served on the http4s app's Ember server. The module uses Tapir 1.11.20 and http4s 0.23.30, both built
+on cats-effect 3.5 and binary compatible with the 3.7 the module resolves.
 
 ### The OpenAPI documentation
 
@@ -340,23 +340,25 @@ error that failed the run, unwrapping the agent runtime's `GraphError.NodeFailed
 
 | Error | Status |
 |---|---|
-| a body that is not `{"message": "<non-blank>"}`, `ValidationError`, `InvalidInputError`, `ContextLengthError` | `400` |
+| a body that is not `{"message": "<non-blank>"}`, `ValidationError`, `InvalidInputError`, `ContentFilteredError`, `ContextLengthError` | `400` |
 | `RateLimitError` | `429`, with `Retry-After`: the provider's hint, else `RetryPolicy.DefaultRateLimitDelay` |
 | `TimeoutError` | `504` |
 | `AuthenticationError` | `502`: the provider refused the server's credential, which the caller cannot fix |
 | `ConfigurationError` | `500` |
-| a `CircuitOpenError`, and any other error that is `isRetryable` (network, provider 5xx) | `503` |
+| a `CircuitOpenError`, and any other error that is `isRetryable` (network, provider 5xx) | `503`; an open circuit sends `Retry-After` (the time until the circuit lets a call through), a half-open one does not |
 | anything else | `502` |
 
-The message is the library's, which can name the provider; a public service may want to log it and send less.
+The http4s, Tapir and Play apps send the library's message, which can name the provider; a public service may want to
+log it and send less. The ZIO HTTP app answers from `llm4s-zio-http`, whose `HttpErrors` sends a fixed sentence for the
+status and hands the error itself to the routes' `onError` hook for the operator to log.
 
 ## Testing
 
 The tests need no API key and no network beyond the loopback. `ChatRoutesSpec` calls the routes in memory against a
 `ScriptedLLMClient` from [`llm4s-testkit`](testing-with-the-testkit): the JSON answer, the order of the streamed
 events, each error's status, and the stream's `error` event. `Http4sChatServerSpec` starts the server on an ephemeral
-port and calls it over real sockets, including the disconnect above. `ZioChatRoutesSpec` (with `Routes.runZIO`) and
-`ZioChatServerSpec` check the ZIO HTTP app the same way, and `TapirChatRoutesSpec` and `TapirChatServerSpec` the Tapir
+port and calls it over real sockets, including the disconnect above. `ZioChatServerSpec` checks the ZIO HTTP app the same
+way - the routes it serves are `llm4s-zio-http`'s, tested in that module - and `TapirChatRoutesSpec` and `TapirChatServerSpec` the Tapir
 app. `ChatEndpointsSpec` checks the generated OpenAPI document: both endpoints, their schemas, every error status, and
 `Retry-After` on the `429` response.
 
@@ -373,6 +375,7 @@ sbt examplesHttp/test
 
 ## What a real service adds
 
-These apps leave out authentication, rate limiting, request size limits, conversation history (each request starts
-a new thread in the agent's in-memory store) and deployment. See [Production Deployment](production-deployment) for
+These apps leave out authentication, rate limiting, conversation history (each request starts a new thread in the
+agent's in-memory store) and deployment. The ZIO HTTP app's routes do limit the request body - one megabyte by default,
+with request streaming on so that the server's own smaller limit does not answer first. See [Production Deployment](production-deployment) for
 closing the client and the rest of running llm4s in production.

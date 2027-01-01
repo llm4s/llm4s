@@ -41,7 +41,7 @@ Each named section is one endpoint, so several can sit side by side. The
 | `contextWindow` | no | The model's context window; overrides the model registry. With none, the registry's window for `model` when it has one of at least 8192 (see [where the context window comes from](#where-the-context-window-comes-from)), else 8192, which is deliberately small |
 | `reserveCompletion` | no | Tokens held back for the reply. Default 2048, or a quarter of a smaller window |
 | `registryProvider` | no | The [model registry](../../reference/model-metadata) provider whose entry for `model` gives the context window when `contextWindow` is not set: `groq`, `together_ai`, `fireworks_ai`, `xai`, `perplexity`, ... Inferred from the `baseUrl` host for those five hosted APIs; naming one here switches the inference off |
-| `headers` | no | Extra headers sent on every request; values are redacted when the config is printed. An `Authorization` header (any case) together with an `apiKey` fails the config |
+| `headers` | no | Extra headers sent on every request; values are redacted when the config is printed. A server's error that repeats a value is masked only for a [credential-named header](../security#what-llm4s-redacts), such as `X-Proxy-Token`. An `Authorization` header (any case) together with an `apiKey` fails the config |
 | `streamUsage` | no | Whether a streaming request asks for token usage with `stream_options.include_usage`. Default `true`; set `false` for an endpoint that rejects the field (see [streamed token usage](#what-the-generic-path-does-and-does-not-do)) |
 
 `baseUrl` is everything before `/chat/completions` in the vendor's endpoint URL. For most vendors

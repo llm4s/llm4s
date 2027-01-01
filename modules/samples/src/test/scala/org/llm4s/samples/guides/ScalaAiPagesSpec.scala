@@ -10,8 +10,8 @@ import org.llm4s.llmconnect.{ LLMClient, LLMConnect }
 import org.llm4s.llmconnect.model.{ Conversation, MessageRole }
 import org.llm4s.llmconnect.spi.ProviderRegistry
 import org.llm4s.model.ModelRegistryService
-import org.llm4s.rag.{ ContextDeduplication, ContextTokenBudget, RAGAnswerContext }
-import org.llm4s.rag.{ QuestionCondenser, RAG, RAGAnswerResult, RAGConfig, RAGQueryOptions }
+import org.llm4s.rag.{ ContextDeduplication, ContextExpansion, ContextTokenBudget, RAGAnswerContext }
+import org.llm4s.rag.{ Diversification, QuestionCondenser, RAG, RAGAnswerResult, RAGConfig, RAGQueryOptions }
 import org.llm4s.rag.RAG.RAGConfigOps
 import org.llm4s.samples.cookbook.BagOfWordsEmbeddings
 import org.llm4s.testkit.{ Reply, ScriptedLLMClient }
@@ -177,6 +177,11 @@ class ScalaAiPagesSpec extends AnyFlatSpec with Matchers with EitherValues {
     )
   // end snippet
 
+  // snippet: rag/varied
+  def variedConfig: RAGConfig =
+    RAGConfig.default.withDiversification(Diversification.mmr(lambda = 0.5, candidates = 20))
+  // end snippet
+
   // snippet: rag/answer-context
   def budgetedConfig(client: LLMClient): RAGConfig =
     RAGConfig.default
@@ -186,6 +191,13 @@ class ScalaAiPagesSpec extends AnyFlatSpec with Matchers with EitherValues {
           .withTokenBudget(ContextTokenBudget.Tokens(6000))
           .withDeduplication(ContextDeduplication.ExactText)
       )
+  // end snippet
+
+  // snippet: rag/widened
+  def widenedConfig: RAGConfig =
+    RAGConfig.default.withAnswerContext(
+      RAGAnswerContext.default.withExpansion(ContextExpansion.neighbours(1))
+    )
   // end snippet
 
   "The RAG page's pipeline" should "ingest, retrieve the matching passage and answer from it" in {

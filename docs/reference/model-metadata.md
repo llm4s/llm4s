@@ -156,8 +156,9 @@ def describe(registry: ModelRegistryService): Unit =
 `supports` takes `function_calling` (or `tools`), `parallel_function_calling`, `vision` (or `images`),
 `prompt_caching` (or `caching`), `reasoning`, `response_schema` (or `structured`), `system_messages`, `pdf_input`
 (or `pdf`), `audio_input`, `audio_output`, `web_search`, `computer_use`, `assistant_prefill` (or `prefill`),
-`tool_choice` and `native_streaming` (or `streaming`). A flag the metadata does not set counts as `false`, except
-streaming, which counts as `true`; any other name is `false`.
+`tool_choice`, `native_streaming` (or `streaming`), `adaptive_thinking`, `output_config`, `budget_thinking` and
+`none_reasoning_effort` (or `thinking_off`). A flag the metadata does not set counts as `false`, except streaming,
+which counts as `true`; any other name is `false`.
 
 ### Estimating a cost
 

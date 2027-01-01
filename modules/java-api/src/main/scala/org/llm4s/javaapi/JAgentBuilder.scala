@@ -67,8 +67,8 @@ final class JAgentBuilder private[javaapi] (token: FacadeToken, spec: AgentBuild
   def maxSteps(maxSteps: Int): JAgentBuilder = next(spec.copy(maxSteps = Some(maxSteps)))
 
   /**
-   * Where the agent keeps its threads between turns: an `InMemoryCheckpointer` unless set, or a durable store such as
-   * `llm4s-agent-checkpoint-sqlite`'s or `-postgres`'s.
+   * Where the agent keeps its threads between turns: an `InMemoryCheckpointer` unless set, or a durable store, which
+   * [[JCheckpointers]] opens (#4499) and `run(threadId, query)` continues a conversation from.
    */
   def checkpointer(checkpointer: Checkpointer): JAgentBuilder =
     next(spec.copy(checkpointer = Option(checkpointer).toRight(ValidationError.required("checkpointer")).map(Some(_))))

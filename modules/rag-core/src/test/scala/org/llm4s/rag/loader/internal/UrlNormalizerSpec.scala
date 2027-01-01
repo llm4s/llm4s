@@ -254,6 +254,8 @@ class UrlNormalizerSpec extends AnyFlatSpec with Matchers {
   }
 
   "UrlNormalizer.resolve" should "resolve relative URLs" in {
+    UrlNormalizer.resolve("https://example.com/docs/list", "?page=2", includeQueryParams = true) shouldBe
+      Some("https://example.com/docs/list?page=2")
     UrlNormalizer.resolve("http://example.com/path/page.html", "../other.html") shouldBe
       Some("http://example.com/other.html")
     UrlNormalizer.resolve("http://example.com/path/", "subdir/page.html") shouldBe

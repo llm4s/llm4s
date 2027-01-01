@@ -320,7 +320,7 @@ class STTProviderFeatureWiringSpec extends AnyFlatSpec with Matchers {
   }
 
   "WhisperSpeechToText.toTranscription" should "return an error for empty parsed text" in {
-    val result = WhisperSpeechToText.toTranscription("""{ "text": "   " }""", STTOptions())
+    val result = WhisperSpeechToText.toTranscription("""{ "text": "   " }""", "json", STTOptions())
 
     result.isLeft shouldBe true
   }
@@ -336,7 +336,7 @@ class STTProviderFeatureWiringSpec extends AnyFlatSpec with Matchers {
         |  ]
         |}""".stripMargin
 
-    val result = WhisperSpeechToText.toTranscription(json, STTOptions(enableTimestamps = true))
+    val result = WhisperSpeechToText.toTranscription(json, "json", STTOptions(enableTimestamps = true))
 
     result.isRight shouldBe true
     val transcription = result.toOption.get

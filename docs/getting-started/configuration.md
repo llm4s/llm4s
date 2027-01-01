@@ -250,7 +250,7 @@ llm4s {
 }
 ```
 
-The embedding providers (`openai`, `voyage`, `jina`, `cohere`, `ollama`) and the Cohere reranker
+The embedding providers (`openai`, `voyage`, `jina`, `cohere`, `mistral`, `ollama`) and the Cohere reranker
 re-read the file per request, as the chat clients above do; a chat section that falls back to a
 shared `apiKeyFile` is treated as if it set that file itself. A block or credentials entry that sets
 both `apiKey` and `apiKeyFile` is refused - a provider module's `reference.conf` binds
@@ -416,7 +416,7 @@ section with an `apiKey`.
 | `apiKey` | The API key; required by every cloud provider. Optional in the section when the vendor's shared key is set ([API keys](#api-keys)) |
 | `apiKeyFile` | A file holding the API key, instead of `apiKey`. Re-read when it changes (no restart) by every built-in provider that takes a key ([Rotating keys](#rotating-keys-apikeyfile-and-apikeyprovider)) |
 | `baseUrl` | Overrides the provider's default endpoint (`ollama`: `http://localhost:11434`); **required** for `openai-compatible`. Checked when the section is loaded: an absolute `http` or `https` URL with a host, or a `ConfigurationError` naming the key (a blank value counts as unset) |
-| `headers` | Extra HTTP headers; sent by generic `openai-compatible` endpoints and by model listing |
+| `headers` | Extra HTTP headers, sent on every request by the generic `openai-compatible` provider, `anthropic`, `perplexity` and `ollama`, and by the OpenAI-format and Ollama model listers; the other chat providers ignore it |
 | `timeouts` | How long a request and a stream may take: `timeouts { request = 3m, stream = 15m }`. Every provider that makes HTTP calls reads it; see [Timeouts](#timeouts) |
 | `organization` | OpenAI, Requesty and OpenRouter: the OpenAI organisation id, sent as `OpenAI-Organization` |
 | `api` | OpenAI: `responses` or `chat-completions`, the API the section uses; unset, the client chooses ([which API a section uses](../reference/providers/openai#which-api-a-section-uses)) |
@@ -470,7 +470,8 @@ The usual precedence applies: `-D` system properties, then `application.conf`, t
 | `openai`, `azure`, `requesty`, `anthropic` | the SDK's own default | the SDK's own default | the one request, including a streamed body |
 | `bedrock` | the AWS SDK's own default | no limit | the one request, including a streamed body |
 | Embeddings: `openai`, `ollama` | 2 minutes | n/a | the wait for the response to begin |
-| Embeddings: `voyage`, `jina`, `cohere` | 2 minutes | n/a | the wait for the response to begin |
+| Embeddings: `voyage`, `jina`, `cohere`, `mistral` | 2 minutes | n/a | the wait for the response to begin |
+| Embeddings: `bedrock` | 2 minutes | n/a | each call to the service; Titan takes one text per call |
 
 Five things to know:
 
@@ -841,6 +842,14 @@ JINA_API_KEY=jina_...
 EMBEDDING_MODEL=cohere/embed-english-v3.0
 COHERE_API_KEY=...
 
+# Amazon Bedrock embeddings (AWS credentials, no API key)
+EMBEDDING_MODEL=bedrock/amazon.titan-embed-text-v2:0
+AWS_REGION=eu-west-1
+
+# Mistral embeddings
+EMBEDDING_MODEL=mistral/mistral-embed
+MISTRAL_API_KEY=...
+
 # Ollama embeddings (local, no API key needed)
 EMBEDDING_MODEL=ollama/nomic-embed-text
 ```
@@ -855,7 +864,7 @@ llm4s.embeddings.openai.apiKey = ${?OPENAI_EMBEDDINGS_API_KEY}
 ```
 
 Each embedding provider comes from its module: `openai` from `llm4s-openai`, `voyage` from
-`llm4s-voyage`, `jina` from `llm4s-jina`, `cohere` from `llm4s-cohere` and `ollama` from `llm4s-ollama`. Without the module, the provider id fails with an error naming the
+`llm4s-voyage`, `jina` from `llm4s-jina`, `cohere` from `llm4s-cohere`, `bedrock` from `llm4s-bedrock`, `mistral` from `llm4s-openai-compatible` and `ollama` from `llm4s-ollama`. Without the module, the provider id fails with an error naming the
 registered embedding providers.
 
 Default base URLs are used automatically:
@@ -863,6 +872,8 @@ Default base URLs are used automatically:
 - Voyage: `https://api.voyageai.com/v1`
 - Jina: `https://api.jina.ai/v1`
 - Cohere: `https://api.cohere.com` (the API root; the provider posts to `/v2/embed`)
+- Bedrock: the runtime endpoint of `region`
+- Mistral: `https://api.mistral.ai` (the API root; the provider posts to `/v1/embeddings`)
 - Ollama: `http://localhost:11434`
 
 Override base URLs if needed - each module's `reference.conf` binds a variable for it:
@@ -871,6 +882,7 @@ OPENAI_EMBEDDING_BASE_URL=https://custom.openai.com/v1   # llm4s-openai
 VOYAGE_EMBEDDING_BASE_URL=https://custom.voyage.ai/v1    # llm4s-voyage
 JINA_EMBEDDING_BASE_URL=https://custom.jina.ai/v1        # llm4s-jina
 COHERE_EMBEDDING_BASE_URL=https://custom.cohere.com      # llm4s-cohere
+MISTRAL_EMBEDDING_BASE_URL=https://custom.mistral.ai     # llm4s-openai-compatible
 OLLAMA_EMBEDDING_BASE_URL=http://embeddings-host:11434   # llm4s-ollama
 ```
 
@@ -923,6 +935,28 @@ says, for example `classification`, build the provider with the typed `CohereInp
 `CohereEmbeddingProvider.fromConfig(config, CohereInputType.Classification)`. An explicit input type wins over
 the purpose. Texts are sent in requests of at most 96, Cohere's limit, and the vectors keep the model's default
 size.
+
+**Amazon Bedrock:**
+- `amazon.titan-embed-text-v2:0` - (1024 dimensions, or 256 or 512)
+- `cohere.embed-english-v3`, `cohere.embed-multilingual-v3` - (1024 dimensions)
+- `cohere.embed-v4:0` - (1536 dimensions, or 256, 512 or 1024)
+
+The block `llm4s.embeddings.bedrock` takes the `region`, the AWS credentials, `dimensions` and `normalize`: see
+[Bedrock embeddings](../reference/providers/bedrock#embeddings).
+
+**Google Vertex AI:**
+- `gemini-embedding-001` - Default, unified multilingual model (3072 dimensions; 1 text per request on Vertex AI)
+- `text-embedding-005` - English and code (768 dimensions)
+- `text-multilingual-embedding-002` - Multilingual (768 dimensions)
+
+Vertex AI embeds queries and documents differently via `task_type` (`RETRIEVAL_DOCUMENT` / `RETRIEVAL_QUERY`, see
+[Queries and documents](#queries-and-documents) below). The block `llm4s.embeddings.vertexai` takes `project`,
+`location` and optional `outputDimensionality`, and authenticates with OAuth2 / Application Default Credentials: see
+[Vertex AI embeddings](../reference/providers/gemini#vertex-ai-embeddings).
+
+**Mistral:**
+- `mistral-embed` - Text (1024 dimensions)
+- `codestral-embed` - Code (1536 dimensions)
 
 **Ollama (local):**
 - `nomic-embed-text` - General purpose (768 dimensions)
@@ -997,15 +1031,16 @@ Each provider maps the purpose onto its own parameter:
 |---|---|---|
 | Voyage | `input_type` `document` | `input_type` `query` |
 | Jina | `task` `retrieval.passage` | `task` `retrieval.query` |
-| Cohere | `input_type` `search_document` | `input_type` `search_query` |
-| OpenAI, Ollama | nothing sent: these models embed both alike | nothing sent |
+| Cohere, Cohere on Bedrock | `input_type` `search_document` | `input_type` `search_query` |
+| Vertex AI | `task_type` `RETRIEVAL_DOCUMENT` | `task_type` `RETRIEVAL_QUERY` |
+| OpenAI, Ollama, Mistral, Titan on Bedrock | nothing sent: these models embed both alike | nothing sent |
 
 `RAG` and the benchmark `RAGPipeline` already do this: what they ingest is embedded as documents and the
 question they answer as a query. Code that does not say keeps embedding documents.
 
-- **An explicit setting wins.** A Jina task or a Cohere input type passed to the provider's `fromConfig` is
-  sent for every request, whatever its purpose, because it can be one the purpose cannot express
-  (`text-matching`, `classification`, `clustering`).
+- **An explicit setting wins.** A Jina task, a Cohere input type, or a Vertex AI task type passed to the provider's
+  `fromConfig` is sent for every request, whatever its purpose, because it can be one the purpose cannot express
+  (`text-matching`, `classification`, `clustering`, `SEMANTIC_SIMILARITY`, `CODE_RETRIEVAL_QUERY`, ...).
 - **Caching keeps the two apart.** `CachedEmbeddingClient`'s key includes the request's purpose, so a
   query and a document with the same text never share an entry (see the [caching guide](../guide/caching)).
 
@@ -1091,9 +1126,20 @@ OpenTelemetry tracing needs the `llm4s-observability-otel` module on the classpa
 |----------|----------|---------|-------------|
 | `llm4s.tracing.mode` | `TRACING_MODE` | `console` | Must be `opentelemetry` |
 | `llm4s.tracing.opentelemetry.serviceName` | `OTEL_SERVICE_NAME` | `llm4s-agent` | Service name for trace identification |
-| `llm4s.tracing.opentelemetry.endpoint` | `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://localhost:4317` | OpenTelemetry Collector endpoint |
+| `llm4s.tracing.opentelemetry.endpoint` | `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://localhost:4317` | OpenTelemetry Collector endpoint; with `http/protobuf`, the full URL |
+| `llm4s.tracing.opentelemetry.protocol` | `OTEL_EXPORTER_OTLP_PROTOCOL` | `grpc` | `grpc` or `http/protobuf`; any other value is an error |
 | `llm4s.tracing.opentelemetry.headers` | (none) | (empty) | Headers sent with every export |
 | `llm4s.tracing.opentelemetry.captureContent` | `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` | `false` | Record prompts and completions as `gen_ai.input.messages` / `gen_ai.output.messages`, registered credentials scrubbed |
+
+To export over OTLP/HTTP, for a collector or a proxy that does not take gRPC, set the protocol and the endpoint
+together. The endpoint is the full URL, path included: the OpenTelemetry SDK appends `/v1/traces` to
+`OTEL_EXPORTER_OTLP_ENDPOINT`, but llm4s uses it as given, and logs a warning at startup if it has no path.
+
+```bash
+TRACING_MODE=opentelemetry
+OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318/v1/traces
+```
 
 llm4s builds the OTLP exporter itself, so the OpenTelemetry SDK's own
 `OTEL_EXPORTER_OTLP_HEADERS` variable is **not** read. Set headers in `application.conf`,
@@ -1294,7 +1340,7 @@ generated from the `reference.conf` files, so it is never out of date.
 |---|---|---|
 | `TRACING_MODE` | `llm4s.tracing.mode` (`console` - the default - or `none`, both built in; `langfuse`, `opentelemetry`, `file`, or the mode of any other `TracingBackend` on the classpath) | `llm4s-core` |
 | `LANGFUSE_URL`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_ENV`, `LANGFUSE_RELEASE`, `LANGFUSE_VERSION` | `llm4s.tracing.langfuse.*` | `llm4s-observability` |
-| `OTEL_SERVICE_NAME`, `OTEL_EXPORTER_OTLP_ENDPOINT` | `llm4s.tracing.opentelemetry.serviceName`, `.endpoint`; `OTEL_SERVICE_NAME` also `llm4s.tracing.file.serviceName` | `llm4s-observability-otel` |
+| `OTEL_SERVICE_NAME`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_PROTOCOL` | `llm4s.tracing.opentelemetry.serviceName`, `.endpoint`, `.protocol`; `OTEL_SERVICE_NAME` also `llm4s.tracing.file.serviceName` | `llm4s-observability-otel` |
 | `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` | `llm4s.tracing.opentelemetry.captureContent` and `llm4s.tracing.file.captureContent` (`false` by default: spans carry no prompt or completion content) | `llm4s-observability-otel` |
 | `LLM4S_TRACE_DIR` | `llm4s.tracing.file.dir` (`llm4s-traces` by default), the directory `TRACING_MODE=file` writes trace files to | `llm4s-observability-otel` |
 | `EMBEDDING_MODEL` | `llm4s.embeddings.model` | `llm4s-core` |
@@ -1324,6 +1370,8 @@ generated from the `reference.conf` files, so it is never out of date.
 | `VOYAGE_EMBEDDING_BASE_URL` | `llm4s.embeddings.voyage.baseUrl` | `llm4s-voyage` |
 | `JINA_EMBEDDING_BASE_URL` | `llm4s.embeddings.jina.baseUrl` | `llm4s-jina` |
 | `COHERE_EMBEDDING_BASE_URL` | `llm4s.embeddings.cohere.baseUrl` | `llm4s-cohere` |
+| `AWS_REGION` | `llm4s.embeddings.bedrock.region` (a chat section binds it itself) | `llm4s-bedrock` |
+| `MISTRAL_EMBEDDING_BASE_URL` | `llm4s.embeddings.mistral.baseUrl` | `llm4s-openai-compatible` |
 | `OLLAMA_EMBEDDING_BASE_URL` | `llm4s.embeddings.ollama.baseUrl` | `llm4s-ollama` |
 | `RERANK_PROVIDER`, `COHERE_RERANK_BASE_URL`, `COHERE_RERANK_MODEL` | `llm4s.rerank.*`, read by `RerankerConfigLoader` | `llm4s-rag` |
 | `LLM4S_CHECKPOINTER` | `llm4s.agent.checkpointer.kind` (`memory` - the default, built in - `sqlite`, `postgres`, or the kind of any other `CheckpointerBackend` on the classpath) | `llm4s-agent` |
@@ -1332,6 +1380,7 @@ generated from the `reference.conf` files, so it is never out of date.
 | `LLM4S_CHECKPOINTER_SQLITE_PATH` | `llm4s.agent.checkpointer.sqlite.path` | `llm4s-agent-checkpoint-sqlite` |
 | `LLM4S_CHECKPOINTER_POSTGRES_URL`, `LLM4S_CHECKPOINTER_POSTGRES_USER`, `LLM4S_CHECKPOINTER_POSTGRES_PASSWORD` | `llm4s.agent.checkpointer.postgres.url`, `.user`, `.password` | `llm4s-agent-checkpoint-postgres` |
 | `PGVECTOR_HOST`, `PGVECTOR_PORT`, `PGVECTOR_DATABASE`, `PGVECTOR_USER`, `PGVECTOR_PASSWORD`, `PGVECTOR_TABLE`, ... | `llm4s.rag.permissions.pg.*` | `llm4s-rag` |
+| `CHROMA_URL`, `CHROMA_TENANT`, `CHROMA_DATABASE`, `CHROMA_COLLECTION`, `CHROMA_AUTH_TOKEN` | `llm4s.vectorstore.chroma.*`, read by `ChromaVectorStoreConfigLoader` | `llm4s-vectorstore-chroma` |
 | `ELASTICSEARCH_URL`, `ELASTICSEARCH_INDEX`, `ELASTICSEARCH_API_KEY`, `ELASTICSEARCH_USERNAME`, `ELASTICSEARCH_PASSWORD` | `llm4s.vectorstore.elasticsearch.*`, read by `ElasticsearchVectorStoreConfigLoader` | `llm4s-vectorstore-elasticsearch` |
 | `OPENSEARCH_URL`, `OPENSEARCH_INDEX`, `OPENSEARCH_USERNAME`, `OPENSEARCH_PASSWORD`, `OPENSEARCH_TOKEN` | `llm4s.vectorstore.opensearch.*`, read by `OpenSearchVectorStoreConfigLoader` | `llm4s-vectorstore-elasticsearch` |
 | `REDIS_HOST`, `REDIS_PORT`, `REDIS_TLS`, `REDIS_USERNAME`, `REDIS_PASSWORD`, `REDIS_VECTOR_INDEX` | `llm4s.vectorstore.redis.*`, read by `RedisVectorStoreConfigLoader` | `llm4s-vectorstore-redis` |

@@ -67,25 +67,35 @@ final case class ModelMetadata private (
   def reserveCompletion: Option[Int] = maxOutputTokens
 
   /**
-   * Check if this model supports a specific capability.
+   * Check if this model supports a specific capability (case-insensitive).
+   *
+   * Supported names (with aliases in parentheses): `function_calling` (`tools`), `parallel_function_calling`, `vision`
+   * (`images`), `prompt_caching` (`caching`), `reasoning`, `response_schema` (`structured`), `system_messages`,
+   * `pdf_input` (`pdf`), `audio_input`, `audio_output`, `web_search`, `computer_use`, `assistant_prefill` (`prefill`),
+   * `tool_choice`, `native_streaming` (`streaming`), `adaptive_thinking`, `output_config`, `budget_thinking`, and
+   * `none_reasoning_effort` (`thinking_off`). Unset flags count as `false`, except streaming (`true`).
    */
   def supports(capability: String): Boolean = capability.toLowerCase(Locale.ROOT) match {
-    case "function_calling" | "tools"     => capabilities.supportsFunctionCalling.getOrElse(false)
-    case "parallel_function_calling"      => capabilities.supportsParallelFunctionCalling.getOrElse(false)
-    case "vision" | "images"              => capabilities.supportsVision.getOrElse(false)
-    case "prompt_caching" | "caching"     => capabilities.supportsPromptCaching.getOrElse(false)
-    case "reasoning"                      => capabilities.supportsReasoning.getOrElse(false)
-    case "response_schema" | "structured" => capabilities.supportsResponseSchema.getOrElse(false)
-    case "system_messages"                => capabilities.supportsSystemMessages.getOrElse(false)
-    case "pdf_input" | "pdf"              => capabilities.supportsPdfInput.getOrElse(false)
-    case "audio_input"                    => capabilities.supportsAudioInput.getOrElse(false)
-    case "audio_output"                   => capabilities.supportsAudioOutput.getOrElse(false)
-    case "web_search"                     => capabilities.supportsWebSearch.getOrElse(false)
-    case "computer_use"                   => capabilities.supportsComputerUse.getOrElse(false)
-    case "assistant_prefill" | "prefill"  => capabilities.supportsAssistantPrefill.getOrElse(false)
-    case "tool_choice"                    => capabilities.supportsToolChoice.getOrElse(false)
-    case "native_streaming" | "streaming" => capabilities.supportsNativeStreaming.getOrElse(true)
-    case _                                => false
+    case "function_calling" | "tools"             => capabilities.supportsFunctionCalling.getOrElse(false)
+    case "parallel_function_calling"              => capabilities.supportsParallelFunctionCalling.getOrElse(false)
+    case "vision" | "images"                      => capabilities.supportsVision.getOrElse(false)
+    case "prompt_caching" | "caching"             => capabilities.supportsPromptCaching.getOrElse(false)
+    case "reasoning"                              => capabilities.supportsReasoning.getOrElse(false)
+    case "response_schema" | "structured"         => capabilities.supportsResponseSchema.getOrElse(false)
+    case "system_messages"                        => capabilities.supportsSystemMessages.getOrElse(false)
+    case "pdf_input" | "pdf"                      => capabilities.supportsPdfInput.getOrElse(false)
+    case "audio_input"                            => capabilities.supportsAudioInput.getOrElse(false)
+    case "audio_output"                           => capabilities.supportsAudioOutput.getOrElse(false)
+    case "web_search"                             => capabilities.supportsWebSearch.getOrElse(false)
+    case "computer_use"                           => capabilities.supportsComputerUse.getOrElse(false)
+    case "assistant_prefill" | "prefill"          => capabilities.supportsAssistantPrefill.getOrElse(false)
+    case "tool_choice"                            => capabilities.supportsToolChoice.getOrElse(false)
+    case "native_streaming" | "streaming"         => capabilities.supportsNativeStreaming.getOrElse(true)
+    case "adaptive_thinking"                      => capabilities.supportsAdaptiveThinking.getOrElse(false)
+    case "output_config"                          => capabilities.supportsOutputConfig.getOrElse(false)
+    case "budget_thinking"                        => capabilities.supportsBudgetThinking.getOrElse(false)
+    case "none_reasoning_effort" | "thinking_off" => capabilities.supportsThinkingOff.getOrElse(false)
+    case _                                        => false
   }
 
   /** Whether the model is deprecated today, in the system clock's time zone. */

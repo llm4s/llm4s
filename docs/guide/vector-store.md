@@ -8,7 +8,7 @@ nav_order: 302
 grand_parent: User Guide
 has_children: true
 type: guide
-module: [llm4s-vectorstore-elasticsearch, llm4s-vectorstore-redis, llm4s-rag-testkit]
+module: [llm4s-vectorstore-chroma, llm4s-vectorstore-elasticsearch, llm4s-vectorstore-redis, llm4s-rag-testkit]
 ---
 
 # Vector Store
@@ -29,7 +29,7 @@ Low-level vector storage abstraction for RAG and semantic search.
 
 The {% include api.html t="org.llm4s.vectorstore.VectorStore" %} trait provides a backend-agnostic interface for storing and searching vector embeddings. This is the foundation layer for building RAG (Retrieval-Augmented Generation) applications.
 
-The stores, hybrid search, reranking, chunking and the RAG pipeline are in `llm4s-rag`; Elasticsearch, OpenSearch and
+The stores, hybrid search, reranking, chunking and the RAG pipeline are in `llm4s-rag`; Chroma, Elasticsearch, OpenSearch and
 Redis are separate modules (below):
 
 ```sbt
@@ -50,6 +50,7 @@ libraryDependencies += "org.llm4s" %% "llm4s-rag" % "{{ site.data.project.latest
 - **Elasticsearch** - `dense_vector` kNN search in a cluster you already run, in the separate module `llm4s-vectorstore-elasticsearch` (Experimental); see [Elasticsearch](vector-store-elasticsearch)
 - **OpenSearch** - `knn_vector` search with the k-NN plugin, in the same module (Experimental); see [OpenSearch](vector-store-opensearch)
 - **Redis and Valkey** - KNN search over a vector index in the Redis (Redis Stack, Redis 8+) or Valkey (`valkey-search`) you already run, in the separate module `llm4s-vectorstore-redis` (Experimental); see [Redis and Valkey](vector-store-redis)
+- **Chroma** - Similarity search and metadata filtering over Chroma's REST API v2, in the separate module `llm4s-vectorstore-chroma` (Experimental); see [Chroma](vector-store-chroma)
 
 **Keyword Backends (for [hybrid search](hybrid-search)):**
 - **SQLite FTS5** - File-based or in-memory BM25 search (default)
@@ -384,13 +385,61 @@ val both = ContainsAll("tags", Set("scala", "python"))
 - **Only strings count.** A number, `true`, `null`, an object or a list inside the array is not an element.
 - **An empty `ContainsAny` selects nothing.** An empty `ContainsAll` selects every record whose value is a list.
 - **Any other value is treated like a missing key:** text such as `scala,python`, broken JSON, or an array with more than
-  500 `[` and `{` in it. No list filter selects it, and `!ContainsAny("tags", Set("scala"))` keeps it.
+  500 `[` and `{` in it or longer than 10,000,000 characters. No list filter selects it, and
+  `!ContainsAny("tags", Set("scala"))` keeps it.
+- **So a negated list filter deletes those records too.** `store.deleteByFilter(!ContainsAny("tags", Set("scala")))`
+  deletes every record that `Not` keeps. That includes one without `tags`, one whose value is not a list, and one whose
+  array is over a limit, even if that array holds `"scala"`.
 - PostgreSQL's `jsonb` cannot hold `\u0000`, half of a surrogate pair or a number like `1e999999`. An array with one of
   those is not a list there, but it is on SQLite.
 
 The SQLite stores and keyword indexes run list filters, and so do the PostgreSQL ones and `PgSearchIndex` on
 PostgreSQL 16 or later. An older PostgreSQL server, Qdrant, Elasticsearch, OpenSearch and Redis refuse them with a
 `ValidationError`. No index serves a list filter, so combine it with a selective one on a large store.
+
+### Declaring fields
+
+A filter on a misspelt key, or with the wrong operator, is not an error: it finds nothing. To catch such mistakes, for
+example in a filter from a user or a model, declare the fields and validate each filter before the search:
+
+```scala
+import org.llm4s.vectorstore.{ MetadataField, MetadataFilter, MetadataSchema }
+
+val schema = MetadataSchema(
+  MetadataField.time("lastModified", "When the source last changed"),
+  MetadataField.integer("priority"),
+  MetadataField.textList("tags", allowed = Some(Set("scala", "python")))
+)
+
+val checked = schema.validate(MetadataFilter.Contains("tags", "java"))
+// Left: 'tags' holds a list of text, so Contains does not apply; use ContainsAny, ContainsAll or HasKey
+```
+
+A valid filter comes back unchanged. Otherwise the `ValidationError` lists every mistake with the valid choices: an
+unknown field, an operator that the field's type does not take, or a value that is not allowed.
+
+| Field | Operators, besides `HasKey` |
+|---|---|
+| `MetadataField.text` | `Equals`, `In`, `Contains` |
+| `MetadataField.number` | `Gt`, `Gte`, `Lt`, `Lte` |
+| `MetadataField.integer` | `CompareInteger` |
+| `MetadataField.time` | `CompareTime`, so `after` and `before` too |
+| `MetadataField.textList` | `ContainsAny`, `ContainsAll` |
+
+- **A number is not compared as text.** `Equals("priority", "7")` would miss a stored `007`, so an integer or number
+  field refuses `Equals` and `In`. For an exact match, join two comparisons with `and`: `Gte` and `Lte` on a number
+  field, or `CompareInteger` with `Comparison.Gte` and with `Comparison.Lte` on an integer field.
+- **On a store that refuses `CompareInteger`,** such as Qdrant, declare the field as `text`. `Equals` and `In` then work
+  on it, and match the text exactly as it is stored.
+- **`allowed`** limits the values of `Equals`, `In`, `ContainsAny` and `ContainsAll`. `Contains` takes any text.
+  `None`, the default, allows any value, and `Some(Set.empty)` allows none. So a list of values that your application
+  loads, and that comes back empty, refuses every value. A filter that names no value, such as `HasKey("tags")` or
+  `ContainsAny("tags", Set.empty)`, is still valid.
+- **Declare each name once.** With a name declared twice, `validate` refuses every filter. Call
+  `schema.validate(MetadataFilter.All)` at startup, and the mistake shows before the first real filter.
+- **`withFilterable(false)`** declares a field that no filter may use.
+- **The schema is optional, and checks filters only.** No store reads it, and stored records are not checked. It says
+  nothing about what a store can run: Qdrant still refuses a valid `CompareInteger`.
 
 ### Using Filters
 
@@ -417,7 +466,7 @@ store.deleteByFilter(Equals("archived", "true"))
 ### Using VectorStoreFactory
 
 `VectorStoreFactory` covers the backends inside `llm4s-rag` (SQLite, pgvector, Qdrant). A backend in a module of its
-own, such as [Elasticsearch](vector-store-elasticsearch), [OpenSearch](vector-store-opensearch) or [Redis](vector-store-redis), is built with its own constructor, and any `VectorStore` can be passed
+own, such as [Chroma](vector-store-chroma), [Elasticsearch](vector-store-elasticsearch), [OpenSearch](vector-store-opensearch) or [Redis](vector-store-redis), is built with its own constructor, and any `VectorStore` can be passed
 wherever one is taken.
 
 ```scala

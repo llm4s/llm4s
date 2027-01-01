@@ -12,7 +12,8 @@ import org.llm4s.types.Result
  *  - `GET /.well-known/agent-card.json`: the agent card, which names `config.a2aUrl` as the endpoint.
  *  - `POST /a2a`: one JSON-RPC request, with its `A2A-Version` header or request parameter. The turn runs in this
  *    process. `SendStreamingMessage` answers Server-Sent Events, with a keep-alive comment every
- *    `config.aguiKeepAlive`; a client that leaves cancels its turn. Everything else answers one JSON body, a JSON-RPC
+ *    `config.a2aKeepAlive`; a client that leaves cancels its turn (leaving a
+ *    `SubscribeToTask` stream only ends that stream). Everything else answers one JSON body, a JSON-RPC
  *    error included, with status `200`. `204` for a notification, `413` for a body longer than `config.maxBodyBytes`,
  *    which is not parsed.
  *
@@ -40,7 +41,7 @@ class A2aRoutes(server: A2aServer, config: AgentServiceConfig) extends cask.Rout
         server.handle(body, scopeOf(AgentRoutes.tenantOf(request)), version) match {
           case A2aReply.Single(response) => json(response, 200)
           case A2aReply.Events(run) =>
-            val stream = new SseStream(config.aguiKeepAlive, write => run(response => write(A2aSse.frame(response))))
+            val stream = new SseStream(config.a2aKeepAlive, write => run(response => write(A2aSse.frame(response))))
             cask.Response(stream, 200, SseStream.Headers)
           case A2aReply.NoReply => cask.Response(geny.Writable.StringWritable(""), 204)
         }

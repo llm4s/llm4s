@@ -191,6 +191,21 @@ class PinnedHttpClientSpec extends AnyFlatSpec with Matchers {
     )
   }
 
+  it should "stay on the page when a redirect names only a query" in {
+    withServer("/docs/list" -> redirect("?page=2")) { server =>
+      // the test server redirects the second request too, so one hop is enough to see where it goes
+      PinnedHttpClient.get(
+        s"${server.baseUrl}/docs/list",
+        Seq.empty,
+        timeout,
+        loopbackPolicy,
+        maxRedirects = 1
+      ) shouldBe
+        Left(NetworkError("Too many redirects", None, "http"))
+      server.paths shouldBe Seq("/docs/list", "/docs/list?page=2")
+    }
+  }
+
   it should "stop after too many redirects, and fail a redirect without a Location" in {
     withServer("/loop" -> redirect("/loop"), "/bare" -> Reply(301, "")) { server =>
       PinnedHttpClient.get(s"${server.baseUrl}/loop", Seq.empty, timeout, loopbackPolicy, maxRedirects = 2) shouldBe

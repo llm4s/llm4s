@@ -119,6 +119,51 @@ class JAgentBuilderSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     json.run("Answer in JSON").get().answer().orElseThrow() shouldBe "[1, 2]"
   }
 
+  "a guardrail written in Java" should "pass the JUnit tests of CustomGuardrailTest (#4500)" in {
+    val tests = classOf[CustomGuardrailTest].getDeclaredMethods.toList
+      .filter(_.isAnnotationPresent(classOf[org.junit.jupiter.api.Test]))
+    tests should not be empty
+    val test = new CustomGuardrailTest
+    val failed = tests.flatMap { m =>
+      m.setAccessible(true)
+      // the assertion that failed, not the InvocationTargetException around it; a fatal error too
+      scala.util.Try(m.invoke(test)).failed.toOption.map(e => s"${m.getName}: ${e.getCause}")
+    }
+    failed shouldBe Nil
+  }
+
+  it should "rewrite in its check only, its Scala transform changing nothing" in {
+    val mask = JGuardrails.custom("Mask", _ => JGuardrailResult.replace("masked"))
+    mask.input.flatMap(_.validate("text")) shouldBe Right("masked")
+    mask.input.map(_.transform("text")) shouldBe Right("text")
+  }
+
+  it should "leave in the checkpoint history what the guide says: a replaced answer's original, no other" in {
+    def historyOf(query: String, answer: String, input: Seq[JGuardrail], output: Seq[JGuardrail]): String = {
+      val store = new InMemoryCheckpointer()
+      val result = Llm4s
+        .agentBuilder("stored", client(new Recording(answer)))
+        .inputGuardrails(input.asJava)
+        .outputGuardrails(output.asJava)
+        .checkpointer(store)
+        .build()
+        .get()
+        .run(query)
+        .get()
+      (result.messages().asScala.map(_.content).mkString should not).include("555")
+      store.history(ThreadId(result.threadId), None, 100).fold(e => fail(e.message), _.map(_.toString).mkString)
+    }
+    val mask   = JGuardrails.custom("Mask", text => JGuardrailResult.replace(text.replace("555", "###")))
+    val refuse = JGuardrails.custom("Refuse", _ => JGuardrailResult.block("no"))
+
+    val query = historyOf("call 555", "ok", Seq(mask), Nil)
+    query should include("call ###")
+    // "call 555", not "555": the history also holds random ids, which can contain those digits
+    (query should not).include("call 555")
+    historyOf("Number?", "call 555", Nil, Seq(mask)) should include("call 555")
+    (historyOf("Number?", "call 555", Nil, Seq(refuse)) should not).include("call 555")
+  }
+
   "a context window" should "prune what the model is sent, not what the conversation keeps" in {
     def thirdTurn(messages: Int): (Recording, JAgentResult) = {
       val model = new Recording("ok")

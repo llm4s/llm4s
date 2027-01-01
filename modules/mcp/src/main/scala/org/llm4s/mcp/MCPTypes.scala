@@ -282,7 +282,8 @@ object MCPErrorCodes {
 
   /**
    * A tool ran and failed; [[toolExecutionError]] builds this error. `MCPServer` does not use it: it reports a failed
-   * tool as a result with `isError` set.
+   * tool as a result with `isError` set. The MCP specification gives the same number to a resource that does not exist,
+   * so from a `resources/read` it means that.
    */
   val TOOL_EXECUTION_ERROR = -32002
 
@@ -298,7 +299,10 @@ object MCPErrorCodes {
    */
   val UNAUTHORIZED = -32004
 
-  /** The requested resource does not exist. Not raised by llm4s's server or client. */
+  /**
+   * The requested resource does not exist. Not raised by llm4s's server or client: the specification's number for it is
+   * -32002, which `MCPServer` sends.
+   */
   val RESOURCE_NOT_FOUND = -32005
 
   /**

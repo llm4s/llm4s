@@ -257,6 +257,7 @@ class SSETransportImplSpec extends AnyFlatSpec with Matchers with EitherValues {
       Right("http://127.0.0.1:8080/mcp/messages?sessionId=a")
     SSETransportImpl.resolveEndpoint(url, "messages?sessionId=a") shouldBe
       Right("http://127.0.0.1:8080/mcp/messages?sessionId=a")
+    SSETransportImpl.resolveEndpoint(url, "?sessionId=a") shouldBe Right("http://127.0.0.1:8080/mcp/sse?sessionId=a")
     SSETransportImpl.resolveEndpoint(url, "http://127.0.0.1:8080/x") shouldBe Right("http://127.0.0.1:8080/x")
     SSETransportImpl.resolveEndpoint(url, "http://127.0.0.1:9090/x").isLeft shouldBe true
     SSETransportImpl.resolveEndpoint(url, "https://127.0.0.1:8080/x").isLeft shouldBe true

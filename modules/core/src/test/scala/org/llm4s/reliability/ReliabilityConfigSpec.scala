@@ -290,6 +290,19 @@ class ReliabilityConfigSpec extends AnyFlatSpec with Matchers {
     ) shouldBe "retryPolicy.delay"
   }
 
+  it should "refuse a retry policy jitter that is not a fraction (#4571)" in {
+    Seq(-0.1 -> "-0.1", 1.5 -> "1.5", Double.NaN -> "NaN").foreach { case (jitter, shown) =>
+      withClue(shown) {
+        ReliabilityConfig(retryPolicy = RetryPolicy.exponentialBackoff(jitter = jitter)).validate shouldBe
+          Left(org.llm4s.error.ValidationError("retryPolicy.jitter", s"must be between 0.0 and 1.0, was $shown"))
+      }
+    }
+    Seq(0.0, 0.5, 1.0).foreach { jitter =>
+      val config = ReliabilityConfig(retryPolicy = RetryPolicy.exponentialBackoff(jitter = jitter))
+      withClue(jitter)(config.validate shouldBe Right(config))
+    }
+  }
+
   it should "accept every retry policy preset, one attempt and zero delays (#4075)" in {
     Seq(ReliabilityConfig.default, ReliabilityConfig.conservative, ReliabilityConfig.aggressive)
       .foreach(config => config.retryPolicy.validate shouldBe Right(config.retryPolicy))

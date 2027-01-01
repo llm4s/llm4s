@@ -28,7 +28,8 @@ import scala.util.{ Failure, Success, Try, Using }
  * Configuration options for the MCPServer.
  *
  * @param port    Port to bind to. Use 0 for a random available port.
- * @param path    Base path for MCP endpoints (e.g. "/mcp").
+ * @param path    Base path for MCP endpoints (e.g. "/mcp"). It must start with `/`; a trailing `/` is dropped, so
+ *                `"/"` is the root, and only `{path}`, `{path}/sse` and `{path}/messages` are served.
  * @param name    Server name reported during MCP initialization.
  * @param version Server version reported during MCP initialization.
  * @param apiKey  Optional API key for Bearer-token authentication.
@@ -69,7 +70,7 @@ case class MCPServerOptions(
 /**
  * A generic, reusable Model Context Protocol (MCP) Server.
  *
- * Exposes a list of llm4s `ToolFunction`s via two transport protocols:
+ * Exposes a list of llm4s `ToolFunction`s, and any resources and prompts, via two transport protocols:
  *
  *  - **MCP 2025-06-18 Streamable HTTP** — POST / DELETE `{path}`
  *  - **MCP 2024-11-05 HTTP+SSE** — GET `{path}/sse` + POST `{path}/messages?sessionId=…`
@@ -110,10 +111,11 @@ case class MCPServerOptions(
  * latest otherwise. A later request without `MCP-Protocol-Version` is taken as 2025-03-26, as the specification
  * says; one naming an unsupported version is answered 400. `ping` is answered with an empty result. A request naming
  * a session the server does not know, or one that has expired ([[MCPServerOptions.sessionIdleTimeout]]), is
- * answered 404. A `notifications/cancelled` for a `tools/call` still running on the same session (or SSE stream)
- * interrupts it, and its reply is not sent; a client that uses no session cannot cancel, since nothing would tell
- * its calls from another sessionless client's. When a session ends - its HTTP+SSE stream closes (noticed at the next
- * keepalive, within 30 seconds) or the client DELETEs its Streamable HTTP session - the calls still running on it are
+ * answered 404. A `notifications/cancelled` for a `tools/call`, `resources/read` or `prompts/get` still running on the
+ * same session (or SSE stream) interrupts it, and its reply is not sent; a client that uses no session cannot cancel,
+ * since nothing would tell its calls from another sessionless client's. When a session ends - its HTTP+SSE stream
+ * closes (noticed at the next keepalive, within 30 seconds) or the client DELETEs its Streamable HTTP session - the
+ * calls still running on it are
  * cancelled the same way (#3330). A dropped request connection is not a cancellation, as the specification says
  * ("Disconnection SHOULD NOT be interpreted as the client cancelling its request"): a Streamable HTTP call, with a
  * session or without, runs on until it completes or is cancelled, and its reply is discarded if no one reads it. The legacy `endpoint` event is a path, so a client reaches the messages endpoint by the name and scheme it
@@ -127,12 +129,16 @@ case class MCPServerOptions(
  * @param outputSchemas The `outputSchema` to list, by tool name (#3406): the JSON Schema, an object, of the
  *                      `structuredContent` the tool returns. A tool's object result is always sent as
  *                      `structuredContent` too; a tool with no entry is listed without one
+ * @param resources     The resources to list and read (#4224). A server without any does not have the capability
+ * @param prompts       The prompts to list and fill in (#4224), as `resources`
  */
 class MCPServer(
   options: MCPServerOptions,
   tools: Seq[ToolFunction[_]],
   annotations: Map[String, MCPToolAnnotations] = Map.empty,
-  outputSchemas: Map[String, ujson.Value] = Map.empty
+  outputSchemas: Map[String, ujson.Value] = Map.empty,
+  resources: Seq[MCPServedResource] = Seq.empty,
+  prompts: Seq[MCPServedPrompt] = Seq.empty
 ) {
   import JsonRpcMessages.{ Incoming, classify, errorReply, renderReply, tooDeepMessage }
   import MCPServer.{ attempt, uninterrupted }
@@ -179,26 +185,52 @@ class MCPServer(
       logger.warn("Set apiKey in MCPServerOptions to enable bearer-token authentication for production use.")
     }
 
+    // Before anything is bound: a context path without a leading '/' is refused by HttpServer.createContext, which
+    // would otherwise leave the port taken (#4460)
+    val basePath = MCPServer.basePath(options.path) match {
+      case Right(base) => base
+      case Left(e) =>
+        logger.error(s"Failed to start MCPServer: ${e.getMessage}")
+        return Left(e)
+    }
+
     Try {
-      val httpServer = HttpServer.create(new InetSocketAddress(options.host, options.port), 0)
-      httpServer.createContext(options.path, new MCPHandler)
-      // Bounded elastic pool: threads are created on demand (like a cached pool, so long-lived
-      // SSE GET connections never starve short Streamable HTTP requests) but capped at
-      // MaxServerThreads so the pool retains a backpressure ceiling under many concurrent connections.
-      executorService = new ThreadPoolExecutor(
-        0,
-        MCPServer.MaxServerThreads,
-        60L,
-        TimeUnit.SECONDS,
-        new SynchronousQueue[Runnable]()
-      )
-      httpServer.setExecutor(executorService)
-      httpServer.start()
+      // Unbound, so that nothing listens until every other step is done: a failed start() then leaves its port free,
+      // which stop() could not do for a server that never started (#4460)
+      val httpServer = HttpServer.create()
+      Try {
+        httpServer.createContext(basePath, new MCPHandler(basePath))
+        // Bounded elastic pool: threads are created on demand (like a cached pool, so long-lived
+        // SSE GET connections never starve short Streamable HTTP requests) but capped at
+        // MaxServerThreads so the pool retains a backpressure ceiling under many concurrent connections.
+        executorService = new ThreadPoolExecutor(
+          0,
+          MCPServer.MaxServerThreads,
+          60L,
+          TimeUnit.SECONDS,
+          new SynchronousQueue[Runnable]()
+        )
+        httpServer.setExecutor(executorService)
+        httpServer.bind(new InetSocketAddress(options.host, options.port), 0)
+        httpServer.start()
+      } match {
+        case Success(_) => ()
+        case Failure(e) =>
+          // Nothing else holds it: stop the server, so a failed start() never leaves the port bound
+          Try(httpServer.stop(0))
+          if (executorService != null) {
+            executorService.shutdownNow()
+            executorService = null
+          }
+          throw e
+      }
       server = Some(httpServer)
       val actualPort = httpServer.getAddress.getPort
-      logger.info(s"MCPServer '${options.name}' started on http://${options.host}:$actualPort${options.path}")
+      logger.info(s"MCPServer '${options.name}' started on http://${options.host}:$actualPort$basePath")
       logger.info(s"Exposing ${tools.size} tools: ${tools.map(_.name).mkString(", ")}")
-      logger.info(s"SSE transport (2024-11-05) at http://${options.host}:$actualPort${options.path}/sse")
+      if (resources.nonEmpty || prompts.nonEmpty)
+        logger.info(s"Exposing ${resources.size} resources and ${prompts.size} prompts")
+      logger.info(s"SSE transport (2024-11-05) at http://${options.host}:$actualPort$basePath/sse")
     }.toEither.left.map { case e: Exception =>
       logger.error(s"Failed to start MCPServer: ${e.getMessage}", e)
       e
@@ -271,7 +303,8 @@ class MCPServer(
   private val served: Seq[MCPServedTool] =
     tools.map(tool => MCPServedTool(tool, annotations.get(tool.name), outputSchemas.get(tool.name)))
 
-  private val requests = new ToolRequests(logger, options.name, options.version)
+  private val requests         = new ToolRequests(logger, options.name, options.version)
+  private val resourceRequests = new ResourceRequests(logger, method => s"Method not found: $method")
 
   // The calls on an HTTP+SSE stream or a stdio client's input; `streamable` keeps those of its own sessions
   private val calls = new RunningCalls(logger, channelOpen, () => beforeCallCompletes())
@@ -295,7 +328,7 @@ class MCPServer(
         sessionIdleTimeout = options.sessionIdleTimeout,
         maxSessions = options.maxSessions
       ),
-      new MCPServer.OneCaller(served, options.instructions),
+      new MCPServer.OneCaller(served, resources, prompts, options.instructions),
       MCPHttpHandler.Hooks(logger, () => nowMillis(), () => beforeCallCompletes())
     )
 
@@ -303,10 +336,10 @@ class MCPServer(
 
   /**
    * Serves one client over `in` and `out` (#3403): newline-delimited JSON-RPC, one message per line, read until `in`
-   * ends. Nothing but JSON-RPC messages is written to `out`. Each `tools/call` runs on a virtual thread of its own, so
-   * a `notifications/cancelled` read while it runs interrupts it; at the end of `in` the session is over and the calls
-   * still running are cancelled, as when an HTTP session ends (#3330), and waited for up to `drain`. A line longer
-   * than the HTTP transports' 10 MiB body limit is refused unread.
+   * ends. Nothing but JSON-RPC messages is written to `out`. Each of [[RunningCalls.Cancellable]] runs on a virtual
+   * thread of its own, so a `notifications/cancelled` read while it runs interrupts it; at the end of `in` the session
+   * is over and the calls still running are cancelled, as when an HTTP session ends (#3330), and waited for up to
+   * `drain`. A line longer than the HTTP transports' 10 MiB body limit is refused unread.
    */
   private[mcp] def serveStdio(in: java.io.InputStream, out: java.io.OutputStream, drain: FiniteDuration): Unit = {
     val channel = StdioChannel + UUID.randomUUID().toString
@@ -347,7 +380,7 @@ class MCPServer(
           case Left(_) => send(errorReply(ujson.Null, MCPErrorCodes.PARSE_ERROR, "Parse error"))
           case Right(json) =>
             classify(json) match {
-              case Incoming.Request(request, id) if request.method == "tools/call" =>
+              case Incoming.Request(request, id) if cancellable(request.method) =>
                 // registered before it runs, so a cancel read next is never lost
                 val registration = calls.register(Some(channel), id)
                 threads.execute(() => answer(registration, request, id))
@@ -372,23 +405,37 @@ class MCPServer(
     logger.info(s"MCPServer '${options.name}' stdio session ended")
   }
 
+  /** Whether `method` runs the application's code here: a method this server does not have is answered at once. */
+  private def cancellable(method: String): Boolean = method match {
+    case "resources/read" => resources.nonEmpty
+    case "prompts/get"    => prompts.nonEmpty
+    case _                => RunningCalls.Cancellable(method)
+  }
+
   // Dispatch a JSON-RPC request for the SSE transport (no HTTP session management); `None` for a cancelled call
   private def processSSERequest(registration: Registration, request: JsonRpcRequest): Option[JsonRpcResponse] =
     dispatch(registration, request, "2024-11-05")
 
   /**
    * A request on a transport without HTTP sessions (HTTP+SSE, stdio): `initialize` answered with the client's version
-   * or `fallback`, `ping`, `tools/list` and a registered `tools/call`; `None` for a cancelled call.
+   * or `fallback`, `ping`, the lists and a registered call; `None` for a cancelled call.
    */
   private def dispatch(registration: Registration, request: JsonRpcRequest, fallback: String): Option[JsonRpcResponse] =
     request.method match {
       case "initialize" =>
         val version = requests.negotiate(request, fallback)
         logger.info(s"initialize: protocol $version")
-        Some(JsonRpcResponse(id = request.id, result = Some(requests.initialize(version, options.instructions))))
-      case "ping"       => Some(JsonRpcResponse(id = request.id, result = Some(ujson.Obj())))
-      case "tools/list" => Some(requests.list(request, served))
-      case "tools/call" => calls.runRegistered(registration, request)(requests.call(request, served))
+        val result = requests.initialize(version, options.instructions, resources.nonEmpty, prompts.nonEmpty)
+        Some(JsonRpcResponse(id = request.id, result = Some(result)))
+      case "ping"                     => Some(JsonRpcResponse(id = request.id, result = Some(ujson.Obj())))
+      case "tools/list"               => Some(requests.list(request, served))
+      case "tools/call"               => calls.runRegistered(registration, request)(requests.call(request, served))
+      case "resources/list"           => Some(resourceRequests.listResources(request, resources))
+      case "resources/templates/list" => Some(resourceRequests.listTemplates(request, resources))
+      case "resources/read" =>
+        calls.runRegistered(registration, request)(resourceRequests.read(request, resources))
+      case "prompts/list" => Some(resourceRequests.listPrompts(request, prompts))
+      case "prompts/get"  => calls.runRegistered(registration, request)(resourceRequests.getPrompt(request, prompts))
       case other =>
         Some(
           JsonRpcResponse(
@@ -399,7 +446,10 @@ class MCPServer(
     }
 
   // HTTP handler – entry point for all incoming requests
-  private class MCPHandler extends HttpHandler {
+  private class MCPHandler(base: String) extends HttpHandler {
+    private val ssePath      = MCPServer.endpointPath(base, "/sse")
+    private val messagesPath = MCPServer.endpointPath(base, "/messages")
+
     override def handle(exchange: HttpExchange): Unit = {
       // DNS-rebinding gate (#3069), before the key: a rebound page is same-origin to the browser, so only the
       // name it used (Host) and the page's origin (Origin) give it away.
@@ -430,13 +480,16 @@ class MCPServer(
 
       attempt {
         (method, path) match {
-          case ("GET", p) if p.endsWith("/sse") => handleSSEGet(exchange)
-          case ("POST", p) if p.endsWith("/messages") =>
+          case ("GET", `ssePath`) => handleSSEGet(exchange)
+          case ("POST", `messagesPath`) =>
             if (MCPServer.isJson(exchange.getRequestHeaders.getFirst("Content-Type"))) handleSSEPost(exchange)
             else send(exchange, MCPHttpHandler.notJson)
-          case _ =>
+          case (_, p) if MCPServer.isBasePath(base, p) =>
             val header = (name: String) => Option(exchange.getRequestHeaders.getFirst(name))
             send(exchange, streamable.serve((), method, header, () => readBody(exchange)))
+          case _ =>
+            // the context is registered for the whole base, so HttpServer sends every path under it here (#4460)
+            sendErrorResponse(exchange, 404, s"Not found: $path")
         }
       }.recover { case e =>
         logger.error(s"Unhandled error in $method $path: ${e.getMessage}", e)
@@ -464,8 +517,9 @@ class MCPServer(
       sseConnections.put(sessionId, SSEConnection(sessionId, queue))
 
       // Where the client POSTs: a path (#3081), which it resolves against the stream's URL, so it keeps the scheme,
-      // host and port it reached the server by (a server bound to 0.0.0.0, or behind TLS, has no loopback URL to give)
-      val messageUrl = s"${options.path}/messages?sessionId=$sessionId"
+      // host and port it reached the server by (a server bound to 0.0.0.0, or behind TLS, has no loopback URL to give).
+      // Built from the base, so a server at "/" sends "/messages" and not "//messages" (#4460)
+      val messageUrl = MCPServer.endpointPath(base, s"/messages?sessionId=$sessionId")
 
       exchange.getResponseHeaders.set("Content-Type", "text/event-stream")
       exchange.getResponseHeaders.set("Cache-Control", "no-cache")
@@ -541,10 +595,11 @@ class MCPServer(
                     case Incoming.Request(request, id) =>
                       logger.debug(s"SSE request: ${request.method} (id=${request.id})")
                       // POST returns 202 Accepted at once; the reply is delivered via the SSE stream, so a long tool
-                      // call does not hold the POST, and a cancellation can arrive while it runs. A tools/call is
+                      // call does not hold the POST, and a cancellation can arrive while it runs. A call is
                       // registered before the 202, so a cancel the client sends once it is acknowledged is never lost.
                       val registration =
-                        if (request.method == "tools/call") calls.register(Some(SseChannel + sid), id) else None
+                        if (cancellable(request.method)) calls.register(Some(SseChannel + sid), id)
+                        else None
                       Try(send(exchange, MCPHttpResponse.accepted)) match {
                         case Failure(e) =>
                           calls.unregister(registration)
@@ -636,11 +691,18 @@ class MCPServer(
 object MCPServer {
 
   /** Everyone is one caller, offered `served`: the server has checked its one key before it asks. */
-  final private class OneCaller(served: Seq[MCPServedTool], serverInstructions: Option[String])
-      extends MCPAccess[Unit] {
+  final private class OneCaller(
+    served: Seq[MCPServedTool],
+    servedResources: Seq[MCPServedResource],
+    servedPrompts: Seq[MCPServedPrompt],
+    serverInstructions: Option[String]
+  ) extends MCPAccess[Unit] {
     def authenticate(request: MCPHttpRequest): Option[Unit] = Some(())
     def tools(caller: Unit): Seq[MCPServedTool]             = served
-    override def instructions(caller: Unit): Option[String] = serverInstructions
+
+    override def resources(caller: Unit): Seq[MCPServedResource] = servedResources
+    override def prompts(caller: Unit): Seq[MCPServedPrompt]     = servedPrompts
+    override def instructions(caller: Unit): Option[String]      = serverInstructions
   }
 
   /**
@@ -649,15 +711,26 @@ object MCPServer {
    * here win. A tool the registry has no hints for is listed without annotations.
    *
    * @param outputSchemas the `outputSchema` to list, by tool name
+   * @param resources     the resources to list and read
+   * @param prompts       the prompts to list and fill in
    */
   def fromRegistry(
     options: MCPServerOptions,
     registry: ToolRegistry,
     annotations: Map[String, MCPToolAnnotations] = Map.empty,
-    outputSchemas: Map[String, ujson.Value] = Map.empty
+    outputSchemas: Map[String, ujson.Value] = Map.empty,
+    resources: Seq[MCPServedResource] = Seq.empty,
+    prompts: Seq[MCPServedPrompt] = Seq.empty
   ): MCPServer = {
     val tools = registry.tools
-    new MCPServer(options, tools, annotationsFrom(registry, tools) ++ annotations, outputSchemas)
+    new MCPServer(
+      options,
+      tools,
+      annotationsFrom(registry, tools) ++ annotations,
+      outputSchemas,
+      resources,
+      prompts
+    )
   }
 
   /** The annotations stating the hints `registry` reports for `tools`, when it is a `ToolHintSource`. */
@@ -677,7 +750,7 @@ object MCPServer {
    * `StackOverflowError`, so the client is told and does not wait for its timeout. An error of the JVM itself, such as an
    * `OutOfMemoryError`, is thrown on.
    */
-  private def attempt[A](body: => A): Try[A] =
+  private[mcp] def attempt[A](body: => A): Try[A] =
     try Success(body)
     catch { case e @ (_: LinkageError | _: StackOverflowError | NonFatal(_)) => Failure(e) }
   // scalafix:on DisableSyntax.NoKeywordCatch
@@ -695,6 +768,26 @@ object MCPServer {
 
   /** The protocol versions the server speaks, newest first in [[LatestVersion]]. */
   val SupportedVersions: Set[String] = Set("2025-06-18", "2025-03-26", "2024-11-05")
+
+  /**
+   * The base path `path` configures (#4460): it must start with `/`, which `HttpServer.createContext` requires, and its
+   * trailing slashes are dropped, so `"/"` is the root and `"/mcp/"` is `"/mcp"`. A path without a leading `/` names no
+   * base, and is refused before anything is bound.
+   */
+  private[mcp] def basePath(path: String): Either[IllegalArgumentException, String] =
+    if (!path.startsWith("/")) Left(new IllegalArgumentException(s"MCPServerOptions.path must start with '/': '$path'"))
+    else {
+      val base = path.reverse.dropWhile(_ == '/').reverse
+      Right(if (base.isEmpty) "/" else base)
+    }
+
+  /** The path of `suffix` under `base`: the root base joins them without the `//` a client reads as a host (#4460). */
+  private[mcp] def endpointPath(base: String, suffix: String): String =
+    if (base == "/") suffix else base + suffix
+
+  /** Whether `path` names `base` itself, with or without a trailing `/`. */
+  private[mcp] def isBasePath(base: String, path: String): Boolean =
+    path == base || path == endpointPath(base, "/")
 
   /** The version `initialize` answers with when the client offers one the server does not speak. */
   val LatestVersion: String = "2025-06-18"

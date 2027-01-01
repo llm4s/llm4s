@@ -2,6 +2,7 @@ package org.llm4s.trace
 
 import org.llm4s.annotation.Stable
 import org.llm4s.error.{ ConfigurationError, UnknownError }
+import org.llm4s.llmconnect.model.TokenUsage
 import org.llm4s.types.Result
 import org.llm4s.util.CodePointBoundary
 import scala.util.Try
@@ -16,8 +17,8 @@ import scala.util.Try
  * == Content is withheld unless enabled ==
  *
  * By default it prints metadata only: each event's type, timestamp, model, ids, tool names,
- * success flags, durations, token counts and costs. Text that may hold personal or confidential
- * data - the content of `CompletionReceived`, the input and
+ * success flags, durations, token counts (prompt-cache reads and writes included) and costs.
+ * Text that may hold personal or confidential data - the content of `CompletionReceived`, the input and
  * output of `ToolExecuted`, the field values of a `CustomEvent` (whose data is defined by whoever
  * emits it, so may hold anything), and the message and context of an error - is replaced
  * by `[withheld: N chars]` (a `CustomEvent` shows its field names). Standard output is often
@@ -98,6 +99,12 @@ class ConsoleTracing(val captureContent: Boolean) extends Tracing with TraceScru
   private def fixed(value: Double, decimals: Int): String =
     s"%.${decimals}f".formatLocal(java.util.Locale.ROOT, value)
 
+  // The prompt-cache parts of the prompt count; a count the provider did not report prints nothing.
+  private def printCacheTokens(usage: TokenUsage): Unit = {
+    usage.cachedTokens.foreach(t => println(s"${MAGENTA}Cached Tokens: $t$RESET"))
+    usage.cacheCreationTokens.foreach(t => println(s"${MAGENTA}Cache Write Tokens: $t$RESET"))
+  }
+
   // Every registered credential is scrubbed from the event's fields, and again from the text printed, which joins
   // fields (a custom event's keys, a label and its value) into strings no single field held (#1965).
   def traceEvent(event: TraceEvent): Result[Unit] = {
@@ -145,6 +152,7 @@ class ConsoleTracing(val captureContent: Boolean) extends Tracing with TraceScru
           println(s"${RED}${content("Context", e.context, Int.MaxValue)}$RESET")
           e.usage.foreach { u =>
             println(s"${MAGENTA}Prompt Tokens: ${u.promptTokens}$RESET")
+            printCacheTokens(u)
             println(s"${MAGENTA}Output Tokens: ${u.totalOutputTokens}$RESET")
             println(s"${MAGENTA}Total Tokens: ${u.totalTokens}$RESET")
           }
@@ -157,6 +165,7 @@ class ConsoleTracing(val captureContent: Boolean) extends Tracing with TraceScru
           println(s"${MAGENTA}Model: ${e.model}$RESET")
           println(s"${MAGENTA}Operation: ${e.operation}$RESET")
           println(s"${MAGENTA}Prompt Tokens: ${e.usage.promptTokens}$RESET")
+          printCacheTokens(e.usage)
           println(s"${MAGENTA}Completion Tokens: ${e.usage.completionTokens}$RESET")
           e.usage.thinkingTokens.foreach(t => println(s"${MAGENTA}Thinking Tokens: $t$RESET"))
           println(s"${MAGENTA}Output Tokens: ${e.usage.totalOutputTokens}$RESET")

@@ -19,11 +19,11 @@ stacks:
     note: "Built against 2.0.0, with Spring Boot 4; CI also runs the module's specs on 2.0.2."
   - name: "Cats Effect"
     artifact: "llm4s-effect"
-    versions: ["3.5.7"]
+    versions: ["3.7.1"]
     note: ""
   - name: "fs2"
     artifact: "llm4s-effect"
-    versions: ["3.11.0"]
+    versions: ["3.13.0"]
     note: ""
   - name: "ZIO"
     artifact: "llm4s-zio"
@@ -70,7 +70,7 @@ stacks:
     versions: ["1.11.20"]
     note: ""
   - name: "ZIO HTTP"
-    artifact: "modules/examples-http (unpublished)"
+    artifact: "llm4s-zio-http, modules/examples-http (unpublished)"
     versions: ["3.2.0"]
     note: ""
   - name: "Play Framework"

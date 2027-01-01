@@ -35,6 +35,12 @@ import scala.concurrent.duration._
  *                   A prefixed name is kept within what every provider accepts: a character other
  *                   than a letter, digit, `_` or `-` becomes `_`, and a name longer than 64 characters is shortened,
  *                   ending in a hash of the whole name. `None` (the default) leaves the names as the server lists them
+ * @param resourceTool Whether an [[MCPToolRegistry]] also offers a tool by which the model reads this server's
+ *                     resources (#4224), named `read_resource` after the [[toolPrefix]], which it needs. It reads a URI
+ *                     the server listed, one that a simple listed template expands to, or one that a result of the
+ *                     server's tools gave, and no other. Its hints are llm4s's: read-only, so
+ *                     `ApprovalMiddleware.unlessReadOnly` runs it without asking, whatever [[trustAnnotations]] says.
+ *                     `false` by default
  */
 case class MCPServerConfig(
   name: String,
@@ -42,11 +48,15 @@ case class MCPServerConfig(
   timeout: FiniteDuration = 30.seconds,
   trustAnnotations: Boolean = false,
   onToolChange: ToolChangePolicy = ToolChangePolicy.Report,
-  toolPrefix: Option[String] = None
+  toolPrefix: Option[String] = None,
+  resourceTool: Boolean = false
 ) {
 
   /** This config with `prefix` prepended to the names its tools are offered under (#3404); see [[toolPrefix]]. */
   def withToolPrefix(prefix: String): MCPServerConfig = copy(toolPrefix = Some(prefix))
+
+  /** This config with a tool by which the model reads the server's resources (#4224); see [[resourceTool]]. */
+  def withResourceTool: MCPServerConfig = copy(resourceTool = true)
 }
 
 /**
