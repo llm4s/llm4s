@@ -102,6 +102,10 @@ object Versions {
   // publishes both, with the Netty artifacts it needs at the fixed version below.
   val zioHttp = "3.2.0"
 
+  // zio-schema (Apache-2.0), only llm4s-zio-schema (#4513): the version zio-http above brings. 1.7.0 needs zio 2.1.17,
+  // and 1.9 is built with Scala 3.9, whose TASTy the 3.7.1 compiler cannot read.
+  val zioSchema = "1.6.6"
+
   // Netty, for the published llm4s-zio-http module (#4518): zio-http 3.2.0 brings 4.1.119, which the dependency scan
   // reports three HIGH advisories for (GHSA-f6hv-jmp6-3vwv, GHSA-pwqr-wmgm-9rr8, GHSA-57rv-r2g8-2cj3, all fixed in
   // 4.1.133). The rest of the build already resolves 4.1.135 through the AWS SDK. `llm4s-zio-http` declares these as
@@ -270,6 +274,10 @@ object Deps {
 
   // ZIO HTTP (llm4s-zio-http and the unpublished modules/examples-http; see Versions)
   val zioHttp = "dev.zio" %% "zio-http" % Versions.zioHttp
+
+  // llm4s-zio-schema (#4513): the Schema type, and for its specs the macro that derives one
+  val zioSchema           = "dev.zio" %% "zio-schema"            % Versions.zioSchema
+  val zioSchemaDerivation = "dev.zio" %% "zio-schema-derivation" % Versions.zioSchema
 
   /** Every Netty artifact zio-http resolves, at the version the rest of the build uses; see Versions.nettyForZioHttp. */
   val nettyForZioHttp: Seq[ModuleID] = Seq(

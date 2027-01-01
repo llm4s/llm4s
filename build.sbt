@@ -158,7 +158,8 @@ lazy val docsTestProjects = Seq(
   "samples",
   "schemaDerivation",
   "schemaIron",
-  "springBootStarter"
+  "springBootStarter",
+  "zioSchema"
 )
 addCommandAlias("testDocs", docsTestProjects.map(p => s"$p/testOnly -- -n $DocsSpecTag").mkString(";", ";", ""))
 
@@ -506,6 +507,7 @@ lazy val llm4s = (project in file("."))
     providerTestkit,
     schemaDerivation,
     schemaIron,
+    zioSchema,
     prompt,
     testkit,
     capabilities,
@@ -2014,6 +2016,23 @@ lazy val schemaIron = (project in file("modules/schema-iron"))
     libraryDependencies += Deps.iron
   )
 
+// `llm4s-zio-schema` (#4513): `SchemaOf` and a uPickle `ReadWriter` for any type with a `zio.schema.Schema`, so that a
+// ZIO application does not describe its domain types a second time. A module of its own so that zio-schema (Apache-2.0)
+// is not forced on every user of llm4s-zio or llm4s-schema-derivation. `zio-schema-derivation` and `llm4s-testkit` are
+// test-only: the first derives the specs' schemas, the second scripts their model with `ScriptedLLMClient`.
+lazy val zioSchema = (project in file("modules/zio-schema"))
+  .dependsOn(schemaDerivation, core % "test->test", testkit % Test)
+  .settings(
+    name := "llm4s-zio-schema",
+    commonSettings,
+    // Measured 92.08% statement and 88.59% branch coverage (`sbt "coverage; zioSchema/test; zioSchema/coverageReport"`);
+    // floor is the statement value rounded down to the nearest 5.
+    coverageFloor(90),
+    Compile / mainClass             := None,
+    Compile / discoveredMainClasses := Seq.empty,
+    libraryDependencies ++= Seq(Deps.zioSchema, Deps.zioSchemaDerivation % Test)
+  )
+
 // `llm4s-prompt` (#2325): the `prompt"..."` and `system"..."` interpolators, which render each value through a
 // `Promptable` found at compile time (derived with `Mirror` for case classes and enums) and fence `Untrusted` values.
 // It layers on core's public API (it builds `Message`s and a `Conversation`) and adds no dependency.
@@ -3274,6 +3293,7 @@ lazy val docs = (project in file("modules/docs"))
     providerTestkit,
     schemaDerivation,
     schemaIron,
+    zioSchema,
     prompt,
     testkit,
     capabilities,
@@ -3364,6 +3384,7 @@ lazy val docs = (project in file("modules/docs"))
       (providerTestkit / Compile / sources).value,
       (schemaDerivation / Compile / sources).value,
       (schemaIron / Compile / sources).value,
+      (zioSchema / Compile / sources).value,
       (prompt / Compile / sources).value,
       (testkit / Compile / sources).value,
       (capabilities / Compile / sources).value,

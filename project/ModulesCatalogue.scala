@@ -150,6 +150,7 @@ object ModulesCatalogue {
       "llm4s-eval"                     -> Meta("RAG, memory and knowledge graphs", "guide/evaluation", "1.1.0"),
       "llm4s-schema-derivation"        -> Meta("Typed APIs", "guide/derived-schemas", "0.5.0"),
       "llm4s-schema-iron"              -> Meta("Typed APIs", "guide/derived-schemas", "0.6.0"),
+      "llm4s-zio-schema"               -> Meta("Typed APIs", "guide/structured-output", NextRelease),
       "llm4s-prompt"                   -> Meta("Typed APIs", "guide/prompts", "0.6.0"),
       "llm4s-capabilities"             -> Meta("Typed APIs", "guide/capabilities", "0.6.0"),
       "llm4s-image"                    -> Meta("Images and speech", "guide/image-generation", "0.5.0"),

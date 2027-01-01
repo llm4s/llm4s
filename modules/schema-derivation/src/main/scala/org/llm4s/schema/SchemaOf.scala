@@ -370,13 +370,13 @@ object SchemaOf {
   }
 
   // A case is written as its tag: see `SchemaMacros.caseTags`.
-  private def enumeration[A](name: String, described: Option[String], tags: List[String]): SchemaOf[A] =
+  private[schema] def enumeration[A](name: String, described: Option[String], tags: List[String]): SchemaOf[A] =
     leaf[A](name, described)(Schema.string(_).withEnum(tags))
 
   // A sum with a case that has fields: an `anyOf` of one schema per case. uPickle writes a singleton case as its
   // tag, a bare string, and a case with fields as an object whose `discriminator` property holds the tag, so a
   // singleton is a string with that one value and any other case its product schema with the discriminator added.
-  private def union[A](
+  private[schema] def union[A](
     name: String,
     described: Option[String],
     discriminator: String,

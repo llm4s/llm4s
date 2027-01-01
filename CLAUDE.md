@@ -122,6 +122,7 @@ llm4s/
 │   ├── provider-testkit/      # Checks for a provider module's Llm4s<Name>ModuleSpec, for external authors too (published)
 │   ├── schema-derivation/     # SchemaOf: a JSON schema derived from a case class (`derives`), for completeStructured (published, experimental)
 │   ├── schema-iron/           # SchemaOf and ReadWriter for Iron refinement types: bounds in the derived schema (published, experimental)
+│   ├── zio-schema/            # SchemaOf and ReadWriter for any type with a zio.schema.Schema (published, experimental)
 │   ├── prompt/                # prompt"..."/system"..." interpolators: compile-time Promptable, Untrusted fencing (published, experimental)
 │   ├── testkit/               # llm4s-testkit: scriptable fake LLMClient for users' own tests (published)
 │   ├── sttp/                  # llm4s-sttp: SttpLlm4sHttpClient, provider HTTP over a caller's sttp 4 backend (published)

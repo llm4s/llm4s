@@ -77,6 +77,12 @@ object CompatibilityMatrix {
         Seq(Versions.iron),
         s"Pinned: Iron 3.4 and later are built with Scala 3.9, whose TASTy the ${Common.scala3} compiler cannot read."
       ),
+      Stack(
+        "zio-schema",
+        "llm4s-zio-schema",
+        Seq(Versions.zioSchema),
+        s"The version ZIO HTTP ${Versions.zioHttp} brings; zio-schema 1.7 and later need a newer ZIO than ${Versions.zio}."
+      ),
       Stack("Kotlin", "llm4s-kotlin-api", Seq(kotlin), s"With kotlinx-coroutines $coroutines."),
       Stack(
         "Quarkus",

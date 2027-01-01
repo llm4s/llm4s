@@ -891,6 +891,17 @@ jobs:
           fail_ci_if_error: false
           verbose: true
 
+      - name: Upload zio-schema coverage to Codecov
+        if: contains(matrix.reports, 'zioSchema')
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: target/out/jvm/scala-3.7.1/llm4s-zio-schema/scoverage-report/scoverage.xml
+          flags: zio-schema
+          slug: llm4s/llm4s
+          fail_ci_if_error: false
+          verbose: true
+
       - name: Upload prompt coverage to Codecov
         if: contains(matrix.reports, 'prompt')
         uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
