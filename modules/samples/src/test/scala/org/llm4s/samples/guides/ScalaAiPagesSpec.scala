@@ -11,7 +11,7 @@ import org.llm4s.llmconnect.model.{ Conversation, MessageRole }
 import org.llm4s.llmconnect.spi.ProviderRegistry
 import org.llm4s.model.ModelRegistryService
 import org.llm4s.rag.{ ContextDeduplication, ContextExpansion, ContextTokenBudget, RAGAnswerContext }
-import org.llm4s.rag.{ QuestionCondenser, RAG, RAGAnswerResult, RAGConfig, RAGQueryOptions }
+import org.llm4s.rag.{ Diversification, QuestionCondenser, RAG, RAGAnswerResult, RAGConfig, RAGQueryOptions }
 import org.llm4s.rag.{ FilterField, SelfQuery }
 import org.llm4s.rag.RAG.RAGConfigOps
 import org.llm4s.samples.cookbook.BagOfWordsEmbeddings
@@ -192,6 +192,11 @@ class ScalaAiPagesSpec extends AnyFlatSpec with Matchers with EitherValues {
       own = RAGQueryOptions().withFilter(MetadataFilter.Equals("tenant", tenant))
       answer <- rag.queryWithAnswer(taken.question, taken.applyTo(own))
     } yield answer
+  // end snippet
+
+  // snippet: rag/varied
+  def variedConfig: RAGConfig =
+    RAGConfig.default.withDiversification(Diversification.mmr(lambda = 0.5, candidates = 20))
   // end snippet
 
   // snippet: rag/answer-context

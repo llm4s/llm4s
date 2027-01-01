@@ -71,6 +71,8 @@ and refreshes before it expires. The conversation goes as structured `messages` 
   `MediaSource.Url` image or any document part is refused before the IAM exchange, so nothing is sent.
 - **Service tiers** have no counterpart and are reported as dropped on `Completion.adjustments`, as are the
   reasoning and thinking settings the list below says are not sent.
+- **Prompt caching** has no request parameter in this client and is reported as dropped on
+  `Completion.adjustments`, like service tiers.
 
 Behaviour to know about:
 
@@ -101,7 +103,9 @@ Behaviour to know about:
   `Completion.thinking` on `complete`, and `StreamedChunk.thinkingDelta` on a stream, with the whole
   text on the final completion. It is not sent back on later turns. The chat API reports no reasoning
   token count, so `TokenUsage.thinkingTokens` stays empty (IBM's recorded replies suggest the
-  reasoning is counted in `completion_tokens`). `Thinking.Adaptive` and `Thinking.Budget` have no counterpart and are ignored. Granite models that put their
+  reasoning is counted in `completion_tokens`). `Thinking.Adaptive` is reported on `Completion.adjustments` as
+  `NotNeeded` for models that take `reasoning_effort` (and `Dropped` for others), and `Thinking.Budget` is
+  reported as `Dropped`. Granite models that put their
   reasoning inside the content between tags (`<think>...</think>`) are not split: that text stays in
   `content`. The field names come from IBM's SDKs and from replies IBM's Java SDK recorded from
   `openai/gpt-oss-120b`; like the rest of this page, they are unconfirmed until the probe suite runs.

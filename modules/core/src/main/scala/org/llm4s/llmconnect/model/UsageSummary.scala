@@ -284,7 +284,12 @@ final case class UsageSummary private (
     else (totalCost / BigDecimal(totalTokens)) * BigDecimal(1000)
   }
 
-  /** Human-readable summary string for logging/CLI usage. */
+  /**
+   * Human-readable summary string for logging/CLI usage.
+   *
+   * Reports request count, input tokens, cached input tokens, cache write tokens, output tokens, thinking tokens, total
+   * cost (USD), average cost per request, and cost per 1K tokens.
+   */
   def formattedSummary: String = {
     val avgCost =
       averageCostPerRequest.setScale(6, BigDecimal.RoundingMode.HALF_UP)
@@ -295,6 +300,8 @@ final case class UsageSummary private (
 
     s"""Requests: $requestCount
      |Input tokens: $inputTokens
+     |Cached input tokens: $cachedTokens
+     |Cache write tokens: $cacheCreationTokens
      |Output tokens: $outputTokens
      |Thinking tokens: $thinkingTokens
      |Total cost (USD): $$${totalCostFmt}

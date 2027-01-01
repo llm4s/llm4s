@@ -75,7 +75,7 @@ object PositionalPatternsGainFields {
     "org/llm4s/agent/memory/ConsolidationConfig"                -> 3,
     "org/llm4s/agent/harness/memory/MemoryRecall"               -> 4,
     "org/llm4s/agent/harness/memory/MemoryConsolidation"        -> 3,
-    "org/llm4s/rag/RAGConfig"                                   -> 34,
+    "org/llm4s/rag/RAGConfig"                                   -> 35,
     "org/llm4s/rag/RAGAnswerContext"                            -> 5,
     "org/llm4s/rag/loader/DirectoryLoader"                      -> 9,
     "org/llm4s/rag/RAGAnswerResult"                             -> 8,
@@ -90,6 +90,7 @@ object PositionalPatternsGainFields {
     "org/llm4s/trace/TraceEvent.CompletionReceived"             -> 17,
     "org/llm4s/trace/TraceEvent.ToolExecuted"                   -> 8,
     "org/llm4s/llmconnect/config/AnthropicConfig"               -> 11,
+    "org/llm4s/llmconnect/config/OllamaConfig"                  -> 7,
     "org/llm4s/llmconnect/config/VertexAIConfig"                -> 11,
     "org/llm4s/toolapi/StringSchema"                            -> 5,
     "org/llm4s/agent/graph/SweepPolicy"                         -> 4,
@@ -107,7 +108,7 @@ object PositionalPatternsGainFields {
     "org/llm4s/knowledgegraph/query/GraphQAConfig"              -> 15,
     "org/llm4s/knowledgegraph/graphrag/GraphRAGConfig"          -> 10,
     "org/llm4s/mcp/MCPTool"                                     -> 5,
-    "org/llm4s/mcp/MCPServerConfig"                             -> 6,
+    "org/llm4s/mcp/MCPServerConfig"                             -> 7,
     "org/llm4s/mcp/MCPServerOptions"                            -> 11,
     "org/llm4s/mcp/StdioTransport"                              -> 5,
     "org/llm4s/mcp/SSETransport"                                -> 3,
@@ -202,6 +203,7 @@ object PositionalPatternsGainFields {
       "org/llm4s/agent/graph/ClaimRequest"                 -> 3,
       "org/llm4s/chunking/ChunkMetadata"                   -> 6,
       "org/llm4s/llmconnect/config/AnthropicConfig"        -> 7,
+      "org/llm4s/llmconnect/config/OllamaConfig"           -> 5,
       "org/llm4s/llmconnect/config/VertexAIConfig"         -> 8,
       "org/llm4s/agent/graph/tool/ToolQuestion"            -> 2,
       "org/llm4s/agent/graph/toolloop/ToolQuestionRequest" -> 7
@@ -220,6 +222,7 @@ object PositionalPatternsGainFields {
       "org/llm4s/llmconnect/config/OpenAIConfig"    -> 11,
       "org/llm4s/agent/graph/Commit"                -> 8,
       "org/llm4s/llmconnect/config/AnthropicConfig" -> 10,
+      "org/llm4s/llmconnect/config/OllamaConfig"    -> 6,
       "org/llm4s/llmconnect/config/VertexAIConfig"  -> 10
     )
   )
@@ -229,13 +232,14 @@ object PositionalPatternsGainFields {
    * `OpenAIConfig` gained `api`, `reasoningSummary` and `keepReasoning`, `ModelMetadata` `supportedEndpoints` (#2900),
    * `MemoryBounds` `owner`, `PostgresMemoryStore.Config` `tenant` and `embeddingDimensions` (#3032, #3034, #3037),
    * `ConsolidationConfig` `maxMemoriesScanned`, `MemoryRecall` `excludeCurrentThread` and `scope`, `MemoryConsolidation`
-   * `interval` (#3040), `RAGConfig` `legFailurePolicy` (#2995), `embeddingBatching` (#3001), `answerContext` (#3024) and `graphExtraction` (#2980), `RAGAnswerResult`
+   * `interval` (#3040), `RAGConfig` `legFailurePolicy` (#2995), `embeddingBatching` (#3001), `answerContext` (#3024), `graphExtraction` (#2980) and `diversification` (#4643), `RAGAnswerResult`
    * `citations`, `droppedForBudget` and `droppedAsDuplicates` (#3024), `EvalResult` `failedMetrics` and
    * `EvalSummary` `failures` (#3017), `Commit` `id`
    * (#3262), `ClaimRequest` `id` (#3338), `RunResumedDetails` `skipped` and `edited` (#1749), `Suspension` `taskCalls` (#2451) and `clientCalls` (#3457), `ToolQuestion` and `ToolQuestionRequest` `answerSchema` (#3456), `WriteConfig` `blockedPaths` and `blockedNames` (#3055), `DateTimeResult` `rfc3339` and `epochSeconds`
    * (#3065), `HTTPResult` `binary` (#3057), `ChunkMetadata` `sectionHeadings` (#3010), and `TraceEvent.CompletionReceived`
    * and `TraceEvent.ToolExecuted` `span` (#2950) and `agentContent` (#3459), `RunOrigin` `background` (#2452),
-   * `AnthropicConfig` `headers` (#3133), `VertexAIConfig` `baseUrl` (#3134), `StringSchema` `pattern` (#2954),
+   * `AnthropicConfig` `headers` (#3133), `OllamaConfig` `headers` (#4570),
+   * `VertexAIConfig` `baseUrl` (#3134), `StringSchema` `pattern` (#2954),
    * `SweepPolicy` `threadAge` and `ThreadQuery` `updatedBefore` and `oldestFirst` (#3260), `AgentInput` `media`
    * (#3153), `QueueEntry` `crashes` (#3287), `retryAt` (#3257), `priority` (#3370) and `webhook` (#2447),
    * `TakeRequest` `after` (#3096), `RunQueueSettings` `maxOpenPerThread` and `maxInputBytes` (#3095), `Submission`
@@ -246,7 +250,7 @@ object PositionalPatternsGainFields {
    * `maxQueryDepth`, `maxCompositeSteps` and `maxPaths` (#2974), `maxEntities`, `maxPropertyChars` and
    * `maxContextTokens` (#2975) and `maxNodeCitations` and `maxEdgeCitations` (#2979), and `GraphRAGConfig`
    * `routeToHybrid` (#3336) and `summaryConcurrency` and `summaryStore` (#2981), and, in the modules outside the
-   * frozen tier (mcp, image, speech, knowledgegraph, knowledgegraph-neo4j, rag, observability, workspace-shared), `MCPTool` `outputSchema`, `MCPServerConfig` `onToolChange` and `toolPrefix`, `MCPServerOptions` `allowedHosts`, `allowedOrigins`, `sessionIdleTimeout`, `maxSessions` and `instructions` (#4353), `StdioTransport` `env`, `workingDirectory` and `inheritEnvironment`, `SSETransport` `http`, `StreamableHTTPTransport` `http`, `GeneratedImage` `quality` and `usage`, `ImageRateLimitError` `retryAfter` (#4569), `imagegeneration.OpenAIConfig` `apiKeyProvider`, `HuggingFaceConfig` `apiKeyProvider`, `StabilityAIConfig` `apiKeyProvider`, `StableDiffusionConfig` `apiKeyProvider`, `OpenAIVisionConfig` `maxOutputTokens` and `apiKeyProvider`, `AnthropicVisionConfig` `maxOutputTokens` and `apiKeyProvider`, `GeminiVisionConfig` `maxOutputTokens` and `apiKeyProvider`, `ImageAnalysisResult` `usage`, `STTConfig` `apiKeyProvider`, `TTSConfig` `apiKeyProvider`, `ExtractionConfig` `maxChunkChars`, `maxDisambiguationCandidates` and `disambiguationBatchSize`, `SourceTrackedGraph` `propertyConflicts`, `GraphQuery.FindPath` `direction`, `GraphQueryResult` `missingNodeIds`, `GraphHybridSearchResult` `communities`, `Neo4jGraphStore.Config` `connectionTimeout`, `CrawlerConfig` `maxCrawlDelay`, `SyncStats` `failed` and `failures`, `BenchmarkRunnerOptions` `maxConcurrentExperiments` and `evaluatorOptions`, `MigrationStats` `vectorsSkipped`, `SearchIndex.PgConfig` `keywordSearch` and `PgKeywordIndex.Config` `url` and `searchOptions` (#4291), `SQLiteKeywordIndex.Config` `tokenizer`, `LangfuseConfig` `captureContent`, `OpenTelemetryConfig` `protocol` (#4573), `ExecuteCommandResponse` `outOfMemory`, `GetWorkspaceInfoResponse` `protocolVersion` and `runnerVersion`, `WorkspaceSandboxConfig` `trustedLaunchers`, `readExecPaths`, `inheritedVariables`, `maxConcurrentCommands`, `commandMemoryBytes`, `commandPidsLimit` and `commandCpus`. Three of these also changed a field in place, which no `_` mends: `GeminiVisionConfig`'s two timeouts became `FiniteDuration`s and `ImageAnalysisResult.confidence` an `Option` (#3147), and `MigrationStats.defaultCollectionId` was renamed `collectionId`. 0.7.0 had the same arities, so
+   * frozen tier (mcp, image, speech, knowledgegraph, knowledgegraph-neo4j, rag, observability, workspace-shared), `MCPTool` `outputSchema`, `MCPServerConfig` `onToolChange`, `toolPrefix` and `resourceTool` (#4224), `MCPServerOptions` `allowedHosts`, `allowedOrigins`, `sessionIdleTimeout`, `maxSessions` and `instructions` (#4353), `StdioTransport` `env`, `workingDirectory` and `inheritEnvironment`, `SSETransport` `http`, `StreamableHTTPTransport` `http`, `GeneratedImage` `quality` and `usage`, `ImageRateLimitError` `retryAfter` (#4569), `imagegeneration.OpenAIConfig` `apiKeyProvider`, `HuggingFaceConfig` `apiKeyProvider`, `StabilityAIConfig` `apiKeyProvider`, `StableDiffusionConfig` `apiKeyProvider`, `OpenAIVisionConfig` `maxOutputTokens` and `apiKeyProvider`, `AnthropicVisionConfig` `maxOutputTokens` and `apiKeyProvider`, `GeminiVisionConfig` `maxOutputTokens` and `apiKeyProvider`, `ImageAnalysisResult` `usage`, `STTConfig` `apiKeyProvider`, `TTSConfig` `apiKeyProvider`, `ExtractionConfig` `maxChunkChars`, `maxDisambiguationCandidates` and `disambiguationBatchSize`, `SourceTrackedGraph` `propertyConflicts`, `GraphQuery.FindPath` `direction`, `GraphQueryResult` `missingNodeIds`, `GraphHybridSearchResult` `communities`, `Neo4jGraphStore.Config` `connectionTimeout`, `CrawlerConfig` `maxCrawlDelay`, `SyncStats` `failed` and `failures`, `BenchmarkRunnerOptions` `maxConcurrentExperiments` and `evaluatorOptions`, `MigrationStats` `vectorsSkipped`, `SearchIndex.PgConfig` `keywordSearch` and `PgKeywordIndex.Config` `url` and `searchOptions` (#4291), `SQLiteKeywordIndex.Config` `tokenizer`, `LangfuseConfig` `captureContent`, `OpenTelemetryConfig` `protocol` (#4573), `ExecuteCommandResponse` `outOfMemory`, `GetWorkspaceInfoResponse` `protocolVersion` and `runnerVersion`, `WorkspaceSandboxConfig` `trustedLaunchers`, `readExecPaths`, `inheritedVariables`, `maxConcurrentCommands`, `commandMemoryBytes`, `commandPidsLimit` and `commandCpus`. Three of these also changed a field in place, which no `_` mends: `GeminiVisionConfig`'s two timeouts became `FiniteDuration`s and `ImageAnalysisResult.confidence` an `Option` (#3147), and `MigrationStats.defaultCollectionId` was renamed `collectionId`. 0.7.0 had the same arities, so
    * [[Llm4sMigrateFrom_0_7]] and [[Llm4sMigrateFrom_1_0]] both run this map.
    */
   val arity10: Map[String, (Int, Int)] = toCurrent(
@@ -279,6 +283,7 @@ object PositionalPatternsGainFields {
       "org/llm4s/trace/TraceEvent.CompletionReceived"             -> 15,
       "org/llm4s/trace/TraceEvent.ToolExecuted"                   -> 6,
       "org/llm4s/llmconnect/config/AnthropicConfig"               -> 10,
+      "org/llm4s/llmconnect/config/OllamaConfig"                  -> 6,
       "org/llm4s/llmconnect/config/VertexAIConfig"                -> 10,
       "org/llm4s/toolapi/StringSchema"                            -> 4,
       "org/llm4s/agent/graph/SweepPolicy"                         -> 3,
@@ -343,8 +348,10 @@ object PositionalPatternsGainFields {
       "org/llm4s/agent/Suspension"                  -> 6,
       "org/llm4s/agent/agui/AguiInput"              -> 8,
       "org/llm4s/agent/agui/AguiOptions"            -> 10,
+      "org/llm4s/mcp/MCPServerConfig"               -> 6,
       "org/llm4s/mcp/MCPServerOptions"              -> 10,
       "org/llm4s/rag/RAGAnswerContext"              -> 4,
+      "org/llm4s/rag/RAGConfig"                     -> 34,
       "org/llm4s/vectorstore/PgKeywordIndex.Config" -> 9
     )
   )

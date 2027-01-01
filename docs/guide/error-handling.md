@@ -185,7 +185,7 @@ Some modules add their own `LLMError` subtypes, and each says whether it is retr
 
 | Module | Package | Errors | Retryable |
 |---|---|---|---|
-| `llm4s-core` | `org.llm4s.error` | `EmbeddingError`: how `EmbeddingClient.embed` and the embedding providers (OpenAI, Ollama, Voyage, Cohere, Jina) report a failure other than cancellation, except that all of them but Ollama report a 429 as a `RateLimitError`. The Bedrock provider reports the errors of the Bedrock chat client (`ServiceError`, `AuthenticationError` and so on), and an `EmbeddingError` only for an answer it cannot read | when its `code` is the status 408, 429 or 5xx, as a `ServiceError` with it would be |
+| `llm4s-core` | `org.llm4s.error` | `EmbeddingError`: how `EmbeddingClient.embed` and the embedding providers (OpenAI, Ollama, Voyage, Cohere, Jina, Mistral) report a failure other than cancellation, except that all of them but Ollama report a 429 as a `RateLimitError`. The Bedrock provider reports the errors of the Bedrock chat client (`ServiceError`, `AuthenticationError` and so on), and an `EmbeddingError` only for an answer it cannot read | when its `code` is the status 408, 429 or 5xx, as a `ServiceError` with it would be |
 | `llm4s-rag` | `org.llm4s.rag.evaluation`, `org.llm4s.reranker` | `EvaluationError` from RAGAS evaluation and the RAG benchmark tools; `RerankError` from the Cohere and LLM rerankers (`Reranker.rerank`) | no |
 | `llm4s-speech` | `org.llm4s.speech.stt`, `.tts`, `.io` | `STTError`, `TTSError`, `WavFileGenerator.WavError`, `AudioIO.AudioIOError` | only `STTError.EngineNotAvailable` and `TTSError.EngineNotAvailable` |
 | `llm4s-agent` | `org.llm4s.agent.graph` | `GraphError`, from the graph runtime | only `DeadlineExceeded` and `ThreadBusy` |

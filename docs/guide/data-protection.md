@@ -174,7 +174,7 @@ Each row is something a module does only when you use it. "Configured by" is whe
 | Chat providers (`llm4s-openai`, `-anthropic`, `-gemini`, `-ollama`, `-openai-compatible`, `-bedrock`, `-watsonx`, `-perplexity`) | The conversation: system prompt, messages, tool definitions, tool calls and results, attached images and documents | The provider's API | `llm4s.providers.<name>` (`baseUrl`, provider extras such as `endpoint`, `location`, `region`) | No |
 | Jev decision client (`llm4s-jev`) | The question and the context you ask about | TypeSafe's Jev API | `llm4s.jev` | No |
 | Jlama (`llm4s-jlama`) | No conversation: the model runs inside the JVM. Its weights are downloaded once from Hugging Face | `huggingface.co` | `llm4s.providers.<name>` (`model`, `modelDir`) | The weights, in `modelDir` (`~/.cache/llm4s/jlama` by default) |
-| Embeddings (`llm4s-openai`, `-ollama`, `-voyage`, `-jina`, `-cohere`, `-bedrock`) | The text being embedded: documents at indexing, queries at search | The embedding provider's API | `llm4s.embeddings.<id>` | No |
+| Embeddings (`llm4s-openai`, `-openai-compatible`, `-ollama`, `-voyage`, `-jina`, `-cohere`, `-bedrock`) | The text being embedded: documents at indexing, queries at search | The embedding provider's API | `llm4s.embeddings.<id>` | No |
 | Reranking (`llm4s-rag`) | The query and candidate passages | Cohere's rerank API (`CohereReranker`), or your chat provider (`LLMReranker`) | `llm4s.rerank.cohere`, or the client you pass | No |
 | Image generation and vision (`llm4s-image`) | Prompts and images | OpenAI, Stability AI, Hugging Face, a Stable Diffusion server you run; OpenAI, Anthropic or Gemini for vision | The client config you build | No |
 | Speech (`llm4s-speech`) | Audio (speech-to-text) or text (text-to-speech) | OpenAI, ElevenLabs or Azure Speech; Vosk, Whisper and Tacotron 2 run locally | `SPEECH_TTS_MODEL`, `SPEECH_STT_MODEL` and the selected provider's key | No |
@@ -326,8 +326,9 @@ and before an answer is returned:
 - `PIIDetector` blocks the turn by default, or masks (`GuardrailAction.Fix`) or only warns (`GuardrailAction.Warn`; the
   warning names the types found, never the text).
 
-Both cover `SSN`, `CreditCard`, `Email` and `Phone` by default; `PIIType.all` adds `IPAddress`, `Passport` and
-`DateOfBirth`, and `BankAccount` can be listed explicitly.
+Both cover `SSN`, `CreditCard`, `Email` and `Phone` by default; `PIIType.all` adds `IPAddress`, `Passport`,
+`DateOfBirth` and `Iban`, and `BankAccount` can be listed explicitly. `Iban` reports only an account whose check
+digits pass, so a run of letters and digits that merely looks like one is left alone.
 
 ```scala
 import org.llm4s.agent.Agent

@@ -42,8 +42,14 @@ final class A2aClient private (val agent: A2aRemoteAgent, rpc: RpcConnection, op
    * then hears nothing before that, and giving up can only drop the connection, since the task's id is not known yet.
    */
   def stream(text: String, contextId: Option[String] = None)(onUpdate: A2aUpdate => Unit): Result[A2aAnswer] =
+    deliver(UUID.randomUUID().toString, text, contextId)(onUpdate)
+
+  /** [[stream]] with the message's id, for a caller that may send the same message again and has to say so. */
+  private[a2a] def deliver(messageId: String, text: String, contextId: Option[String] = None)(
+    onUpdate: A2aUpdate => Unit
+  ): Result[A2aAnswer] =
     val message = ujson.Obj(
-      "messageId" -> UUID.randomUUID().toString,
+      "messageId" -> messageId,
       "role"      -> "ROLE_USER",
       "parts"     -> ujson.Arr(Wire.text(text))
     )

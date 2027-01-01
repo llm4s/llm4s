@@ -191,6 +191,43 @@ class MCPServersConfigLoaderSpec extends AnyWordSpec with Matchers with EitherVa
     }
   }
 
+  "resourceTool" should {
+
+    "be set beside a toolPrefix, and be off by default" in {
+      def server(more: String) =
+        one("x", s"""llm4s.mcp.servers.x { transport = "stdio", command = ["s"], toolPrefix = "x_"$more }""")
+      server(", resourceTool = true") shouldBe
+        MCPServerConfig.stdio("x", Seq("s")).withToolPrefix("x_").withResourceTool
+      server("").resourceTool shouldBe false
+    }
+
+    "be refused without a toolPrefix, or with a blank one, since its tool is named after it" in {
+      for (prefix <- Seq("", """, toolPrefix = " """"))
+        withClue(prefix) {
+          val error =
+            refused(
+              "x",
+              s"""llm4s.mcp.servers.x { transport = "stdio", command = ["s"], resourceTool = true$prefix }"""
+            )
+          error.message should include("llm4s.mcp.servers.x.resourceTool")
+          error.message should include("toolPrefix")
+        }
+    }
+
+    "need no toolPrefix when it is off, and be true or false" in {
+      one(
+        "x",
+        """llm4s.mcp.servers.x { transport = "stdio", command = ["s"], resourceTool = false }"""
+      ).resourceTool shouldBe
+        false
+      refused(
+        "x",
+        """llm4s.mcp.servers.x { transport = "stdio", command = ["s"], resourceTool = "maybe" }"""
+      ).message should
+        include("must be true or false")
+    }
+  }
+
   // ---- credentials
 
   "apiKey" should {

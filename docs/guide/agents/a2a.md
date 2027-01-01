@@ -328,10 +328,45 @@ giving up on it drops the connection and no more.
 | `callTimeout` | 10 minutes | one message in all |
 | `maxCardBytes`, `maxResponseBytes` | 1 MiB, 16 MiB | what is read of the card, and of one response |
 
+## Use a remote agent as a tool
+
+`A2aTool` offers a remote agent to your agent's model: the model writes a message, and reads the answer's text.
+
+```scala
+import org.llm4s.agent.a2a._
+import org.llm4s.agent.graph.tool.AgentTool
+import scala.concurrent.duration._
+
+def orders(client: A2aClient): AgentTool[A2aTool.Args] =
+  A2aTool(
+    client,
+    name = "ask_orders",
+    description = "Asks the order service's agent about an order. Give the order number.",
+    timeout = Some(2.minutes)
+  )
+```
+
+You write the name and the description. The card has both, but another party wrote them, and a model reads a tool's
+description as instructions. The answer is another party's text too: treat it as you would a web page a tool fetched.
+
+| The remote task | What the model reads |
+|---|---|
+| completes | the answer's text, and the names of parts that are not text |
+| fails, is refused, or cannot be reached | an error with the reason, and the run goes on |
+| breaks off, or waits for a sign-in | an error; the remote task is cancelled |
+| asks for input | an error with what it asked; the tool asks to cancel the remote task, and the model can call again with the answer |
+
+Cancelling the run cancels the remote task, and so does the tool's `timeout`, once the client knows its id. Each call starts a new conversation.
+
+One run of the tool sends the message once. The runtime can run the same call again, though: `recover` after a crash, a
+failure or a cancellation, or a retrying wrapper. The message is then sent again with the same `messageId`, which is the
+call's `idempotencyKey`. Only a remote agent that checks the id notices the repeat, and A2A does not require it to. Keep
+that in mind for an agent that does something which must not happen twice, such as a refund.
+
 ## Not yet supported
 
-This is the first slice of [#2450](https://github.com/llm4s/llm4s/issues/2450). Push notifications, the extended card, security requirements of a
-single skill, file parts and the REST and gRPC bindings are not supported; and calling a remote A2A agent from an llm4s
-agent, as a tool, is a later slice, as is answering its questions with `A2aClient`. The
+This is the first slice of [#2450](https://github.com/llm4s/llm4s/issues/2450). Push notifications, the extended card,
+security requirements of a single skill, file parts and the REST and gRPC bindings are not supported; and answering a
+remote agent's questions, with `A2aClient` or through `A2aTool`, is a later slice, as is a remote agent as a subagent. The
 [design](https://github.com/llm4s/llm4s/blob/main/docs/superpowers/specs/2026-12-05-a2a-protocol-design.md) has the
 plan.
