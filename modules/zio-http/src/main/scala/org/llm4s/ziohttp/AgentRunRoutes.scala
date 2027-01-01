@@ -12,7 +12,7 @@ import java.nio.charset.StandardCharsets
 /**
  * `POST /agent/run` over an [[org.llm4s.agent.Agent Agent]]: one AG-UI request, answered as server-sent events.
  *
- * The body is an AG-UI `RunAgentInput`, decoded by [[org.llm4s.agent.agui.AguiInput.parse]]; the answer is
+ * The body is an AG-UI `RunAgentInput`, decoded by `AguiInput.parse`; the answer is
  * `text/event-stream` of [[org.llm4s.agent.agui.AguiSse]] frames, ending with exactly one terminal event. A `resume`
  * is the same request with the thread's answers in its `resume` array, which is AG-UI's own contract: a suspended
  * thread is continued by the run that answers it, so there is no second endpoint for it.
@@ -30,7 +30,7 @@ import java.nio.charset.StandardCharsets
  * rule applies: the server checks that the caller owns the thread before a run continues it.
  *
  * @param agent        the agent a run runs on
- * @param scope        whose run it is; [[AguiScope.Unscoped]] for a server with no tenants
+ * @param scope        whose run it is; `AguiScope.Unscoped` for a server with no tenants
  * @param options      how the run is shown to the client; `AguiOptions.default` unless the service chooses more
  * @param heartbeat    how often an idle stream sends a comment
  * @param maxBodyBytes the largest request body the routes read
