@@ -2142,7 +2142,8 @@ lazy val vectorstoreSkunk = (project in file("modules/vectorstore-skunk"))
     // Database suites are in modules/it (@Docker); unit tests cover placeholder rewriting and error handling.
     coverageDisabled,
     libraryDependencies ++= Seq(
-      Deps.skunk,
+      // Twiddles 1.0.0 declares MUnit on its compile classpath, but Skunk and Twiddles do not use it.
+      Deps.skunk.exclude("org.scalameta" %% "munit"),
       Deps.catsEffect,
       Deps.scalatest % Test
     )
