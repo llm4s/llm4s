@@ -1,6 +1,7 @@
 package org.llm4s.ziohttp
 
 import org.llm4s.agent.Agent
+import org.llm4s.agent.agui.{ AguiInput, AguiOptions, AguiScope }
 import org.llm4s.error.ValidationError
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model.{ Completion, CompletionOptions, Conversation, StreamedChunk }
@@ -168,6 +169,24 @@ object AgentRunRoutesSpec extends ZIOSpecDefault {
           // agent runtime's business, not the route's.
           outcome._2.isDefined
         )
+      } @@ TestAspect.withLiveClock,
+      test("returns when a client that stopped reading goes away mid-reply") {
+        // One event per chunk of a 5,000 character reply, so the reply fills the 256-event queue the response is fed
+        // from. The client reads a few frames, then stops reading while staying connected, as a stalled one does; the
+        // writer blocks in its put, and the interrupt that follows still has to return.
+        val agent = agentOf(ScriptedLLMClient.always(Reply.text("x" * 5000)).withChunkSize(1))
+        val frames = AgentRunEvents.stream(
+          agent,
+          AguiInput.parse(input("Hi")).toOption.get,
+          AguiScope.Unscoped,
+          AguiOptions.default,
+          ChatRoutes.DefaultHeartbeat
+        )
+        for {
+          fiber <- ZIO.scoped(frames.take(4).runDrain *> ZIO.never).fork
+          _     <- ZIO.sleep(Duration.fromScala(2.seconds))
+          gone  <- fiber.interrupt.timeout(Duration.fromScala(8.seconds))
+        } yield assertTrue(gone.isDefined)
       } @@ TestAspect.withLiveClock,
       test("refuses a body over maxBodyBytes with a 413") {
         val agent = agentOf(hello)

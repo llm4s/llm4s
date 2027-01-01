@@ -5,7 +5,9 @@ import org.llm4s.agent.agui.{ AguiEvent, AguiInput, AguiOptions, AguiRun, AguiSc
 import zio.{ Duration, ZIO }
 import zio.stream.ZStream
 
+import java.io.IOException
 import java.util.concurrent.{ LinkedBlockingQueue, TimeUnit }
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * The run of `POST /agent/run` as server-sent events, used by [[AgentRunRoutes]].
@@ -35,6 +37,15 @@ private[ziohttp] object AgentRunEvents {
   /** What the run's thread puts once `AguiRun.stream` has returned, behind its terminal event. */
   private val End: Option[AguiEvent] = None
 
+  /**
+   * How long one offer waits for room before the writer asks again whether the client is still there.
+   *
+   * `emit` must not block indefinitely: [[org.llm4s.agent.agui.AguiRun]] waits for its writer uninterruptibly, so a put
+   * that never returns outlives the interrupt a client that went away causes. A bounded offer plus the `gone` flag
+   * below turns that wait into a failed emit, which is the cancellation `AguiRun` already handles.
+   */
+  private val OfferMillis = 100L
+
   /** The run of `input` on `agent` as SSE frames, with a keep-alive comment every `heartbeat`. */
   def stream(
     agent: Agent,
@@ -46,16 +57,37 @@ private[ziohttp] object AgentRunEvents {
     ZStream.unwrapScoped {
       for {
         queue <- ZIO.succeed(new LinkedBlockingQueue[Option[AguiEvent]](Capacity))
+        gone  <- ZIO.succeed(new AtomicBoolean(false))
         // The run blocks its own thread: forking it here is what lets the response stream frames as they come, and
         // interrupting this fiber (a client that went away) interrupts that thread, which cancels the run.
         _ <- ZIO
           .attemptBlockingInterrupt(
-            AguiRun.stream(agent, input, scope, options)(event => queue.put(Some(event)))
+            AguiRun.stream(agent, input, scope, options)(event => put(queue, gone, Some(event)))
           )
-          .ensuring(ZIO.succeed(queue.put(End)))
+          .ensuring(ZIO.attemptBlocking(put(queue, gone, End)).ignore)
           .forkScoped
+        // Acquired after the fork, so this runs before the fork's own finalizer: the writer learns the client is gone
+        // before anything waits for it to end.
+        _ <- ZIO.addFinalizer(ZIO.succeed(gone.set(true)))
       } yield frames(queue, heartbeat)
     }
+
+  /**
+   * Puts one event for the response stream, waiting at most [[OfferMillis]] at a time, and fails once the client is
+   * gone: the writer's thread then ends instead of parking in a put nothing will drain, and `AguiRun` cancels the run.
+   */
+  private def put(
+    queue: LinkedBlockingQueue[Option[AguiEvent]],
+    gone: AtomicBoolean,
+    event: Option[AguiEvent]
+  ): Unit =
+    if gone.get() then throw new IOException(ClientGone)
+    else
+      while !queue.offer(event, OfferMillis, TimeUnit.MILLISECONDS) do
+        if gone.get() then throw new IOException(ClientGone)
+
+  /** What a put throws once the response's scope has closed under a client that stopped reading. */
+  private val ClientGone = "the client went away"
 
   /** The frames the queue holds, a keep-alive while it is empty, ending at the run's sentinel. */
   private def frames(
