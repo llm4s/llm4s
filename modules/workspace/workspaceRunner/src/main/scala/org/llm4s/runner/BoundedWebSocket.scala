@@ -12,6 +12,7 @@ import io.undertow.websockets.core.{
 }
 import io.undertow.websockets.spi.WebSocketHttpExchange
 
+import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -23,7 +24,8 @@ import java.util.concurrent.atomic.AtomicInteger
  * is parsed.
  *
  * Events reach `f`'s actor as they do through cask's handler: `Text`, `Binary`, `Ping`, `Pong`, `Close`, then
- * `ChannelClosed`; and `Error` for a message refused or a read that failed.
+ * `ChannelClosed`; and `Error` for a message refused or a read that failed. A ping is answered before the actor hears
+ * it, so the actor sends no pong.
  */
 private[runner] object BoundedWebSocket {
 
@@ -116,8 +118,13 @@ private[runner] object BoundedWebSocket {
     override protected def onFullBinaryMessage(channel: WebSocketChannel, message: BufferedBinaryMessage): Unit =
       actor.send(cask.Ws.Binary(bytes(message)))
 
-    override protected def onFullPingMessage(channel: WebSocketChannel, message: BufferedBinaryMessage): Unit =
-      actor.send(cask.Ws.Ping(bytes(message)))
+    // answered here, as Undertow's own handling, which this replaces, does: the client's library drops a connection
+    // whose pings get no pong, and with it the command in flight (#4649)
+    override protected def onFullPingMessage(channel: WebSocketChannel, message: BufferedBinaryMessage): Unit = {
+      val payload = bytes(message)
+      WebSockets.sendPong(ByteBuffer.wrap(payload), channel, null)
+      actor.send(cask.Ws.Ping(payload))
+    }
 
     override protected def onFullPongMessage(channel: WebSocketChannel, message: BufferedBinaryMessage): Unit =
       actor.send(cask.Ws.Pong(bytes(message)))

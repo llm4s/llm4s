@@ -42,7 +42,7 @@ The artifacts end in `_3`, the Scala binary version, which Maven and Gradle need
 | You had | Add | Gives you |
 |---|---|---|
 | `langchain4j`, `langchain4j-open-ai`, ... or `spring-ai-starter-model-*` | `org.llm4s:llm4s-java-api_3` | The client, tools, agents, structured output, embeddings, streaming and `FakeLlmClient`; add the provider module you call, such as `llm4s-openai_3` ([Java](java#add-the-dependency)) |
-| `langchain4j-easy-rag`, an `EmbeddingStore`, a Spring AI `VectorStore` | `org.llm4s:llm4s-java-rag_3` | `JRag`: ingest, search and ask, with an in-memory or SQLite store ([Java RAG](java-rag)) |
+| `langchain4j-easy-rag`, an `EmbeddingStore`, a Spring AI `VectorStore` | `org.llm4s:llm4s-java-rag_3` | `JRag`: ingest, search and ask, with an in-memory, SQLite or PostgreSQL store ([Java RAG](java-rag)) |
 | Reactor `Flux` from a model | `org.llm4s:llm4s-reactor_3` | `Streams.toFlux` ([Java Reactor](java-reactor)) |
 | A LangChain4j or Spring AI Spring Boot starter | `org.llm4s:llm4s-spring-boot-starter_3` | `LLM4STemplate`, configured from `llm4s.*` properties ([Spring Boot](spring-boot)) |
 | `langchain4j-bedrock`, `spring-ai-starter-model-bedrock-converse` | `org.llm4s:llm4s-bedrock_3` | The Bedrock provider (Converse API), configured by name ([providers](providers)) |
@@ -156,15 +156,19 @@ Conversation conversation = ConversationBuilder.create()
 String answer = client.complete(conversation).get();
 ```
 
-Or an agent thread that keeps it for you:
+Or an agent that keeps it for you, under an id you choose:
 
 ```java
 JAgent agent = Llm4s.createAgent(client);
-JAgentResult first = agent.run("My name is Ada.").get();
-JAgentResult second = agent.continueConversation(first, "What is my name?").get();   // same thread
+JAgentResult first = agent.run("user-42", "My name is Ada.").get();
+JAgentResult second = agent.run("user-42", "What is my name?").get();   // the same conversation
 ```
 
-Keep the latest `JAgentResult` per user where you kept a memory id; `agent.forget(result)` drops the thread. For a
+The id is your memory id or `CONVERSATION_ID`; `agent.forget("user-42")` drops the conversation. The agent keeps its
+conversations in memory. To keep them in a database, as Spring AI's `ChatMemoryRepository`s do [S3], open a SQLite or
+PostgreSQL store with `JCheckpointers` and give it to the agent's builder
+([a conversation that survives a restart](java#a-conversation-that-survives-a-restart)). An AI service's `@MemoryId`
+methods keep one conversation per id too, in a `ChatMemoryStore` ([Java AI services](java-ai-services#memory)). For a
 window like `MessageWindowChatMemory`'s, and a system prompt, build the agent with `Llm4s.agentBuilder`:
 
 ```java
@@ -266,8 +270,9 @@ try {
 
 The kinds are `AUTHENTICATION`, `RATE_LIMIT`, `TIMEOUT`, `NETWORK`, `SERVICE`, `VALIDATION`, `CONFIGURATION`,
 `CANCELLED` and `OTHER`; `getRetryAfter()` and `getStatusCode()` carry what the provider said
-([Java: handling a failure](java#handling-a-failure)). The client does not retry for you, as Spring AI's retry
-template does.
+([Java: handling a failure](java#handling-a-failure)). Spring AI's retry template is a setting of the client here:
+`.retry(JRetry.exponential(4))` on a client builder, or `llm4s.reliability.retry.max-attempts=4` in Spring Boot. Without
+it a call is sent once ([Java: retrying a failed call](java#retrying-a-failed-call)).
 
 ## A Spring Boot controller
 
@@ -400,16 +405,8 @@ provider module binds its vendor's variable ([configuration](../getting-started/
 
 Plainly, as of this page's sources:
 
-- **A chat-memory store keyed by a conversation id**, as Spring AI's `ChatMemoryRepository`s are [S3]. An agent keeps
-  its threads in memory until `forget`; you keep the `JAgentResult` that names each one. An AI service's `@MemoryId`
-  methods do keep one conversation per id, in a `ChatMemoryStore` you can implement
-  ([Java AI services](java-ai-services#memory)).
-- **Guardrails written in Java.** `JGuardrails` offers the built-in ones (length, profanity, regex, JSON); a guardrail
-  of your own needs the Scala `Agent.builder` and `Llm4s.wrapAgent`.
-- **Other vector stores from Java.** `JRag` keeps its index in memory or in SQLite; the pgvector, Qdrant,
-  Elasticsearch, OpenSearch and Redis stores of `llm4s-rag` are Scala APIs ([vector stores](vector-store)).
-- **Automatic retries.** Spring AI retries transient failures for you [S5]; an llm4s Java client reports them
-  (`isRetryable()`) and leaves the retry to you.
+- **Other vector stores from Java.** `JRag` keeps its index in memory, in SQLite or in PostgreSQL; the Qdrant,
+  Elasticsearch, OpenSearch and Redis stores are Scala APIs ([vector stores](vector-store)).
 - **Breadth.** LangChain4j and Spring AI list many more model providers, vector stores and document loaders than
   llm4s has modules for ([comparison](comparison)).
 - **Scala types in a few signatures.** `Conversation` and `ProviderConfig` are Scala classes

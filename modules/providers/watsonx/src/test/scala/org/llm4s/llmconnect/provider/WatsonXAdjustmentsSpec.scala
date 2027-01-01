@@ -41,6 +41,36 @@ class WatsonXAdjustmentsSpec extends AnyFunSuite with Matchers with EitherValues
     )
   }
 
+  test("promptCache is reported Dropped on complete and on a stream, without changing the request body") {
+    val options = CompletionOptions().withPromptCache(PromptCache.default)
+    val expected = List(
+      RequestAdjustment.Dropped(
+        RequestOption.PromptCache,
+        s"a prompt cache is not requested from ${config.model.asString} by this client"
+      )
+    )
+
+    val withCacheHttp    = routed(_ => Right(iamToken()), _ => Right(HttpResponse(200, reply)))
+    val withoutCacheHttp = routed(_ => Right(iamToken()), _ => Right(HttpResponse(200, reply)))
+
+    val res = new WatsonXClient(config, httpClient = withCacheHttp).complete(hi, options).value
+    res.adjustments shouldBe expected
+    new WatsonXClient(config, httpClient = withoutCacheHttp)
+      .complete(hi, CompletionOptions())
+      .value
+      .adjustments shouldBe Nil
+
+    ujson.read(withCacheHttp.modelRequests.head.body) shouldBe ujson.read(withoutCacheHttp.modelRequests.head.body)
+
+    val events =
+      """data: {"choices":[{"index":0,"delta":{"content":"Hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":7,"completion_tokens":2,"total_tokens":9}}""" + "\n\n"
+    val chunks = ListBuffer.empty[StreamedChunk]
+    val streamed = new WatsonXClient(config, httpClient = streaming(streamOf(bytes(events))))
+      .streamComplete(hi, options)(chunks += _)
+      .value
+    streamed.adjustments shouldBe expected
+  }
+
   test("a level the chat API takes is sent as asked and reported as nothing") {
     adjustments(gptOss, CompletionOptions().withReasoning(ReasoningEffort.Medium)) shouldBe Nil
     adjustments(gptOss, CompletionOptions()) shouldBe Nil

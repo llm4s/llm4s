@@ -131,6 +131,32 @@ public final class AzureOpenAiClientBuilder {
   }
 
   /**
+   * Sends a call again after a failure that may pass, such as a rate limit, a timeout or a 5xx, as {@code retry} says;
+   * {@code null}, the default, never does. The provider's {@code Retry-After} is waited for (see {@link JRetry}). A
+   * streamed call is not sent again once its first chunk has arrived.
+   */
+  public AzureOpenAiClientBuilder retry(JRetry retry) {
+    return new AzureOpenAiClientBuilder(settings.reliability(settings.reliability.retry(retry)));
+  }
+
+  /**
+   * Stops calling a provider that keeps failing, as {@code circuitBreaker} says: while the circuit is open, a call fails
+   * at once and no request is sent. {@code null}, the default, calls it every time.
+   */
+  public AzureOpenAiClientBuilder circuitBreaker(JCircuitBreaker circuitBreaker) {
+    return new AzureOpenAiClientBuilder(settings.reliability(settings.reliability.circuitBreaker(circuitBreaker)));
+  }
+
+  /**
+   * How long the attempts of one call and the waits between them may take together, more than zero; {@code null}, the
+   * default, for no limit. No attempt starts, and no wait begins, that would pass it. It does not stop an attempt that is
+   * running, which {@link #requestTimeout} bounds, so it matters only with {@link #retry}.
+   */
+  public AzureOpenAiClientBuilder deadline(Duration deadline) {
+    return new AzureOpenAiClientBuilder(settings.reliability(settings.reliability.deadline(deadline)));
+  }
+
+  /**
    * The HTTP proxy every request goes through, such as {@code http://proxy.corp:3128}, as {@code llm4s.http.proxy.url}
    * sets it for a configured provider: an {@code http} proxy, with its port; {@code null}, the default, for none. A
    * {@code user:password@} in the URL is the proxy's credentials. Checked at {@link #build()}, which returns a failed

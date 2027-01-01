@@ -206,12 +206,20 @@ object JinaEmbeddingProvider extends EmbeddingProviderDescriptor {
               Try {
                 val json    = ujson.read(response.body)
                 val vectors = EmbeddingVectors.aligned(json("data").arr.toSeq, input.size)
+                val usage = for {
+                  usageObj    <- json.obj.get("usage").flatMap(_.objOpt)
+                  totalTokens <- usageObj.get("total_tokens").flatMap(_.numOpt).map(_.toInt)
+                  promptTokens <- usageObj.get("prompt_tokens") match {
+                    case None        => Some(totalTokens)
+                    case Some(value) => value.numOpt.map(_.toInt)
+                  }
+                } yield EmbeddingUsage(promptTokens = promptTokens, totalTokens = totalTokens)
                 val metadata = Map(
                   "provider" -> "jina",
                   "model"    -> model,
                   "count"    -> input.size.toString
                 ) ++ sentTask.map(t => "task" -> t.wireName)
-                EmbeddingResponse(embeddings = vectors, metadata = metadata)
+                EmbeddingResponse(embeddings = vectors, metadata = metadata, usage = usage)
               }.toEither.left
                 .map { ex =>
                   logger.error(s"[JinaEmbeddingProvider] Parse error: ${ex.getMessage}")

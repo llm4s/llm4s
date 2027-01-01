@@ -56,8 +56,9 @@ final case class ReliabilityConfig private (
   /**
    * This configuration, or the first setting a [[ReliableClient]] cannot run with: a
    * [[org.llm4s.error.ValidationError]] naming the field. Checked are the retry policy (`retryPolicy.maxAttempts` at
-   * least 1, and no negative `retryPolicy.baseDelay`, `maxDelay` or `delay`), the circuit breaker
-   * ([[CircuitBreakerConfig.validate]]) and, when it is enabled, the rate limit ([[RateLimitConfig.validate]]).
+   * least 1, no negative `retryPolicy.baseDelay`, `maxDelay` or `delay`, and `retryPolicy.jitter` from 0.0 to 1.0),
+   * the circuit breaker ([[CircuitBreakerConfig.validate]]) and, when it is enabled, the rate limit
+   * ([[RateLimitConfig.validate]]).
    */
   def validate: Result[ReliabilityConfig] =
     for {

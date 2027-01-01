@@ -1,11 +1,12 @@
 package org.llm4s.agent.a2a
 
 import org.llm4s.agent.AgentRun
-import org.llm4s.agent.graph.ThreadId
+import org.llm4s.agent.graph.{ TenantId, ThreadId }
 import org.llm4s.error.CancelledError
 
 import java.time.Instant
 import java.time.temporal.ChronoUnit
+import java.util.concurrent.CompletableFuture
 import scala.annotation.tailrec
 import scala.concurrent.duration.FiniteDuration
 
@@ -21,14 +22,20 @@ final private[a2a] class TaskRecord(val id: String, val contextId: String, val t
   var pending: Vector[PendingInterrupt] = Vector.empty
   var waitingSince: Option[Instant]     = None
   var updated: Instant                  = Instant.EPOCH // when its status was recorded, by TaskStore's own clock
+  // how the current turn ends; replaced when a resume claims the task
+  var turn = new CompletableFuture[TurnEnd]()
+
+/** A turn's end as it was when it ended: the task's answer and status. */
+final private[a2a] case class TurnEnd(answer: Option[String], status: ujson.Obj)
 
 /**
- * The tasks a server remembers, in the order they were created, at most `maxTasks`: keeping one past that forgets the
- * oldest finished task, and is refused when none has finished. A task that has waited for input longer than
- * `inputTimeout` is canceled when it is next looked at. Every read and write of a [[TaskRecord]] takes this store's
- * lock.
+ * The tasks a server remembers, in the order they were created: at most `maxTasks`, and at most `maxTasksPerTenant` of
+ * one tenant. Keeping one past the tenant's limit forgets that tenant's oldest finished task; past the server's, the
+ * tenant's own first, then any tenant's. It is refused when there is none to forget. A task that has
+ * waited for input longer than `inputTimeout` is canceled when it is next looked at. Every read and write of a
+ * [[TaskRecord]] takes this store's lock.
  */
-final private[a2a] class TaskStore(maxTasks: Int, inputTimeout: FiniteDuration):
+final private[a2a] class TaskStore(maxTasks: Int, maxTasksPerTenant: Int, inputTimeout: FiniteDuration):
 
   private val tasks = scala.collection.mutable.LinkedHashMap.empty[String, TaskRecord]
 
@@ -44,16 +51,28 @@ final private[a2a] class TaskStore(maxTasks: Int, inputTimeout: FiniteDuration):
     lastUpdate = if now.isAfter(lastUpdate) then now else lastUpdate.plus(1, ChronoUnit.MICROS)
     task.updated = lastUpdate
 
-  /** Keeps a new task, not yet started; `false`, keeping nothing, when every task remembered is still in progress. */
+  /** Keeps a new task, not yet started; `false`, keeping nothing, when it has no room ([[TaskStore]]). */
   def reserve(task: TaskRecord): Boolean = synchronized {
     tasks.valuesIterator.foreach(expire)
-    val room = tasks.size < maxTasks || tasks.valuesIterator.find(_.state.terminal).exists { oldest =>
-      tasks.remove(oldest.id)
-      true
-    }
+    val tenant                         = tenantOf(task)
+    def ownTasks: Iterator[TaskRecord] = tasks.valuesIterator.filter(tenantOf(_) == tenant)
+    val room =
+      if tenant.nonEmpty && ownTasks.size >= maxTasksPerTenant then forgetOldest(ownTasks)
+      else tasks.size < maxTasks || forgetOldest(ownTasks) || forgetOldest(tasks.valuesIterator)
     if room then tasks.update(task.id, task)
     room
   }
+
+  private def tenantOf(task: TaskRecord): Option[TenantId] = task.scope match
+    case A2aScope.Tenant(id, _) => Some(id)
+    case A2aScope.Unscoped      => None
+
+  /**
+   * Forgets the one of `candidates` that finished longest ago; `false` when none has finished. By creation order, a long
+   * task would be the first forgotten once it ends.
+   */
+  private def forgetOldest(candidates: Iterator[TaskRecord]): Boolean =
+    candidates.filter(_.state.terminal).minByOption(_.updated).flatMap(oldest => tasks.remove(oldest.id)).nonEmpty
 
   /** A reserved task's run has started. */
   def started(task: TaskRecord, run: AgentRun): Unit = synchronized {
@@ -78,6 +97,10 @@ final private[a2a] class TaskStore(maxTasks: Int, inputTimeout: FiniteDuration):
     task.waitingSince = None
     task.message = Some(Wire.agentMessage(task.id, task.contextId, Vector(Wire.text(text))))
     touch(task)
+    endTurn(task)
+
+  private def endTurn(task: TaskRecord): Unit =
+    val _ = task.turn.complete(TurnEnd(task.answer, Wire.status(task.state, task.message, task.updated)))
 
   /** The task `id`, when it was created in `scope`: the same tenant and principal. */
   def get(id: String, scope: A2aScope): Option[TaskRecord] = synchronized {
@@ -128,6 +151,7 @@ final private[a2a] class TaskStore(maxTasks: Int, inputTimeout: FiniteDuration):
     task.state match
       case TaskState.InputRequired =>
         task.state = TaskState.Working
+        task.turn = new CompletableFuture[TurnEnd]()
         Right(task.pending)
       case state if state.terminal =>
         Left(
@@ -140,6 +164,7 @@ final private[a2a] class TaskStore(maxTasks: Int, inputTimeout: FiniteDuration):
   def release(task: TaskRecord, pending: Vector[PendingInterrupt]): Unit = synchronized {
     task.state = TaskState.InputRequired
     task.pending = pending
+    endTurn(task)
     notifyAll()
   }
 
@@ -199,6 +224,7 @@ final private[a2a] class TaskStore(maxTasks: Int, inputTimeout: FiniteDuration):
     task.pending = pending
     task.waitingSince = Option.when(state == TaskState.InputRequired)(Instant.now())
     touch(task)
+    endTurn(task)
     notifyAll()
   }
 

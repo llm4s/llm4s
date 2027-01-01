@@ -56,8 +56,30 @@ class A2aInterruptsSpec extends AnyFlatSpec with Matchers:
     listed("answerSchema") shouldBe schema
   }
 
+  "The text of an input-required status" should "carry the questions, for a client that shows text only" in {
+    def described(fields: (String, ujson.Value)*) =
+      PendingInterrupt(InterruptId("i"), InterruptKind.Question, ujson.Obj.from(fields), InterruptKind.Question)
+    def shown(pending: PendingInterrupt*) = Interrupts.parts(pending.toVector).head("text").str
+
+    val one    = "The agent needs input: answer 1 pending interrupt."
+    val prompt = described("question" -> ujson.Obj("prompt" -> "Which card?"))
+    val bare   = described("question" -> "How many?")
+    val inChild =
+      described("agent" -> "bank", "request" -> ujson.Obj("question" -> ujson.Obj("prompt" -> "Which bank?")))
+
+    shown(prompt) shouldBe s"$one\nWhich card?"
+    shown(bare) shouldBe s"$one\nHow many?"
+    shown(inChild) shouldBe s"$one\nWhich bank?"
+    shown(prompt, bare) shouldBe "The agent needs input: answer 2 pending interrupts.\nWhich card?\nHow many?"
+
+    // nothing to show as text: only the data part describes these
+    Seq[ujson.Value](ujson.Obj("options" -> ujson.Arr("a", "b")), ujson.Obj("prompt" -> 7), ujson.Num(7), "  ")
+      .foreach(q => shown(described("question" -> q)) shouldBe one)
+    shown(described("tool" -> "refund", "arguments" -> ujson.Obj("iban" -> "secret"))) shouldBe one
+  }
+
   "CancelTask's read of a task" should "wait while a resume is being started, then see how it began" in {
-    val store = new TaskStore(10, 1.hour)
+    val store = new TaskStore(10, 10, 1.hour)
     val task  = new TaskRecord("t1", "c1", ThreadId("a2a/c1"), A2aScope.Unscoped)
     store.reserve(task) shouldBe true
     task.state = TaskState.InputRequired

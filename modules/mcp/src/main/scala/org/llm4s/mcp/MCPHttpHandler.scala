@@ -136,6 +136,15 @@ trait MCPAccess[C] {
    */
   def tools(caller: C): Seq[MCPServedTool]
 
+  /**
+   * What `caller` may list and read. To a caller with none the server has no `resources` capability: it is told so when
+   * its session opens, so one that gets its first later has to start a new session to know.
+   */
+  def resources(caller: C): Seq[MCPServedResource] = Nil
+
+  /** What `caller` may list and fill in; none is as for [[resources]]. */
+  def prompts(caller: C): Seq[MCPServedPrompt] = Nil
+
   /** How to use the server as a whole, for `caller`'s model: the `instructions` of the `initialize` result. */
   def instructions(caller: C): Option[String] = None
 }
@@ -202,7 +211,7 @@ object MCPHandlerOptions {
 
 /**
  * An MCP server without a listener (#4353): the application mounts it as a route of the HTTP server it already has, and
- * [[MCPAccess]] says who is calling and which tools each caller gets.
+ * [[MCPAccess]] says who is calling and which tools, resources and prompts each caller gets.
  *
  * {{{
  * val handler = new MCPHttpHandler(MCPHandlerOptions("orders", "1.0.0"), access)
@@ -217,10 +226,12 @@ object MCPHandlerOptions {
  *
  * === Callers ===
  * A session belongs to the caller that opened it. To any other caller it does not exist: naming it is answered 404,
- * for a call, a `notifications/cancelled` and a `DELETE` alike. A tool a caller was not given is an unknown tool.
+ * for a call, a `notifications/cancelled` and a `DELETE` alike. A tool, a resource or a prompt a caller was not given
+ * is unknown to it.
  *
  * === Threads ===
- * [[handle]] is safe to call from many threads. It returns when the tool does, so call it on a thread that may block.
+ * [[handle]] is safe to call from many threads. It returns when the tool, read or prompt does, so call it on a
+ * thread that may block.
  *
  * @param options server name and limits
  * @param access  who may call, and what each caller is offered
@@ -242,7 +253,8 @@ final class MCPHttpHandler[C] private[mcp] (
   private val allowedHosts   = options.allowedHosts.map(_.map(MCPServer.allowedHostName))
   private val allowedOrigins = options.allowedOrigins.map(_.map(MCPServer.normalizeOrigin))
 
-  private val requests = new ToolRequests(logger, options.name, options.version)
+  private val requests  = new ToolRequests(logger, options.name, options.version)
+  private val resources = new ResourceRequests(logger, _ => "Method not found")
   private val sessions =
     new MCPSessions[C](logger, options.sessionIdleTimeout, options.maxSessions, hooks.nowMillis)
   private val calls = new RunningCalls(logger, channelOpen, hooks.beforeCallCompletes)
@@ -257,9 +269,9 @@ final class MCPHttpHandler[C] private[mcp] (
     !closed && (channel.startsWith(Sessionless) || sessions.contains(channel))
 
   /**
-   * Answers `request`, blocking until the tool it calls has returned. It does not throw for a request it cannot serve:
-   * an [[MCPAccess]] that throws is answered 500, for a missing class too. Only an error of the JVM itself, such as an
-   * `OutOfMemoryError`, is thrown on.
+   * Answers `request`, blocking until the tool, read or prompt it runs has returned. It does not throw for a request it
+   * cannot serve: an [[MCPAccess]] that throws is answered 500, for a missing class too. Only an error of the JVM
+   * itself, such as an `OutOfMemoryError`, is thrown on.
    */
   def handle(request: MCPHttpRequest): MCPHttpResponse = {
     // scalafix:off DisableSyntax.NoKeywordCatch
@@ -380,12 +392,16 @@ final class MCPHttpHandler[C] private[mcp] (
         case None =>
           inSession(caller, header, id) { session =>
             request.method match {
-              case "ping"       => reply(id, JsonRpcResponse(id = request.id, result = Some(ujson.Obj())), session)
-              case "tools/list" => reply(id, requests.list(request, access.tools(caller)), session)
-              case "tools/call" =>
+              case "ping"           => reply(id, JsonRpcResponse(id = request.id, result = Some(ujson.Obj())), session)
+              case "tools/list"     => reply(id, requests.list(request, access.tools(caller)), session)
+              case "resources/list" => reply(id, resources.listResources(request, access.resources(caller)), session)
+              case "resources/templates/list" =>
+                reply(id, resources.listTemplates(request, access.resources(caller)), session)
+              case "prompts/list" => reply(id, resources.listPrompts(request, access.prompts(caller)), session)
+              case method if RunningCalls.Cancellable(method) =>
                 // A call without a session runs on a channel of its own, which no client can name: only close() cancels
                 val channel = session.getOrElse(Sessionless + UUID.randomUUID())
-                calls.cancellable(Some(channel), id, request)(requests.call(request, access.tools(caller))) match {
+                calls.cancellable(Some(channel), id, request)(run(caller, request)) match {
                   case Some(answered) => reply(id, answered, session)
                   case None if closed => unavailable
                   case None           => MCPHttpResponse.accepted // cancelled by the client: no JSON-RPC reply
@@ -396,9 +412,22 @@ final class MCPHttpHandler[C] private[mcp] (
           }
       }
 
+  /** Runs one of the [[RunningCalls.Cancellable]] methods. */
+  private def run(caller: C, request: JsonRpcRequest): JsonRpcResponse =
+    request.method match {
+      case "resources/read" => resources.read(request, access.resources(caller))
+      case "prompts/get"    => resources.getPrompt(request, access.prompts(caller))
+      case _                => requests.call(request, access.tools(caller))
+    }
+
   private def initialize(caller: C, request: JsonRpcRequest, id: ujson.Value): MCPHttpResponse = {
     val protocolVersion = requests.negotiate(request)
-    val result          = requests.initialize(protocolVersion, access.instructions(caller))
+    val result = requests.initialize(
+      protocolVersion,
+      access.instructions(caller),
+      resources = access.resources(caller).nonEmpty,
+      prompts = access.prompts(caller).nonEmpty
+    )
     logger.info(s"Initializing with protocol: $protocolVersion")
     reply(id, JsonRpcResponse(id = request.id, result = Some(result)), Some(sessions.open(caller)))
   }

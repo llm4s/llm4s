@@ -27,9 +27,14 @@ class ConfigPolicyLocaleSpec extends AnyFunSpec with Matchers {
 
     it("EnvCheckPolicies reads --env and --preset written in capitals") {
       val parsed = turkish(EnvCheckPolicies.parseArgs(Array("--env=STAGING", "--preset=STAGING-BALANCED")))
-      parsed.env shouldBe "staging"
-      parsed.preset shouldBe "staging-balanced"
-      DefaultPolicies.getPreset(parsed.preset) shouldBe defined
+      parsed match {
+        case Right(options) =>
+          options.env shouldBe "staging"
+          options.preset shouldBe "staging-balanced"
+          DefaultPolicies.getPreset(options.preset) shouldBe defined
+        case Left(error) =>
+          fail(s"Expected Right(Options), got Left($error)")
+      }
     }
 
     it("CatalogEnvironment.fromString reads STAGING as staging, not as the prod fallback") {

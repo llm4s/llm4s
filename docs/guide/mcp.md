@@ -130,6 +130,7 @@ llm4s.mcp.servers {
 | `trustAnnotations` | all | Whether the server's tool hints are trusted; `false` by default |
 | `onToolChange` | all | `report` (the default) or `refuse`; see [a tool that changes after approval](#a-tool-that-changes-after-approval) |
 | `toolPrefix` | all | Prepended to the names its tools are offered under |
+| `resourceTool` | all | `true` lets [the model read its resources](#letting-the-model-read-resources); needs a `toolPrefix`. `false` by default |
 
 `apiKeyFile` is read when the section loads and again whenever the file changes, so a key a secret manager rotates
 is used from the next request on. A blank `apiKey`, such as `${?VAR}` with the variable unset, counts as unset. Put a
@@ -224,12 +225,13 @@ runs an agent with a local weather tool and the tools of the demonstration serve
 
 An MCP server can annotate each tool with hints: `readOnlyHint`, `destructiveHint`, `idempotentHint` and
 `openWorldHint`. The MCP specification says a client must treat these as untrusted unless the server is, so by
-default LLM4S ignores them and every MCP tool gets the conservative defaults: not read-only, destructive, not
-idempotent, open-world.
+default LLM4S ignores them and every tool of the server's gets the conservative defaults: not read-only, destructive, not
+idempotent, open-world. The tool LLM4S adds to [read resources](#letting-the-model-read-resources) has hints of its own.
 
 Set `trustAnnotations = true` on the config of a server you operate or have reviewed, and the registry passes that
 server's hints to the agent. They matter with an approval middleware: `ApprovalMiddleware.unlessReadOnly` suspends the
-run for every tool call that is not read-only, so with untrusted hints every call to an MCP tool waits for a person:
+run for every tool call that is not read-only, so with untrusted hints every call to one of the server's tools waits for a
+person:
 
 ```scala
 import org.llm4s.agent.Agent
@@ -323,7 +325,8 @@ def review(registry: MCPToolRegistry, uri: String): Result[Conversation] =
   } yield Conversation(prompt.messages)
 ```
 
-- A resource's contents are `Text`, or `Blob` with its bytes. `listResourceTemplates` lists the URI templates
+- A resource's contents are `Text`, or `Blob` with its bytes. Over HTTP a reply is at most 10 Mi characters,
+  so a binary resource over about 7.5 MB, which travels as base64, is a `Left`. `listResourceTemplates` lists the URI templates
   (`file:///{path}`) a server reads by; fill one in and pass the URI to `readResource`.
 - `getPrompt` returns the server's messages as `UserMessage`s and `AssistantMessage`s. An image or audio block a user
   message can carry stays one; any other block is described as text, as in a tool's result.
@@ -331,6 +334,42 @@ def review(registry: MCPToolRegistry, uri: String): Result[Conversation] =
 - The text is the server's. Treat it as you would a tool's result, not as your own prompt: a server you do not trust
   can write instructions in it.
 - The client does not subscribe to changes: list or read again to see them.
+
+### Letting the model read resources
+
+A tool can answer with a link to a resource instead of its text. The model then sees
+`[resource link notes docs://notes/7 text/markdown]`, and cannot open it. Give it a tool that can:
+
+```scala
+import org.llm4s.mcp.{ MCPServerConfig, MCPToolRegistry }
+
+val docs = MCPServerConfig
+  .streamableHTTP("docs", "http://localhost:8080/mcp")
+  .withToolPrefix("docs_")
+  .withResourceTool
+
+val withResources = new MCPToolRegistry(Seq(docs)) // offers docs_read_resource(uri) beside the server's tools
+```
+
+It is off by default, and needs a `toolPrefix`, so that two servers' tools have two names. The registry leaves it out,
+and logs why, for a server without a prefix, one that has no resources, or one that has or had a tool of that name
+itself. A server with resources and no tools gets it too.
+
+- **What it reads.** A URI the server lists, one that fits a listed template, or one a result of its tools gave as a
+  resource or a resource link. Any other is refused, and the server is not asked for it. The refusal names up to 20
+  listed URIs, and as many templates, for the model to choose from. The registry remembers the last 1,000 URIs that a
+  server's tools gave, except any over 2,048 characters.
+- **Templates.** Only those with plain `{name}` expressions, whose values have no `/` unless it is encoded as `%2F`. A
+  template with another kind, such as `{+path}`, is passed over, as is one with over 20 expressions; the first 200 of a
+  server's count. A value is refused if it starts with an encoded `/` or `\`, has `.` or `..` as one of the names between
+  them, or has a control character or bytes that are not UTF-8. A server must still check what it is asked for,
+  above all one that decodes a URI twice: `%252e%252e` is let through.
+- **Approval.** Its hints are LLM4S's, not the server's, and say read-only. So `ApprovalMiddleware.unlessReadOnly` runs
+  it without asking, even for a server whose annotations you do not trust: turning it on is your consent. If another
+  server offers a tool of its own under the same name, this one has no hints from then on, so an agent built later asks
+  for approval; of the two, the one of the server configured first is offered. A template also lets the model send that
+  server a value of its own choosing.
+- **What the model gets.** Text as it is, as untrusted as any result of the server's. Binary data is described, not sent.
 
 ## Exposing your own tools
 
@@ -408,6 +447,45 @@ the session is over: the calls still running are cancelled, and `serve()` return
 5 seconds). There is no authentication: only the client that started the process can reach it.
 `MCPStdioServer.fromRegistry` takes a `ToolRegistry`, as `MCPServer.fromRegistry` does.
 
+### Resources and prompts
+
+A server can offer *resources*, data a client reads by URI, and *prompts*, messages it fills in for the client:
+
+```scala
+import org.llm4s.llmconnect.model.UserMessage
+import org.llm4s.mcp.*
+import org.llm4s.toolapi.ToolFunction
+import org.llm4s.types.Result
+
+// readPolicy is your own code, run for each read
+def supportServer(options: MCPServerOptions, tools: Seq[ToolFunction[?]], readPolicy: () => Result[String]): MCPServer = {
+  val policy = MCPServedResource(
+    MCPResource("policy://refunds", "Refund policy").withMimeType("text/markdown"),
+    () => readPolicy().map(text => Seq(MCPResourceContents.Text("policy://refunds", text).withMimeType("text/markdown")))
+  )
+
+  val reply = MCPServedPrompt(
+    MCPPrompt("reply_to_customer").withArguments(Seq(MCPPromptArgument("message").withRequired(true))),
+    arguments => Right(MCPPromptResult(Seq(UserMessage(s"Draft a reply to this customer:\n${arguments("message")}"))))
+  )
+
+  new MCPServer(options, tools, resources = Seq(policy), prompts = Seq(reply))
+}
+```
+
+`MCPServer.fromRegistry` and both `MCPStdioServer` factories take them too. In an [`MCPHttpHandler`](#inside-an-http-server-you-already-have),
+override `resources` and `prompts` of your `MCPAccess`, which gives each caller its own.
+
+- A client can read only the URIs you list. The server has no templates, so list each resource. An unknown URI is answered
+  with the specification's code, -32002, and an unknown prompt or a missing required argument with -32602.
+- A `Left` from your code is answered as an error, and the client is sent its message. Leave out what it should not see.
+  Of an exception it is told only that the request failed.
+- A prompt's user messages hold text, and images or audio with their bytes. A prompt with anything else is answered as an
+  error: a document, media by URL, a system message or a tool call.
+- A client can cancel a read or a prompt as it can a tool call: your code is interrupted.
+- A server without resources or prompts does not advertise them. It sends no notice when they change, so a client lists
+  them again to see.
+
 ### Inside an HTTP server you already have
 
 `MCPServer` opens a port of its own, and has one key and one list of tools. Use `MCPHttpHandler` when your application
@@ -456,7 +534,7 @@ def answer(
   handler.handle(MCPHttpRequest(method, path, headers, body))
 ```
 
-- **Threads.** `handle` returns when the tool does, so call it on a thread that may block.
+- **Threads.** `handle` returns when the tool, read or prompt does, so call it on a thread that may block.
 - **Callers.** Two requests come from the same caller when their `C` values (`Project` here) are equal. So use a stable id
   and never the token: a caller that gets a new token would lose its session. A session belongs to the caller that
   opened it: any other caller gets a 404 for it, and can't cancel its calls. A tool the caller was not given is answered
@@ -491,7 +569,8 @@ Every call that talks to a server returns a `Result`; none throws.
 - **Lost sessions.** When a server answers 404 for the client's session (it expired, or the server restarted), or a
   stdio server's process has exited and been started again, the client runs the handshake again and retries the
   request once. Only those requests are retried, since the server never ran them; a request that failed in any other
-  way may have run, and is never sent twice.
+  way may have run, and is never sent twice. If that handshake fails, so does the call; the next one runs the
+  handshake again before it is sent.
 - **Interrupts.** An interrupted `initialize()` or `getTools()` returns `Left(CancelledError)`, and an interrupted
   tool call is reported as `ToolCallError.Cancelled`, never as a failed tool. Either way the interrupt flag stays set.
 - **Giving up on a call.** When a request times out or its thread is interrupted, the client sends the server

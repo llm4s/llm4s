@@ -42,13 +42,13 @@ class UpgradeGuideSpec extends AnyFlatSpec with Matchers with EitherValues {
   private val providerTable: Map[String, (Set[String], Set[String])] = Map(
     "Llm4sOpenAIModule"    -> (Set("openai", "azure", "requesty"), Set("openai")),
     "Llm4sAnthropicModule" -> (Set("anthropic"), Set.empty[String]),
-    "Llm4sGeminiModule"    -> (Set("gemini", "vertexai"), Set.empty[String]),
+    "Llm4sGeminiModule"    -> (Set("gemini", "vertexai"), Set("vertexai")),
     "Llm4sOllamaModule"    -> (Set("ollama"), Set("ollama")),
     "Llm4sOpenAICompatibleModule" -> (
       Set("openai-compatible", "deepseek", "zai", "openrouter", "mistral", "cohere", "xai"),
-      Set.empty[String]
+      Set("mistral")
     ),
-    "Llm4sBedrockModule"    -> (Set("bedrock"), Set.empty[String]),
+    "Llm4sBedrockModule"    -> (Set("bedrock"), Set("bedrock")),
     "Llm4sWatsonXModule"    -> (Set("watsonx"), Set.empty[String]),
     "Llm4sPerplexityModule" -> (Set("perplexity"), Set.empty[String]),
     "Llm4sJlamaModule"      -> (Set("jlama"), Set.empty[String]),

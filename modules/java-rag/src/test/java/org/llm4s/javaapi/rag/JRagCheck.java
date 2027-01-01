@@ -18,6 +18,15 @@ final class JRagCheck {
 
   private JRagCheck() {}
 
+  /** The query-transformer builder methods from Java. */
+  static JRagBuilder queryTransformer(JRagBuilder builder) {
+    return builder.queryTransformer("append dog", query -> query + " dog");
+  }
+
+  static JRagBuilder llmQueryRewriter(JRagBuilder builder, JLlmClient client) {
+    return builder.llmQueryRewriter(client);
+  }
+
   /**
    * Ingests two documents, asks a question one of them answers and reads the answer back: its text, then each source
    * as {@code documentId|content}, best first, then the usage the model reported.

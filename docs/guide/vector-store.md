@@ -384,13 +384,61 @@ val both = ContainsAll("tags", Set("scala", "python"))
 - **Only strings count.** A number, `true`, `null`, an object or a list inside the array is not an element.
 - **An empty `ContainsAny` selects nothing.** An empty `ContainsAll` selects every record whose value is a list.
 - **Any other value is treated like a missing key:** text such as `scala,python`, broken JSON, or an array with more than
-  500 `[` and `{` in it. No list filter selects it, and `!ContainsAny("tags", Set("scala"))` keeps it.
+  500 `[` and `{` in it or longer than 10,000,000 characters. No list filter selects it, and
+  `!ContainsAny("tags", Set("scala"))` keeps it.
+- **So a negated list filter deletes those records too.** `store.deleteByFilter(!ContainsAny("tags", Set("scala")))`
+  deletes every record that `Not` keeps. That includes one without `tags`, one whose value is not a list, and one whose
+  array is over a limit, even if that array holds `"scala"`.
 - PostgreSQL's `jsonb` cannot hold `\u0000`, half of a surrogate pair or a number like `1e999999`. An array with one of
   those is not a list there, but it is on SQLite.
 
 The SQLite stores and keyword indexes run list filters, and so do the PostgreSQL ones and `PgSearchIndex` on
 PostgreSQL 16 or later. An older PostgreSQL server, Qdrant, Elasticsearch, OpenSearch and Redis refuse them with a
 `ValidationError`. No index serves a list filter, so combine it with a selective one on a large store.
+
+### Declaring fields
+
+A filter on a misspelt key, or with the wrong operator, is not an error: it finds nothing. To catch such mistakes, for
+example in a filter from a user or a model, declare the fields and validate each filter before the search:
+
+```scala
+import org.llm4s.vectorstore.{ MetadataField, MetadataFilter, MetadataSchema }
+
+val schema = MetadataSchema(
+  MetadataField.time("lastModified", "When the source last changed"),
+  MetadataField.integer("priority"),
+  MetadataField.textList("tags", allowed = Some(Set("scala", "python")))
+)
+
+val checked = schema.validate(MetadataFilter.Contains("tags", "java"))
+// Left: 'tags' holds a list of text, so Contains does not apply; use ContainsAny, ContainsAll or HasKey
+```
+
+A valid filter comes back unchanged. Otherwise the `ValidationError` lists every mistake with the valid choices: an
+unknown field, an operator that the field's type does not take, or a value that is not allowed.
+
+| Field | Operators, besides `HasKey` |
+|---|---|
+| `MetadataField.text` | `Equals`, `In`, `Contains` |
+| `MetadataField.number` | `Gt`, `Gte`, `Lt`, `Lte` |
+| `MetadataField.integer` | `CompareInteger` |
+| `MetadataField.time` | `CompareTime`, so `after` and `before` too |
+| `MetadataField.textList` | `ContainsAny`, `ContainsAll` |
+
+- **A number is not compared as text.** `Equals("priority", "7")` would miss a stored `007`, so an integer or number
+  field refuses `Equals` and `In`. For an exact match, join two comparisons with `and`: `Gte` and `Lte` on a number
+  field, or `CompareInteger` with `Comparison.Gte` and with `Comparison.Lte` on an integer field.
+- **On a store that refuses `CompareInteger`,** such as Qdrant, declare the field as `text`. `Equals` and `In` then work
+  on it, and match the text exactly as it is stored.
+- **`allowed`** limits the values of `Equals`, `In`, `ContainsAny` and `ContainsAll`. `Contains` takes any text.
+  `None`, the default, allows any value, and `Some(Set.empty)` allows none. So a list of values that your application
+  loads, and that comes back empty, refuses every value. A filter that names no value, such as `HasKey("tags")` or
+  `ContainsAny("tags", Set.empty)`, is still valid.
+- **Declare each name once.** With a name declared twice, `validate` refuses every filter. Call
+  `schema.validate(MetadataFilter.All)` at startup, and the mistake shows before the first real filter.
+- **`withFilterable(false)`** declares a field that no filter may use.
+- **The schema is optional, and checks filters only.** No store reads it, and stored records are not checked. It says
+  nothing about what a store can run: Qdrant still refuses a valid `CompareInteger`.
 
 ### Using Filters
 
@@ -499,14 +547,32 @@ Moved: <a id="quick-start-2"></a>[Quick Start](reranking#quick-start), <a id="re
 
 `llm4s-vectorstore-skunk` (experimental) is a pgvector store over [Skunk](https://typelevel.org/skunk/), for applications that have no JDBC pool. It uses the same table as `PgVectorStore`, so each reads what the other wrote.
 
+The module builds against Skunk 1.0.0 (cats-effect 3.7 and fs2 3.13), not Skunk 0.6. It uses your application's
+Skunk session pool, with otel4s tracing and metrics instead of natchez. It does not require the separate
+`llm4s-effect` adapter module.
+
+```sbt
+libraryDependencies += "org.llm4s" %% "llm4s-vectorstore-skunk" % llm4sVersion
+```
+
 ```scala
 import cats.effect.IO
-import natchez.Trace.Implicits.noop
 import org.llm4s.vectorstore.skunk.SkunkVectorStore
-import skunk.Session
+import org.typelevel.otel4s.metrics.Meter
+import org.typelevel.otel4s.trace.Tracer
+import skunk.{ RedactionStrategy, Session }
 
-def pool(dbPassword: String) =
-  Session.pooled[IO](host = "localhost", user = "postgres", database = "postgres", password = Some(dbPassword), max = 10)
+def pool(dbPassword: String) = {
+  given Meter[IO]  = Meter.noop[IO]
+  given Tracer[IO] = Tracer.noop[IO]
+  Session
+    .Builder[IO]
+    .withHost("localhost")
+    .withUserAndPassword("postgres", dbPassword)
+    .withDatabase("postgres")
+    .withRedactionStrategy(RedactionStrategy.All)
+    .pooled(10)
+}
 
 def run(dbPassword: String, queryVector: Array[Float]) =
   pool(dbPassword).use { sessions =>
@@ -518,6 +584,15 @@ def run(dbPassword: String, queryVector: Array[Float]) =
 ```
 
 Every operation returns `IO[Result[A]]`. Your application owns the session pool and closes it. `store.blocking` gives a `VectorStore` for code that takes one. The store does not build HNSW indexes: create them with `PgVectorStore.createHnswIndex`, or in SQL.
+
+The pool in this example redacts bound values from Skunk's diagnostics and tracing; keep that setting when enabling
+real tracing if queries carry private content. The store itself returns short errors without attaching the database
+exception and its full diagnostic.
+
+Skunk supports at most 32,767 parameters per statement. A large `In` filter uses a parameter per value, plus one for
+the key and any other parameters in the operation. Varying the number of values also produces different SQL statements;
+for workloads with many different filter shapes, consider the lifetime and cache settings of the caller-owned session
+pool. Initialise the table before starting multiple application instances, as with `PgVectorStore`.
 
 ## Document Chunking
 

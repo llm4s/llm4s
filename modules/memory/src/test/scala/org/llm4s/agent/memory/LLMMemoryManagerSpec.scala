@@ -4,6 +4,7 @@ import org.llm4s.types.ProviderModelTypes.ModelName
 import ch.qos.logback.classic.{ Level, Logger => LBLogger }
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
+import org.llm4s.error.ValidationError
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model._
 import org.llm4s.testutil.{ MockLLMClients, SmallStack }
@@ -453,6 +454,49 @@ class LLMMemoryManagerSpec extends AnyFlatSpec with Matchers with org.scalatest.
     val remaining  = finalStore.recall(MemoryFilter.All, 100)
 
     (remaining.getOrElse(fail("Expected Right")) should have).length(2)
+  }
+
+  it should "reject minCount below 1 or above maxMemoriesPerGroup without modifying the store" in {
+    val populated = (for {
+      m1 <- createManager().recordUserFact("Fact 1", Some("user-1"), None)
+      m2 <- m1.recordUserFact("Fact 2", Some("user-1"), None)
+    } yield m2).getOrElse(fail("Expected Right"))
+
+    val cutoff = Instant.now().plus(1, ChronoUnit.DAYS)
+
+    Seq(0, 51).foreach { badMinCount =>
+      val result = populated.consolidateMemories(cutoff, minCount = badMinCount)
+      result match {
+        case Left(err: ValidationError) =>
+          err.message should include(badMinCount.toString)
+          err.message should include("50")
+        case other =>
+          fail(s"Expected Left(ValidationError) for minCount=$badMinCount, got $other")
+      }
+      val stored = populated.store.recall(MemoryFilter.All, 100).getOrElse(fail("Expected Right"))
+      (stored should have).length(2)
+    }
+  }
+
+  it should "accept minCount equal to maxMemoriesPerGroup" in {
+    val manager = createManager()
+    val populated = manager
+      .recordUserFact("Fact 1", Some("user-1"), None)
+      .getOrElse(fail("Expected Right"))
+
+    val consolidated = populated.consolidateMemories(
+      olderThan = Instant.now().plus(1, ChronoUnit.DAYS),
+      minCount = 50
+    )
+
+    consolidated.isRight shouldBe true
+  }
+
+  it should "reject ConsolidationConfig with maxMemoriesPerGroup below 1" in {
+    val thrown = intercept[IllegalArgumentException] {
+      ConsolidationConfig(maxMemoriesPerGroup = 0)
+    }
+    thrown.getMessage should include("maxMemoriesPerGroup")
   }
 
   it should "limit consolidation groups dynamically based on token budget" in {

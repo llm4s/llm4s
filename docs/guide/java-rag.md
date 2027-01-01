@@ -120,10 +120,11 @@ JRagSyncStats stats = rag.sync(docs).get();
 System.out.println(stats.added() + " added, " + stats.updated() + " updated, " + stats.deleted() + " deleted");
 ```
 
-A SQLite store records what each sync indexed in a third file beside its two (`docs-registry.db`), so a sync after a
-restart changes only what changed. An in-memory store starts empty, so its first sync ingests everything. A file that
-cannot be read is listed in `failures()` and keeps what was indexed for it before. To sync two directories into one
-store, give each its own source with `sync(path, sourceId)`; otherwise each sync deletes the other's documents.
+A SQLite store records what each sync indexed in a third file beside its two (`docs-registry.db`), and a PostgreSQL
+store in a third table, so a sync after a restart changes only what changed. An in-memory store starts empty, so its
+first sync ingests everything. A file that cannot be read is listed in `failures()` and keeps what was indexed for it
+before. To sync two directories into one store, give each its own source with `sync(path, sourceId)`; otherwise each
+sync deletes the other's documents.
 
 ## Ask a question
 
@@ -175,6 +176,17 @@ question asked. `llmQuestionCondenser(client)` asks a model to rewrite the quest
 enough), with the latest 10 user and assistant messages; a failed call fails the `ask` with that failure's kind, and a
 blank reply searches with the question asked. `questionCondenser((question, history) -> ...)` takes your own function;
 a `null` or blank return searches with the question asked.
+
+## Rewrite the query
+
+Query transformers run before the query is embedded and searched, on both `search` and `ask`. Give the builder your
+own named function, for example `queryTransformer("expand", query -> query.replace("JVM", "Java Virtual Machine"))`,
+or append the built-in rewriter with `llmQueryRewriter(client)` to ask a chat model for a more precise query.
+
+Each transformer receives the result of the previous one, in the order added. A function that returns `null` or a
+blank string leaves its input query unchanged; an exception fails the query (kind `OTHER`). A missing argument
+to either builder method is a failed build of kind `VALIDATION`. With a question condenser, transformers run
+on the condensed question. See [Query Transformers](rag-query-transformers) for the underlying Scala pipeline.
 
 ## Stream an answer
 
@@ -265,6 +277,29 @@ chunks of about `size` characters, each repeating the last `overlap` characters 
 sentence where they can, and a chunk shorter than 100 characters is merged into its neighbour. The defaults are 800
 and 150.
 
+When several processes need the same index, or your data is in PostgreSQL already, `JRag.postgres` keeps it there. The
+server needs the [pgvector extension](vector-store-pgvector). Give it your application's `DataSource`, such as the one
+Spring Boot configures, and a name for the tables:
+
+```java
+JRag shared = JRag.builder()
+    .embeddings(embedder)
+    .llm(client)
+    .store(JRag.postgres(dataSource, "docs"))
+    .build()
+    .get();
+```
+
+It creates the tables it does not find: the vectors in `docs`, the keyword index in `docs_keyword` and what `sync`
+indexed in `docs_registry`. Closing the pipeline leaves your `DataSource` open. Without one, `JRag.postgres(jdbcUrl,
+user, password, "docs")` opens a connection pool that the pipeline closes.
+
+Your `DataSource` needs auto-commit on, which is the default. With it off (in Spring Boot,
+`spring.datasource.hikari.auto-commit=false`), `build()` fails: turn it on, or let the pipeline open a pool of its own.
+
+If several processes start at the same moment and the tables do not exist yet, `build()` can fail in all but one of
+them. Create the tables with one process first, or call `build()` again.
+
 The builder also chooses how documents are split, how the two searches are fused and whether the results are
 reranked:
 
@@ -287,12 +322,13 @@ JRag tuned = JRag.builder()
   reranking API, with the key from `llm4s.rerank.cohere.apiKey` or `COHERE_API_KEY`. A reranker orders
   `candidates(n)` chunks, 20 by default, and keeps the best `topK`.
 
-Postgres and pgvector and GraphRAG are available from Scala (see [Vector store](vector-store)) but not yet from Java.
+Qdrant, Elasticsearch, OpenSearch, Redis and GraphRAG are available from Scala (see [Vector store](vector-store)) but
+not yet from Java.
 
 ## Close it
 
-`JRag` is `AutoCloseable`: closing it releases its store. It does not close the clients it was built with, which may
-serve other pipelines; close those yourself.
+`JRag` is `AutoCloseable`: closing it releases its store. It does not close the clients or the `DataSource` it was built
+with, which may serve other pipelines; close those yourself.
 
 ```java
 try (JRag rag = JRag.builder().embeddings(embedder).llm(client).build().get()) {

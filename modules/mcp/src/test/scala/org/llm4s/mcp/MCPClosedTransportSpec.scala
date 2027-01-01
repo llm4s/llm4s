@@ -274,23 +274,35 @@ class MCPClosedTransportSpec extends AnyFlatSpec with TestTimeLimit with Matcher
       eventually(server.ended.asScala.toSeq shouldBe Seq("s2"))
     }
 
-  /** Runs `meanwhile` while a call of `tool` is being answered on the session `s2`, then has it answered. */
-  private def duringCall(server: SessionServer, tool: ToolFunction[?])(meanwhile: => Unit): Result[Boolean] = {
-    val asked  = new CountDownLatch(1)
-    val answer = new CountDownLatch(1)
-    val got    = new AtomicReference[Option[Boolean]](None)
+  /**
+   * Runs `meanwhile` while a `tools/call` is being answered on the session `s2`, then has it answered. It is sent on
+   * the transport: the client would run the handshake again first (#4433).
+   */
+  private def duringCall(server: SessionServer, client: MCPClientImpl)(meanwhile: => Unit): Result[Boolean] = {
+    val transport = client.transport.getOrElse(fail("no transport"))
+    val request   = JsonRpcRequest("2.0", "during", "tools/call", Some(ujson.Obj("name" -> "echo")))
+    val asked     = new CountDownLatch(1)
+    val answer    = new CountDownLatch(1)
+    val got       = new AtomicReference[Option[Boolean]](None)
     server.beforeResult = () => { asked.countDown(); answer.await(8, TimeUnit.SECONDS): Unit }
-    val call = Thread.ofPlatform().start(() => got.set(Some(tool.execute(ujson.Obj()) == Right(ujson.Str("pong")))))
+    val call = Thread.ofPlatform().start(() => got.set(Some(transport.sendRequest(request).isRight)))
     asked.await(5, TimeUnit.SECONDS) shouldBe true
     Using.resource(new AutoCloseable { def close(): Unit = answer.countDown() })(_ => meanwhile)
     call.join(8000)
     got.get.toRight(SimpleError("the call is still running"))
   }
 
+  it should "not be used for the next call, which runs the handshake again (#4433)" in
+    withUnfinishedHandshake { (server, _, tool) =>
+      tool.execute(ujson.Obj()) shouldBe Right(ujson.Str("pong"))
+      server.opened.get shouldBe 3
+      eventually(server.ended.asScala.toSeq shouldBe Seq("s2"))
+    }
+
   // a server stops the calls on a session that it is asked to end
   it should "not be ended while a call is still running on it, and be then" in
-    withUnfinishedHandshake { (server, client, tool) =>
-      duringCall(server, tool) {
+    withUnfinishedHandshake { (server, client, _) =>
+      duringCall(server, client) {
         client.initialize() shouldBe Right(())
         server.opened.get shouldBe 3
         server.ended.asScala shouldBe empty
@@ -299,8 +311,8 @@ class MCPClosedTransportSpec extends AnyFlatSpec with TestTimeLimit with Matcher
     }
 
   it should "be ended with the client, though a call is still running on it" in
-    withUnfinishedHandshake { (server, client, tool) =>
-      duringCall(server, tool) {
+    withUnfinishedHandshake { (server, client, _) =>
+      duringCall(server, client) {
         client.initialize() shouldBe Right(())
         client.close()
         server.ended.asScala.toSet shouldBe Set("s2", "s3")
@@ -442,7 +454,7 @@ class MCPClosedTransportSpec extends AnyFlatSpec with TestTimeLimit with Matcher
     server.ended.asScala.toSeq shouldBe Seq("s2")
   }
 
-  // the first call's recovery fails, and the second is on its way when the client is initialised again
+  // while the call is on its way another's recovery fails, and then the client is initialised again
   "A call that lost its session before the client was initialised again" should "use the new session, not open another" in
     withSessionServer { (server, url) =>
       withClient(MCPServerConfig.streamableHTTP("http", url, 10.seconds)) { client =>
@@ -456,15 +468,14 @@ class MCPClosedTransportSpec extends AnyFlatSpec with TestTimeLimit with Matcher
               calls.incrementAndGet() match {
                 case 1 =>
                   server.down = true
-                  Left(MCPSessionLost.Expired)
-                case 2 =>
+                  tool.execute(ujson.Obj()).isLeft shouldBe true
                   server.down = false
                   client.initialize().isRight shouldBe true
                   Left(MCPSessionLost.Expired)
+                case 2 => Left(MCPSessionLost.Expired)
                 case _ => real.sendRequest(request)
               }
         })
-        tool.execute(ujson.Obj()).isLeft shouldBe true
         tool.execute(ujson.Obj()) shouldBe Right(ujson.Str("pong"))
         server.opened.get shouldBe 2 // the first session and the second: a third would leave that one open
       }

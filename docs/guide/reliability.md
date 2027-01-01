@@ -278,6 +278,14 @@ RetryPolicy.exponentialBackoff(
 )
 // Delays: 1s, 2s, 4s, 8s, 16s, 32s...
 
+// Exponential backoff with jitter: up to half of each delay is random
+RetryPolicy.exponentialBackoff(
+  maxAttempts = 3,
+  baseDelay = 1.second,
+  jitter = 0.5
+)
+// Delays: 0.5-1s, 1-2s, 2-4s...
+
 // Linear backoff: n * baseDelay
 RetryPolicy.linearBackoff(
   maxAttempts = 3,
@@ -312,6 +320,13 @@ RetryPolicy.custom(
   }
 )
 ```
+
+Without jitter, clients that failed at the same moment, in a provider outage for example, all retry at the same moment
+too. `jitter` is the fraction of each backoff delay that is random, from `0.0` (the default: exact delays) to `1.0`
+(anywhere from zero to the full delay), with the same meaning as `ToolRetryPolicy`'s below. A jittered wait is never
+longer than the exact one. A delay the provider asked for with `Retry-After`, and the 30-second default for a rate limit
+without one, are never shortened. A `jitter` outside that range is a `ValidationError` from every call, like the other
+invalid settings.
 
 ## Tool Call Timeouts and Retries
 
@@ -1069,7 +1084,7 @@ sealed trait RetryPolicy {
 ```
 
 **Factory Methods:**
-- `RetryPolicy.exponentialBackoff(...)` - 2^n * baseDelay
+- `RetryPolicy.exponentialBackoff(...)` - 2^n * baseDelay, with optional `jitter`
 - `RetryPolicy.linearBackoff(...)` - n * baseDelay
 - `RetryPolicy.fixedDelay(...)` - constant delay
 - `RetryPolicy.noRetry` - Fail immediately

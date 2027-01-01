@@ -49,6 +49,19 @@ class SQLiteNonPositiveLimitSpec extends AnyFlatSpec with Matchers with EitherVa
     index.search("hello", topK = 1).value should have size 1
   }
 
+  "SQLiteVectorStore.search" should "return no results for a topK of zero or less" in withStore { store =>
+    store.search(Array(1.0f, 0.0f), topK = -1) shouldBe Right(Seq.empty)
+    store.search(Array(1.0f, 0.0f), topK = 0) shouldBe Right(Seq.empty)
+  }
+
+  it should "still report dimension mismatch for a topK of zero or less" in withStore { store =>
+    val queryVector = Array(1.0f)
+    val error       = store.search(queryVector, topK = 1).left.value.formatted
+    error should include("Dimension mismatch")
+    store.search(queryVector, topK = -1).left.value.formatted shouldBe error
+    store.search(queryVector, topK = 0).left.value.formatted shouldBe error
+  }
+
   "SQLiteVectorStore.list" should "return no records for a limit of zero or less" in withStore { store =>
     store.list(limit = -1, offset = 0).value shouldBe empty
     store.list(limit = 0, offset = 0).value shouldBe empty

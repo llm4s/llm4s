@@ -20,7 +20,6 @@ object Versions {
   // Apache-2.0. Only llm4s-schema-iron (#2294). Pinned: Iron 3.4 and later are built with Scala 3.9, whose TASTy the
   // 3.7 compiler cannot read; 3.3.x is built with Scala 3.3 LTS.
   val iron     = "3.3.2"
-  val fansi    = "0.5.1"
   val ox       = "1.0.9"
   val postgres = "42.7.11"
   val sqlite   = "3.53.2.0"
@@ -56,21 +55,22 @@ object Versions {
   // NOTE: cask 0.11.x is available but 0.x minor bumps can be breaking; held for review.
   val cask = "0.10.2"
 
-  // cats-effect + fs2
-  val catsEffect = "3.5.7"
-  val fs2        = "3.11.0"
+  // cats-effect + fs2. llm4s-effect publishes both, so they are the floor its users resolve: raise them only in a
+  // minor release, with a migration note (#4606). fs2 3.13.0 needs cats-effect 3.7.0 or later.
+  val catsEffect = "3.7.1"
+  val fs2        = "3.13.0"
 
-  // Only llm4s-vectorstore-skunk (#4520). The 0.6 line, which is on cats-effect 3.5.
-  val skunk = "0.6.4"
+  // Only llm4s-vectorstore-skunk (#4520). Skunk 1.0 needs cats-effect 3.7 and fs2 3.13.
+  val skunk = "1.0.0"
 
   // doobie, Test scope in the unpublished samples only, for the compiled doobie snippet of docs/guide/vector-store-pgvector.md
-  // (#2300). 1.0.0-RC5 is the last release built on the cats-effect above and on HikariCP 5.1.0 (RC8 takes HikariCP 6).
+  // (#2300). Held because RC8 takes HikariCP 6, not the 5.1.0 above.
   val doobie = "1.0.0-RC5"
 
   // Test frameworks other than ScalaTest, Test scope in the unpublished samples only: the tested examples of
-  // docs/guide/testing-with-the-testkit.md (#2335). Each is the last release built on the cats-effect above:
-  // munit-cats-effect 2.0.0 (2.1.0 needs cats-effect 3.6) on MUnit 1.0.0, and weaver 0.8.4, the last release under
-  // `com.disneystreaming` (from 0.9.0 it is `org.typelevel`, on cats-effect 3.6; its API is the same).
+  // docs/guide/testing-with-the-testkit.md (#2335). Built on cats-effect 3.5, which runs on the version above:
+  // munit-cats-effect 2.0.0 on MUnit 1.0.0, and weaver 0.8.4, the last release under `com.disneystreaming` (from 0.9.0
+  // it is `org.typelevel`; its API is the same).
   val munit           = "1.0.0"
   val munitCatsEffect = "2.0.0"
   val weaver          = "0.8.4"
@@ -78,18 +78,17 @@ object Versions {
   // `zio` below), since zio-test's macros must match the zio they run with.
   val zioTestSamples = "2.1.26"
   // docs/getting-started/configuration-in-code.md's ciris and zio-config examples (#2340), samples' Test scope only.
-  // ciris 3.7.0 is the last release on cats-effect 3.5 (3.8.0 needs 3.6); zio-config 4.0.8 is built on the zio
-  // 2.1.26 above.
+  // zio-config 4.0.8 is built on the zio 2.1.26 above.
   val ciris     = "3.7.0"
   val zioConfig = "4.0.8"
 
-  // http4s, for the unpublished reference app in modules/examples-http (#1459) only. 0.23.30 is built on the
-  // cats-effect and fs2 versions above.
+  // http4s, for the unpublished reference app in modules/examples-http (#1459) only. 0.23.30 is built on
+  // cats-effect 3.5 and runs on the version above.
   val http4s = "0.23.30"
 
   // Tapir (Apache 2.0), for the unpublished reference app in modules/examples-http (#1459) and for llm4s-tapir
-  // (#2299), whose tapir-core needs none of these. 1.11.20 is the last release built on the cats-effect, fs2 and
-  // http4s versions above (1.11.21 needs cats-effect 3.6); its Swagger UI bundle brings tapir-openapi-docs,
+  // (#2299), whose tapir-core needs none of these. 1.11.20 is built on cats-effect 3.5 and runs on the version above;
+  // its Swagger UI bundle brings tapir-openapi-docs,
   // sttp-apispec's YAML writer (circe, circe-yaml) and the swagger-ui webjar.
   val tapir = "1.11.20"
   // sttp client 3 (Apache 2.0), for llm4s-tapir: the version tapir-sttp-client 1.11.20 is built on.
@@ -100,10 +99,18 @@ object Versions {
   // ZIO
   val zio = "2.1.16"
 
-  // ZIO HTTP, for the unpublished reference app in modules/examples-http (#1459) only. 3.2.0 is the last release
-  // built on the zio version above (3.3.0 needs 2.1.17); it brings Netty 4.1 and zio-schema, which no published
-  // module resolves.
+  // ZIO HTTP, for the published llm4s-zio-http module (#4518) and the unpublished reference app in
+  // modules/examples-http (#1459). 3.2.0 is the last release
+  // built on the zio version above (3.3.0 needs 2.1.17); it brings Netty 4.1 and zio-schema, and `llm4s-zio-http`
+  // publishes both, with the Netty artifacts it needs at the fixed version below.
   val zioHttp = "3.2.0"
+
+  // Netty, for the published llm4s-zio-http module (#4518): zio-http 3.2.0 brings 4.1.119, which the dependency scan
+  // reports three HIGH advisories for (GHSA-f6hv-jmp6-3vwv, GHSA-pwqr-wmgm-9rr8, GHSA-57rv-r2g8-2cj3, all fixed in
+  // 4.1.133). The rest of the build already resolves 4.1.135 through the AWS SDK. `llm4s-zio-http` declares these as
+  // its own dependencies rather than overriding them, so its published POM carries 4.1.135 and its users get the fixed
+  // line too; an override would only fix this build.
+  val nettyForZioHttp = "4.1.135.Final"
 
   // Apache Pekko (Apache-2.0). 1.7.1 is the latest stable line; its class files are version 52 (Java 8), apart from 39
   // classes of version 55 (Java 11) for the JDK 9+ Flow converters and fork-join pool, so it does not raise the JDK floor.
@@ -127,8 +134,8 @@ object Versions {
   val jsoniterScala = "2.42.2"
 
   // fs2-kafka (Apache-2.0), for docs/guide/kafka.md (#2297): compile scope in the unpublished samples and test scope
-  // in modules/it only. 3.7.0 is the last release built on the cats-effect and fs2 versions above (3.8.0 needs
-  // cats-effect 3.6). kafka-clients (Apache-2.0) is pinned to 3.9.1 over the 3.9.0 it brings, for CVE-2025-27817.
+  // in modules/it only. 3.7.0 is built on cats-effect 3.5 and runs on the version above.
+  // kafka-clients (Apache-2.0) is pinned to 3.9.1 over the 3.9.0 it brings, for CVE-2025-27817.
   val fs2Kafka     = "3.7.0"
   val kafkaClients = "3.9.1"
 
@@ -204,7 +211,6 @@ object Deps {
   val scalatestplusScalacheck = "org.scalatestplus" %% "scalacheck-1-18"       % Versions.scalatestplusScalacheck
   // Only the annotations and assertions, so the Java guide's JUnit 5 example compiles; ScalaTest runs it (#1497)
   val junitJupiterApi = "org.junit.jupiter" % "junit-jupiter-api" % Versions.junitJupiter
-  val fansi           = "com.lihaoyi"      %% "fansi"             % Versions.fansi
   // llm4s-reactor (#1492): the Flux adapter over the Java facade's Flow.Publisher, and StepVerifier for its specs
   val reactorCore = "io.projectreactor" % "reactor-core" % Versions.reactor
   val reactorTest = "io.projectreactor" % "reactor-test" % Versions.reactor
@@ -266,8 +272,26 @@ object Deps {
   // llm4s-sttp (#2341): the provider clients' transport over an sttp 4 synchronous backend.
   val sttpClient4 = "com.softwaremill.sttp.client4" %% "core" % Versions.sttpClient4
 
-  // ZIO HTTP (unpublished modules/examples-http only; see Versions)
+  // ZIO HTTP (llm4s-zio-http and the unpublished modules/examples-http; see Versions)
   val zioHttp = "dev.zio" %% "zio-http" % Versions.zioHttp
+
+  /** Every Netty artifact zio-http resolves, at the version the rest of the build uses; see Versions.nettyForZioHttp. */
+  val nettyForZioHttp: Seq[ModuleID] = Seq(
+    "netty-buffer",
+    "netty-codec",
+    "netty-codec-dns",
+    "netty-codec-http",
+    "netty-codec-http2",
+    "netty-common",
+    "netty-handler",
+    "netty-handler-proxy",
+    "netty-resolver",
+    "netty-resolver-dns",
+    "netty-transport",
+    "netty-transport-native-epoll",
+    "netty-transport-native-kqueue",
+    "netty-transport-native-unix-common"
+  ).map(name => "io.netty" % name % Versions.nettyForZioHttp)
 
   // Play Framework (unpublished modules/examples-http only; see Versions). Guice wiring and the Pekko HTTP server,
   // without the sbt plugin: the app routes with SIRD and starts its server itself. `play-test` is Test only.

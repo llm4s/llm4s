@@ -3,12 +3,13 @@ package org.llm4s.vectorstore
 import cats.effect.{ IO, Resource }
 import cats.effect.unsafe.implicits.global
 import cats.syntax.all.*
-import natchez.Trace.Implicits.noop
 import org.llm4s.it.tags.Docker
 import org.llm4s.vectorstore.skunk.SkunkVectorStore
 import org.llm4s.vectorstore.testkit.VectorStoreContract
 import org.scalatest.funsuite.AnyFunSuite
 import org.scalatest.matchers.should.Matchers
+import org.typelevel.otel4s.metrics.Meter
+import org.typelevel.otel4s.trace.Tracer
 import _root_.skunk.Session
 
 import java.net.URI
@@ -18,15 +19,16 @@ import scala.concurrent.duration.*
 private object SkunkPools {
   val closers = new ConcurrentHashMap[VectorStore, IO[Unit]]()
   def open(url: String, max: Int): Resource[IO, Resource[IO, Session[IO]]] = {
-    val uri = URI.create(url.stripPrefix("jdbc:"))
-    Session.pooled[IO](
-      host = uri.getHost,
-      port = if (uri.getPort < 0) 5432 else uri.getPort,
-      user = PgContractTables.user,
-      database = uri.getPath.stripPrefix("/"),
-      password = Some(PgContractTables.password.reveal),
-      max = max
-    )
+    given Meter[IO]  = Meter.noop[IO]
+    given Tracer[IO] = Tracer.noop[IO]
+    val uri          = URI.create(url.stripPrefix("jdbc:"))
+    Session
+      .Builder[IO]
+      .withHost(uri.getHost)
+      .withPort(if (uri.getPort < 0) 5432 else uri.getPort)
+      .withUserAndPassword(PgContractTables.user, PgContractTables.password.reveal)
+      .withDatabase(uri.getPath.stripPrefix("/"))
+      .pooled(max)
   }
 }
 
@@ -116,6 +118,20 @@ class SkunkPgCompatibilitySpec extends AnyFunSuite with Matchers {
         count   <- store.count(None)
       } yield {
         written.isLeft shouldBe true
+        count shouldBe Right(0L)
+      }
+    }
+  }
+
+  test("an over-limit filter returns a short error and the session stays usable") {
+    withStores(1) { (_, store) =>
+      val filter = MetadataFilter.In("k", (1 to Short.MaxValue.toInt).map(_.toString).toSet)
+      for {
+        result <- store.count(Some(filter))
+        count  <- store.count(None)
+      } yield {
+        result.fold(_.message, _ => fail("Expected the parameter limit to fail")) shouldBe
+          "Processing failed during skunk-vector-store: Failed to count: Statement has more than 32767 parameters."
         count shouldBe Right(0L)
       }
     }

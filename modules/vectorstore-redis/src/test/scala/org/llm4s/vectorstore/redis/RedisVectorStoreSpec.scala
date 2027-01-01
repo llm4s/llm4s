@@ -124,6 +124,43 @@ class RedisVectorStoreSpec extends AnyFlatSpec with Matchers with EitherValues {
     )
   }
 
+  it should "create the index with HNSW m and efConstruction when both are configured" in {
+    val (fake, store) = fresh(RedisConfig(m = Some(24), efConstruction = Some(256)))
+    store.upsert(rec1) shouldBe Right(())
+
+    fake.named("FT.CREATE").head.takeRight(14) shouldBe Seq(
+      "embedding",
+      "VECTOR",
+      "HNSW",
+      "10",
+      "TYPE",
+      "FLOAT32",
+      "DIM",
+      "3",
+      "DISTANCE_METRIC",
+      "COSINE",
+      "M",
+      "24",
+      "EF_CONSTRUCTION",
+      "256"
+    )
+  }
+
+  it should "append only the set HNSW attribute when just one of m or efConstruction is configured" in {
+    Seq(
+      (RedisConfig(m = Some(24)), Seq("M", "24")),
+      (RedisConfig(efConstruction = Some(256)), Seq("EF_CONSTRUCTION", "256"))
+    ).foreach { case (config, expectedAttr) =>
+      val (fake, store) = fresh(config)
+      store.upsert(rec1) shouldBe Right(())
+
+      fake.named("FT.CREATE").head.takeRight(12) shouldBe (
+        Seq("embedding", "VECTOR", "HNSW", "8", "TYPE", "FLOAT32", "DIM", "3", "DISTANCE_METRIC", "COSINE") ++
+          expectedAttr
+      )
+    }
+  }
+
   it should "create the index with the configured dimensions, algorithm, metric, index and prefix" in {
     val config = RedisConfig(
       index = "docs",
@@ -143,19 +180,20 @@ class RedisVectorStoreSpec extends AnyFlatSpec with Matchers with EitherValues {
     fake.named("HSET").head(1) shouldBe "v:a"
   }
 
-  it should "write each record as a DEL and an HSET of every field, in one pipeline" in {
+  it should "write each record as one HSET of every field, in one pipeline (#4437)" in {
     val (fake, store) = fresh()
     store.upsertBatch(Seq(rec1, rec2)) shouldBe Right(())
 
     fake.pipelines shouldBe 1
-    fake.names.drop(2) shouldBe Seq("DEL", "HSET", "DEL", "HSET")
-    fake.named("DEL").map(_.tail) shouldBe Seq(Seq("llm4s-vectors:doc-1"), Seq("llm4s-vectors:doc-2"))
+    // a DEL first would let a reader find the record gone, and a lost connection leave it so
+    fake.names.drop(2) shouldBe Seq("HSET", "HSET")
 
     val hset   = fake.named("HSET").head
     val fields = hset.drop(2).grouped(2).map(p => p.head -> p(1)).toMap
     hset(1) shouldBe "llm4s-vectors:doc-1"
     fields("id") shouldBe "doc-1"
     fields("content") shouldBe "hello"
+    fields("has_content") shouldBe "1"
     ujson.read(fields("metadata")) shouldBe ujson.Obj("lang" -> "en", "path" -> "/a")
     fields("meta_tags") shouldBe s"${entryTag("lang", "en")},${entryTag("path", "/a")}"
     fields("meta_keys") shouldBe s"${keyTag("lang")},${keyTag("path")}"
@@ -166,9 +204,29 @@ class RedisVectorStoreSpec extends AnyFlatSpec with Matchers with EitherValues {
     rawHset(idx + 1) shouldBe vectorBytes(rec1.embedding)
 
     val second = fake.named("HSET")(1).drop(2).grouped(2).map(p => p.head -> p(1)).toMap
-    second.keySet should not contain "content"
+    // the same fields without content, so that nothing of an older record with this ID is left
+    second.keySet shouldBe fields.keySet
+    second("content") shouldBe ""
+    second("has_content") shouldBe "0"
     second("meta_tags") shouldBe ""
     second("seq").toLong should be > fields("seq").toLong
+  }
+
+  it should "write a large batch in pipelines of at most 500 records, each record whole and in order (#4425)" in {
+    val (fake, store) = fresh()
+    val ids           = (1 to 1001).map(i => s"doc-$i")
+    store.upsertBatch(ids.map(id => rec1.copy(id = id))) shouldBe Right(())
+    fake.pipelineSizes shouldBe Seq(500, 500, 1)
+    fake.named("HSET").map(_(1)) shouldBe ids.map(id => s"llm4s-vectors:$id")
+    fake.names.drop(2).toSet shouldBe Set("HSET")
+  }
+
+  it should "send no more of a large batch after a pipeline that fails (#4425)" in {
+    val refused       = RedisReply.Error("OOM command not allowed")
+    val (fake, store) = fresh()
+    fake.respond { case Seq("HSET", "llm4s-vectors:doc-501", _*) => refused }
+    store.upsertBatch((1 to 1001).map(i => rec1.copy(id = s"doc-$i"))).left.value.message should include("OOM")
+    fake.pipelineSizes shouldBe Seq(500, 500)
   }
 
   it should "ask for the index on every write, and create it again once another process has dropped it (#3025)" in {
@@ -323,6 +381,8 @@ class RedisVectorStoreSpec extends AnyFlatSpec with Matchers with EitherValues {
       "LIMIT",
       "0",
       "1000",
+      "TIMEOUT",
+      "0",
       "DIALECT",
       "2"
     )
@@ -417,9 +477,10 @@ class RedisVectorStoreSpec extends AnyFlatSpec with Matchers with EitherValues {
       "BLOB",
       sent(8),
       "RETURN",
-      "5",
+      "6",
       "id",
       "content",
+      "has_content",
       "metadata",
       "embedding",
       "__vector_distance",
@@ -500,6 +561,20 @@ class RedisVectorStoreSpec extends AnyFlatSpec with Matchers with EitherValues {
     fake.commands shouldBe Seq(Seq("HGETALL", "llm4s-vectors:doc-1"), Seq("HGETALL", "llm4s-vectors:nope"))
   }
 
+  it should "tell a record without content from one whose content is empty, also in a hash of an older version (#4437)" in {
+    def contentOf(more: (String, String)*): Option[String] = {
+      val hash = recordFields("doc-1", rec1.embedding) ++ more.map { case (k, v) => k -> RedisReply.str(v) }
+      val read = storeWith(new FakeRedis().enqueue("HGETALL", fields(hash*))).get("doc-1").value
+      read.fold[Option[String]](fail("no record"))(_.content)
+    }
+    contentOf("content" -> "", "has_content" -> "0") shouldBe None
+    contentOf("content" -> "", "has_content" -> "1") shouldBe Some("")
+    contentOf("content" -> "hello", "has_content" -> "1") shouldBe Some("hello")
+    // before `has_content`, a record without content had no `content` field
+    contentOf() shouldBe None
+    contentOf("content" -> "hello") shouldBe Some("hello")
+  }
+
   it should "read a hash written by something else as best it can" in {
     val fake = new FakeRedis().enqueue(
       "HGETALL",
@@ -537,6 +612,17 @@ class RedisVectorStoreSpec extends AnyFlatSpec with Matchers with EitherValues {
     fake.pipelines shouldBe 1
   }
 
+  it should "get a large batch in pipelines of at most 500 ids, in order (#4425)" in {
+    val (fake, store) = fresh()
+    val ids           = (1 to 1001).map(i => s"doc-$i")
+    fake.respond {
+      case Seq("HGETALL", key) if key != "llm4s-vectors:doc-700" =>
+        fields(recordFields(key.stripPrefix("llm4s-vectors:"), rec1.embedding)*)
+    }
+    store.getBatch(ids).value.map(_.id) shouldBe ids.filterNot(_ == "doc-700")
+    fake.pipelineSizes shouldBe Seq(500, 500, 1)
+  }
+
   it should "report a batch get the server refuses" in {
     val fake = new FakeRedis().enqueue("HGETALL", RedisReply.Error("WRONGTYPE"))
     processingMessage(storeWith(fake).getBatch(Seq("a"))) should include("WRONGTYPE")
@@ -546,14 +632,27 @@ class RedisVectorStoreSpec extends AnyFlatSpec with Matchers with EitherValues {
   // Count, list, stats
   // ============================================================
 
+  // A count, list page or delete page must be complete: past the server's query time limit, its default
+  // ON_TIMEOUT return answers with what it found so far and no error, so each is sent with TIMEOUT 0 (#4444).
   it should "count with a filter query" in {
     val fake  = new FakeRedis().enqueue("FT.SEARCH", keys(7), keys(2))
     val store = storeWith(fake)
     store.count() shouldBe Right(7L)
     store.count(Some(MetadataFilter.Equals("lang", "en"))) shouldBe Right(2L)
     fake.named("FT.SEARCH") shouldBe Seq(
-      Seq("FT.SEARCH", "llm4s-vectors", "*", "LIMIT", "0", "0", "DIALECT", "2"),
-      Seq("FT.SEARCH", "llm4s-vectors", s"@meta_tags:{${entryTag("lang", "en")}}", "LIMIT", "0", "0", "DIALECT", "2")
+      Seq("FT.SEARCH", "llm4s-vectors", "*", "LIMIT", "0", "0", "TIMEOUT", "0", "DIALECT", "2"),
+      Seq(
+        "FT.SEARCH",
+        "llm4s-vectors",
+        s"@meta_tags:{${entryTag("lang", "en")}}",
+        "LIMIT",
+        "0",
+        "0",
+        "TIMEOUT",
+        "0",
+        "DIALECT",
+        "2"
+      )
     )
   }
 
@@ -587,14 +686,17 @@ class RedisVectorStoreSpec extends AnyFlatSpec with Matchers with EitherValues {
       "seq",
       "ASC",
       "RETURN",
-      "4",
+      "5",
       "id",
       "content",
+      "has_content",
       "metadata",
       "embedding",
       "LIMIT",
       "2",
       "1",
+      "TIMEOUT",
+      "0",
       "DIALECT",
       "2"
     )

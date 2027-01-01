@@ -21,6 +21,9 @@ import scala.concurrent.duration._
  */
 class TimedOutEffectSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
 
+  /** Ends the call that hangs. The healthy retry has it too, so it leaves room for a slow machine. */
+  private val HangLimit = 2.seconds
+
   private def results(result: AgentResult): Vector[String] = result.messages.collect { case t: ToolMessage =>
     t.content
   }.toVector
@@ -51,7 +54,7 @@ class TimedOutEffectSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
 
   "An unverifiable effect that timed out after it ran" should "be refused, not run again, when the call is retried" in {
     val applied = new AtomicInteger()
-    val tool = AgentTool(SpecTools.spec("effect").withTimeout(200.millis)) { (_, context) =>
+    val tool = AgentTool(SpecTools.spec("effect").withTimeout(HangLimit)) { (_, context) =>
       outcome(ReplayGuard.unverifiable[Int](context.run, context.effectKey("log.append", "log"), idempotent = false) {
         val n = applied.incrementAndGet()
         Thread.sleep(60_000) // the effect landed, then the call hangs past its timeout
@@ -66,7 +69,7 @@ class TimedOutEffectSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
 
   "An unverifiable idempotent effect that timed out" should "run again when the call is retried" in {
     val applied = new AtomicInteger()
-    val tool = AgentTool(SpecTools.spec("effect").withTimeout(200.millis)) { (_, context) =>
+    val tool = AgentTool(SpecTools.spec("effect").withTimeout(HangLimit)) { (_, context) =>
       outcome(ReplayGuard.unverifiable[Int](context.run, context.effectKey("flag.set", "flag"), idempotent = true) {
         val n = applied.incrementAndGet()
         if n == 1 then Thread.sleep(60_000)
@@ -79,7 +82,7 @@ class TimedOutEffectSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
   "A verifiable effect that timed out after it landed" should "replay its presumed outcome when the call is retried" in {
     val cell    = new AtomicReference("text")
     val applied = new AtomicInteger()
-    val tool = AgentTool(SpecTools.spec("effect").withTimeout(200.millis)) { (_, context) =>
+    val tool = AgentTool(SpecTools.spec("effect").withTimeout(HangLimit)) { (_, context) =>
       outcome(
         ReplayGuard.verifiable[String](context.run, context.effectKey("text.append", "cell"))(
           Right(StateCheck.of(cell.get))
@@ -104,7 +107,7 @@ class TimedOutEffectSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
   "A verifiable effect that timed out before it landed" should "run when the call is retried" in {
     val cell    = new AtomicReference("text")
     val entered = new AtomicInteger()
-    val tool = AgentTool(SpecTools.spec("effect").withTimeout(200.millis)) { (_, context) =>
+    val tool = AgentTool(SpecTools.spec("effect").withTimeout(HangLimit)) { (_, context) =>
       outcome(
         ReplayGuard.verifiable[String](context.run, context.effectKey("text.append", "cell"))(
           Right(StateCheck.of(cell.get))

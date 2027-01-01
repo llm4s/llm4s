@@ -119,6 +119,16 @@ def drawWithStability(apiKey: String): Either[org.llm4s.error.LLMError, Generate
   } yield image
 ```
 
+**Editing.** `editImage` posts a multipart form to Stability's v1 `image-to-image` endpoint when no mask is supplied,
+or to `image-to-image/masking` with `mask_source=MASK_IMAGE_WHITE` when a mask is supplied (white mask areas are
+redrawn, matching the other clients). Source and mask dimensions must match, and the output size cannot be changed
+(`ImageSize.Auto` keeps the source image's size; passing any other `ImageEditOptions.size` different from the source
+image is refused before any request is sent).
+Use `ProviderImageEditOptions.StabilityAI(imageStrength = Some(0.35))` to control how closely an unmasked edit adheres
+to the source image (`0.0` to `1.0`; omitted lets Stability use its default). `imageStrength` applies to unmasked
+edits only and cannot be combined with a mask. Errors and `{"artifacts": [...]}` responses follow the same rules as
+generation.
+
 ---
 
 ## Hugging Face

@@ -1025,6 +1025,11 @@ Run the containerized runner with locked sandbox:
    on its handshake ([Who can reach the runner](#who-can-reach-the-runner)).
    On Windows with Docker Desktop, use a path Docker can mount (e.g. `C:\Users\you\workspace` or `//c/Users/you/workspace` depending on your setup).
 
+## Example: An Agent That Fixes a Scala Project
+
+[A Scala coding agent](../guide/agents/coding-agent) works in this sandbox: it compiles a project with Scala CLI, edits it
+with your approval and runs its tests. The guide has the image to build and a recorded run.
+
 ## Phased Implementation Plan
 
 ### Phase 1: Config + docs + sample ✓

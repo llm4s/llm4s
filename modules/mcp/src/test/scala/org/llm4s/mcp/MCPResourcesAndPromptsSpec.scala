@@ -509,6 +509,17 @@ class MCPResourcesAndPromptsSpec extends AnyFlatSpec with Matchers with EitherVa
     }
   }
 
+  it should "accept a text block whose text is empty" in {
+    val messages = ujson.Obj(
+      "messages" -> ujson.Arr(
+        ujson.Obj("role" -> "user", "content"      -> ujson.Obj("type" -> "text", "text" -> "")),
+        ujson.Obj("role" -> "assistant", "content" -> ujson.Obj("type" -> "text", "text" -> ""))
+      )
+    )
+    clientOver(new Scripted(both, answer(_, messages))).getPrompt("empty", Map.empty).value.messages shouldBe
+      Seq(UserMessage(Vector(ContentPart.Text(""))), AssistantMessage(""))
+  }
+
   it should "refuse a message whose role is neither user nor assistant" in {
     val transport = new Scripted(
       both,

@@ -45,7 +45,15 @@ sealed trait ImageGenerationError extends LLMError {
 }
 
 case class ImageAuthenticationError(message: String) extends ImageGenerationError
-case class ImageRateLimitError(message: String) extends ImageGenerationError {
+
+/**
+ * The provider refused the call because of a rate limit (HTTP 429).
+ *
+ * @param retryAfter the delay the provider asked for in its `Retry-After` header, which the retry policies wait instead
+ *                   of their own backoff; `None` when it sent none, or one that cannot be read
+ */
+case class ImageRateLimitError(message: String, override val retryAfter: Option[FiniteDuration] = None)
+    extends ImageGenerationError {
   override def isRetryable: Boolean = true
 }
 
@@ -187,6 +195,16 @@ object ProviderImageEditOptions {
   ) extends ProviderImageEditOptions
   case class StableDiffusion(
     denoisingStrength: Option[Double] = None
+  ) extends ProviderImageEditOptions
+
+  /**
+   * Stability AI edit options.
+   *
+   * @param imageStrength How closely an unmasked edit adheres to the source image (`0.0` to `1.0`).
+   *                      Applies to unmasked edits only and cannot be combined with a mask.
+   */
+  case class StabilityAI(
+    imageStrength: Option[Double] = None
   ) extends ProviderImageEditOptions
 }
 

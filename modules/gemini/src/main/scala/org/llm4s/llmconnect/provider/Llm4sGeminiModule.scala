@@ -1,11 +1,12 @@
 package org.llm4s.llmconnect.provider
 
 import org.llm4s.annotation.Stable
-import org.llm4s.llmconnect.spi.{ Llm4sProviderModule, ProviderDescriptor }
+import org.llm4s.llmconnect.spi.{ EmbeddingProviderDescriptor, Llm4sProviderModule, ProviderDescriptor }
 
 /**
  * Registers `llm4s-gemini`'s providers: the Google Gemini API (id `gemini`,
- * alias `google`) and Google Cloud Vertex AI (id `vertexai`, alias `vertex`).
+ * alias `google`) and Google Cloud Vertex AI (id `vertexai`, alias `vertex`),
+ * plus Vertex AI text embeddings (id `vertexai`, alias `vertex`).
  *
  * Vertex AI ships here rather than in a module of its own because it only
  * calls Google's `publishers/google` (Gemini) models, in the same JSON format
@@ -29,4 +30,5 @@ import org.llm4s.llmconnect.spi.{ Llm4sProviderModule, ProviderDescriptor }
  */
 @Stable
 final class Llm4sGeminiModule extends Llm4sProviderModule:
-  override def providers: Seq[ProviderDescriptor] = Seq(GeminiProvider, VertexAIProvider)
+  override def providers: Seq[ProviderDescriptor]                   = Seq(GeminiProvider, VertexAIProvider)
+  override def embeddingProviders: Seq[EmbeddingProviderDescriptor] = Seq(VertexAIEmbeddingProvider)

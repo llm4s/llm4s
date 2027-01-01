@@ -1,7 +1,7 @@
 package org.llm4s.config
 
 import org.llm4s.llmconnect.config.OpenTelemetryConfig
-import org.llm4s.trace.TracingMode
+import org.llm4s.trace.{ Tracing, TracingMode }
 import org.scalatest.EitherValues
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
@@ -37,6 +37,14 @@ class OpenTelemetryTracingConfigSpec extends AnyWordSpec with Matchers with Eith
       )
 
       otel("", env) shouldBe OpenTelemetryConfig("svc-from-env", "http://collector:4317")
+    }
+
+    "export over gRPC unless OTEL_EXPORTER_OTLP_PROTOCOL or the protocol key says otherwise (#4573)" in {
+      val mode = Map("TRACING_MODE" -> "opentelemetry")
+
+      otel("", mode).protocol shouldBe "grpc"
+      otel("", mode + ("OTEL_EXPORTER_OTLP_PROTOCOL" -> "http/protobuf")).protocol shouldBe "http/protobuf"
+      otel("llm4s.tracing.opentelemetry.protocol = \"http/protobuf\"", mode).protocol shouldBe "http/protobuf"
     }
 
     "leave content capture off, and bind OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT to it (#2275)" in {
@@ -82,6 +90,45 @@ class OpenTelemetryTracingConfigSpec extends AnyWordSpec with Matchers with Eith
       config.serviceName shouldBe "svc-from-env"
       config.endpoint shouldBe "http://collector:4317"
       config.headers shouldBe empty
+    }
+
+    "take the defaults, and start, when OTEL_SERVICE_NAME and OTEL_EXPORTER_OTLP_ENDPOINT are empty (#4478)" in {
+      val env = Map("TRACING_MODE" -> "otel", "OTEL_SERVICE_NAME" -> "", "OTEL_EXPORTER_OTLP_ENDPOINT" -> "")
+
+      otel("", env) shouldBe OpenTelemetryConfig()
+      Tracing.fromSettings(TracingConfigLoader.load(ReferenceConfig.withEnv("", env)).value).value.close()
+    }
+  }
+
+  "OpenTelemetryConfig.fromExtras" should {
+
+    def protocolOf(raw: String) = OpenTelemetryConfig.fromExtras(Map("protocol" -> raw)).protocol
+
+    "take the defaults for blank values (#4478)" in {
+      OpenTelemetryConfig.fromExtras(Map("serviceName" -> " ", "endpoint" -> "")) shouldBe OpenTelemetryConfig()
+    }
+
+    "trim a value with surrounding spaces (#4478)" in {
+      OpenTelemetryConfig.fromExtras(
+        Map("serviceName" -> " svc ", "endpoint" -> " http://collector:4317 ")
+      ) shouldBe OpenTelemetryConfig("svc", "http://collector:4317")
+    }
+
+    "read the protocol trimmed and in any case, and default it when absent or blank (#4573)" in {
+      protocolOf("grpc") shouldBe "grpc"
+      protocolOf(" GRPC ") shouldBe "grpc"
+      protocolOf("HTTP/PROTOBUF") shouldBe "http/protobuf"
+      protocolOf(" http/protobuf ") shouldBe "http/protobuf"
+      protocolOf("  ") shouldBe "grpc"
+      OpenTelemetryConfig.fromExtras(Map.empty).protocol shouldBe "grpc"
+    }
+
+    "accept a protocol set in code with surrounding spaces, which no block has trimmed (#4573)" in {
+      OpenTelemetryConfig.checkedProtocol(" GRPC ") shouldBe Right("grpc")
+    }
+
+    "keep an unknown protocol, so that it is refused rather than exported over gRPC" in {
+      protocolOf("http/json") shouldBe "http/json"
     }
   }
 }

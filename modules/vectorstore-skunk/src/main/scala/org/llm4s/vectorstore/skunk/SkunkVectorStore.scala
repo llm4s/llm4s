@@ -25,7 +25,7 @@ import org.llm4s.vectorstore.{
 import _root_.skunk.*
 import _root_.skunk.codec.all.*
 import _root_.skunk.data.{ Arr, Completion }
-import _root_.skunk.exception.PostgresErrorException
+import _root_.skunk.exception.{ PostgresErrorException, SkunkException }
 import _root_.skunk.implicits.*
 import _root_.skunk.util.Origin
 
@@ -283,18 +283,25 @@ final class SkunkVectorStore private (pool: Resource[IO, Session[IO]], val table
 
   /** Errors as values; cancellation is not caught. A server error is named by its code: its details can quote rows. */
   private def attempt[A](action: String)(io: IO[A]): IO[Result[A]] =
-    io.attempt.map(_.left.map {
-      case e: PostgresErrorException => failure(s"Failed to $action: SQLSTATE ${e.code}")
-      case e => failure(s"Failed to $action: ${Redaction.scrubKnown(String.valueOf(e.getMessage))}")
-    })
+    io.attempt.map(_.left.map(SkunkVectorStore.failed(action, _)))
 }
 
 object SkunkVectorStore {
 
+  /** Do not attach the exception as a cause: Skunk's full diagnostic can contain SQL, arguments and source paths. */
+  private def failed(action: String, error: Throwable): ProcessingError = {
+    val details = error match {
+      case e: PostgresErrorException => s"SQLSTATE ${e.code}"
+      case e: SkunkException         => Redaction.scrubKnown(e.message)
+      case e                         => Redaction.scrubKnown(String.valueOf(e.getMessage))
+    }
+    ProcessingError("skunk-vector-store", s"Failed to $action: $details")
+  }
+
   /**
    * A store on `tableName`, creating the table and its indexes if they are missing.
    *
-   * @param pool sessions, such as `Session.pooled(...)` gives; the caller owns it
+   * @param pool sessions, such as `Session.Builder[IO].pooled(...)` gives; the caller owns it
    */
   def create(pool: Resource[IO, Session[IO]], tableName: String = "vectors"): IO[Result[SkunkVectorStore]] =
     SqlIdentifier.validate(tableName, "skunk-vector-store") match {
@@ -310,11 +317,7 @@ object SkunkVectorStore {
           .attempt
           .map(
             _.bimap(
-              e =>
-                ProcessingError(
-                  "skunk-vector-store",
-                  s"Failed to create the table: ${Redaction.scrubKnown(String.valueOf(e.getMessage))}"
-                ),
+              e => failed("create the table", e),
               _ => new SkunkVectorStore(pool, tableName)
             )
           )

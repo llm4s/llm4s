@@ -127,13 +127,13 @@ private[llm4s] object KnownSecrets {
 
   /**
    * Registers, as configured secrets, the value of each header in `headers` with a credential name
-   * (`Redaction.isCredentialName`: `Authorization`, `x-api-key`, ...): the whole value and, for a value with an
-   * auth scheme (`Bearer <token>`, `Basic <b64>`), the credential after the scheme too, since a provider may echo
-   * the token without it.
+   * (`Redaction.isCredentialHeaderName`: `Authorization`, `x-api-key`, `X-Proxy-Token`, ...): the whole value
+   * and, for a value with an auth scheme (`Bearer <token>`, `Basic <b64>`), the credential after the scheme too,
+   * since a provider may echo the token without it.
    */
   def registerHeaders(headers: Iterable[(String, String)]): Unit =
     headers.iterator
-      .collect { case (name, value) if value != null && Redaction.isCredentialName(name) => value.trim }
+      .collect { case (name, value) if value != null && Redaction.isCredentialHeaderName(name) => value.trim }
       .foreach { v =>
         register(v, Kind.Configured)
         v.split("\\s+", 2) match {

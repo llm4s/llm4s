@@ -258,6 +258,7 @@ class A2aTaskSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
     val Vector(q) = interrupts(p)
     q("kind").str shouldBe "question"
     q("question") shouldBe ujson.Obj("prompt" -> "really go?")
+    p("status")("message")("parts")(0)("text").str should endWith("\nreally go?")
     val done =
       task(s.send(userMessage(Seq(answers(q("id").str -> ujson.Obj("ok" -> true))), taskId = Some(p("id").str))))
     answerText(done) shouldBe "confirmed"
@@ -417,4 +418,53 @@ class A2aTaskSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
 
     s.rpcCall("CancelTask", ujson.Obj("id" -> waiting("id")))
     answerText(task(s.send(userMessage(Seq(text("other")))))) shouldBe "b"
+  }
+
+  private def tenant(id: String, user: String = "alice"): A2aScope = A2aScope.Tenant(TenantId(id), Principal(user))
+
+  private def remembered(s: A2aServer, t: ujson.Value, scope: A2aScope): Boolean =
+    s.rpcCall("GetTask", ujson.Obj("id" -> t("id")), scope).obj.contains("result")
+
+  "maxTasksPerTenant" should "forget the tenant's own oldest finished task, whichever principal it belongs to" in {
+    val client = ScriptedLLMClient.of(Seq("a", "b", "c", "d").map(CompletionFixture.simple(_))*)
+    val s      = server(AgentFixture.plain(client), A2aOptions(maxTasksPerTenant = 2))
+    val other  = task(s.send(userMessage(Seq(text("zero"))), tenant("other")))
+    val first  = task(s.send(userMessage(Seq(text("one"))), tenant("acme", "bob")))
+    val second = task(s.send(userMessage(Seq(text("two"))), tenant("acme")))
+    val third  = task(s.send(userMessage(Seq(text("three"))), tenant("acme")))
+    remembered(s, first, tenant("acme", "bob")) shouldBe false
+    remembered(s, second, tenant("acme")) shouldBe true
+    remembered(s, third, tenant("acme")) shouldBe true
+    remembered(s, other, tenant("other")) shouldBe true
+  }
+
+  it should "refuse only the tenant whose tasks are all unfinished" in {
+    val client = ScriptedLLMClient.of(calling(call("c1", "deploy", "prod")), CompletionFixture.simple("b"))
+    val s      = server(approving(client), A2aOptions(maxTasksPerTenant = 1))
+    state(task(s.send(userMessage(Seq(text("deploy"))), tenant("acme")))) shouldBe "TASK_STATE_INPUT_REQUIRED"
+    errorCode(s.send(userMessage(Seq(text("more"))), tenant("acme", "bob"))) shouldBe -32603
+    answerText(task(s.send(userMessage(Seq(text("hi"))), tenant("other")))) shouldBe "b"
+  }
+
+  it should "not limit an Unscoped server, which has maxTasks alone" in {
+    val client = ScriptedLLMClient.of(CompletionFixture.simple("a"), CompletionFixture.simple("b"))
+    val s      = server(AgentFixture.plain(client), A2aOptions(maxTasksPerTenant = 1))
+    val first  = task(s.send(userMessage(Seq(text("one")))))
+    val _      = task(s.send(userMessage(Seq(text("two")))))
+    remembered(s, first, A2aScope.Unscoped) shouldBe true
+  }
+
+  "A full server" should "forget a finished task of the tenant that adds one before another tenant's" in {
+    val client = ScriptedLLMClient.of(Seq("a", "b", "c", "d").map(CompletionFixture.simple(_))*)
+    val s      = server(AgentFixture.plain(client), A2aOptions(maxTasks = 2))
+    val other  = task(s.send(userMessage(Seq(text("one"))), tenant("other")))
+    val mine   = task(s.send(userMessage(Seq(text("two"))), tenant("acme")))
+    val next   = task(s.send(userMessage(Seq(text("three"))), tenant("acme")))
+    remembered(s, other, tenant("other")) shouldBe true
+    remembered(s, mine, tenant("acme")) shouldBe false
+
+    // a tenant with no finished task of its own still gets a place
+    val _ = task(s.send(userMessage(Seq(text("four"))), tenant("new")))
+    remembered(s, other, tenant("other")) shouldBe false
+    remembered(s, next, tenant("acme")) shouldBe true
   }

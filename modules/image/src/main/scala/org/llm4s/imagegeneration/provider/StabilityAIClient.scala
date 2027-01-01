@@ -1,9 +1,11 @@
 package org.llm4s.imagegeneration.provider
 
+import org.llm4s.http.{ HttpHeaders, MultipartPart }
 import org.llm4s.imagegeneration._
+import org.llm4s.media.MediaType
 import org.llm4s.security.Secret
 import org.slf4j.LoggerFactory
-import java.time.Instant
+import java.time.{ Clock, Instant }
 import java.nio.file.Path
 import scala.util.Try
 import scala.concurrent.duration.*
@@ -88,9 +90,14 @@ class StabilityAIClient(config: StabilityAIConfig, httpClient: HttpClient) exten
   }
 
   /**
-   * Edit an existing image based on a prompt and optional mask.
+   * Edit an existing image based on a prompt and optional mask using Stability AI's v1 API.
    *
-   * Not currently supported for Stability AI provider.
+   * Posts a multipart form to `/v1/generation/{model}/image-to-image` when no mask is provided,
+   * or to `/v1/generation/{model}/image-to-image/masking` with `mask_source=MASK_IMAGE_WHITE`
+   * when a mask is provided (white mask areas are redrawn, matching the other image clients).
+   * The output size cannot be changed (`options.size`, if set to anything other than `ImageSize.Auto`,
+   * must match the source image; `ImageSize.Auto` keeps the source image's size),
+   * and `imageStrength` applies to unmasked edits only (cannot be combined with a mask).
    */
   override def editImage(
     imagePath: Path,
@@ -98,7 +105,28 @@ class StabilityAIClient(config: StabilityAIConfig, httpClient: HttpClient) exten
     maskPath: Option[Path] = None,
     options: ImageEditOptions = ImageEditOptions()
   ): Either[LLMError, Seq[GeneratedImage]] =
-    Left(UnsupportedOperation("Image editing is not yet supported for Stability AI provider"))
+    for {
+      validPrompt   <- validatePrompt(prompt)
+      validCount    <- validateCount(options.n)
+      stOptions     <- extractStabilityEditOptions(options)
+      imageStrength <- validateImageStrength(stOptions.imageStrength)
+      _             <- validateImageStrengthWithMask(maskPath, imageStrength)
+      sourceSize    <- ImageEditValidationUtils.readImageSize(imagePath, "source image")
+      _             <- validateEditSize(sourceSize, options.size)
+      _             <- ImageEditValidationUtils.validateMaskDimensions(sourceSize, maskPath)
+      apiKey        <- config.currentApiKey()
+      _             <- ProviderConfig.nonEmpty("Stability AI image", "apiKey", apiKey.reveal)
+      images <- makeEditRequest(
+        imagePath,
+        validPrompt,
+        maskPath,
+        validCount,
+        imageStrength,
+        options,
+        sourceSize,
+        apiKey
+      )
+    } yield images
 
   /**
    * Generate an image asynchronously
@@ -283,22 +311,130 @@ class StabilityAIClient(config: StabilityAIConfig, httpClient: HttpClient) exten
         if (response.statusCode == 200) {
           parseResponseBody(response.body, prompt, options, dimensions)
         } else {
-          handleErrorStatus(response.statusCode, response.body)
+          handleErrorStatus(response.statusCode, response.body, response.headers)
+        }
+      }
+  }
+
+  private def extractStabilityEditOptions(
+    options: ImageEditOptions
+  ): Either[LLMError, ProviderImageEditOptions.StabilityAI] =
+    options.providerOptions match {
+      case None                                           => Right(ProviderImageEditOptions.StabilityAI())
+      case Some(st: ProviderImageEditOptions.StabilityAI) => Right(st)
+      case Some(_) =>
+        Left(ImageValidationError("Unsupported provider-specific edit options for Stability AI image client"))
+    }
+
+  private def validateImageStrength(value: Option[Double]): Either[LLMError, Option[Double]] =
+    value match {
+      case None                                        => Right(None)
+      case Some(s) if !s.isNaN && s >= 0.0 && s <= 1.0 => Right(Some(s))
+      case Some(other) =>
+        Left(ImageValidationError(s"imageStrength must be between 0.0 and 1.0, got: $other"))
+    }
+
+  private def validateImageStrengthWithMask(
+    maskPath: Option[Path],
+    imageStrength: Option[Double]
+  ): Either[LLMError, Unit] =
+    if (maskPath.isDefined && imageStrength.isDefined)
+      Left(ImageValidationError("imageStrength applies to unmasked edits only and cannot be combined with a mask"))
+    else Right(())
+
+  private def validateEditSize(sourceSize: ImageSize, requested: Option[ImageSize]): Either[LLMError, Unit] =
+    requested match {
+      case None | Some(ImageSize.Auto) => Right(())
+      case Some(size) if size.width != sourceSize.width || size.height != sourceSize.height =>
+        Left(
+          ImageValidationError(
+            s"Stability AI cannot change image size during edit: requested ${size.width}x${size.height} " +
+              s"does not match source image ${sourceSize.width}x${sourceSize.height}"
+          )
+        )
+      case _ => Right(())
+    }
+
+  private def makeEditRequest(
+    imagePath: Path,
+    prompt: String,
+    maskPath: Option[Path],
+    count: Int,
+    imageStrength: Option[Double],
+    options: ImageEditOptions,
+    sourceSize: ImageSize,
+    apiKey: Secret
+  ): Either[LLMError, Seq[GeneratedImage]] = {
+    val resolvedSize = options.size.filterNot(_ == ImageSize.Auto).getOrElse(sourceSize)
+    val genOptions = ImageGenerationOptions(
+      size = resolvedSize,
+      format = MediaType.Png
+    )
+    val commonParts = Seq(
+      MultipartPart.FilePart("init_image", imagePath, imagePath.getFileName.toString),
+      MultipartPart.TextField("text_prompts[0][text]", prompt),
+      MultipartPart.TextField("cfg_scale", genOptions.guidanceScale.toString),
+      MultipartPart.TextField("samples", count.toString),
+      MultipartPart.TextField("steps", genOptions.inferenceSteps.toString)
+    )
+    val (path, parts) = maskPath match {
+      case Some(mask) =>
+        (
+          s"/v1/generation/${config.model}/image-to-image/masking",
+          commonParts ++ Seq(
+            MultipartPart.FilePart("mask_image", mask, mask.getFileName.toString),
+            MultipartPart.TextField("mask_source", "MASK_IMAGE_WHITE")
+          )
+        )
+      case None =>
+        (
+          s"/v1/generation/${config.model}/image-to-image",
+          commonParts ++
+            Seq(MultipartPart.TextField("init_image_mode", "IMAGE_STRENGTH")) ++
+            imageStrength.map(s => MultipartPart.TextField("image_strength", s.toString))
+        )
+    }
+
+    val url = ImageUrls.endpoint(config.baseUrl, path)
+
+    httpClient
+      .postMultipart(
+        url,
+        headers = Map(
+          "Authorization" -> s"Bearer ${apiKey.reveal}",
+          "Accept"        -> "application/json"
+        ),
+        data = parts,
+        timeout = config.timeout
+      )
+      .toEither
+      .left
+      .map(e => ImageErrors.fromThrowable(e, "stability-ai.request")(ImageUnknownError.apply))
+      .flatMap { response =>
+        if (response.statusCode == 200) {
+          parseResponseBody(response.body, prompt, genOptions, (genOptions.size.width, genOptions.size.height))
+        } else {
+          handleErrorStatus(response.statusCode, response.body, response.headers)
         }
       }
   }
 
   /**
    * The error a non-200 answer is. The provider's `message` (or the whole body when it has none) is kept, redacted
-   * and capped, so a 400 says what was wrong with the request.
+   * and capped, so a 400 says what was wrong with the request. A rate limit carries the `Retry-After` in `headers`.
    */
-  private def handleErrorStatus(statusCode: Int, body: String): Either[LLMError, Nothing] = {
+  private def handleErrorStatus(
+    statusCode: Int,
+    body: String,
+    headers: Map[String, Seq[String]]
+  ): Either[LLMError, Nothing] = {
     val detail = Redaction.safeBody(
       Try(ujson.read(body)("message").str).toOption.filter(_.trim.nonEmpty).getOrElse(body)
     )
     statusCode match {
       case 401 => Left(ImageAuthenticationError(s"Invalid API key: $detail"))
-      case 429 => Left(ImageRateLimitError(s"Rate limit exceeded: $detail"))
+      case 429 =>
+        Left(ImageRateLimitError(s"Rate limit exceeded: $detail", HttpHeaders.retryAfter(headers, Clock.systemUTC())))
       case 400 => Left(ImageValidationError(s"Invalid request: $detail"))
       case 402 => Left(InsufficientResourcesError(s"Payment required or insufficient credits: $detail"))
       case code =>

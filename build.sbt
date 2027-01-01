@@ -292,7 +292,7 @@ lazy val commonSettings = Seq(
   // backend for an application on log4j2, and a conflict with `log4j-core` (#1133). They are
   // test-scoped here, for test output and the specs that attach a logback appender, and
   // `appLogging` adds them to the unpublished applications. `monocle` (imported nowhere) and
-  // `fansi` (only core's `assistant` uses it) were dropped from this list at the same time.
+  // `fansi` (only `assistant` used it; since dropped in #3928) were dropped from this list at the same time.
   libraryDependencies ++= Seq(
     Deps.upickle,
     Deps.slf4jApi,
@@ -517,6 +517,7 @@ lazy val llm4s = (project in file("."))
     agentAgui,
     llm4sEffect,
     llm4sZio,
+    zioHttp,
     llm4sPekko,
     llm4sOx,
     javaApi,
@@ -1017,6 +1018,37 @@ lazy val llm4sZio = (project in file("modules/llm4s-zio"))
     Test / unmanagedSourceDirectories += (llm4sEffect / Test / sourceDirectory).value / "contract"
   )
 
+// `llm4s-zio-http` (#4518): the ZIO HTTP routes the reference app carried, published, the ZIO sibling of
+// `llm4s-http4s`. It depends on the ZIO bridge and on ZIO HTTP, and serves nothing by itself: a caller mounts the
+// routes on the server it already runs.
+lazy val zioHttp = (project in file("modules/zio-http"))
+  // `testkit % Test`: the specs serve a real `AgentZ` over a scripted client, with no model and no key.
+  .dependsOn(core, agent, llm4sZio, testkit % Test)
+  .settings(
+    name := "llm4s-zio-http",
+    commonSettings,
+    Test / fork                     := true,
+    Compile / mainClass             := None,
+    Compile / discoveredMainClasses := Seq.empty,
+    libraryDependencies ++= Seq(
+      Deps.zio,
+      Deps.zioStreams,
+      Deps.zioHttp,
+      Deps.zioTest    % Test,
+      Deps.zioTestSbt % Test
+    ),
+    testFrameworks += new TestFramework("zio.test.sbt.ZTestFramework"),
+    // The dependency scan's three HIGH advisories against the Netty zio-http brings; see Versions.nettyForZioHttp.
+    // Declared, not overridden, so the published POM carries the fixed version too: an override would only change this
+    // build, and the module's users would still resolve the vulnerable one through zio-http.
+    libraryDependencies ++= Deps.nettyForZioHttp,
+    // Measured by the routes in memory, with `Routes.runZIO`: no server and no network.
+    // Measured 96.73% statement and 96.00% branch coverage
+    // (`sbt "zioHttp/coverageEnabled := true; zioHttp/test; zioHttp/coverageReport"`). Floor is the measured value
+    // rounded down to the nearest 5. Never lower it.
+    coverageFloor(95)
+  )
+
 // `llm4s-pekko` (#1457) is the third streaming bridge, after `llm4s-effect` (fs2) and `llm4s-zio` (ZStream): the
 // same `Agent` events and `LLMClient.streamComplete` chunks as an Apache Pekko Streams `Source`. It depends on core,
 // the agent runtime and `pekko-stream` only. Pekko stays out of every frozen module (`FrozenDependencies` bans
@@ -1368,7 +1400,7 @@ lazy val vectorstoreElasticsearch = (project in file("modules/vectorstore-elasti
 // Experimental, like any new module until it has users. Its suite against a real server is `RedisVectorStoreSpec` in
 // `modules/it` (@Docker tier).
 lazy val vectorstoreRedis = (project in file("modules/vectorstore-redis"))
-  .dependsOn(ragCore)
+  .dependsOn(ragCore, core % "test->test")
   .settings(
     name := "llm4s-vectorstore-redis",
     commonSettings,
@@ -2080,11 +2112,11 @@ lazy val azureIdentity = (project in file("modules/providers/azure-identity"))
 
 // A non-blocking pgvector store over Skunk (#4520), on the tables of PgVectorStore.
 lazy val vectorstoreSkunk = (project in file("modules/vectorstore-skunk"))
-  .dependsOn(ragCore, llm4sEffect)
+  .dependsOn(ragCore)
   .settings(
     name := "llm4s-vectorstore-skunk",
     commonSettings,
-    // The store needs a database: its suites are in modules/it (@Docker). Only the placeholder rewriting is tested here.
+    // Database suites are in modules/it (@Docker); unit tests cover placeholder rewriting and error handling.
     coverageDisabled,
     libraryDependencies ++= Seq(
       Deps.skunk,
@@ -2293,8 +2325,8 @@ lazy val deployService = (project in file("modules/deploy-service"))
 // `llm4s-effect`, ZIO HTTP over `llm4s-zio`, Tapir endpoints served by tapir-http4s-server on the http4s app's
 // Ember server, and Play 3 over `llm4s-pekko` (#2339). One module for all four: they share the protocol, the error
 // mapping and the settings, and their dependencies do not conflict (ZIO HTTP's Netty is on no other classpath here,
-// its zio is `llm4s-zio`'s, Tapir 1.11.20 is built on the same cats-effect, fs2 and http4s, and Play runs on
-// `llm4s-pekko`'s Pekko, pinned below). Its own module, not part of `samples`, so the HTTP
+// its zio is `llm4s-zio`'s, Tapir 1.11.20 is built on cats-effect 3.5 and fs2 3.11 and runs on the upgraded
+// runtime, and Play runs on `llm4s-pekko`'s Pekko, pinned below). Its own module, not part of `samples`, so the HTTP
 // stacks stay off the examples' classpath. Unpublished: it is what a user copies, so it depends on the library as a user's
 // service would, and it is in neither the published artifacts nor the `docs` Scaladoc aggregate.
 lazy val examplesHttp = (project in file("modules/examples-http"))
@@ -2303,6 +2335,8 @@ lazy val examplesHttp = (project in file("modules/examples-http"))
     agent,
     llm4sEffect,
     llm4sZio,
+    // The ZIO app mounts the published routes, so it carries no copy of them (#4518).
+    zioHttp,
     llm4sPekko,
     // `--fake` serves a scripted client, so the app runs with no model and no key.
     testkit,
@@ -2373,7 +2407,7 @@ lazy val samples = (project in file("modules//samples"))
     openai,
     azureIdentity,
     spiffe,
-    vectorstoreSkunk,
+    vectorstoreSkunk % Test,
     openaiCompatible,
     voyage,
     bedrock,
@@ -2434,11 +2468,16 @@ lazy val samples = (project in file("modules//samples"))
     // compiled (#2833).
     agentCheckpointPostgres % Test,
     // Test scope: docs/guide/knowledge-graph.md's PostgresGraphStore snippets are compiled (#2985).
-    knowledgegraphPostgres % Test
+    knowledgegraphPostgres % Test,
+    // Test scope: docs/guide/zio-http-routes.md's snippets are compiled (#4518).
+    zioHttp % Test
   )
   .settings(
     name := "llm4s-samples",
     commonSettings,
+    // This module's test classpath pins zio-json 1.0.0 for guide/json-libraries.md; zio-http brings zio-schema-json,
+    // which asks for 0.7.39. The guide's ZIO HTTP snippets are compiled, not run, so 1.0.0 serves both.
+    dependencyOverrides += Deps.zioJson,
     publish / skip := true,
     // The flags Jlama needs (#2284). They apply only to a forked run: `sbt localJlamaDemo` forks for LocalJlamaExample.
     run / javaOptions ++= Seq("--add-modules=jdk.incubator.vector", "--enable-preview"),
@@ -2531,7 +2570,6 @@ lazy val configPolicy = (project in file("modules/config-policy"))
     openai,
     azureIdentity,
     spiffe,
-    vectorstoreSkunk,
     openaiCompatible,
     bedrock,
     watsonx,
@@ -2605,6 +2643,12 @@ lazy val workspaceSamples = (project in file("modules/workspace/workspaceSamples
     name := "llm4s-workspace-samples",
     commonSettings,
     publish / skip := true,
+    // `org.llm4s.samples.workspace.ScalaFixerOfflineExample` (#4524) compiles a small project with the real compiler and
+    // runs its MUnit suite in process, so it needs no Scala CLI and no network.
+    libraryDependencies ++= Seq(
+      Deps.munit,
+      "org.scala-lang" %% "scala3-compiler" % scalaVersion.value
+    ),
     // Not measured: unpublished example code for the workspace modules.
     coverageDisabled
   )
@@ -2721,7 +2765,7 @@ lazy val traceOpentelemetry = (project in file("modules/trace-opentelemetry"))
 // ---- slice 7 of the modularisation programme (#1242) ----
 // `llm4s-agent` is the agent runtime: `org.llm4s.agent` (the `Agent`, guardrails, handoffs, the
 // typed graph runtime and streaming events) and `org.llm4s.assistant` (the console
-// assistant, tiered Beta, and the only user of fansi). `agent.memory` was already carved into
+// assistant, tiered Beta). `agent.memory` was already carved into
 // `llm4s-memory`, which does not depend on this module. Package names are unchanged.
 //
 // Nothing in core imports either package, and neither reads config, so the carve is a move.
@@ -2750,7 +2794,6 @@ lazy val agent = (project in file("modules/agent"))
     libraryDependencies ++= Seq(
       Deps.cats,
       Deps.ujson,
-      Deps.fansi,
       Deps.ox,
       Deps.scalamock % Test
     )
@@ -3054,6 +3097,8 @@ lazy val it = (project in file("modules/it"))
     vectorstoreRedis,
     // the VectorStoreContract and KeywordIndexContract suites of the Postgres, Qdrant, search-engine and Redis stores (#3000)
     ragTestkit % Test,
+    // JRagPostgresIntegrationSpec (#4501), a @Docker suite: the Java RAG pipeline on the pgvector service
+    javaRag % Test,
     knowledgegraph,
     memory,
     memoryPostgres,
@@ -3103,7 +3148,9 @@ lazy val it = (project in file("modules/it"))
     // VaultApiKeyProviderSpec (#2479), a @Docker suite against Vault in dev mode
     secretsVault % Test,
     // AwsSecretsManagerApiKeyProviderIntegrationSpec (#2479), a @Docker suite against moto's Secrets Manager
-    secretsAws % Test
+    secretsAws % Test,
+    // JCheckpointersPostgresSpec (#4499), a @Docker suite: a Java agent's conversations on the pgvector service
+    javaApi % Test
   )
   .settings(
     name := "llm4s-it",
@@ -3244,6 +3291,7 @@ lazy val docs = (project in file("modules/docs"))
     knowledgegraphPostgres,
     llm4sEffect,
     llm4sZio,
+    zioHttp,
     llm4sPekko,
     llm4sOx,
     javaApi,
@@ -3333,6 +3381,7 @@ lazy val docs = (project in file("modules/docs"))
       (knowledgegraphPostgres / Compile / sources).value,
       (llm4sEffect / Compile / sources).value,
       (llm4sZio / Compile / sources).value,
+      (zioHttp / Compile / sources).value,
       (llm4sPekko / Compile / sources).value,
       (llm4sOx / Compile / sources).value,
       (javaApi / Compile / sources).value,
@@ -3391,7 +3440,10 @@ lazy val javaApi = (project in file("modules/java-api"))
     ollama           % "optional",
     gemini           % "optional",
     openaiCompatible % "optional",
-    providerTestkit  % Test
+    providerTestkit  % Test,
+    // JCheckpointersSpec (#4499): the stores JCheckpointers finds on an application's classpath
+    agentCheckpointSqlite   % Test,
+    agentCheckpointPostgres % Test
   )
   .settings(
     name := "llm4s-java-api",

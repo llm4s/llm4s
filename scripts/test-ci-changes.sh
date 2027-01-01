@@ -147,6 +147,23 @@ pick() {
   if [ "$got" = "$want" ]; then ok "$1"; else bad "$1" "expected: $want; got: $got"; fi
 }
 touchp() { mkdir -p "$(dirname "$1")" && echo x >> "$1"; }
+
+# Check the second graph pass independently of module selection.
+graph_pass() {
+  change "$3"
+  local got
+  got="$(cd "$repo" && CI_FULL="${4:-}" scripts/ci-changes.sh HEAD^1 HEAD 2>/dev/null | grep '^graph_determinism=' || true)"
+  if [ "$got" = "graph_determinism=$2" ]; then ok "$1"; else bad "$1" "got: $got"; fi
+}
+graph_pass 'source changes skip the second graph pass' false "touchp modules/core/src/main/scala/Graph.scala"
+graph_pass 'the ci:full label runs the second graph pass for source changes' true "touchp modules/core/src/main/scala/Graph.scala" label
+graph_pass 'unreadable merge-group labels run the second graph pass' true "touchp modules/core/src/main/scala/Graph.scala" unknown
+graph_pass 'docs and changelog skip the second graph pass' false "touchp docs/guide/x.md; touchp changelog.d/core/1.md"
+graph_pass 'build.sbt runs the second graph pass' true "echo '// change' >> build.sbt"
+graph_pass 'project files run the second graph pass' true "touchp project/NewPlugin.scala"
+graph_pass 'unknown paths run the second graph pass' true "touchp unexpected/file"
+graph_pass 'mixed source and build changes run the second graph pass' true "touchp modules/core/src/main/scala/Graph.scala; touchp project/NewPlugin.scala"
+graph_pass 'an empty diff runs the second graph pass' true ":"
 ALL_BUT_WS='code docs integration windows consumers spring performance other'
 # what the graph decides: windows, consumers (javaApi, springBootStarter here), spring (the starter, boot4),
 # performance (core, agent) and other (TEST_MODULES: samples, it and boot4 here) follow the projects a change reaches
@@ -164,7 +181,7 @@ expect 'rag: no consumer builds on it here' 'code integration'           "touchp
 expect 'a provider the Docker tier does not reach' 'code'                "touchp modules/providers/voyage/src/main/scala/V.scala"
 expect 'the it module'         'code integration other'                  "touchp modules/it/src/test/scala/org/llm4s/it/PgSpec.scala"
 expect 'deploy/'               'code integration other'                  "touchp deploy/overlays/enterprise/application.conf"
-expect 'java-api'              'code consumers'                          "touchp modules/java-api/src/main/scala/J.scala"
+expect 'java-api'              'code integration consumers'              "touchp modules/java-api/src/main/scala/J.scala"
 expect 'the Spring starter'    'code consumers spring other'             "touchp modules/spring-boot-starter/src/main/scala/S.scala"
 expect 'boot4: Spring and other, not the consumers job' 'code spring other' \
   "touchp modules/spring-boot-starter/boot4/src/main/scala/B.scala"
@@ -191,6 +208,7 @@ expect 'a changelog fragment'  'none'                                    "touchp
 expect 'another script'        'none'                                    "touchp scripts/check-doc-seo.sh"
 expect 'the docs site v2'      'none'                                    "touchp site/convert/src/convert.ts"
 expect 'a consumer script'     'consumers'                               "touchp scripts/check-bom-consumers.sh"
+expect 'the effect consumer script' 'consumers'                          "touchp scripts/check-effect-consumers.sh"
 expect 'another workflow'      'none'                                    "touchp .github/workflows/pages.yml"
 expect 'an unknown kind of file: every module, so every module-based job' 'code windows consumers spring performance other' \
   "touchp codecov.yml"
@@ -350,7 +368,8 @@ label='--all: no decisions, every module, the legs in full'
 (cd "$repo" && scripts/ci-changes.sh --all "a push run" > "$WORK/sel.out" 2>/dev/null)
 got="$(summary "$WORK/sel.out")"
 if [ "$got" = "modules=ALL legs=ALL full=true" ] && ! grep -qE "^($(echo "$ORDER" | tr ' ' '|'))=" "$WORK/sel.out" &&
-   [ "$(grep -c '' "$WORK/sel.out")" = 3 ]; then ok "$label"; else bad "$label" "$got; $(cat "$WORK/sel.out")"; fi
+   grep -qx 'graph_determinism=true' "$WORK/sel.out" &&
+   [ "$(grep -c '' "$WORK/sel.out")" = 4 ]; then ok "$label"; else bad "$label" "$got; $(cat "$WORK/sel.out")"; fi
 
 # The rule on this repository's own graph and legs.
 real() { # real <label> <ruby condition on `sel` (selected ids), `legs` (rows) and `full` (legs file rows)> <command>
@@ -431,6 +450,12 @@ owncase 'this repo: an agent change runs agent'"'"'s and rag-core'"'"'s performa
   "touchp modules/agent/src/main/scala/org/llm4s/agent/X.scala"
 owncase 'this repo: a java-api change runs the consumers and Spring jobs' 'kv["consumers"] == "true" && kv["spring"] == "true"' \
   "touchp modules/java-api/src/main/scala/org/llm4s/javaapi/X.scala"
+owncase 'this repo: an llm4s-effect change runs the consumers job' \
+  'kv["consumers"] == "true" && kv["full"] == "false" && kv["modules"].split.include?("llm4sEffect")' \
+  "touchp modules/llm4s-effect/src/main/scala/org/llm4s/effect/cats/LLMClientIO.scala"
+owncase 'this repo: a Tapir change runs the consumers job' \
+  'kv["consumers"] == "true" && kv["full"] == "false" && kv["modules"].split.include?("llm4sTapir")' \
+  "touchp modules/tapir/src/main/scala/org/llm4s/tapir/EndpointTools.scala"
 owncase 'this repo: a voyage change runs no consumer, Spring, Windows or performance job' \
   '%w[consumers spring windows performance].all? { |n| kv[n] == "false" }' \
   "touchp modules/providers/voyage/src/main/scala/org/llm4s/X.scala"
@@ -446,6 +471,9 @@ fp() { # fp <ruby on `g` (the parsed graph)>: rewrites .github/ci-graph.json
 NOTHING='kv["full"] == "false" && kv["modules"] == "" && kv["legs"] == "[]" && %w[windows consumers spring performance other integration].all? { |n| kv[n] == "false" }'
 owncase 'this repo: a comment in build.sbt selects nothing' "$NOTHING" "echo '// x' >> build.sbt"
 owncase 'this repo: Dependencies.scala with no setting changed selects nothing' "$NOTHING" "echo '// x' >> project/Dependencies.scala"
+owncase 'this repo: a cats-effect or fs2 bump runs the consumers job' \
+  'kv["consumers"] == "true" && kv["full"] == "false" && kv["modules"].split.include?("llm4sEffect")' \
+  "touchp project/Dependencies.scala; fp 'g[\"projects\"][\"llm4sEffect\"][\"fp\"][\"compile\"] = \"0\"; g[\"projects\"][\"examplesHttp\"][\"fp\"][\"compile\"] = \"0\"'"
 owncase 'this repo: a floor bump (memory fp.test) selects memory and its Windows suites, not core' \
   'm = kv["modules"].split; m.include?("memory") && !m.include?("core") && w == %w[memory] && kv["full"] == "false" && kv["legs"].scan(/"reports":\[([^\]]*)\]/).flatten == [%q("memory")]' \
   "echo '// x' >> build.sbt; fp 'g[\"projects\"][\"memory\"][\"fp\"][\"test\"] = \"0\"'"
@@ -662,6 +690,9 @@ if out="$(ruby -ryaml -e '
     q["if"] == "github.event_name == '"'"'push'"'"' && github.ref == '"'"'refs/heads/main'"'"'" &&
     q["run"].to_s.include?("scripts/merge-queue-tested.sh") && step.dig("env", "QUEUE_TESTED") == "${{ steps.queue.outputs.tested }}"
   errs << "the changes job cannot read the queue runs (actions: read)" unless ch.dig("permissions", "actions") == "read"
+  errs << "changes does not expose the graph determinism decision" unless ch.dig("outputs", "graph_determinism") == "${{ steps.diff.outputs.graph_determinism }}"
+  graph_step = jobs["quick-checks"]["steps"].find { |s| s["name"] == "Check the CI project graph is up to date" }
+  errs << "Quick Checks does not read the graph determinism decision" unless graph_step&.dig("env", "GRAPH_DETERMINISM") == "${{ needs.changes.outputs.graph_determinism }}"
   errs << "Quick Checks does not skip a push the queue tested" unless jobs["quick-checks"]["if"].to_s.include?("needs.changes.outputs.queued != '"'"'true'"'"'")
   names.each do |n|
     errs << "changes has no output #{n}" unless ch.dig("outputs", n) == "${{ steps.diff.outputs.#{n} }}"

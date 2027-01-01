@@ -148,10 +148,42 @@ def askTheEnglishDocs(rag: RAG, question: String): Result[RAGAnswerResult] =
   answer set with `withNoContextAnswer`, with no contexts and no usage. The streaming forms send that answer as a
   single chunk.
 
+## Varied results
+
+The top `topK` chunks are the most relevant ones, and in a corpus with repeats (the same paragraph in three versions
+of a policy, a FAQ answered on several pages) they can be one passage several times over. With
+`Diversification.mmr`, the pipeline picks them by maximal marginal relevance (#4643) instead:
+
+```scala
+import org.llm4s.rag.{ Diversification, RAGConfig }
+
+def variedConfig: RAGConfig =
+  RAGConfig.default.withDiversification(Diversification.mmr(lambda = 0.5, candidates = 20))
+```
+
+- **From more candidates.** The search ranks `candidates` chunks (with a reranker, at least `rerankTopK`, reranked to
+  `candidates`), and `topK` are picked from them: the most relevant first, then each time the chunk whose relevance,
+  less its similarity to the chunks already picked, is highest. Relevance is the chunk's score scaled so the candidates
+  span 0 to 1, whichever fusion or reranker gave it. Similarity is the cosine of the stored embeddings, read in one
+  `getBatch`.
+- **`lambda`** weighs the two: 1 is relevance order, 0 the most varied. The results come in the order they were
+  picked, with the scores the search gave them, and the filter and minimum score apply to the candidates as before.
+- **Refused when built:** `lambda` outside 0 to 1, `candidates` outside 1 to 200, or a pipeline with a `SearchIndex`
+  (the embeddings would be read without the user's authorization).
+
 ## What the model is sent
 
-Before an answer is generated, the retrieved passages are prepared in three steps (#3024):
+Before an answer is generated, the retrieved passages are prepared in three steps (#3024), four with expansion on:
 
+- **Passages can be widened** (off by default, #4641). With `ContextExpansion.neighbours(n)`, each chunk the search
+  found is sent with the `n` chunks before and after it in its document, so the model reads the passage a precise hit
+  sits in. The neighbours are read from the vector store in one call, inside the query's metadata filter, and joined
+  at their stored offsets, so the chunker's overlap appears once. Hits of one document whose windows meet become one
+  passage, at the best one's rank; it keeps that hit's id and score, and `contextFirstChunk` and `contextLastChunk`
+  in its metadata name the chunks it spans. Only chunks the pipeline ingested are widened, and a pipeline with a
+  `SearchIndex` refuses expansion when it is built. `query` still returns the chunks as found, and so does the
+  answer, with a warning, when the neighbours cannot be read or the widened passages leave not even the first inside
+  the token budget: expansion never fails an answer.
 - **Repeats are dropped.** A passage whose text, ignoring case and spacing, is the same as a higher-ranked one's, or is
   contained in one (a chunk's overlap with its neighbour, the same paragraph in two documents), is left out. The result
   lists them as `droppedAsDuplicates`.
@@ -181,6 +213,19 @@ def budgetedConfig(client: LLMClient): RAGConfig =
         .withTokenBudget(ContextTokenBudget.Tokens(6000))
         .withDeduplication(ContextDeduplication.ExactText)
     )
+```
+
+Small chunks rank precisely, and the sentences around them often hold the answer; a wider passage costs more of the
+budget, which then drops whole passages:
+
+```scala
+import org.llm4s.rag.{ ContextExpansion, RAGAnswerContext }
+import org.llm4s.rag.RAGConfig
+
+def widenedConfig: RAGConfig =
+  RAGConfig.default.withAnswerContext(
+    RAGAnswerContext.default.withExpansion(ContextExpansion.neighbours(1))
+  )
 ```
 
 `ContextTokenBudget.Unlimited` sends every passage, `ContextDeduplication.Off` keeps every repeat, and

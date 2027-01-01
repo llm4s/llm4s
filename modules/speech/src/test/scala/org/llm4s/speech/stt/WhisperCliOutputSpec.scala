@@ -94,6 +94,15 @@ class WhisperCliOutputSpec extends AnyFlatSpec with Matchers {
     transcription.timestamps.map(_.word) shouldBe List("Hello", "world")
   }
 
+  it should "return a text transcript that is also valid JSON, such as a number, as it was spoken" in {
+    val spoken = List("42", "true", "[1]")
+    val results = spoken.map { text =>
+      new WhisperSpeechToText(FakeWhisper.command(text = Some(text))).transcribe(bytes, STTOptions())
+    }
+
+    results.map(_.map(_.text)) shouldBe spoken.map(Right(_))
+  }
+
   it should "report the exit code and the end of stderr when the program fails" in {
     val result = new WhisperSpeechToText(FakeWhisper.command(mode = "fail")).transcribe(bytes, STTOptions())
 
