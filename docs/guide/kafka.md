@@ -51,9 +51,9 @@ libraryDependencies ++= Seq(
 )
 ```
 
-fs2-kafka 3.7.0 is built on the cats-effect (3.5) and fs2 (3.11) versions `llm4s-effect` uses; 3.8.0 and later need
-cats-effect 3.6. It brings `kafka-clients` 3.9.0: pin `"org.apache.kafka" % "kafka-clients" % "3.9.1"` for the fix
-to CVE-2025-27817, as the sample does. No LLM4S module depends on Kafka.
+fs2-kafka 3.7.0 is built on cats-effect 3.5 and runs on the 3.7 that `llm4s-effect` brings. It brings
+`kafka-clients` 3.9.0: pin `"org.apache.kafka" % "kafka-clients" % "3.9.1"` for the fix to CVE-2025-27817, as the
+sample does. No LLM4S module depends on Kafka.
 
 ## The types
 
