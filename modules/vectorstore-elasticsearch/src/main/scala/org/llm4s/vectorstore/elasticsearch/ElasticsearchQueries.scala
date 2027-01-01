@@ -221,6 +221,22 @@ private[vectorstore] object ElasticsearchQueries {
       "sort"  -> ujson.Arr(ujson.Obj(SeqField -> "asc"), ujson.Obj(IdField -> "asc"))
     )
 
+  /**
+   * The `_search` body of the page after `after` (a hit's `sort` values) in `list`'s order, every record matching
+   * (#4419): `search_after` instead of `from`, so a walk is not limited by the index's `max_result_window` and each
+   * page costs the same.
+   */
+  def pageAfter(limit: Int, after: Option[ujson.Value]): ujson.Obj = {
+    val body = ujson.Obj(
+      "query"            -> query(None),
+      "size"             -> limit,
+      "sort"             -> ujson.Arr(ujson.Obj(SeqField -> "asc"), ujson.Obj(IdField -> "asc")),
+      "track_total_hits" -> false
+    )
+    after.foreach(sort => body("search_after") = sort)
+    body
+  }
+
   /** Escapes the wildcard query's special characters, so a substring matches literally. */
   private def escapeWildcard(s: String): String =
     s.flatMap {

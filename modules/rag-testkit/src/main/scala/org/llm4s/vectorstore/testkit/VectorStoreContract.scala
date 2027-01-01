@@ -1,10 +1,12 @@
 package org.llm4s.vectorstore.testkit
 
 import org.llm4s.annotation.Experimental
+import org.llm4s.error.ValidationError
 import org.llm4s.vectorstore.{ MetadataFilter, ScoredRecord, VectorRecord, VectorStore }
 import org.llm4s.vectorstore.MetadataFilter._
 
 import java.time.Instant
+import scala.collection.mutable.ArrayBuffer
 import scala.util.Random
 
 /**
@@ -31,6 +33,8 @@ import scala.util.Random
  *  - '''Search.''' Results best first, cut at `topK`, the filter applied before the cut; scores of `(1 + cos) / 2`
  *    (identical `1`, orthogonal `0.5`, opposite `0` or [[oppositeVectorScore]]); a zero vector stored or queried never
  *    failing a search or giving a score outside `[0, 1]`; a query of another dimension refused.
+ *  - '''Paging.''' `foreachPage` visits every record once in pages no larger than asked, stops at a visit's error, and,
+ *    for a store that sets [[foreachPageByCursor]], skips no record when others are deleted during the walk.
  *  - '''Listing.''' `list` in insertion order, and pages that together hold every record once; `count` with and
  *    without a filter.
  *  - '''Batches''' larger than a statement's parameter limit or a server's request limit ([[largeIdBatch]],
@@ -74,6 +78,13 @@ trait VectorStoreContract extends StoreContractCases[VectorStore] {
    * checks that it refuses such a filter, as for [[supportsRanges]].
    */
   protected def supportsLists: Boolean = false
+
+  /**
+   * Whether the store overrides `VectorStore.foreachPage` with a cursor that continues after the last record read
+   * (#4419). When `true`, the contract also checks that records deleted during a walk make it skip none of the others,
+   * which the default, paging by `list` offset, cannot promise.
+   */
+  protected def foreachPageByCursor: Boolean = false
 
   /**
    * The lowest score the backend gives a vector pointing away from the query: `0`, as `(1 + cos) / 2` gives, unless
@@ -430,6 +441,56 @@ trait VectorStoreContract extends StoreContractCases[VectorStore] {
     even.distinct.size shouldBe 11
     even.toSet shouldBe all.filter(_.metadata("half") == "even").map(_.id).toSet
   }
+
+  contractCase("foreachPage visits every record once, a page at a time") { store =>
+    ok(store.foreachPage(5)(_ => fail("an empty store has no page to visit"))) shouldBe 0L
+    val all = (1 to 23).map(i => rec(f"w$i%02d", unit(i.toDouble), "n" -> i.toString))
+    ok(store.upsertBatch(all))
+    Seq(1, 5, 23, 100).foreach { size =>
+      withClue(s"pages of $size: ") {
+        val seen = ArrayBuffer.empty[VectorRecord]
+        val visited = ok(store.foreachPage(size) { page =>
+          page.size should be <= size
+          seen ++= page
+          Right(())
+        })
+        visited shouldBe 23L
+        seen.map(_.id).distinct.size shouldBe 23
+        val byId = seen.map(r => r.id -> r).toMap
+        all.foreach(expected => assertSameRecord(byId(expected.id), expected))
+      }
+    }
+    store.foreachPage(0)(_ => Right(())).isLeft shouldBe true
+    val stop  = ValidationError("visit", "stop here")
+    var pages = 0
+    store.foreachPage(5) { _ =>
+      pages += 1
+      Left(stop)
+    } shouldBe Left(stop)
+    pages shouldBe 1
+  }
+
+  if (foreachPageByCursor)
+    contractCase("foreachPage by cursor visits every record that outlives the walk, whatever is deleted during it") {
+      store =>
+        val all = (1 to 30).map(i => rec(f"d$i%02d", unit(i.toDouble)))
+        ok(store.upsertBatch(all))
+        val seen    = ArrayBuffer.empty[String]
+        var deleted = Set.empty[String]
+        ok(store.foreachPage(10) { page =>
+          if (seen.isEmpty) {
+            // five records already visited and five not yet: by offset, the first five would shift the next pages
+            val read  = page.map(_.id)
+            val ahead = all.map(_.id).filterNot(read.contains).take(5)
+            deleted = (read.take(5) ++ ahead).toSet
+            ok(store.deleteBatch(deleted.toSeq))
+          }
+          seen ++= page.map(_.id)
+          Right(())
+        })
+        val survivors = all.map(_.id).toSet -- deleted
+        seen.filter(survivors).sorted shouldBe survivors.toSeq.sorted
+    }
 
   contractCase("count counts every record, or those a filter selects") { store =>
     ok(store.upsertBatch((1 to 7).map(i => rec(s"c$i", unit(i.toDouble), "lang" -> (if (i <= 3) "en" else "fr")))))

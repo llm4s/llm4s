@@ -727,4 +727,51 @@ class RedisVectorStoreSpec extends AnyFlatSpec with Matchers with EitherValues {
     val fake = new FakeRedis().enqueue("FT.INFO", RedisReply.Error("WRONGPASS invalid username-password pair"))
     storeWith(fake).stats().left.value shouldBe an[AuthenticationError]
   }
+
+  // ============================================================
+  // foreachPage (#4419)
+  // ============================================================
+
+  private def atSeq(id: String, seq: Long): (String, Seq[(String, RedisReply)]) =
+    s"llm4s-vectors:$id" -> (recordFields(id, Array(1f, 0f), Some(s"text of $id")) :+ ("seq" -> RedisReply.str(
+      seq.toString
+    )))
+
+  "foreachPage" should "page by write sequence, asking past the records already read at a shared sequence (#4419)" in {
+    val (fake, store) = fresh()
+    fake.enqueue(
+      "FT.SEARCH",
+      search(5, atSeq("a", 100), atSeq("b", 101)),
+      // b and c share 101, another process's write; d follows
+      search(5, atSeq("b", 101), atSeq("c", 101), atSeq("d", 102)),
+      search(5, atSeq("d", 102), atSeq("e", 105))
+    )
+    val seen = scala.collection.mutable.ArrayBuffer.empty[VectorRecord]
+    store.foreachPage(2) { page =>
+      seen ++= page
+      Right(())
+    } shouldBe Right(5L)
+    seen.map(r => (r.id, r.content)).toSeq shouldBe Seq("a", "b", "c", "d", "e").map(id => (id, Some(s"text of $id")))
+
+    val searches = fake.named("FT.SEARCH")
+    searches.map(_(2)) shouldBe Seq("*", "@seq:[101 +inf]", "@seq:[102 +inf]")
+    searches.map(c => c(c.indexOf("LIMIT") + 2)) shouldBe Seq("2", "3", "3")
+    searches.foreach { c =>
+      c.slice(3, 6) shouldBe Seq("SORTBY", "seq", "ASC")
+      c(c.indexOf("LIMIT") + 1) shouldBe "0"
+      // no time limit: a query the server cuts short would answer like the last page, with no error
+      c(c.indexOf("TIMEOUT") + 1) shouldBe "0"
+      c.drop(c.indexOf("RETURN")).takeWhile(_ != "LIMIT") should contain("seq")
+    }
+  }
+
+  it should "visit nothing without the index, and return the server's refusal (#4419)" in {
+    val (_, empty) = fresh()
+    empty.foreachPage(5)(_ => fail("no page")) shouldBe Right(0L)
+
+    val (fake, store) = fresh()
+    fake.enqueue("FT.SEARCH", RedisReply.Error("Syntax error"))
+    store.foreachPage(5)(_ => fail("no page")).isLeft shouldBe true
+    store.foreachPage(0)(_ => fail("no page")).left.value shouldBe a[ValidationError]
+  }
 }

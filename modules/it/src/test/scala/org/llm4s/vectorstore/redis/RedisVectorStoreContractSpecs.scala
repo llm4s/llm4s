@@ -49,6 +49,7 @@ class RedisVectorStoreContractSpec extends AnyFunSuite with VectorStoreContract 
   protected def newStore(): VectorStore                     = RedisContractStores.open("REDIS_TEST_URL")
   protected def releaseStore(store: VectorStore): Unit      = RedisContractStores.release(store)
   override protected def knownFailures: Map[String, String] = RedisContractStores.knownFailures
+  override protected def foreachPageByCursor: Boolean       = true
 }
 
 /**
@@ -67,6 +68,7 @@ class ValkeyVectorStoreContractSpec extends AnyFunSuite with VectorStoreContract
   protected def newStore(): VectorStore                = RedisContractStores.open("VALKEY_TEST_URL")
   protected def releaseStore(store: VectorStore): Unit = RedisContractStores.release(store)
   override protected def supportsContains: Boolean     = false
+  override protected def foreachPageByCursor: Boolean  = true
   override protected def unsupported: Map[String, String] = Seq(
     "deleteByFilter removes the matching records and says how many",
     "the filter matrix selects the same records in list",
@@ -74,6 +76,8 @@ class ValkeyVectorStoreContractSpec extends AnyFunSuite with VectorStoreContract
     "the filter matrix selects the same records in deleteByFilter",
     "list returns records in insertion order",
     "list pages hold every record once, without repeats or skips",
-    "count counts every record, or those a filter selects"
+    "count counts every record, or those a filter selects",
+    "foreachPage visits every record once, a page at a time",
+    "foreachPage by cursor visits every record that outlives the walk, whatever is deleted during it"
   ).map(_ -> "valkey-search 9.0 answers only vector queries: no count, list or deleteByFilter over an index").toMap
 }

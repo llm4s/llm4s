@@ -2150,6 +2150,41 @@ final class RAG private (
       vectorCount = vectorCount
     )
 
+  /**
+   * Index every chunk the vector store holds into the keyword index, from the content and metadata stored with it
+   * (#4419). This is how a keyword index kept in memory beside a durable vector store (pgvector without `withPgHybrid`,
+   * or a store passed to `RAGConfig.withVectorStore` with no keyword index) gets its keywords back after a restart,
+   * without re-ingesting. Returns how many chunks the keyword index now holds from the vector store.
+   *
+   * Run it before the pipeline serves or ingests, with no other process writing to the vector store. It reads a page,
+   * then writes it: a chunk deleted or re-ingested in between has its old text put back in the keyword index, where
+   * nothing removes it later.
+   *
+   *  - Each chunk replaces its own entry; one whose entry is already identical is left alone, so running it again is
+   *    quick. An entry for a chunk the vector store no longer holds stays in the keyword index.
+   *  - The vector store is read with `VectorStore.foreachPage`: by cursor on the stores in llm4s, so it reads all of a
+   *    large store, no page costing more than the one before. Another store is read by `list` offset, which a store that caps how
+   *    far `list` reads cannot finish; such a pipeline needs a keyword index kept beside the vectors instead
+   *    (`withKeywordIndex`, `keywordIndexPath`).
+   *  - A failure stops it, with the pages before it indexed, and is returned as a `ProcessingError` that says how far
+   *    it got; running it again starts over, skipping what is already indexed.
+   *
+   * Not available on a RAG built with `.withSearchIndex`, which searches its own index and has no separate keyword
+   * index to rebuild.
+   */
+  def rebuildKeywordIndex(): Result[Long] =
+    config.searchIndex match {
+      case Some(_) =>
+        Left(
+          ConfigurationError(
+            "rebuildKeywordIndex is not available on a RAG built with .withSearchIndex: its searches read the " +
+              "search index's own keyword data, which ingestWithPermissions keeps up to date."
+          )
+        )
+      case None =>
+        RAG.copyToKeywordIndex(hybridSearcher.vectorStore, hybridSearcher.keywordIndex, RAG.RebuildPageSize)
+    }
+
   // ========== Lifecycle API ==========
 
   /**
@@ -3030,8 +3065,42 @@ object RAG {
         "another process over the same store, the keyword index starts empty, so keyword search finds none of the " +
         "documents already indexed: hybrid search ranks them by vectors alone, and keyword-only search finds " +
         "nothing. Keep the keyword index beside the vectors with withKeywordIndex(...) (withPgHybrid for pgvector) " +
-        "or keywordIndexPath, or search with vectorOnly."
+        "or keywordIndexPath, rebuild it before serving with rag.rebuildKeywordIndex(), or search with vectorOnly."
     }
+  }
+
+  /** How many chunks [[RAG.rebuildKeywordIndex]] reads from the vector store and indexes at a time. */
+  private[rag] val RebuildPageSize = 500
+
+  /**
+   * Index every record of `vectors` that has content into `keywords`, `pageSize` at a time by
+   * `VectorStore.foreachPage`, and return how many `keywords` now holds (#4419). A record whose entry is already
+   * identical is not written again. A failure stops it and is returned, saying how many were indexed before it.
+   */
+  private[rag] def copyToKeywordIndex(vectors: VectorStore, keywords: KeywordIndex, pageSize: Int): Result[Long] = {
+    var indexed = 0L
+    vectors
+      .foreachPage(pageSize) { records =>
+        val docs = records.flatMap(record => record.content.map(KeywordDocument(record.id, _, record.metadata)))
+        Result
+          .traverse(docs)(doc => keywords.get(doc.id).map(stored => Option.when(!stored.contains(doc))(doc)))
+          .flatMap { changed =>
+            val written = changed.flatten
+            if (written.isEmpty) Right(()) else keywords.indexBatch(written)
+          }
+          .map(_ => indexed += docs.size)
+      }
+      .left
+      .map[LLMError](error =>
+        ProcessingError(
+          "rag-rebuild-keyword-index",
+          s"rebuildKeywordIndex stopped after indexing $indexed chunks: ${error.message}. Running it again starts " +
+            "over and skips the chunks already indexed. A vector store that cannot list all of its records needs " +
+            "the keyword index kept beside the vectors instead: withKeywordIndex(...) (withPgHybrid for pgvector) " +
+            "or keywordIndexPath."
+        )
+      )
+      .map(_ => indexed)
   }
 
   /** The configured backends' searcher, under the configured `LegFailurePolicy` whichever backends they are. */

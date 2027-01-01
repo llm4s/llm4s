@@ -58,6 +58,18 @@ class OpenSearchVectorStoreHttpSpec extends AnyFlatSpec with Matchers with Eithe
   private def searchResponse(hits: ujson.Value*): ujson.Obj =
     ujson.Obj("hits" -> ujson.Obj("total" -> ujson.Obj("value" -> hits.size), "hits" -> ujson.Arr.from(hits)))
 
+  "OpenSearchVectorStore.foreachPage" should "page by search_after, as the Elasticsearch store does (#4419)" in {
+    val sortedHit = hit("a", 1.0)
+    sortedHit("sort") = ujson.Arr(1, "a")
+    val (os, fake) = store { case ("POST", u) if u == s"$IndexUrl/_search" => ok(searchResponse(sortedHit)) }
+    os.foreachPage(5)(page => if (page.map(_.id) == Seq("a")) Right(()) else fail(s"page $page")) shouldBe Right(1L)
+    val bodies = fake.requests.filter(_.method == "POST").map(_.json)
+    bodies.size shouldBe 1
+    val body = bodies.head
+    body.obj.contains("from") shouldBe false
+    body("size") shouldBe ujson.Num(5)
+  }
+
   "OpenSearchVectorStore" should "refuse a range, time, integer or list filter, without a request, rather than run it without the condition" in {
     val (os, fake) = store(PartialFunction.empty)
     val filter     = MetadataFilter.Lt("rank", 9)

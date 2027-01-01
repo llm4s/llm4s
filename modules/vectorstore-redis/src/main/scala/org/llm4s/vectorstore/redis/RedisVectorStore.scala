@@ -210,6 +210,50 @@ final class RedisVectorStore private (
           }
       }
 
+  /**
+   * Every record, by write sequence (#4419): each page asks for the records at or after the last sequence read, so the
+   * walk does not grow costlier page by page as `list`'s `LIMIT offset` does; a page costs less as fewer records are
+   * left after it. Two processes writing at once can give records the same sequence, so a page asks for as many more
+   * records as were already read at that sequence, and skips them. A hash without a `seq` field, written to the index
+   * by something other than this store, is not visited.
+   *
+   * Each page's query is sent with `TIMEOUT 0`. Past the server's query time limit (500 ms by default), its default
+   * `ON_TIMEOUT return` answers with the records found so far and no error, which the walk would take for its last
+   * page, reporting success over part of the store.
+   */
+  override private[llm4s] def foreachPage(pageSize: Int)(visit: Seq[VectorRecord] => Result[Unit]): Result[Long] =
+    VectorStore.Cursor.checked(pageSize)(
+      VectorStore.Cursor.walk[(Long, Set[String])](None)(at => seqPage(at, pageSize))(visit)
+    )
+
+  /** Up to `pageSize` records at or after `at`'s sequence that `at` has not read, and the cursor after them. */
+  private def seqPage(
+    at: Option[(Long, Set[String])],
+    pageSize: Int
+  ): Result[(Seq[VectorRecord], Option[(Long, Set[String])])] = {
+    val start = at.map(_._1)
+    val read  = at.fold(Set.empty[String])(_._2)
+    val asked = pageSize + read.size
+    val query = start.fold("*")(seq => s"@$SeqField:[$seq +inf]")
+    val args = Seq[Arg](config.index, query, "SORTBY", SeqField, "ASC") ++ returnFields(SeqField) ++
+      Seq[Arg]("LIMIT", "0", asked.toString, "TIMEOUT", "0", "DIALECT", "2")
+    searchOptional("list", command("FT.SEARCH", args*)).flatMap { docs =>
+      parse("list") {
+        val rows = docs.map { case (k, fields) =>
+          (toRecord(k, fields), fields.get(SeqField).flatMap(textOf).flatMap(_.toLongOption))
+        }
+        val fresh = rows.filterNot { case (r, seq) => seq == start && read.contains(r.id) }
+        val taken = fresh.take(pageSize)
+        val more  = rows.size >= asked || fresh.size > pageSize
+        val next = Option.when(more)(taken.lastOption.flatMap(_._2)).flatten.map { seq =>
+          val atLast = taken.collect { case (r, Some(`seq`)) => r.id }.toSet
+          (seq, if (start.contains(seq)) read ++ atLast else atLast)
+        }
+        (taken.map(_._1), next)
+      }
+    }
+  }
+
   override def stats(): Result[VectorStoreStats] =
     indexInfo().flatMap {
       case None => Right(VectorStoreStats(totalRecords = 0L))

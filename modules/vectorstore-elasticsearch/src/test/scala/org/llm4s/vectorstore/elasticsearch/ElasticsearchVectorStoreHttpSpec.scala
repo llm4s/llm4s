@@ -813,6 +813,48 @@ class ElasticsearchVectorStoreHttpSpec extends AnyFlatSpec with Matchers with Ei
     es.list() shouldBe Right(Seq.empty)
   }
 
+  "foreachPage" should "page by search_after on list's sort, never by from, so it reads past max_result_window (#4419)" in {
+    def sorted(id: String, seq: Int): ujson.Obj = {
+      val h = hit(id, 1.0, source(id, Seq(seq.toDouble), Some(s"text of $id"), "n" -> seq.toString))
+      h("sort") = ujson.Arr(seq, id)
+      h
+    }
+    var searches = 0
+    val (es, fake) = store {
+      case ("POST", u) if u == s"$IndexUrl/_search" =>
+        searches += 1
+        if (searches == 1) ok(searchResponse(sorted("a", 1), sorted("b", 2))) else ok(searchResponse(sorted("c", 3)))
+    }
+
+    val seen = scala.collection.mutable.ArrayBuffer.empty[VectorRecord]
+    es.foreachPage(2) { page =>
+      seen ++= page
+      Right(())
+    } shouldBe Right(3L)
+    seen.map(r => (r.id, r.content, r.metadata)).toSeq shouldBe Seq(1 -> "a", 2 -> "b", 3 -> "c").map { case (n, id) =>
+      (id, Some(s"text of $id"), Map("n" -> n.toString))
+    }
+
+    val bodies = fake.requests.filter(_.method == "POST").map(_.json)
+    bodies.size shouldBe 2
+    bodies.foreach { body =>
+      body.obj.contains("from") shouldBe false
+      body("size") shouldBe ujson.Num(2)
+      body("sort") shouldBe ujson.Arr(ujson.Obj("seq" -> "asc"), ujson.Obj("id" -> "asc"))
+      body("track_total_hits") shouldBe ujson.False
+    }
+    bodies.head.obj.contains("search_after") shouldBe false
+    bodies(1)("search_after") shouldBe ujson.Arr(2, "b")
+  }
+
+  it should "visit nothing on an index that does not exist, and stop at a failed search (#4419)" in {
+    val (missing, _) = store { case ("POST", _) => IndexNotFound }
+    missing.foreachPage(5)(_ => fail("no page")) shouldBe Right(0L)
+
+    val (failing, _) = store { case ("POST", _) => Right(HttpResponse(500, """{"error":"boom"}""")) }
+    failing.foreachPage(5)(_ => fail("no page")).isLeft shouldBe true
+  }
+
   // ============================================================
   // clear / stats / close
   // ============================================================

@@ -447,6 +447,33 @@ final class PgVectorStore private (
       .map[LLMError](e => ProcessingError("pgvector-store", s"Failed to list: ${Redaction.scrubKnown(e.getMessage)}"))
       .flatMap(identity)
 
+  /**
+   * Every record, by id (#4419): `id` is the primary key, so each page starts after the last id read, every page costs
+   * the same, and a record deleted meanwhile shifts nothing.
+   */
+  override private[llm4s] def foreachPage(pageSize: Int)(visit: Seq[VectorRecord] => Result[Unit]): Result[Long] =
+    VectorStore.Cursor.checked(pageSize)(VectorStore.Cursor.walk[String](None)(pageAfter(_, pageSize))(visit))
+
+  private def pageAfter(after: Option[String], pageSize: Int): Result[(Seq[VectorRecord], Option[String])] =
+    Try {
+      withConnection { conn =>
+        val where = if (after.isDefined) "WHERE id > ? " else ""
+        Using.resource(conn.prepareStatement(s"SELECT * FROM $tableName ${where}ORDER BY id LIMIT ?")) { stmt =>
+          after.foreach(stmt.setString(1, _))
+          stmt.setInt(if (after.isDefined) 2 else 1, pageSize)
+          Using.resource(stmt.executeQuery()) { rs =>
+            val records = ArrayBuffer.empty[Result[VectorRecord]]
+            while (rs.next())
+              records += rowToRecord(rs)
+            org.llm4s.types.Result.sequence(records.toList)
+          }
+        }
+      }
+    }.toEither.left
+      .map[LLMError](e => ProcessingError("pgvector-store", s"Failed to list: ${Redaction.scrubKnown(e.getMessage)}"))
+      .flatMap(identity)
+      .map(records => (records, if (records.size < pageSize) None else records.lastOption.map(_.id)))
+
   override def clear(): Result[Unit] =
     Try {
       withConnection { conn =>

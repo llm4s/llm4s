@@ -45,6 +45,7 @@ private object TempSQLiteFiles {
 
 /** The default backend, `VectorStoreFactory.inMemory()`, passes the contract. */
 class InMemorySQLiteVectorStoreContractSpec extends AnyFunSuite with VectorStoreContract {
+  override protected def foreachPageByCursor: Boolean = true
   protected def newStore(): VectorStore = SQLiteVectorStore.inMemory().fold(e => fail(e.formatted), identity)
   protected def releaseStore(store: VectorStore): Unit      = store.close()
   override protected def knownFailures: Map[String, String] = SQLiteKnownFailures.vectorStore
@@ -56,6 +57,7 @@ class InMemorySQLiteVectorStoreContractSpec extends AnyFunSuite with VectorStore
 
 /** `SQLiteVectorStore` over a file passes the contract. */
 class FileSQLiteVectorStoreContractSpec extends AnyFunSuite with VectorStoreContract {
+  override protected def foreachPageByCursor: Boolean = true
   protected def newStore(): VectorStore =
     TempSQLiteFiles.create(path => SQLiteVectorStore(path).fold(e => fail(e.formatted), identity))
   protected def releaseStore(store: VectorStore): Unit      = { store.close(); TempSQLiteFiles.delete(store) }
