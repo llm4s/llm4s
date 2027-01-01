@@ -25,12 +25,16 @@ import java.nio.charset.StandardCharsets
  * applies first: ZIO HTTP refuses a body of about 100 KiB or more before a route sees it unless the server has request
  * streaming on (`Server.Config#enableRequestStreaming`).
  *
- * Neither route authenticates anyone, and the scope the run belongs to is the server's to name: mount these behind the
- * authentication the service already has, and pass an `AguiScope.Tenant` when the service has tenants. AG-UI's own
- * rule applies: the server checks that the caller owns the thread before a run continues it.
+ * Neither route authenticates anyone, and the scope a run belongs to is the server's to name for each request: mount
+ * these behind the authentication the service already has, and give `scopeOf` the caller's `AguiScope.Tenant` when the
+ * service has tenants. `AguiScope` has no default for that reason, so a forgotten tenant is a compile error rather
+ * than a run in the shared space. AG-UI's own rule applies too: the server checks that the caller owns the thread
+ * before a run continues it, which `beforeRun` is where to do it, with the request in hand.
  *
  * @param agent        the agent a run runs on
- * @param scope        whose run it is; `AguiScope.Unscoped` for a server with no tenants
+ * @param scopeOf      whose run it is, per request; `_ => AguiScope.Unscoped` for a server with no tenants
+ * @param beforeRun    what the server checks or records before a run starts, given the request and the parsed input;
+ *                     its error is answered as a refused request, with no run started
  * @param options      how the run is shown to the client; `AguiOptions.default` unless the service chooses more
  * @param heartbeat    how often an idle stream sends a comment
  * @param maxBodyBytes the largest request body the routes read
@@ -38,7 +42,8 @@ import java.nio.charset.StandardCharsets
 @Experimental
 final class AgentRunRoutes(
   agent: Agent,
-  scope: AguiScope = AguiScope.Unscoped,
+  scopeOf: Request => AguiScope,
+  beforeRun: (Request, AguiInput) => ZIO[Any, LLMError, Unit] = AgentRunRoutes.NoCheck,
   options: AguiOptions = AguiOptions.default,
   heartbeat: Duration = ChatRoutes.DefaultHeartbeat,
   maxBodyBytes: Long = ChatRoutes.DefaultMaxBodyBytes
@@ -50,20 +55,26 @@ final class AgentRunRoutes(
         case Left(response) => ZIO.succeed(response)
         case Right(text) =>
           AguiInput.parse(text) match {
-            case Left(error) => ZIO.succeed(failed(error))
+            case Left(error)  => ZIO.succeed(failed(error))
             case Right(input) =>
-              ZIO.succeed(
-                Response(
-                  status = Status.Ok,
-                  headers = Headers(
-                    Header.ContentType(MediaType.text.`event-stream`),
-                    Header.CacheControl.NoCache
-                  ),
-                  body = Body.fromCharSequenceStreamChunked(
-                    AgentRunEvents.stream(agent, input, scope, options, heartbeat),
-                    Charsets.Utf8
+              // The hook runs before anything is started, so its refusal is a status like a refused body's, not a
+              // RUN_ERROR: no run has begun to report on.
+              beforeRun(request, input).foldZIO(
+                error => ZIO.succeed(failed(error)),
+                _ =>
+                  ZIO.succeed(
+                    Response(
+                      status = Status.Ok,
+                      headers = Headers(
+                        Header.ContentType(MediaType.text.`event-stream`),
+                        Header.CacheControl.NoCache
+                      ),
+                      body = Body.fromCharSequenceStreamChunked(
+                        AgentRunEvents.stream(agent, input, scopeOf(request), options, heartbeat),
+                        Charsets.Utf8
+                      )
+                    )
                   )
-                )
               )
           }
       }
@@ -108,3 +119,9 @@ final class AgentRunRoutes(
       body = Body.fromString(body.render())
     )
 }
+
+@Experimental
+object AgentRunRoutes:
+
+  /** The hook a service that checks nothing passes: every request is let through. */
+  private[ziohttp] val NoCheck: (Request, AguiInput) => ZIO[Any, LLMError, Unit] = (_, _) => ZIO.unit

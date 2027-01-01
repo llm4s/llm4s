@@ -109,7 +109,7 @@ object AgentRunRoutesSpec extends ZIOSpecDefault {
     maxBodyBytes: Long = ChatRoutes.DefaultMaxBodyBytes
   ): Task[Answer] =
     ZIO.scoped {
-      new AgentRunRoutes(agent, maxBodyBytes = maxBodyBytes).routes
+      new AgentRunRoutes(agent, _ => AguiScope.Unscoped, maxBodyBytes = maxBodyBytes).routes
         .runZIO(Request.post("/agent/run", Body.fromString(body)))
         .flatMap(response => response.body.asString.map(Answer(response, _)))
     }
@@ -155,7 +155,7 @@ object AgentRunRoutesSpec extends ZIOSpecDefault {
         for {
           outcome <- ZIO.scoped {
             for {
-              response <- new AgentRunRoutes(agent).routes
+              response <- new AgentRunRoutes(agent, _ => AguiScope.Unscoped).routes
                 .runZIO(Request.post("/agent/run", Body.fromString(input("Hi"))))
               fiber   <- response.body.asStream.runDrain.fork
               running <- ZIO.attemptBlocking(started.await(10, TimeUnit.SECONDS))
@@ -188,6 +188,44 @@ object AgentRunRoutesSpec extends ZIOSpecDefault {
           gone  <- fiber.interrupt.timeout(Duration.fromScala(8.seconds))
         } yield assertTrue(gone.isDefined)
       } @@ TestAspect.withLiveClock,
+      test("takes each request's scope, and gives the hook the request and the parsed input") {
+        val scopes = new java.util.concurrent.ConcurrentLinkedQueue[Int]()
+        val hooks  = new java.util.concurrent.ConcurrentLinkedQueue[Int]()
+        val agent  = agentOf(hello)
+        val routes = new AgentRunRoutes(
+          agent,
+          request => {
+            scopes.add(System.identityHashCode(request))
+            AguiScope.Unscoped
+          },
+          (request, _) => ZIO.succeed(hooks.add(System.identityHashCode(request)))
+        ).routes
+        def run =
+          ZIO.scoped(routes.runZIO(Request.post("/agent/run", Body.fromString(input("Hi")))).flatMap(_.body.asString))
+        for {
+          _ <- run
+          _ <- run
+        } yield assertTrue(scopes.size == 2, hooks.size == 2)
+      },
+      test("refuses a run the pre-run hook refuses, with no run started") {
+        val agent = agentOf(hello)
+        val routes = new AgentRunRoutes(
+          agent,
+          _ => AguiScope.Unscoped,
+          (_, _) => ZIO.fail(ValidationError("thread", "the caller does not own this thread"))
+        ).routes
+        for {
+          answer <- ZIO.scoped(
+            routes
+              .runZIO(Request.post("/agent/run", Body.fromString(input("Hi"))))
+              .flatMap(response => response.body.asString.map(Answer(response, _)))
+          )
+        } yield assertTrue(
+          answer.response.status == Status.BadRequest,
+          !answer.body.contains("RUN_STARTED"),
+          answer.body.contains("the caller does not own this thread")
+        )
+      },
       test("refuses a body over maxBodyBytes with a 413") {
         val agent = agentOf(hello)
         for {

@@ -143,8 +143,9 @@ import zio.http.Server
 
 for {
   // agent: an org.llm4s.agent.Agent, built with Agent.builder as anywhere else
-  // AguiScope.Unscoped for a server with no tenants; AguiScope.Tenant(tenantId, principal) otherwise
-  _ <- Server.serve(new AgentRunRoutes(agent, scope = AguiScope.Unscoped).routes)
+  // The scope is the caller's, taken per request: AguiScope.Unscoped for a server with no tenants,
+  // AguiScope.Tenant(tenantId, principal) otherwise. AguiScope has no default, so a forgotten tenant is a compile error.
+  _ <- Server.serve(new AgentRunRoutes(agent, _ => AguiScope.Unscoped).routes)
 } yield ()
 ```
 
@@ -157,5 +158,14 @@ which interrupts the run's thread: that is how `AguiRun` learns to cancel the ru
 the run to end, so no thread of it outlives the request.
 
 The routes do not authenticate anyone, and AG-UI's own rule applies: the server checks that the caller owns the thread
-before a run continues it. Mount these behind the same middleware as the chat routes, and pass an `AguiScope.Tenant`
-when the service has tenants.
+before a run continues it. Mount these behind the same middleware as the chat routes, take the caller's
+`AguiScope.Tenant` in `scopeOf`, and check ownership in `beforeRun`, which is given the request and the parsed input
+before anything runs; an error from it is answered as a refused request, with no run started:
+
+```scala
+new AgentRunRoutes(
+  agent,
+  scopeOf = request => AguiScope.Tenant(TenantId(tenantOf(request)), Principal(userOf(request))),
+  beforeRun = (request, input) => threads.claim(input.threadId, userOf(request))
+)
+```
