@@ -554,7 +554,7 @@ class DoctorSpec extends AnyWordSpec with Matchers with OptionValues {
     "hide every section's header values when a provider echoes them" in {
       val config = localOllama.replace(
         "baseUrl = \"http://localhost:11434\" }",
-        """baseUrl = "http://localhost:11434", headers { X-Gateway-Token = "GWTOKEN-plain-value-77" } }
+        """baseUrl = "http://localhost:11434", headers { X-Gateway-Auth = "GWTOKEN-plain-value-77" } }
           |  other { provider = "ollama", model = "m", headers { Authorization = "Bearer OTHERHDR-token-9876" } }""".stripMargin
       )
       val echoing = new Probe(live =

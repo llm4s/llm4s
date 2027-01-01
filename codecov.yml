@@ -112,6 +112,10 @@ flags:
     paths:
       - modules/llm4s-zio/src/main/scala
     carryforward: true
+  zio-http:
+    paths:
+      - modules/zio-http/src/main/scala
+    carryforward: true
   llm4s-pekko:
     paths:
       - modules/llm4s-pekko/src/main/scala

@@ -76,6 +76,7 @@ llm4s {
     opentelemetry {
       serviceName    = ${?OTEL_SERVICE_NAME}
       endpoint       = ${?OTEL_EXPORTER_OTLP_ENDPOINT}
+      protocol       = "grpc"  # ${?OTEL_EXPORTER_OTLP_PROTOCOL}
       captureContent = false  # ${?OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT}
     }
 
@@ -223,7 +224,7 @@ span also sets the trace's name, session, user, tags, metadata and visibility. L
 [removed its legacy batch ingestion API](https://langfuse.com/docs/compatibility), `/api/public/ingestion`, from
 Langfuse Cloud on 2026-11-16, and this backend no longer uses it, so it works with Langfuse Cloud and with a
 self-hosted Langfuse v3.22 or later. It needs no OpenTelemetry SDK, and it is not the
-[OpenTelemetry backend](#opentelemetry-integration), which exports over gRPC.
+[OpenTelemetry backend](#opentelemetry-integration), which exports over OTLP/gRPC or OTLP/HTTP.
 
 ### What Gets Captured
 

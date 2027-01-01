@@ -182,6 +182,17 @@ class Llm4sAutoConfiguration {
       .checkpointer(checkpointer)
     val prompted = if (agent.systemPrompt.isEmpty) base else base.systemPrompt(agent.systemPrompt)
     val traced   = Option(tracing.getIfUnique()).fold(prompted)(prompted.tracing)
-    traced.build().get().withAsyncExecutor(executor)
+    val built    = traced.build().get()
+    val timed = Option(agent.timeout).fold(built) { timeout =>
+      require(!timeout.isZero && !timeout.isNegative, "llm4s.agent.timeout must be positive")
+      built.withTimeout(timeout)
+    }
+
+    val limited = Option(agent.maxTokens).fold(timed) { maxTokens =>
+      require(maxTokens.longValue() >= 1L, "llm4s.agent.max-tokens must be at least 1")
+      timed.withMaxTokens(maxTokens.longValue())
+    }
+
+    limited.withAsyncExecutor(executor)
   }
 }

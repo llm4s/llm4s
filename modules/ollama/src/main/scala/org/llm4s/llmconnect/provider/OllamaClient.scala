@@ -20,6 +20,7 @@ import org.llm4s.llmconnect.model._
 import org.llm4s.media.MediaSource
 import org.llm4s.llmconnect.streaming.StreamingAccumulator
 import org.llm4s.model.{ AdjustmentLog, ModelRegistryService, UnmappedOptions }
+import org.llm4s.security.KnownSecrets
 import org.llm4s.syntax.toResult
 import org.llm4s.types.Result
 import org.llm4s.util.{ BoundedJson, Redaction }
@@ -105,6 +106,14 @@ final class OllamaClient private[provider] (
   // The injected client, or one routed by the config's proxy and TLS settings when none was given.
   private[provider] val http: Llm4sHttpClient = Llm4sHttpClient.resolve(httpClient, config.network)
 
+  // A proxy may echo the credential it refused, so a header set in code is scrubbed as a section's is.
+  KnownSecrets.registerHeaders(config.headers)
+
+  /** The config's `headers` and the client's own `Content-Type`, which wins over one of that name in any case. */
+  private val requestHeaders: Map[String, String] =
+    config.headers.filterNot((name, _) => name.equalsIgnoreCase("Content-Type")) +
+      ("Content-Type" -> "application/json")
+
   protected def clientDescription: String = s"Ollama client for model ${config.model}"
   protected def provider: ProviderId      = ProviderId("ollama")
   private def providerName: String        = provider.asString
@@ -157,9 +166,13 @@ final class OllamaClient private[provider] (
    */
   private def thinkControls(): OllamaThink.Controls =
     discoveredThink.getOrElse {
-      val headers = Map("Content-Type" -> "application/json")
-      val body    = ujson.Obj("model" -> config.model.asString).render()
-      http.post(OllamaUrls.endpoint(config.baseUrl, "/api/show"), headers, body, timeout = requestTimeout) match {
+      val body = ujson.Obj("model" -> config.model.asString).render()
+      http.post(
+        OllamaUrls.endpoint(config.baseUrl, "/api/show"),
+        requestHeaders,
+        body,
+        timeout = requestTimeout
+      ) match {
         case Right(response) if response.statusCode >= 200 && response.statusCode < 300 =>
           val controls = Try(ujson.read(response.body)).toOption
             .flatMap(OllamaThink.fromShow(config.model.asString, _))
@@ -181,9 +194,8 @@ final class OllamaClient private[provider] (
   private def send(requestBody: ujson.Obj, options: CompletionOptions): Result[Completion] = {
     val requestText = requestBody.render()
     val url         = OllamaUrls.endpoint(config.baseUrl, "/api/chat")
-    val headers     = Map("Content-Type" -> "application/json")
     val startedAt   = Instant.now()
-    http.post(url, headers, requestText, timeout = requestTimeout) match {
+    http.post(url, requestHeaders, requestText, timeout = requestTimeout) match {
       case Left(error) =>
         recordingExchange(startedAt, requestText, "")(Left(OllamaClient.notRunningHint(error)))
       case Right(response) =>
@@ -288,11 +300,10 @@ final class OllamaClient private[provider] (
   ): Result[Completion] = {
     val requestText = requestBody.render()
     val url         = OllamaUrls.endpoint(config.baseUrl, "/api/chat")
-    val headers     = Map("Content-Type" -> "application/json")
     val startedAt   = Instant.now()
     val rawResponse = new StringBuilder
 
-    http.postStream(url, headers, requestText, timeout = streamTimeout) match {
+    http.postStream(url, requestHeaders, requestText, timeout = streamTimeout) match {
       case Left(error) =>
         recordingExchange(startedAt, requestText, "")(Left(OllamaClient.notRunningHint(error)))
       case Right(response) if response.statusCode != 200 =>
@@ -515,12 +526,11 @@ final class OllamaClient private[provider] (
    * hint to start the server. Ollama takes no key, so none is checked.
    */
   override def validate(): Result[Unit] = validateNotClosed.flatMap { _ =>
-    val headers = Map("Content-Type" -> "application/json")
-    val body    = ujson.Obj("model" -> config.model.asString).render()
+    val body = ujson.Obj("model" -> config.model.asString).render()
     http
       .post(
         OllamaUrls.endpoint(config.baseUrl, "/api/show"),
-        headers,
+        requestHeaders,
         body,
         timeout = requestTimeout.min(OllamaClient.ValidationTimeout)
       )

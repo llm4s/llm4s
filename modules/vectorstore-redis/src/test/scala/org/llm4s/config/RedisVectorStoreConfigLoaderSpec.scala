@@ -62,6 +62,20 @@ class RedisVectorStoreConfigLoaderSpec extends AnyFlatSpec with Matchers with Ei
     )
   }
 
+  it should "read HNSW m and efConstruction settings" in {
+    val config = load("""
+      llm4s.vectorstore.redis {
+        algorithm      = HNSW
+        m              = 24
+        efConstruction = 256
+      }
+    """).value
+
+    config.algorithm shouldBe RedisVectorAlgorithm.Hnsw
+    config.m shouldBe Some(24)
+    config.efConstruction shouldBe Some(256)
+  }
+
   it should "treat blank values, as an unset variable binds, as unset" in {
     load("""
       llm4s.vectorstore.redis { host = "", index = " ", username = "", password = "", algorithm = "", distanceMetric = "" }
@@ -78,6 +92,8 @@ class RedisVectorStoreConfigLoaderSpec extends AnyFlatSpec with Matchers with Ei
     val message = refused("llm4s.vectorstore.redis { username = u, port = 0, password = sekrit }")
     message should (include("llm4s.vectorstore.redis").and(include("port")))
     (message should not).include("sekrit")
+    refused("llm4s.vectorstore.redis { algorithm = FLAT, m = 24 }") should
+      (include("llm4s.vectorstore.redis").and(include("m applies only")))
   }
 
   it should "report an unreadable block with its path" in {

@@ -249,6 +249,21 @@ class MCPReferenceServerSpec extends AnyFlatSpec with Matchers {
     }
   }
 
+  it should "let the model read what the server's tool linked to, and nothing the server never gave (#4224)" in {
+    val url    = requireServer()
+    val config = MCPServerConfig.streamableHTTP("reference-links", url, 30.seconds)
+    Using.resource(new MCPToolRegistry(Seq(config.withToolPrefix("ref_").withResourceTool), Seq.empty)) { registry =>
+      def read(uri: String) = registry.execute(ToolCallRequest("ref_read_resource", ujson.Obj("uri" -> uri)))
+      val links = registry
+        .execute(ToolCallRequest("ref_get-resource-links", ujson.Obj("count" -> 2)))
+        .fold(e => fail(e.message), _.str)
+      val linked = """\[resource link .*? (demo://\S+)""".r.findAllMatchIn(links).map(_.group(1)).toSeq
+      linked should have size 2
+      linked.foreach(uri => withClue(uri)(read(uri).isRight shouldBe true))
+      failureText(read("file:///etc/passwd")) should include("is not a resource that MCP server reference-links listed")
+    }
+  }
+
   /** Requests `toolName(args)` on the first call, then answers with plain text. */
   private class OneToolCallLLM(toolName: String, args: ujson.Value) extends LLMClient {
     private var calls = 0

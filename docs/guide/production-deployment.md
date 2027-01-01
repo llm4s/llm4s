@@ -89,8 +89,8 @@ llm4s {
   }
 
   # Tracing already binds TRACING_MODE (llm4s-core), LANGFUSE_* (llm4s-observability)
-  # and OTEL_SERVICE_NAME / OTEL_EXPORTER_OTLP_ENDPOINT (llm4s-observability-otel) in
-  # each module's reference.conf. OTLP exporter headers come from this map, not from
+  # and OTEL_SERVICE_NAME / OTEL_EXPORTER_OTLP_ENDPOINT / OTEL_EXPORTER_OTLP_PROTOCOL
+  # (llm4s-observability-otel) in each module's reference.conf. OTLP exporter headers come from this map, not from
   # OTEL_EXPORTER_OTLP_HEADERS:
   # tracing.opentelemetry.headers { Authorization = ${?OTEL_AUTH_HEADER} }
 }

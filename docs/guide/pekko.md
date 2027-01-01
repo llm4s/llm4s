@@ -95,6 +95,14 @@ The call blocks, so pass a blocking `ExecutionContext`, for example
 `system.dispatchers.lookup(Dispatchers.DefaultBlockingDispatcherId)`. A `Future` cannot be cancelled; use
 `streamComplete` when the call has to be. A provider error fails the `Future` with an `LLMException`.
 
+### Structured output
+
+`completeStructured` sends the conversation with a schema as the response format and completes with the reply read
+into your own type: `client.completeStructured(conversation, schema)` is a `Future[A]` on the same `ExecutionContext`
+as `complete`, so pass the blocking one. A reply that is not JSON, or does not read as `A`, fails the `Future` with an
+`LLMException` whose `error` is a `ValidationError` with field `structured_output`. See
+[structured output](structured-output) for the schema and what each provider does with it.
+
 ## AgentPekko
 
 `LLMClientPekko.agent(id)(configure)` builds an `AgentPekko` from `Agent.builder(id, client)` with `configure`

@@ -162,7 +162,8 @@ where `Concierge` declares `String chat(@MemoryId String guest, @UserMessage Str
 `equals`. The default store, `ChatMemoryStore.inMemory()`, keeps every turn in this JVM; implement `ChatMemoryStore`
 (`load`, `append`, `clear`) over a database to keep conversations across restarts. A store keeps each turn's user
 message and answer - the JSON of a structured answer - not the tool calls made on the way. A method without a
-`@MemoryId` parameter remembers nothing.
+`@MemoryId` parameter remembers nothing. If you use a `JAgent` instead of an AI service, llm4s has the store: SQLite or
+PostgreSQL, by the same kind of id ([a conversation that survives a restart](java#a-conversation-that-survives-a-restart)).
 
 ## Tools
 

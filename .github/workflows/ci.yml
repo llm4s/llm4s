@@ -110,6 +110,7 @@ jobs:
       modules: ${{ steps.diff.outputs.modules }}
       legs: ${{ steps.diff.outputs.legs }}
       full: ${{ steps.diff.outputs.full }}
+      graph_determinism: ${{ steps.diff.outputs.graph_determinism }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -566,11 +567,18 @@ jobs:
       - name: Check the CI project graph is up to date
         # A hang fails here, naming the step, instead of at the job's limit (#3191: it once took the whole 20 minutes)
         timeout-minutes: 10
+        env:
+          GRAPH_DETERMINISM: ${{ needs.changes.outputs.graph_determinism }}
         run: |
           sbt --client generateCiGraph
           if ! git diff --exit-code -- .github/ci-graph.json; then
             echo "::error::.github/ci-graph.json is stale: run 'sbt generateCiGraph' and commit it."
             exit 1
+          fi
+          # Always check freshness above. Only skip the session check for known non-build changes (#3192).
+          if [ "$GRAPH_DETERMINISM" = false ]; then
+            echo "No build definition changes; skipping the second graph pass"
+            exit 0
           fi
           # The graph must not depend on the session that writes it (#3455): this server loaded the build at the
           # checked-out commit, so a commit made now leaves it holding a version that is no longer the build's, and a
@@ -1564,6 +1572,17 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-zio/scoverage-report/scoverage.xml
           flags: llm4s-zio
+          slug: llm4s/llm4s
+          fail_ci_if_error: false
+          verbose: true
+
+      - name: Upload zio-http coverage to Codecov
+        if: contains(matrix.reports, 'zioHttp')
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: target/out/jvm/scala-3.7.1/llm4s-zio-http/scoverage-report/scoverage.xml
+          flags: zio-http
           slug: llm4s/llm4s
           fail_ci_if_error: false
           verbose: true

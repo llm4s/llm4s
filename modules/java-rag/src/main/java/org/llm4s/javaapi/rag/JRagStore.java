@@ -1,26 +1,39 @@
 package org.llm4s.javaapi.rag;
 
 import java.nio.file.Path;
-import java.util.Objects;
 import java.util.Optional;
+import javax.sql.DataSource;
+import org.llm4s.security.Secret;
 
 /**
- * Where a {@link JRag} keeps its chunks, their vectors and its keyword index: in memory, or in SQLite files.
- * Obtain one from {@link JRag#inMemory()} or {@link JRag#sqlite(Path)}.
+ * Where a {@link JRag} keeps its chunks, their vectors and its keyword index: in memory, in SQLite files, or in a
+ * PostgreSQL database. Obtain one from {@link JRag#inMemory()}, {@link JRag#sqlite(Path)} or one of the two
+ * {@code JRag.postgres} methods.
  *
- * <p>A value: two are equal when they name the same kind of store and the same file. Built only by this package -
+ * <p>A value: two are equal when they name the same kind of store and the same place. Built only by this package -
  * its constructor is package-private, so a kind of store can be added without breaking a caller.
  */
 public final class JRagStore {
 
-  private static final JRagStore IN_MEMORY = new JRagStore(false, null);
+  /** The place a store names, with the values as the caller gave them: {@code JRagBuilder.build()} checks them. */
+  sealed interface Place permits InMemory, Sqlite, PostgresUrl, PostgresPool {}
 
-  private final boolean sqlite;
-  private final Path file;
+  record InMemory() implements Place {}
 
-  JRagStore(boolean sqlite, Path file) {
-    this.sqlite = sqlite;
-    this.file = file;
+  record Sqlite(Path file) implements Place {}
+
+  /** A database the pipeline connects to with a pool of its own. */
+  record PostgresUrl(String jdbcUrl, String user, Secret password, String table) implements Place {}
+
+  /** A database behind a pool the application owns. */
+  record PostgresPool(DataSource dataSource, String table) implements Place {}
+
+  private static final JRagStore IN_MEMORY = new JRagStore(new InMemory());
+
+  final Place place;
+
+  JRagStore(Place place) {
+    this.place = place;
   }
 
   static JRagStore inMemory() {
@@ -29,31 +42,48 @@ public final class JRagStore {
 
   /** A {@code null} file is kept, and makes the builder's {@code build()} a failed result of kind {@code VALIDATION}. */
   static JRagStore sqlite(Path file) {
-    return new JRagStore(true, file);
+    return new JRagStore(new Sqlite(file));
+  }
+
+  /** A {@code null} argument is kept, and makes {@code build()} a failed result of kind {@code VALIDATION}. */
+  static JRagStore postgres(String jdbcUrl, String user, String password, String table) {
+    Secret secret = password == null ? null : Secret.apply(password);
+    return new JRagStore(new PostgresUrl(jdbcUrl, user, secret, table));
+  }
+
+  /** A {@code null} argument is kept, and makes {@code build()} a failed result of kind {@code VALIDATION}. */
+  static JRagStore postgres(DataSource dataSource, String table) {
+    return new JRagStore(new PostgresPool(dataSource, table));
   }
 
   /** Whether this store lives in memory, and is lost when the pipeline is closed. */
   public boolean isInMemory() {
-    return !sqlite;
+    return place instanceof InMemory;
   }
 
-  /** The SQLite file the vectors are kept in; empty for a store in memory. */
+  /** The SQLite file the vectors are kept in; empty for any other store. */
   public Optional<Path> file() {
-    return Optional.ofNullable(file);
+    return place instanceof Sqlite sqlite ? Optional.ofNullable(sqlite.file()) : Optional.empty();
   }
 
   @Override
   public boolean equals(Object other) {
-    return other instanceof JRagStore that && sqlite == that.sqlite && Objects.equals(file, that.file);
+    return other instanceof JRagStore that && place.equals(that.place);
   }
 
   @Override
   public int hashCode() {
-    return Objects.hash(sqlite, file);
+    return place.hashCode();
   }
 
+  /** Names a PostgreSQL store by its table only: a JDBC URL can carry a password. */
   @Override
   public String toString() {
-    return sqlite ? "JRagStore(sqlite " + file + ")" : "JRagStore(in memory)";
+    return switch (place) {
+      case InMemory memory -> "JRagStore(in memory)";
+      case Sqlite sqlite -> "JRagStore(sqlite " + sqlite.file() + ")";
+      case PostgresUrl postgres -> "JRagStore(postgres " + postgres.table() + ")";
+      case PostgresPool postgres -> "JRagStore(postgres " + postgres.table() + ")";
+    };
   }
 }

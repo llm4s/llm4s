@@ -264,8 +264,20 @@ class StructuredRedactionSpec extends AnyFlatSpec with Matchers with ScalaCheckP
 
   "StructuredRedaction.redactHeaders" should "mask credential-named headers only" in {
     StructuredRedaction.redactHeaders(
-      Map("Authorization" -> "Bearer x", "X-Api-Keys" -> "a,b", "Cookie" -> "s=1", "Accept" -> "text/plain")
-    ) shouldBe Map("Authorization" -> R, "X-Api-Keys" -> R, "Cookie" -> R, "Accept" -> "text/plain")
+      Map(
+        "Authorization" -> "Bearer x",
+        "X-Api-Keys"    -> "a,b",
+        "Private-Token" -> "t",
+        "Cookie"        -> "s=1",
+        "Accept"        -> "text/plain"
+      )
+    ) shouldBe Map(
+      "Authorization" -> R,
+      "X-Api-Keys"    -> R,
+      "Private-Token" -> R,
+      "Cookie"        -> R,
+      "Accept"        -> "text/plain"
+    )
   }
 
   "StructuredRedaction.redactUrl" should "mask userinfo, query and fragment" in {

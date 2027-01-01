@@ -101,6 +101,13 @@ class MCPStdioServerSpec extends AnyFlatSpec with Matchers {
     s.reply()("error")("code") shouldBe ujson.Num(MCPErrorCodes.PARSE_ERROR)
     s.send(request(5, "resources/list"))
     s.reply()("error")("code") shouldBe ujson.Num(MCPErrorCodes.METHOD_NOT_FOUND)
+    // answered in order, before the ping: a method the server does not have runs on no thread of its own
+    for (method <- Seq("resources/read", "prompts/get")) {
+      s.send(request(6, method))
+      s.send(request(7, "ping"))
+      s.reply()("error")("message") shouldBe ujson.Str(s"Method not found: $method")
+      s.reply()("id") shouldBe ujson.Num(7)
+    }
     s.closeInput()
     s.join()
   }

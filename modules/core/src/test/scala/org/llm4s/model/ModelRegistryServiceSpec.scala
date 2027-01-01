@@ -128,6 +128,32 @@ class ModelRegistryServiceSpec extends AnyFlatSpec with Matchers:
         models should not be empty
         models.foreach(_.supports("vision") shouldBe true)
 
+  it should "find models by adaptive_thinking capability from JSON metadata" in:
+    val json =
+      """{
+        |  "adaptive-model": {
+        |    "litellm_provider": "anthropic",
+        |    "mode": "chat",
+        |    "supports_adaptive_thinking": true
+        |  },
+        |  "plain-model": {
+        |    "litellm_provider": "anthropic",
+        |    "mode": "chat",
+        |    "supports_adaptive_thinking": false
+        |  }
+        |}""".stripMargin
+
+    val tempFile = Files.createTempFile("model-registry-adaptive-", ".json")
+    try
+      Files.writeString(tempFile, json)
+      val found = ModelRegistryService
+        .fromConfig(ModelRegistryConfig.default.withUrl(tempFile.toUri.toString))
+        .flatMap(_.findByCapability("adaptive_thinking"))
+      found match
+        case Left(error)   => fail(error.message)
+        case Right(models) => models.map(_.modelId) shouldBe List(ModelName("adaptive-model"))
+    finally Files.deleteIfExists(tempFile): Unit
+
   it should "list all providers" in:
     defaultServiceResult().map(_.listProviders()) match
       case Left(error) =>

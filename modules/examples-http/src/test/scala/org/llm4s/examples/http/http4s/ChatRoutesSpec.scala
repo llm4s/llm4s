@@ -5,7 +5,15 @@ import cats.effect.unsafe.implicits.global
 import org.http4s.{ MediaType, Method, Request, Response, ServerSentEvent, Status, Uri }
 import org.http4s.implicits.*
 import org.llm4s.effect.cats.{ AgentIO, LLMClientIO }
-import org.llm4s.error.{ AuthenticationError, ConfigurationError, LLMError, NetworkError, RateLimitError, TimeoutError }
+import org.llm4s.error.{
+  AuthenticationError,
+  CircuitOpenError,
+  ConfigurationError,
+  LLMError,
+  NetworkError,
+  RateLimitError,
+  TimeoutError
+}
 import org.llm4s.testkit.{ Reply, ScriptedLLMClient }
 import org.llm4s.toolapi.{ Schema, ToolBuilder, ToolRegistry }
 import org.llm4s.types.ProviderModelTypes.ProviderId
@@ -82,6 +90,13 @@ class ChatRoutesSpec extends AnyFlatSpec with Matchers {
     val limited  = ScriptedLLMClient.always(Reply.failure(RateLimitError(ProviderId("fake"), 7.seconds)))
     val response = post(agentOver(limited), "/chat", """{"message": "hi"}""")
     response.headers.get(org.typelevel.ci.CIString("Retry-After")).map(_.head.value) shouldBe Some("7")
+  }
+
+  it should "answer 503 with Retry-After when a circuit is open" in {
+    val openClient = ScriptedLLMClient.always(Reply.failure(CircuitOpenError.open(ProviderId("fake"), 3.seconds)))
+    val response   = post(agentOver(openClient), "/chat", """{"message": "hi"}""")
+    response.status shouldBe Status.ServiceUnavailable
+    response.headers.get(org.typelevel.ci.CIString("Retry-After")).map(_.head.value) shouldBe Some("3")
   }
 
   it should "answer 502 for an effect that fails with something other than an LLMError" in {

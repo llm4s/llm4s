@@ -1,7 +1,7 @@
 ---
 layout: page
 title: A2A (Agent2Agent)
-description: "Serve an LLM4S agent over the A2A (Agent2Agent) protocol: the agent card, tasks on threads, streamed answers, input-required for approvals and questions, cancel."
+description: "Serve an LLM4S agent over the A2A (Agent2Agent) protocol and call a remote one: the agent card, tasks, streamed answers, input-required, cancel."
 search_title: "Serve a Scala agent over A2A (Agent2Agent)"
 nav_order: 18
 parent: Agents
@@ -134,6 +134,7 @@ read it.
 | task | one turn on the thread, from the user's message to its answer, across the runs that answer its interrupts |
 | `SendMessage` | runs the turn here and answers the task when it ends or needs input; with `returnImmediately: true` it answers the working task at once, the turn goes on in this process, and `GetTask` and `CancelTask` follow it; input guardrails run before that answer, so a slow one delays it |
 | `SendStreamingMessage` | the task, then the answer's text as artifact updates, then the final status; it ignores `returnImmediately`, as A2A 3.2.2 has it |
+| `SubscribeToTask` | for a task that has not finished: the task, then, if it is working, its whole answer and final status when the turn ends (no text deltas); a task waiting for input is sent and the stream ends; a finished one is refused (`UnsupportedOperation`), so read it with `GetTask`; a client that leaves does not cancel the run. A lost `SendStreamingMessage` stream cancels its run, so this is mainly for `returnImmediately`. A subscriber gets no text deltas, so it does not yet receive the same events as the other streams of a task (specification 3.5.2) |
 | `TASK_STATE_INPUT_REQUIRED` | the turn is `Suspended`: approvals, questions, breakpoints, a subagent's interrupts |
 | a message with the task's `taskId` | `Agent.resume` with the answers it carries; an empty `taskId` counts as none, and starts a new task |
 | `CancelTask` | `AgentRun.cancel`, then the turn is abandoned so the context takes its next message; on a task waiting for input, [see below](#answering-approvals-and-questions) |
@@ -271,16 +272,101 @@ example shows the wiring, not a production server. Tasks live in one process, so
 requests must reach the one that holds its task.
 
 A streamed reply sends a keep-alive comment every 3 seconds (`llm4s.deploy-service.a2a.keepAlive`), which finds a client
-that left and cancels its turn. It also keeps a client from giving up while a tool works quietly: the official Python
+that left and cancels its turn (for `SubscribeToTask` it only ends the stream). It also keeps a client from giving up while a tool works quietly: the official Python
 client (`a2a-sdk`) stops after 5 seconds without data unless its HTTP client is given a longer timeout. Send one in your
 own server too, more often than your clients' read timeout. A call that is not streamed sends nothing until the turn is
 over, so for a slow tool that client needs streaming or a longer timeout.
 
+## Call a remote agent
+
+`A2aClient` is the other direction: it calls an A2A 1.0 agent, an llm4s one or not, over core's `Llm4sHttpClient`.
+
+```scala
+import org.llm4s.agent.a2a._
+import org.llm4s.http.Llm4sHttpClient
+import org.llm4s.types.Result
+
+def orderStatus(http: Llm4sHttpClient, token: String): Result[A2aAnswer] =
+  for
+    client <- A2aClient.connect(
+      "https://agents.example.com",
+      http,
+      A2aClientOptions(headers = Map("Authorization" -> s"Bearer $token"))
+    )
+    answer <- client.send("Where is order 17?")
+  yield answer // answer.text, or a question when answer.state is InputRequired
+```
+
+`connect` reads the card at `/.well-known/agent-card.json` under the URL and checks it before anything else is sent. The
+card is another party's text, and your headers go where it points, so its endpoint must be `https` (or a loopback host)
+and on the card's own origin. `withAllowedOrigins` allows another, `withAllowInsecureHttp` plain `http`. The value of a
+header with a credential's name, such as `Authorization`, is masked in the errors the client returns.
+
+`http` must not follow redirects: one would take your headers past these checks. The client of `Llm4sHttpClient.create()`
+and `SttpLlm4sHttpClient` follow none. An sttp backend built over an HTTP client that follows redirects itself still
+would, so leave that client's redirect policy at `NEVER`.
+
+`client.stream(text)(onUpdate)` tells you what the agent does meanwhile: first `Started` with the task's id, when the
+agent streams, then text and statuses. Pass an answer's `contextId` with the next message to go on with the
+conversation.
+
+| The remote task | What `send` and `stream` return |
+|---|---|
+| completes, or the agent replies with a plain message | `A2aAnswer`, its `text` the artifacts' text; parts that are not text are named in `otherParts` |
+| asks for input | `A2aAnswer` in the state `InputRequired`, the question as its `text`, with the task's id |
+| fails, is canceled or refused, or waits for a sign-in | `Left(A2aError.NotCompleted)`, with the state and the agent's reason |
+| breaks off, or is silent for `idleTimeout` | the client asks once with `GetTask`: the answer if there is one, else `Left(A2aError.NoAnswer)` |
+
+A call blocks its thread. To give up, interrupt that thread: the client cancels the remote task once it knows its id.
+`client.cancel(taskId)` does the same from any thread. An agent without streaming names its task only at the end, so
+giving up on it drops the connection and no more.
+
+| `A2aClientOptions` | Default | Limits |
+|---|---|---|
+| `requestTimeout` | 10 seconds | the card, `GetTask` and `CancelTask` |
+| `idleTimeout` | 1 minute | the silence in a stream; keep it above the server's keep-alive, 15 seconds for many |
+| `callTimeout` | 10 minutes | one message in all |
+| `maxCardBytes`, `maxResponseBytes` | 1 MiB, 16 MiB | what is read of the card, and of one response |
+
+## Use a remote agent as a tool
+
+`A2aTool` offers a remote agent to your agent's model: the model writes a message, and reads the answer's text.
+
+```scala
+import org.llm4s.agent.a2a._
+import org.llm4s.agent.graph.tool.AgentTool
+import scala.concurrent.duration._
+
+def orders(client: A2aClient): AgentTool[A2aTool.Args] =
+  A2aTool(
+    client,
+    name = "ask_orders",
+    description = "Asks the order service's agent about an order. Give the order number.",
+    timeout = Some(2.minutes)
+  )
+```
+
+You write the name and the description. The card has both, but another party wrote them, and a model reads a tool's
+description as instructions. The answer is another party's text too: treat it as you would a web page a tool fetched.
+
+| The remote task | What the model reads |
+|---|---|
+| completes | the answer's text, and the names of parts that are not text |
+| fails, is refused, or cannot be reached | an error with the reason, and the run goes on |
+| breaks off, or waits for a sign-in | an error; the remote task is cancelled |
+| asks for input | an error with what it asked; the tool asks to cancel the remote task, and the model can call again with the answer |
+
+Cancelling the run cancels the remote task, and so does the tool's `timeout`, once the client knows its id. Each call starts a new conversation.
+
+One run of the tool sends the message once. The runtime can run the same call again, though: `recover` after a crash, a
+failure or a cancellation, or a retrying wrapper. The message is then sent again with the same `messageId`, which is the
+call's `idempotencyKey`. Only a remote agent that checks the id notices the repeat, and A2A does not require it to. Keep
+that in mind for an agent that does something which must not happen twice, such as a refund.
+
 ## Not yet supported
 
-This is the first slice of [#2450](https://github.com/llm4s/llm4s/issues/2450). `SubscribeToTask` answers
-`UnsupportedOperation`; push notifications, the extended card, security requirements of a
-single skill, file parts and the REST and gRPC bindings are not supported; and calling a remote A2A agent from an llm4s
-agent is a later slice. The
+This is the first slice of [#2450](https://github.com/llm4s/llm4s/issues/2450). Push notifications, the extended card,
+security requirements of a single skill, file parts and the REST and gRPC bindings are not supported; and answering a
+remote agent's questions, with `A2aClient` or through `A2aTool`, is a later slice, as is a remote agent as a subagent. The
 [design](https://github.com/llm4s/llm4s/blob/main/docs/superpowers/specs/2026-12-05-a2a-protocol-design.md) has the
 plan.

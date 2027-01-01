@@ -129,6 +129,21 @@ class RedactionSpec extends AnyFlatSpec with Matchers {
       .foreach(name => withClue(name)(Redaction.isCredentialName(name) shouldBe false))
   }
 
+  "Redaction.isCredentialHeaderName" should "also accept a header name ending in token, which a JSON key is not" in {
+    Seq("X-Proxy-Token", "PRIVATE-TOKEN", "x_gateway_token").foreach { name =>
+      withClue(name) {
+        Redaction.isCredentialHeaderName(name) shouldBe true
+        Redaction.isCredentialName(name) shouldBe false
+      }
+    }
+    Seq("Authorization", "X-Api-Key").foreach(name =>
+      withClue(name)(Redaction.isCredentialHeaderName(name) shouldBe true)
+    )
+    Seq("X-Max-Tokens", "X-Token-Count", "Content-Type")
+      .foreach(name => withClue(name)(Redaction.isCredentialHeaderName(name) shouldBe false))
+    Redaction.redact("""{"next_page_token":"page-0123456789"}""") should include("page-0123456789")
+  }
+
   "Redaction.redact" should "mask the secret of an AWS credentials document, not only its token (#3948)" in {
     val text   = s"""{"AccessKeyId":"AKIDEXAMPLE","SecretAccessKey":"$CloudSecret","Token":"tok-$CloudSecret"}"""
     val masked = Redaction.redact(text)

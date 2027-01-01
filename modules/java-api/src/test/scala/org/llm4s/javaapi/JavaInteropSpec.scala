@@ -215,7 +215,11 @@ class JavaInteropSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     Class.forName("org.llm4s.javaapi.JGuardrails"),
     classOf[JOutputGuardrail],
     classOf[JGuardrail],
+    classOf[JGuardrailCheck],
+    classOf[JGuardrailResult],
     classOf[JContextWindow],
+    Class.forName("org.llm4s.javaapi.JCheckpointers"),
+    classOf[JCheckpointStore],
     classOf[AiServiceBuilder[?]],
     classOf[JRetry],
     classOf[JCircuitBreaker]
@@ -242,6 +246,8 @@ class JavaInteropSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
         "getKind(), isRetryable(), getRetryAfter() and getStatusCode() (#1487)"),
     "org.llm4s.llmconnect.model.Conversation" ->
       "ConversationBuilder.build(): handed back to JLlmClient.complete, not read",
+    "org.llm4s.agent.graph.Checkpointer" ->
+      "JCheckpointStore.checkpointer(): handed back to JAgentBuilder.checkpointer, not read",
     "org.llm4s.agent.graph.StreamEvent" ->
       "AgentStreamListener.onEvent: read with StreamEvents.decode and instanceof, as the streaming guide shows"
   )
@@ -353,6 +359,7 @@ class JavaInteropSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     def returns(m: java.lang.reflect.Method): List[Class[_]] = mentioned(m.getGenericReturnType)
     val turns = List(
       classOf[JAgent].getMethod("run", classOf[String]),
+      classOf[JAgent].getMethod("run", classOf[String], classOf[String]),
       classOf[JAgent].getMethod("continueConversation", classOf[JAgentResult], classOf[String]),
       classOf[JAgent].getMethod("resume", classOf[String], classOf[java.util.List[_]]),
       classOf[JAgent].getMethod("recover", classOf[String]),
@@ -413,7 +420,8 @@ class JavaInteropSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     classOf[PendingInterrupt],
     classOf[JCompletion],
     classOf[JTokenUsage],
-    classOf[JEmbeddings]
+    classOf[JEmbeddings],
+    classOf[JGuardrailResult]
   )
 
   /** A method as `javap` would list it: its name and parameter types. */
@@ -468,11 +476,18 @@ class JavaInteropSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
       "profanity()",
       "regex(String)",
       "regex(String,String)",
-      "json()"
+      "json()",
+      "custom(String,JGuardrailCheck)"
     ),
-    classOf[JContextWindow]  -> Set("lastMessages(int)"),
-    classOf[JRetry]          -> Set("exponential(int)", "exponential(int,Duration,Duration)", "fixed(int,Duration)"),
-    classOf[JCircuitBreaker] -> Set("of(int,Duration)", "of(int,Duration,int)")
+    classOf[JContextWindow] -> Set("lastMessages(int)"),
+    Class.forName("org.llm4s.javaapi.JCheckpointers") -> Set(
+      "sqlite(Path)",
+      "postgres(String,String,String)",
+      "postgres(String,String,String,String)"
+    ),
+    classOf[JGuardrailResult] -> Set("pass()", "block(String)", "replace(String)"),
+    classOf[JRetry]           -> Set("exponential(int)", "exponential(int,Duration,Duration)", "fixed(int,Duration)"),
+    classOf[JCircuitBreaker]  -> Set("of(int,Duration)", "of(int,Duration,int)")
   )
 
   /** A method name the compiler made up - an expanded private name or a lambda - rather than one a caller is offered. */
@@ -557,6 +572,7 @@ class JavaInteropSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     classOf[JOutputGuardrail],
     classOf[JGuardrail],
     classOf[JContextWindow],
+    classOf[JCheckpointStore],
     classOf[JRetry],
     classOf[JCircuitBreaker]
   )
@@ -614,6 +630,7 @@ class JavaInteropSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     "org.llm4s.javaapi.JavaRecords",         // a Java record's JSON Schema, and the record read back (#1486)
     "org.llm4s.javaapi.LlmErrorKinds",       // how LlmException reads an LLMError: its kind, status and retry delay
     "org.llm4s.javaapi.ClientBuilds",        // what the client builders' build() does with their settings
+    "org.llm4s.javaapi.CheckpointerBuilds",  // what JCheckpointers does with its arguments (#4499)
     "org.llm4s.javaapi.FacadeAsync",         // the futures of the *Async methods and their executors (#2276)
     "org.llm4s.javaapi.AgentBuilds",         // what JAgentBuilder keeps and what its build() does with it (#2476)
     "org.llm4s.javaapi.AiServices",          // an AI service's method plans and its proxy handler (#2277)

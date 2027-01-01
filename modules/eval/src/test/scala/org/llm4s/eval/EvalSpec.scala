@@ -529,35 +529,44 @@ class EvalSpec extends AnyFlatSpec with Matchers with EitherValues {
   // The design ("The runner"): a case past caseTimeout is interrupted and recorded as timed out. Its scorers, which in
   // slice (c) may be paid judge calls, must not run for it afterwards, outside the run's totals and limits.
   it should "not score a timed-out case whose target ignores the interrupt and returns late" in {
-    // The target returns only once Eval.run has returned, so the supervisor has certainly acted on the timeout.
-    val runReturned = new java.util.concurrent.atomic.AtomicBoolean(false)
+    // The target blocks until this test releases it, so it returns only once Eval.run has returned and the supervisor
+    // has certainly acted on the timeout. It ignores the interrupt the timeout sends and reports it, so the test waits
+    // on signals rather than on the clock: the case timeout is only long enough that the case's worker has started.
+    val started     = new java.util.concurrent.CountDownLatch(1)
+    val interrupted = new java.util.concurrent.CountDownLatch(1)
+    val release     = new java.util.concurrent.CountDownLatch(1)
     val returned    = new java.util.concurrent.CountDownLatch(1)
+    // scalafix:off DisableSyntax.NoKeywordTry, DisableSyntax.NoKeywordCatch
+    def released(): Boolean =
+      try { release.await(); true }
+      catch { case _: InterruptedException => interrupted.countDown(); false }
+    // scalafix:on DisableSyntax.NoKeywordTry, DisableSyntax.NoKeywordCatch
     val target = Target.fn[String, String]("late", "1") { s =>
-      val cap = System.nanoTime() + 30.seconds.toNanos
-      while (!runReturned.get && System.nanoTime() < cap) {}
+      started.countDown()
+      while (!released()) {}
       returned.countDown()
       Right(s)
     }
-    val scored = new AtomicInteger
+    val scored     = new AtomicInteger
+    val scoredOnce = new java.util.concurrent.CountDownLatch(1)
     val counting = scorer("counting") { (_, _, _) =>
-      scored.incrementAndGet(); Score.of(1.0)
+      scored.incrementAndGet(); scoredOnce.countDown(); Score.of(1.0)
     }
-    val run =
-      // scalafix:off DisableSyntax.NoKeywordFinally
-      try
-        Eval
-          .run(
-            dataset(("a", "x", None)),
-            target,
-            Seq(counting, new Length()),
-            EvalOptions().withCaseTimeout(100.millis)
-          )
-          .value
-      finally runReturned.set(true)
-      // scalafix:on DisableSyntax.NoKeywordFinally
+    val run = Eval
+      .run(
+        dataset(("a", "x", None)),
+        target,
+        Seq(counting, new Length()),
+        EvalOptions().withCaseTimeout(2.seconds)
+      )
+      .value
+    started.await(30, java.util.concurrent.TimeUnit.SECONDS) shouldBe true
+    interrupted.await(30, java.util.concurrent.TimeUnit.SECONDS) shouldBe true
     run.cases.head.error.get should include("timed out")
+    release.countDown()
     returned.await(30, java.util.concurrent.TimeUnit.SECONDS) shouldBe true
-    Thread.sleep(1000)
+    // the score that must never arrive: waiting for it can only fail the test when the runner does score the case
+    scoredOnce.await(1, java.util.concurrent.TimeUnit.SECONDS) shouldBe false
     scored.get shouldBe 0
   }
 

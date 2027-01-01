@@ -86,7 +86,7 @@ object CompatibilityMatrix {
       ),
       Stack("http4s", "modules/examples-http (unpublished)", Seq(Versions.http4s), ""),
       Stack("Tapir", "modules/examples-http (unpublished)", Seq(Versions.tapir), ""),
-      Stack("ZIO HTTP", "modules/examples-http (unpublished)", Seq(Versions.zioHttp), ""),
+      Stack("ZIO HTTP", "llm4s-zio-http, modules/examples-http (unpublished)", Seq(Versions.zioHttp), ""),
       Stack(
         "Play Framework",
         "modules/examples-http (unpublished)",

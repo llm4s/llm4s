@@ -2,7 +2,7 @@ package org.llm4s.assistant
 
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
-import fansi._
+import org.llm4s.trace.AnsiColors
 import cats.Show
 
 /**
@@ -73,16 +73,73 @@ class ConsoleInterfaceSpec extends AnyFlatSpec with Matchers {
   }
 
   it should "allow custom color scheme" in {
-    val customScheme: Map[MessageType, Attrs] = Map(
-      MessageType.Info              -> Color.White,
-      MessageType.Success           -> Color.Cyan,
-      MessageType.Warning           -> Color.Magenta,
-      MessageType.Error             -> Color.Red,
-      MessageType.AssistantResponse -> Color.Green
+    val infoStyle: String => String      = s => AnsiColors.colorize(s, AnsiColors.BLUE)
+    val successStyle: String => String   = s => AnsiColors.colorize(s, AnsiColors.CYAN)
+    val warningStyle: String => String   = s => AnsiColors.colorize(s, AnsiColors.MAGENTA)
+    val errorStyle: String => String     = s => AnsiColors.colorize(s, AnsiColors.RED)
+    val assistantStyle: String => String = s => AnsiColors.colorize(s, AnsiColors.GREEN)
+    val customScheme: Map[MessageType, String => String] = Map(
+      MessageType.Info              -> infoStyle,
+      MessageType.Success           -> successStyle,
+      MessageType.Warning           -> warningStyle,
+      MessageType.Error             -> errorStyle,
+      MessageType.AssistantResponse -> assistantStyle
     )
     val config = ConsoleConfig(colorScheme = customScheme)
 
     config.colorScheme shouldBe customScheme
+  }
+
+  it should "style default color scheme entries with ANSI colour codes and reset" in {
+    val config = ConsoleConfig()
+    val expected = Map(
+      MessageType.Info              -> AnsiColors.BLUE,
+      MessageType.Success           -> AnsiColors.GREEN,
+      MessageType.Warning           -> AnsiColors.YELLOW,
+      MessageType.Error             -> AnsiColors.RED,
+      MessageType.AssistantResponse -> AnsiColors.MAGENTA
+    )
+
+    expected.foreach { case (msgType, color) =>
+      val styled = config.colorScheme(msgType)("hello")
+      styled shouldBe s"${color}hello${AnsiColors.RESET}"
+      styled should startWith(color)
+      styled should endWith(AnsiColors.RESET)
+    }
+  }
+
+  it should "strip escape characters from styled text" in {
+    val config = ConsoleConfig()
+    val styles = ConsoleConfig.StyleConfig()
+    val input  = "a\u001b[2Kb"
+
+    config.colorScheme(MessageType.Error)(input) shouldBe s"${AnsiColors.RED}a[2Kb${AnsiColors.RESET}"
+    styles.highlight(input) shouldBe s"${AnsiColors.BOLD}${AnsiColors.GREEN}a[2Kb${AnsiColors.RESET}"
+    styles.title(input) shouldBe s"${AnsiColors.BOLD}${AnsiColors.CYAN}a[2Kb${AnsiColors.RESET}"
+    styles.prompt(input) shouldBe s"${AnsiColors.CYAN}a[2Kb${AnsiColors.RESET}"
+    styles.command(input) shouldBe s"${AnsiColors.YELLOW}a[2Kb${AnsiColors.RESET}"
+    styles.bold(input) shouldBe s"${AnsiColors.BOLD}a[2Kb${AnsiColors.RESET}"
+    config.colorScheme.values.foreach { style =>
+      (style(input) should not).include("\u001b[2K")
+      style(input) should include("a[2Kb")
+    }
+  }
+
+  it should "strip U+009B (C1 CSI) from styled text" in {
+    val config = ConsoleConfig()
+    val styles = ConsoleConfig.StyleConfig()
+    val input  = "a\u009b2Kb"
+
+    config.colorScheme(MessageType.Error)(input) shouldBe s"${AnsiColors.RED}a2Kb${AnsiColors.RESET}"
+    styles.highlight(input) shouldBe s"${AnsiColors.BOLD}${AnsiColors.GREEN}a2Kb${AnsiColors.RESET}"
+    styles.title(input) shouldBe s"${AnsiColors.BOLD}${AnsiColors.CYAN}a2Kb${AnsiColors.RESET}"
+    styles.prompt(input) shouldBe s"${AnsiColors.CYAN}a2Kb${AnsiColors.RESET}"
+    styles.command(input) shouldBe s"${AnsiColors.YELLOW}a2Kb${AnsiColors.RESET}"
+    styles.bold(input) shouldBe s"${AnsiColors.BOLD}a2Kb${AnsiColors.RESET}"
+    config.colorScheme.values.foreach { style =>
+      (style(input) should not).include("\u009b")
+      style(input) should include("a2Kb")
+    }
   }
 
   // ============ ConsoleConfig.StyleConfig ============
@@ -97,17 +154,32 @@ class ConsoleInterfaceSpec extends AnyFlatSpec with Matchers {
     styles.bold should not be null
   }
 
+  it should "style default StyleConfig entries with ANSI colour, bold, and reset" in {
+    val styles = ConsoleConfig.StyleConfig()
+
+    styles.prompt("hi") shouldBe s"${AnsiColors.CYAN}hi${AnsiColors.RESET}"
+    styles.highlight("hi") shouldBe s"${AnsiColors.BOLD}${AnsiColors.GREEN}hi${AnsiColors.RESET}"
+    styles.title("hi") shouldBe s"${AnsiColors.BOLD}${AnsiColors.CYAN}hi${AnsiColors.RESET}"
+    styles.command("hi") shouldBe s"${AnsiColors.YELLOW}hi${AnsiColors.RESET}"
+    styles.bold("hi") shouldBe s"${AnsiColors.BOLD}hi${AnsiColors.RESET}"
+  }
+
   it should "allow custom styles" in {
+    val promptStyle: String => String    = s => AnsiColors.colorize(s, AnsiColors.RED)
+    val highlightStyle: String => String = s => AnsiColors.boldColor(s, AnsiColors.YELLOW)
+    val titleStyle: String => String     = s => AnsiColors.colorize(s, AnsiColors.BLUE)
+    val commandStyle: String => String   = s => AnsiColors.colorize(s, AnsiColors.GREEN)
+    val boldStyle: String => String      = s => AnsiColors.colorize(s, AnsiColors.BOLD)
     val customStyles = ConsoleConfig.StyleConfig(
-      prompt = Color.Red,
-      highlight = Bold.On ++ Color.Yellow,
-      title = Color.Blue,
-      command = Color.Green,
-      bold = Bold.On
+      prompt = promptStyle,
+      highlight = highlightStyle,
+      title = titleStyle,
+      command = commandStyle,
+      bold = boldStyle
     )
 
-    customStyles.prompt shouldBe Color.Red
-    customStyles.title shouldBe Color.Blue
+    customStyles.prompt shouldBe promptStyle
+    customStyles.title shouldBe titleStyle
   }
 
   it should "be included in ConsoleConfig" in {
@@ -118,10 +190,11 @@ class ConsoleInterfaceSpec extends AnyFlatSpec with Matchers {
   }
 
   it should "allow custom styles in ConsoleConfig" in {
-    val customStyles = ConsoleConfig.StyleConfig(prompt = Color.Magenta)
-    val config       = ConsoleConfig(styles = customStyles)
+    val promptStyle: String => String = s => AnsiColors.colorize(s, AnsiColors.MAGENTA)
+    val customStyles                  = ConsoleConfig.StyleConfig(prompt = promptStyle)
+    val config                        = ConsoleConfig(styles = customStyles)
 
-    config.styles.prompt shouldBe Color.Magenta
+    config.styles.prompt shouldBe promptStyle
   }
 
   // ============ ShowInstances ============

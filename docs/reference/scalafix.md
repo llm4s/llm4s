@@ -125,15 +125,16 @@ breaks a positional pattern on it, and that umbrella rewrites each one ([migrati
 1.0.0 number of arguments one `_` per field gained, on `OpenAIConfig` (11 to 14), `ModelMetadata` (8 to 9), `Commit`
 (8 to 9), `RunOrigin` (6 to 7), `ClaimRequest` (3 to 4), `RunResumedDetails` (3 to 5), `Suspension` (5 to 6),
 `MemoryBounds` (2 to 3), `PostgresMemoryStore.Config` (7 to 9), `ConsolidationConfig` (2 to 3), `MemoryRecall` (2 to
-4), `MemoryConsolidation` (2 to 3), `RAGConfig` (28 to 33), `DirectoryLoader` (6 to 9), `RAGAnswerResult` (5 to 8),
+4), `MemoryConsolidation` (2 to 3), `RAGConfig` (28 to 35), `DirectoryLoader` (6 to 9), `RAGAnswerResult` (5 to 8),
 `ChunkMetadata` (6 to 7), `EvalResult` (4 to 5), `EvalSummary` (4 to 5), `FileConfig` (4 to 6), `WriteConfig` (4 to
 7), `ReadFileResult` (5 to 6), `DateTimeResult` (5 to 7), `HTTPResult` (10 to 11), `TraceEvent.CompletionReceived` (15
 to 17), `TraceEvent.ToolExecuted` (6 to 8), `TraceEvent.EmbeddingUsageRecorded` (7 to 8), `TraceEvent.CostRecorded`
-(6 to 7), `TraceEvent.RAGOperationCompleted` (8 to 9), `AnthropicConfig` (10 to 11), `VertexAIConfig` (10 to 11), `StringSchema`
+(6 to 7), `TraceEvent.RAGOperationCompleted` (8 to 9), `AnthropicConfig` (10 to 11), `OllamaConfig` (6 to 7),
+`VertexAIConfig` (10 to 11), `StringSchema`
 (4 to 5), `SweepPolicy` (3 to 4), `ThreadQuery` (7 to 9), `AgentInput` (3 to 4), `QueueEntry` (19 to 23),
 `TakeRequest` (4 to 5), `RunQueueSettings` (3 to 5), `Submission` (8 to 12), `WorkerSettings` (9 to 12),
 `PostgresCheckpointerConfig` (4 to 5), `JevConfig` (6 to 7), `AwsSecretsManagerSettings` (8 to 10), `VaultSettings` (9
-to 12), `GraphQAConfig` (7 to 15), `GraphRAGConfig` (7 to 10), `MCPTool` (4 to 5), `MCPServerConfig` (4 to 6),
+to 12), `GraphQAConfig` (7 to 15), `GraphRAGConfig` (7 to 10), `MCPTool` (4 to 5), `MCPServerConfig` (4 to 7),
 `MCPServerOptions` (6 to 11), `StdioTransport` (2 to 5), `SSETransport` (2 to 3), `StreamableHTTPTransport` (2 to 3),
 `GeneratedImage` (8 to 10), `ImageRateLimitError` (1 to 2), image generation's `OpenAIConfig`, `HuggingFaceConfig`,
 `StabilityAIConfig` and `StableDiffusionConfig` (4 to 5 each), `OpenAIVisionConfig`, `AnthropicVisionConfig` and
@@ -143,8 +144,8 @@ to 12), `GraphQAConfig` (7 to 15), `GraphRAGConfig` (7 to 10), `MCPTool` (4 to 5
 (4 to 5), `Neo4jGraphStore.Config` (5 to 6), `CrawlerConfig` (13 to 14), `SyncStats` (4 to 6),
 `BenchmarkRunnerOptions` (4 to 6), `MigrationStats` (4 to 5), `PgKeywordIndex.Config` (8 to 10),
 `SearchIndex.PgConfig` (8 to 9),
-`SQLiteKeywordIndex.Config` (2 to 3), `LangfuseConfig` (7 to 8), and the workspace protocol's `ExecuteCommandResponse`
-(6 to 7), `GetWorkspaceInfoResponse` (4 to 6) and `WorkspaceSandboxConfig` (8 to 15): 80 types, every public case
+`SQLiteKeywordIndex.Config` (2 to 3), `LangfuseConfig` (7 to 8), `OpenTelemetryConfig` (4 to 5), and the workspace protocol's `ExecuteCommandResponse`
+(6 to 7), `GetWorkspaceInfoResponse` (4 to 6) and `WorkspaceSandboxConfig` (8 to 15): 82 types, every public case
 class of a published module whose constructor is longer than in 1.0.0. A pattern with any other number of arguments is
 left alone.
 

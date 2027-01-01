@@ -43,7 +43,8 @@ import scala.util.Try
  * builds from the same values. `transport` is `stdio`, `streamable-http` or `sse`. A `stdio` section reads `command`
  * (a list, required), `env`, `workingDirectory` and `inheritEnvironment`; an HTTP one reads `url` (required),
  * `headers`, and `apiKey` or `apiKeyFile`, sent as `Authorization: Bearer`. Every section reads `timeout` (a positive
- * duration, 30 seconds by default), `trustAnnotations`, `onToolChange` (`report` or `refuse`) and `toolPrefix`.
+ * duration, 30 seconds by default), `trustAnnotations`, `onToolChange` (`report` or `refuse`), `toolPrefix` and
+ * `resourceTool`, which needs a `toolPrefix`.
  *
  * Each section is checked on its own and refused with a `ConfigurationError` naming the section and each field at
  * fault: a key the section does not read, a key of another transport, a missing or empty required field, a value of
@@ -67,9 +68,10 @@ object MCPServersConfigLoader {
   /** The most sections an error lists or reports, so its length does not grow with the config. */
   private val MaxListed = 20
 
-  private val CommonKeys = Vector("transport", "timeout", "trustAnnotations", "onToolChange", "toolPrefix")
-  private val StdioKeys  = Vector("command", "env", "workingDirectory", "inheritEnvironment")
-  private val HttpKeys   = Vector("url", "headers", "apiKey", "apiKeyFile")
+  private val CommonKeys =
+    Vector("transport", "timeout", "trustAnnotations", "onToolChange", "toolPrefix", "resourceTool")
+  private val StdioKeys = Vector("command", "env", "workingDirectory", "inheritEnvironment")
+  private val HttpKeys  = Vector("url", "headers", "apiKey", "apiKeyFile")
 
   private enum Kind(val label: String) {
     case Stdio          extends Kind("stdio")
@@ -173,7 +175,8 @@ object MCPServersConfigLoader {
       fields.timeout,
       fields.boolean("trustAnnotations", default = false),
       fields.onToolChange,
-      fields.optionalString("toolPrefix")
+      fields.optionalString("toolPrefix"),
+      fields.resourceTool
     ).parTupled
 
     fields.kind match {
@@ -197,7 +200,15 @@ object MCPServersConfigLoader {
             }
         }
         (keys, transport, common).parMapN { (_, t, c) =>
-          MCPServerConfig(name, t, timeout = c._1, trustAnnotations = c._2, onToolChange = c._3, toolPrefix = c._4)
+          MCPServerConfig(
+            name,
+            t,
+            timeout = c._1,
+            trustAnnotations = c._2,
+            onToolChange = c._3,
+            toolPrefix = c._4,
+            resourceTool = c._5
+          )
         }
     }
   }
@@ -291,6 +302,14 @@ object MCPServersConfigLoader {
           Try(obj.toConfig.getBoolean(key)).toOption.fold[Checked[Boolean]](problem(key, "must be true or false"))(
             Right(_)
           )
+      }
+
+    /** Its tool is named after the prefix, without which two servers' would have one name (#4224). */
+    def resourceTool: Checked[Boolean] =
+      boolean("resourceTool", default = false).flatMap { on =>
+        if (on && optionalString("toolPrefix") == Right(None))
+          problem("resourceTool", "needs a toolPrefix: its tool is offered as read_resource after the prefix")
+        else Right(on)
       }
 
     def onToolChange: Checked[ToolChangePolicy] =
