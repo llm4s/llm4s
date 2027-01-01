@@ -48,10 +48,12 @@ private[ziohttp] object AgentRunEvents {
         queue <- ZIO.succeed(new LinkedBlockingQueue[Option[AguiEvent]](Capacity))
         // The run blocks its own thread: forking it here is what lets the response stream frames as they come, and
         // interrupting this fiber (a client that went away) interrupts that thread, which cancels the run.
-        _ <- ZIO.attemptBlockingInterrupt {
-          try AguiRun.stream(agent, input, scope, options)(event => queue.put(Some(event)))
-          finally queue.put(End)
-        }.forkScoped
+        _ <- ZIO
+          .attemptBlockingInterrupt(
+            AguiRun.stream(agent, input, scope, options)(event => queue.put(Some(event)))
+          )
+          .ensuring(ZIO.succeed(queue.put(End)))
+          .forkScoped
       } yield frames(queue, heartbeat)
     }
 

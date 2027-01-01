@@ -54,14 +54,10 @@ object AgentRunRoutesSpec extends ZIOSpecDefault {
       onChunk: StreamedChunk => Unit
     ): Result[Completion] = {
       started.countDown()
-      try {
-        Thread.sleep(StallingClient.WaitMillis)
-        Left(ValidationError("stalled", "the run was not cancelled"))
-      } catch {
-        case _: InterruptedException =>
-          cancelled.countDown()
-          Left(ValidationError("stalled", "the run was cancelled"))
-      }
+      // A sleep that ends early was interrupted, which is the cancellation the route's client going away causes.
+      val interrupted = scala.util.Try(Thread.sleep(StallingClient.WaitMillis)).isFailure
+      if (interrupted) cancelled.countDown()
+      Left(ValidationError("stalled", if (interrupted) "the run was cancelled" else "the run was not cancelled"))
     }
   }
 
