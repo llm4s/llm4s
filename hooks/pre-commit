@@ -161,6 +161,7 @@ map_file_to_project() {
     modules/agent-tools/*)                echo "agentTools" ;;
     modules/tapir/*)                      echo "llm4sTapir" ;;
     modules/sttp/*)                       echo "llm4sSttp" ;;
+    modules/zio-http/*)                   echo "zioHttp" ;;
     modules/agent-testkit/*)              echo "agentTestkit" ;;
     modules/agent-checkpoint-sqlite/*)    echo "agentCheckpointSqlite" ;;
     modules/agent-checkpoint-postgres/*)  echo "agentCheckpointPostgres" ;;

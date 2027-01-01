@@ -37,6 +37,8 @@ object PomDescriptions {
     "llm4s-anthropic" ->
       "Anthropic Claude chat provider for LLM4S, built on the Anthropic Java SDK.",
     "llm4s-spiffe" -> "SPIFFE Workload API identity tokens for llm4s workload identity.",
+    "llm4s-zio-http" ->
+      "Mountable ZIO HTTP routes for a chat completion and a streamed one, with the HTTP status and Retry-After of every LLMError.",
     "llm4s-azure-identity" ->
       "Microsoft Entra ID for LLM4S's Azure OpenAI provider: keyless DefaultAzureCredential or any TokenCredential.",
     "llm4s-bedrock" ->

@@ -394,3 +394,4 @@ guide/agents/streaming.md | 424e597f77 | with | val jdbcUrl: String = ???; val u
 guide/agents/checkpoint-encryption.md | 70c04d9d05 | with | val transport: org.llm4s.agent.graph.LiveRelay = ???; val keys: org.llm4s.agent.encryption.EncryptionKeySource = ???; val store: org.llm4s.agent.graph.Checkpointer = ???
 guide/writing-a-connector.md | 88fe52f3bc | skip | sbt build definition, not Scala source
 guide/writing-a-connector.md | 299f613b84 | skip | needs llm4s-rag-loader-testkit, which llm4s-samples does not depend on, and the reader's own GitFixture
+guide/zio-http-routes.md | db5ea2786c | skip | sbt build definition, not Scala source
