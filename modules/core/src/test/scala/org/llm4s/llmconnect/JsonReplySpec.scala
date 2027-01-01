@@ -53,6 +53,14 @@ class JsonReplySpec extends AnyFlatSpec with Matchers {
     Seq("{}", "[1]", "Sure {not json} {\"a\":[1]} more", "```\n{\"a\":1}\n```", "only [1] here", "no json", "")
       .foreach(reply => JsonReply.extractObject(reply) shouldBe JsonReply.extract(reply))
 
+  "JsonReply.extractArray" should "preserve an unclosed array of objects instead of taking its nested array" in {
+    val nested    = """[{"city":"Oslo"}]"""
+    val truncated = s"""The cities: [{"districts":$nested}"""
+    JsonReply.extractArray(truncated) shouldBe truncated
+    JsonReply.extractArray(truncated + "]") shouldBe s"""[{"districts":$nested}]"""
+    JsonReply.extractOf(truncated, '[') shouldBe nested
+  }
+
   "JsonReply.extractOf" should "take only the kind asked for, skipping the other kind in the prose" in {
     JsonReply.extractOf("""Note {"a":1}. Scores: [0.5, 0.7]""", '[') shouldBe "[0.5, 0.7]"
     JsonReply.extractOf("""[1] then {"question":"q","answer":"a"}""", '{') shouldBe """{"question":"q","answer":"a"}"""
