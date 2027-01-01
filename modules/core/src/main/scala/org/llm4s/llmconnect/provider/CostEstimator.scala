@@ -1,6 +1,6 @@
 package org.llm4s.llmconnect.provider
 
-import org.llm4s.types.ProviderModelTypes.ModelName
+import org.llm4s.types.ProviderModelTypes.{ ModelName, ProviderId }
 import org.llm4s.annotation.Stable
 import org.llm4s.llmconnect.model.TokenUsage
 import org.llm4s.model.{ ModelMetadata, ModelRegistryService }
@@ -22,7 +22,7 @@ import org.llm4s.model.{ ModelMetadata, ModelRegistryService }
  * {{{
  *   given ModelRegistryService = registry // e.g. from ModelRegistryService.default()
  *   val usage = TokenUsage(promptTokens = 100, completionTokens = 50, totalTokens = 150)
- *   val cost = CostEstimator.estimate(ModelName("gpt-4o"), usage)
+ *   val cost = CostEstimator.estimate(ProviderId("openai"), ModelName("gpt-4o"), usage)
  *   // cost: Some(BigDecimal("0.00075")) at the bundled gpt-4o prices ($2.50 and $10 per million tokens)
  * }}}
  */
@@ -30,7 +30,27 @@ import org.llm4s.model.{ ModelMetadata, ModelRegistryService }
 object CostEstimator {
 
   /**
+   * Estimate the cost of a completion at the price `provider` charges for `model`.
+   *
+   * The registry lists most models under their provider, as `mistral/mistral-large-latest`, and can list one model at
+   * the different prices of two providers. So a client passes the provider it calls: the model's entry under that
+   * provider is used, or else the one with the bare id, as `ModelRegistryService.lookup(provider, model)` finds them.
+   *
+   * @param provider The registry's id for the provider (e.g., "mistral", "azure")
+   * @param model The model identifier, as the provider names it
+   * @param usage Token usage statistics from the completion
+   * @return Estimated cost in USD, or None if pricing is unavailable
+   */
+  def estimate(provider: ProviderId, model: ModelName, usage: TokenUsage)(using
+    service: ModelRegistryService
+  ): Option[BigDecimal] =
+    estimateFromMetadata(service.lookup(provider, model).toOption, usage)
+
+  /**
    * Estimate the cost of a completion based on model and token usage.
+   *
+   * A model that the registry lists only under its provider, as `mistral/mistral-large-latest`, is not found by its
+   * bare id: pass the provider too wherever it is known.
    *
    * This method looks up the model's pricing information and applies it to
    * the provided usage statistics. It handles:

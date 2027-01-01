@@ -565,11 +565,19 @@ none, and the provider's message, which every error type it returns keeps.
 ### `CostEstimator`
 
 ```scala
-CostEstimator.estimate(model: ModelName, usage: TokenUsage)(using ModelRegistryService): Option[BigDecimal]
+CostEstimator.estimate(
+  provider: ProviderId,
+  model: ModelName,
+  usage: TokenUsage
+)(using ModelRegistryService): Option[BigDecimal]
 ```
 
 Prices a call from the model registry, including cached and reasoning tokens. It returns `None` for a model the
 registry does not price. Put the result in `Completion.estimatedCost`; `completeWithMetrics` records it.
+
+Pass your provider's id. The registry lists most models under their provider (`mistral/mistral-large-latest`), and two
+providers can charge different prices for one model. The overload without a provider looks up the bare model id only,
+so it finds no price for those models, or another provider's.
 
 ### `RequestTransformer` and `TransformationResult`
 
@@ -745,7 +753,7 @@ final class AcmeClient(
     result
 
   private def withCost(c: Completion): Completion =
-    c.withEstimatedCost(c.usage.flatMap(CostEstimator.estimate(config.model, _)))
+    c.withEstimatedCost(c.usage.flatMap(CostEstimator.estimate(provider, config.model, _)))
 ```
 
 `AcmeWire` stands for your own request encoding and response decoding.

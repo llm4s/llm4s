@@ -504,7 +504,7 @@ final class BedrockClient private[provider] (
                   else c.message.withThinking(reasoning.values.map(_.toBlock).toSeq)
                 c
                   .withMessage(message)
-                  .withEstimatedCost(c.usage.flatMap(u => CostEstimator.estimate(config.model, u)))
+                  .withEstimatedCost(c.usage.flatMap(u => CostEstimator.estimate(provider, config.model, u)))
                   .withServedTier(servedTier)
               }
           }
@@ -790,7 +790,7 @@ final class BedrockClient private[provider] (
           model = config.model,
           message = message,
           usage = usage,
-          estimatedCost = usage.flatMap(u => CostEstimator.estimate(config.model, u)),
+          estimatedCost = usage.flatMap(u => CostEstimator.estimate(provider, config.model, u)),
           finishReason = stopReason.fold(FinishReason.Unknown)(BedrockClient.finishReason),
           servedTier = BedrockClient.servedTier(response.serviceTier())
         )
