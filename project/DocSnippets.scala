@@ -115,6 +115,7 @@ object DocSnippets {
     "guide/stt-domain-model.md",
     "guide/caliban-tools.md",
     "guide/tapir-tools.md",
+    "guide/vector-store-chroma.md",
     "guide/vector-store-elasticsearch.md",
     "guide/vector-store-opensearch.md",
     "guide/vector-store-pgvector.md",

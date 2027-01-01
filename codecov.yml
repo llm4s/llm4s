@@ -64,6 +64,10 @@ flags:
     paths:
       - modules/eval/src/main/scala
     carryforward: true
+  vectorstore-chroma:
+    paths:
+      - modules/vectorstore-chroma/src/main/scala
+    carryforward: true
   vectorstore-elasticsearch:
     paths:
       - modules/vectorstore-elasticsearch/src/main/scala

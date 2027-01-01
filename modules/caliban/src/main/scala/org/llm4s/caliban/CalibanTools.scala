@@ -74,7 +74,7 @@ object CalibanTools {
     tools.filter(_.requiresApproval).map(_.name).toSet
 
   /**
-   * Builds a [[ToolRegistry]] containing one tool per selected field using [[CalibanOptions.default]].
+   * Builds a [[org.llm4s.toolapi.ToolRegistry ToolRegistry]] containing one tool per selected field using [[CalibanOptions.default]].
    *
    * Fails with a `ValidationError` if no tools are selected, any tool name is invalid or repeated, a mutation is
    * selected without opt-in, a field does not exist, a selection is invalid, or an argument type is recursive.
@@ -83,7 +83,7 @@ object CalibanTools {
     registry(api, CalibanOptions.default, tools*)
 
   /**
-   * Builds a [[ToolRegistry]] containing one tool per selected field using `options`.
+   * Builds a [[org.llm4s.toolapi.ToolRegistry ToolRegistry]] containing one tool per selected field using `options`.
    *
    * Fails with a `ValidationError` if no tools are selected, any tool name is invalid or repeated, a mutation is
    * selected without opt-in, a field does not exist, a selection is invalid, or an argument type is recursive.
@@ -92,7 +92,7 @@ object CalibanTools {
     fieldTools(api, tools, options).flatMap(ToolRegistry.of)
 
   /**
-   * Builds one [[ToolFunction]] per selected query or mutation field using `options`, deriving each tool's parameter
+   * Builds one [[org.llm4s.toolapi.ToolFunction ToolFunction]] per selected query or mutation field using `options`, deriving each tool's parameter
    * schema from Caliban's introspection schema.
    *
    * @param api     the Caliban GraphQL API to expose
