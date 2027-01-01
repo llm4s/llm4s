@@ -7,7 +7,7 @@ parent: Java and Kotlin
 nav_order: 413
 grand_parent: User Guide
 type: guide
-module: llm4s-kotlin-api
+module: [llm4s-kotlin-api, llm4s-ktor]
 ---
 
 # Kotlin
@@ -463,6 +463,99 @@ println(fake.prompts())                                      // [What is 2 + 2?]
 [Testing your code](java#testing-your-code).*
 
 The same works for an agent: pass the wrapped client to `agent("id", client) { ... }` or `Llm4s.createAgent(client)`.
+
+## Ktor plugin
+
+`llm4s-ktor` (`modules/kotlin-api/ktor`) integrates `llm4s-kotlin-api` with Ktor 3 servers. It is built and published
+with the Kotlin API (no `_3` suffix) and managed by `llm4s-bom`:
+
+```kotlin
+dependencies {
+    implementation(platform("org.llm4s:llm4s-bom:{{ site.data.project.latest_release }}"))
+    implementation("org.llm4s:llm4s-ktor")        // brings llm4s-kotlin-api and ktor-server-core
+    implementation("org.llm4s:llm4s-ollama_3")    // the provider module you call
+}
+```
+
+### Install the plugin and mount routes
+
+`install(Llm4s)` reads the default provider section from `application.conf` (via `org.llm4s.kotlin.Llm4s.createDefaultClient()`),
+builds a streaming `"chat"` agent, and closes the client on Ktor `ApplicationStopped`. Installing it twice on the same
+`Application` throws Ktor's `DuplicatePluginException`, and a missing or invalid config throws `LLMException` at startup.
+
+```kotlin
+import io.ktor.server.application.Application
+import io.ktor.server.application.install
+import io.ktor.server.routing.routing
+import org.llm4s.kotlin.ktor.Llm4s
+import org.llm4s.kotlin.ktor.llm4sChatRoutes
+
+fun Application.module() {
+    install(Llm4s) {
+        // Optional: supply a client factory (closed on stop), a pre-built client, or a custom agent.
+        // client { org.llm4s.kotlin.Llm4s.ollama { model = "llama3.2" } }
+    }
+    routing {
+        llm4sChatRoutes() // mounts POST /chat and POST /chat/stream
+    }
+}
+```
+
+`llm4sChatRoutes()` mounts two `POST` endpoints using the same JSON and SSE wire format as `llm4s-http4s` and
+`llm4s-zio-http`:
+
+- `POST /chat` accepts `{"message": "..."}` and answers `{"threadId", "status", "answer"}` JSON (or a mapped HTTP error
+  status with `Retry-After` for rate limits and open circuits).
+- `POST /chat/stream` answers `text/event-stream` with `Cache-Control: no-cache`, streaming `delta`
+  (`{"attempt", "text"}`), `tool_call` (`{"id", "tool"}`), then one `done` or one caller-safe `error` frame. Idle
+  streams emit `: keep-alive` comments every `heartbeat` (15 seconds by default). Client disconnection cancels the
+  upstream `Flow` and underlying agent run.
+
+Request bodies larger than `maxBodyBytes` (1 MiB by default) are rejected with `413 PayloadTooLarge`; malformed JSON or
+a blank `message` returns `400`. Neither route authenticates callers, so mount them behind your application's own
+authentication and rate limiting.
+
+To stream any custom `Flow<AgentStreamItem>` from your own route (for example `streamResume` or `streamRecover`), call
+`call.respondLlm4sSse(flow)`. Errors raised mid-stream invoke `onError` with the raw failure and send a fixed,
+caller-safe sentence in the `error` SSE frame.
+
+### Lifecycle and testing with `testApplication`
+
+A client created by `defaultClient()` or `client { ... }` is closed automatically when the application stops. A
+pre-built client passed via `client(existing)` is left open unless you pass `manageLifecycle = true`. In tests, combine
+Ktor's `testApplication` with `FakeLlmClient`:
+
+```kotlin
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.contentType
+import io.ktor.server.application.install
+import io.ktor.server.routing.routing
+import io.ktor.server.testing.testApplication
+import org.llm4s.javaapi.FakeLlmClient
+import org.llm4s.kotlin.Llm4s as CoreLlm4s
+import org.llm4s.kotlin.ktor.Llm4s
+import org.llm4s.kotlin.ktor.llm4sStream
+
+fun testStream() = testApplication {
+    val fake = FakeLlmClient.replying("Hello from Ktor!")
+    application {
+        install(Llm4s) {
+            client(CoreLlm4s.wrapClient(fake.client()))
+        }
+        routing { llm4sStream() }
+    }
+    val response = client.post("/chat/stream") {
+        contentType(ContentType.Application.Json)
+        setBody("""{"message":"Hi"}""")
+    }
+    println(response.bodyAsText())
+}
+```
+
+A runnable sample lives in `modules/kotlin-api/ktor-sample`.
 
 ## See also
 

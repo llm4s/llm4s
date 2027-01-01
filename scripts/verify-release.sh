@@ -114,8 +114,13 @@ while read -r kind id; do
     # Built by Gradle from the same tag: its POM must name the facade it wraps at this very version, or a user gets
     # a Kotlin API compiled against one release and a facade from another.
     pom_text="$(curl -s --max-time 30 "$pom" | tr -d ' \t\r\n')"
-    grep -qF "<artifactId>llm4s-java-api_3</artifactId><version>$VERSION</version>" <<<"$pom_text" ||
-      problems="pom does not depend on llm4s-java-api_3 $VERSION"
+    if [ "$id" = llm4s-ktor ]; then
+      grep -qF "<artifactId>llm4s-kotlin-api</artifactId><version>$VERSION</version>" <<<"$pom_text" ||
+        problems="pom does not depend on llm4s-kotlin-api $VERSION"
+    else
+      grep -qF "<artifactId>llm4s-java-api_3</artifactId><version>$VERSION</version>" <<<"$pom_text" ||
+        problems="pom does not depend on llm4s-java-api_3 $VERSION"
+    fi
   elif [ "$kind" = bom ]; then
     # POM-only: there is no jar, but the POM must carry the managed versions that make it a BOM.
     curl -s --max-time 30 "$pom" | grep -q '<dependencyManagement>' || problems="pom has no <dependencyManagement>"

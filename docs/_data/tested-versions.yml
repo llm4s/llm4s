@@ -57,6 +57,10 @@ stacks:
     artifact: "llm4s-kotlin-api"
     versions: ["2.0.21"]
     note: "With kotlinx-coroutines 1.9.0."
+  - name: "Ktor"
+    artifact: "llm4s-ktor"
+    versions: ["3.0.3"]
+    note: "Built with Kotlin 2.0.21 and kotlinx-coroutines 1.9.0."
   - name: "Quarkus"
     artifact: "quarkus-llm4s (modules/quarkus, not yet published)"
     versions: ["3.40.1"]

@@ -69,7 +69,7 @@ object PublishedArtifacts {
    * `scripts/check-kotlin-publication.sh` (CI) builds a project that takes `llm4s-kotlin-api`'s version from the BOM, so
    * a rename on either side fails CI.
    */
-  val Gradle: Seq[String] = Seq("llm4s-kotlin-api")
+  val Gradle: Seq[String] = Seq("llm4s-kotlin-api", "llm4s-ktor")
 
   /** An artifact name followed by anything but a name character, so `llm4s-agent` does not match `llm4s-agent-tools`. */
   private def mentions(text: String, artifact: String): Boolean =

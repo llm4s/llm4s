@@ -26,7 +26,7 @@ set -euo pipefail
 VERSION="${1:?usage: check-kotlin-publication.sh <version> <staging-repo> [maven-repo]}"
 STAGING="$(cd "${2:?usage: check-kotlin-publication.sh <version> <staging-repo> [maven-repo]}" && pwd)"
 REPO="$(cd "${3:-$HOME/.m2/repository}" && pwd)"
-ARTIFACT=llm4s-kotlin-api
+ARTIFACT="${ARTIFACT:-llm4s-kotlin-api}"
 DIR="$STAGING/org/llm4s/$ARTIFACT/$VERSION"
 REFERENCE_POM="$REPO/org/llm4s/llm4s-java-api_3/$VERSION/llm4s-java-api_3-$VERSION.pom"
 
@@ -60,7 +60,13 @@ for kind in "jar:.jar" "sources jar:-sources.jar" "javadoc jar:-javadoc.jar"; do
   # read the listing whole: `unzip | grep -q` can fail under pipefail when grep stops reading early
   entries="$(unzip -Z1 "$file")"
   case "$label" in
-    "sources jar") grep -qx 'org/llm4s/kotlin/AgentKt.kt' <<<"$entries" || problem "the sources jar has no AgentKt.kt" ;;
+    "sources jar")
+      if [ "$ARTIFACT" = llm4s-ktor ]; then
+        grep -qx 'org/llm4s/kotlin/ktor/Llm4sPlugin.kt' <<<"$entries" || problem "the sources jar has no Llm4sPlugin.kt"
+      else
+        grep -qx 'org/llm4s/kotlin/AgentKt.kt' <<<"$entries" || problem "the sources jar has no AgentKt.kt"
+      fi
+      ;;
     "javadoc jar") grep -qx 'index.html' <<<"$entries" || problem "the javadoc jar has no index.html (Dokka's output)" ;;
   esac
 done
@@ -110,10 +116,16 @@ for field in ["url", "licenses", "organization", "scm", "developers", "propertie
 deps = {}
 for d in pom.findall("m:dependencies/m:dependency", NS):
     deps[(text(d, "m:groupId"), text(d, "m:artifactId"))] = (text(d, "m:version"), text(d, "m:scope") or "compile")
-facade = deps.get(("org.llm4s", "llm4s-java-api_3"))
-say(facade == (version, "compile"), f"depends on llm4s-java-api_3 {version} at compile scope ({facade})")
-coroutines = [v for (g, a), v in deps.items() if g == "org.jetbrains.kotlinx" and a.startswith("kotlinx-coroutines-core")]
-say(len(coroutines) == 1 and coroutines[0][1] == "compile", f"depends on kotlinx-coroutines-core at compile scope ({coroutines})")
+if artifact == "llm4s-ktor":
+    kotlin_api = deps.get(("org.llm4s", "llm4s-kotlin-api"))
+    say(kotlin_api == (version, "compile"), f"depends on llm4s-kotlin-api {version} at compile scope ({kotlin_api})")
+    ktor_core = [v for (g, a), v in deps.items() if g == "io.ktor" and a.startswith("ktor-server-core")]
+    say(len(ktor_core) == 1 and ktor_core[0][1] == "compile", f"depends on ktor-server-core at compile scope ({ktor_core})")
+else:
+    facade = deps.get(("org.llm4s", "llm4s-java-api_3"))
+    say(facade == (version, "compile"), f"depends on llm4s-java-api_3 {version} at compile scope ({facade})")
+    coroutines = [v for (g, a), v in deps.items() if g == "org.jetbrains.kotlinx" and a.startswith("kotlinx-coroutines-core")]
+    say(len(coroutines) == 1 and coroutines[0][1] == "compile", f"depends on kotlinx-coroutines-core at compile scope ({coroutines})")
 if not version.endswith("-SNAPSHOT"):
     snapshots = [f"{g}:{a}:{v}" for (g, a), (v, _) in deps.items() if v.endswith("-SNAPSHOT")]
     say(not snapshots, f"a release depends on no snapshot ({snapshots})")
@@ -144,7 +156,23 @@ dependencies {
 }
 
 EOF
-  cat > "$WORK/src/main/kotlin/consumer/Consumer.kt" <<'KT'
+  if [ "$ARTIFACT" = llm4s-ktor ]; then
+    cat > "$WORK/src/main/kotlin/consumer/Consumer.kt" <<'KT'
+package consumer
+
+import io.ktor.server.application.Application
+import io.ktor.server.application.install
+import io.ktor.server.routing.routing
+import org.llm4s.kotlin.ktor.Llm4s
+import org.llm4s.kotlin.ktor.llm4sChatRoutes
+
+fun Application.installLlm4s() {
+    install(Llm4s)
+    routing { llm4sChatRoutes() }
+}
+KT
+  else
+    cat > "$WORK/src/main/kotlin/consumer/Consumer.kt" <<'KT'
 package consumer
 
 import kotlinx.coroutines.flow.Flow
@@ -162,6 +190,7 @@ fun events(agent: AgentKt, threadId: String, query: String): Flow<AgentStreamIte
 
 fun describe(e: LLMException): String = e.message.orEmpty()
 KT
+  fi
   if (cd "$WORK" && gradle -q --no-daemon compileKotlin >"$WORK/build.log" 2>&1); then
     note "ok    a project that imports llm4s-bom compiles Kotlin code against $ARTIFACT, the facade and Flow"
     deps="$(cd "$WORK" && gradle -q --no-daemon dependencies --configuration compileClasspath 2>&1)"

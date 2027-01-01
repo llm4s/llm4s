@@ -24,11 +24,11 @@ object CentralBundle {
   val MaxFiles = 1500
 
   /**
-   * The files a release uploads outside this bundle: `llm4s-kotlin-api`'s 20 (five files, each with `.asc`, `.md5` and
-   * `.sha1`), which release.yml publishes from the Gradle build with `scripts/publish-kotlin-api.sh`. They count
-   * towards the same monthly limit.
+   * The files a release uploads outside this bundle: `llm4s-kotlin-api`'s and `llm4s-ktor`'s 20 each (five files, each
+   * with `.asc`, `.md5` and `.sha1`), which release.yml publishes from the Gradle build with
+   * `scripts/publish-kotlin-api.sh`. They count towards the same monthly limit.
    */
-  val FilesOutsideBundle = 20
+  val FilesOutsideBundle = 40
 
   /**
    * What to say when the release as a whole, this bundle and the files uploaded outside it, is over [[MaxFiles]]
@@ -39,7 +39,7 @@ object CentralBundle {
     if (bundleFiles <= MaxFiles && total > MaxFiles)
       Some(
         s"The release uploads $total files ($bundleFiles in this bundle and $FilesOutsideBundle from " +
-          s"llm4s-kotlin-api), over the $MaxFiles that CentralBundle.MaxFiles " +
+          s"the Gradle Kotlin artifacts), over the $MaxFiles that CentralBundle.MaxFiles " +
           "allows one release: publish fewer files, or confirm Sonatype's monthly limit and change MaxFiles before tagging"
       )
     else None

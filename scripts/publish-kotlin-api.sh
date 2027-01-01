@@ -53,7 +53,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-ARTIFACT=llm4s-kotlin-api
+ARTIFACT="${ARTIFACT:-llm4s-kotlin-api}"
 REL="org/llm4s/$ARTIFACT/$VERSION"
 PORTAL="${CENTRAL_PORTAL_URL:-https://central.sonatype.com}"
 CENTRAL_REPO="${CENTRAL_REPO_URL:-https://repo1.maven.org/maven2}"

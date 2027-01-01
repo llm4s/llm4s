@@ -2388,6 +2388,7 @@ jobs:
         run: |
           (cd modules/kotlin-api && gradle publishMavenPublicationToStagingRepository)
           scripts/check-kotlin-publication.sh 0.1.0-SNAPSHOT modules/kotlin-api/build/staging-deploy
+          ARTIFACT=llm4s-ktor scripts/check-kotlin-publication.sh 0.1.0-SNAPSHOT modules/kotlin-api/build/staging-deploy
 
       # The release signs the publication with an in-memory key (release.yml, publish-kotlin). This signs it the same way
       # with a throwaway key made here, so the signing configuration is exercised without the release secret: every file
@@ -2403,7 +2404,8 @@ jobs:
           rm -rf modules/kotlin-api/build/staging-deploy
           (cd modules/kotlin-api && gradle publishMavenPublicationToStagingRepository)
           REQUIRE_SIGNATURES=1 SKIP_CONSUMER=1 scripts/check-kotlin-publication.sh 0.1.0-SNAPSHOT modules/kotlin-api/build/staging-deploy
-          for f in modules/kotlin-api/build/staging-deploy/org/llm4s/llm4s-kotlin-api/0.1.0-SNAPSHOT/*.{pom,jar,module}; do
+          ARTIFACT=llm4s-ktor REQUIRE_SIGNATURES=1 SKIP_CONSUMER=1 scripts/check-kotlin-publication.sh 0.1.0-SNAPSHOT modules/kotlin-api/build/staging-deploy
+          for f in modules/kotlin-api/build/staging-deploy/org/llm4s/llm4s-kotlin-api/0.1.0-SNAPSHOT/*.{pom,jar,module} modules/kotlin-api/build/staging-deploy/org/llm4s/llm4s-ktor/0.1.0-SNAPSHOT/*.{pom,jar,module}; do
             gpg --batch --verify "$f.asc" "$f"
           done
 
@@ -2515,7 +2517,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kotlin-coverage-report
-          path: modules/kotlin-api/build/reports/jacoco/
+          path: |
+            modules/kotlin-api/build/reports/jacoco/
+            modules/kotlin-api/ktor/build/reports/jacoco/
           retention-days: 14
 
       # Saved by the nightly run (and a manual run), never by a pull request or a push.
