@@ -202,7 +202,8 @@ trace:
   `Tool call 'convert_temperature' failed with error: unit must be 'celsius' or 'fahrenheit', not 'kelvin'`.
 - An exception your handler throws is not a `Left` you chose. A {% include api.html t="org.llm4s.toolapi.ToolRegistry" %} catches it and reports a
   `ToolCallError.ExecutionError` with the exception's message; calling `tool.execute` directly lets it escape.
-  Keep expected failures in the `Left`.
+  So is a `StackOverflowError`, and a `LinkageError` such as a `NoClassDefFoundError` from a missing jar; only an
+  error of the JVM itself, such as an `OutOfMemoryError`, is thrown on. Keep expected failures in the `Left`.
 
 ## 5. Registering the tool and giving it to an agent
 

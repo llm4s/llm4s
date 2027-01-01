@@ -21,7 +21,6 @@ import java.util.concurrent.{
 }
 
 import scala.concurrent.duration.*
-import scala.util.control.NonFatal
 import scala.util.{ Failure, Success, Try, Using }
 
 /**
@@ -744,16 +743,12 @@ object MCPServer {
       case _ => Map.empty
     }
 
-  // scalafix:off DisableSyntax.NoKeywordCatch
   /**
    * `Try`, for what answers a client: it also catches a `LinkageError` (a tool whose jar is missing) and a
    * `StackOverflowError`, so the client is told and does not wait for its timeout. An error of the JVM itself, such as an
-   * `OutOfMemoryError`, is thrown on.
+   * `OutOfMemoryError`, is thrown on. The same sorting as every other runner of tools ([[org.llm4s.toolapi.ToolThrowables]]).
    */
-  private[mcp] def attempt[A](body: => A): Try[A] =
-    try Success(body)
-    catch { case e @ (_: LinkageError | _: StackOverflowError | NonFatal(_)) => Failure(e) }
-  // scalafix:on DisableSyntax.NoKeywordCatch
+  private[mcp] def attempt[A](body: => A): Try[A] = org.llm4s.toolapi.ToolThrowables.attempt(body)
 
   /**
    * Runs `write`, which sends a reply, with this thread's interrupt taken off, and sets it again after: a channel that
