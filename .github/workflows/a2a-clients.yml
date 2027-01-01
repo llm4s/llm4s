@@ -1,0 +1,80 @@
+name: A2A clients
+
+# Runs two A2A clients llm4s did not write, the A2A JavaScript SDK and Google ADK, against the example service's A2A
+# endpoint over a scripted agent (A2aClientsServer, #2450): answers, streams, a silent tool, questions, failures, cancel.
+# The module's own specs write both sides of the protocol, so a misreading both sides share would pass them. No model and
+# no API key. It needs npm and PyPI, so it runs nightly and when the A2A code changes, not on every pull request.
+#
+# Both clients are pinned with their whole dependency trees (package-lock.json, and requirements.txt with hashes), so a
+# red run means that llm4s changed. npm runs no install scripts, and pip installs wheels only.
+
+on:
+  schedule:
+    - cron: "41 3 * * *"  # 03:41 UTC every day
+  pull_request:
+    paths:
+      - modules/agent-a2a/src/main/**
+      - modules/deploy-service/a2a-clients/**
+      - modules/deploy-service/src/main/scala/org/llm4s/deploy/A2aRoutes.scala
+      - modules/deploy-service/src/main/scala/org/llm4s/deploy/SseStream.scala
+      - modules/deploy-service/src/test/scala/org/llm4s/deploy/A2aClientsServer.scala
+      - .github/workflows/a2a-clients.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  clients:
+    name: JavaScript SDK and Google ADK against the A2A server
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      SERVER: http://127.0.0.1:8080
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up the build
+        uses: ./.github/actions/setup-build
+
+      - name: Install the clients
+        working-directory: modules/deploy-service/a2a-clients
+        run: |
+          (cd js && npm ci --ignore-scripts --no-audit --no-fund)
+          python3 -m venv "$RUNNER_TEMP/adk"
+          "$RUNNER_TEMP/adk/bin/pip" install --quiet --require-hashes --only-binary :all: -r adk/requirements.txt
+
+      - name: Compile the server
+        run: scripts/retry-on-transient-network.sh sbt deployService/Test/compile
+
+      - name: Start the server
+        id: server
+        run: |
+          sbt "deployService/Test/runMain org.llm4s.deploy.A2aClientsServer 8080" > "$RUNNER_TEMP/server.log" 2>&1 &
+          server=$!
+          for _ in $(seq 1 90); do
+            if curl -sf -o /dev/null "$SERVER/.well-known/agent-card.json"; then exit 0; fi
+            kill -0 "$server" 2>/dev/null || break
+            sleep 2
+          done
+          cat "$RUNNER_TEMP/server.log"
+          echo "::error::The A2A server did not start"
+          exit 1
+
+      - name: A2A JavaScript SDK
+        working-directory: modules/deploy-service/a2a-clients/js
+        run: node check.mjs "$SERVER"
+
+      - name: Google ADK
+        if: ${{ !cancelled() && steps.server.outcome == 'success' }}
+        working-directory: modules/deploy-service/a2a-clients/adk
+        run: '"$RUNNER_TEMP/adk/bin/python" check.py "$SERVER"'
+
+      - name: Server log
+        if: failure()
+        run: cat "$RUNNER_TEMP/server.log"

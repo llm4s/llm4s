@@ -1,0 +1,9 @@
+{
+  "name": "llm4s-a2a-client-check",
+  "private": true,
+  "description": "Pins the A2A JavaScript SDK, and through package-lock.json its whole dependency tree, for check.mjs.",
+  "license": "MIT",
+  "dependencies": {
+    "@a2a-js/sdk": "1.3.0"
+  }
+}
