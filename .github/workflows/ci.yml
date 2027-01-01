@@ -2428,6 +2428,12 @@ jobs:
           REQUIRE_MAVEN: '1'
         run: scripts/check-bom-consumers.sh 0.1.0-SNAPSHOT
 
+      # A downstream Cats Effect 3.5 library must run with the upgraded runtime, while a Tapir-only
+      # consumer must not acquire Cats Effect or FS2 (#4606).
+      - name: Check Cats Effect and Tapir downstream compatibility
+        if: ${{ !cancelled() && steps.publish.outcome == 'success' }}
+        run: scripts/check-effect-consumers.sh 0.1.0-SNAPSHOT
+
       # The doctor as docs/reference/doctor.md tells a user to run it, against the library just published and from
       # empty directories: `cs launch` with llm4s-ollama only (whose report must register `ollama` alone), and a Maven
       # and a Gradle project reading their own application.conf (#2283).
