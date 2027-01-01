@@ -1,14 +1,11 @@
 package org.llm4s.vectorstore
 
-import com.zaxxer.hikari.{ HikariConfig, HikariDataSource }
-import org.llm4s.error.{ LLMError, ProcessingError, ValidationError }
+import org.llm4s.error.{ LLMError, ValidationError }
 import org.llm4s.reranker.{ RerankRequest, Reranker }
 import org.llm4s.types.Result
-import org.llm4s.util.Redaction
 import org.llm4s.security.Secret
 
 import javax.sql.DataSource
-import scala.util.Try
 
 /**
  * Result from hybrid search combining vector and keyword results.
@@ -437,25 +434,8 @@ object HybridSearcher {
     defaultStrategy: FusionStrategy = FusionStrategy.default,
     language: String = "english"
   ): Result[HybridSearcher] =
-    JdbcUrlCredentials.register(connectionString)
-    Try {
-      // Create shared HikariDataSource
-      val hikariConfig = new HikariConfig()
-      hikariConfig.setJdbcUrl(connectionString)
-      hikariConfig.setUsername(user)
-      hikariConfig.setPassword(password.reveal)
-      hikariConfig.setMaximumPoolSize(20) // Larger pool for shared usage
-      hikariConfig.setMinimumIdle(2)
-      hikariConfig.setConnectionTimeout(HikariDefaults.ConnectionTimeout.toMillis)
-      hikariConfig.setIdleTimeout(HikariDefaults.IdleTimeout.toMillis)
-      hikariConfig.setMaxLifetime(HikariDefaults.MaxLifetime.toMillis)
-      hikariConfig.addDataSourceProperty(PgErrors.DetailProperty, "false")
-
-      new HikariDataSource(hikariConfig)
-    }.toEither.left
-      .map(e =>
-        ProcessingError("hybrid-searcher", s"Failed to create connection pool: ${Redaction.scrubKnown(e.getMessage)}")
-      )
+    PgDataSources
+      .openShared(connectionString, user, password, "hybrid-searcher")
       .flatMap { dataSource =>
         // The vector store owns the pool, so closing the searcher closes it; the keyword index borrows it.
         PgVectorStore.create(dataSource, vectorTableName, ownsDataSource = true) match {

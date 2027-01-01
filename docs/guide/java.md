@@ -1175,7 +1175,8 @@ These are not available from Java:
 
 - **Tools and response formats as completion options.** Define tools as in [Tools](#tools) and ask for a record with
   `complete(prompt, SomeRecord.class)`.
-- **Scala-only features.** Postgres and pgvector, reranking and GraphRAG are Scala APIs; see [Java RAG](java-rag).
+- **Scala-only features.** GraphRAG and the Qdrant, Elasticsearch, OpenSearch and Redis stores are Scala APIs. RAG with
+  PostgreSQL and reranking are available from Java, in [Java RAG](java-rag).
 
 ## Where next
 

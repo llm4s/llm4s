@@ -158,9 +158,10 @@ class JAgentBuilderSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
 
     val query = historyOf("call 555", "ok", Seq(mask), Nil)
     query should include("call ###")
-    (query should not).include("555")
+    // "call 555", not "555": the history also holds random ids, which can contain those digits
+    (query should not).include("call 555")
     historyOf("Number?", "call 555", Nil, Seq(mask)) should include("call 555")
-    (historyOf("Number?", "call 555", Nil, Seq(refuse)) should not).include("555")
+    (historyOf("Number?", "call 555", Nil, Seq(refuse)) should not).include("call 555")
   }
 
   "a context window" should "prune what the model is sent, not what the conversation keeps" in {

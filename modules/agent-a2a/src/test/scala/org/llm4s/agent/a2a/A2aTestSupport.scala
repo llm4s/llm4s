@@ -89,7 +89,7 @@ private[a2a] object A2aTestSupport:
       .getOrElse(fail(s"no interrupts in $task"))
 
   /** A model that streams `chunks` of its answer, then returns their concatenation. */
-  final class StreamingClient(chunks: String*) extends LLMClient:
+  class StreamingClient(chunks: String*) extends LLMClient:
     private def completion = Completion(
       "c",
       Instant.EPOCH,

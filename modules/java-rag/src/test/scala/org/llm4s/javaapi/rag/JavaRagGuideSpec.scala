@@ -62,7 +62,7 @@ class JavaRagGuideSpec extends AnyWordSpec with TestTimeLimit with Matchers {
 
     "all be in RagGuideSnippets.java, so javac compiles each one" in {
       val blocks = blocksIn("java")
-      blocks should have size 12
+      blocks should have size 13
       blocks.foreach { block =>
         withClue(s"This block of $GuideFile is not in RagGuideSnippets.java:\n$block\n") {
           snippets should include(squash(block))
@@ -118,6 +118,15 @@ class JavaRagGuideSpec extends AnyWordSpec with TestTimeLimit with Matchers {
         Files.exists(dir.resolve("docs.db")) shouldBe true
         Files.exists(dir.resolve("docs-fts.db")) shouldBe true
       } finally rag.close()
+    }
+
+    "keep a PostgreSQL store in the three tables it names, over the application's DataSource" in {
+      val db = new StubPostgres("guide")
+      db.withPool { pool =>
+        RagGuideSnippets.postgres(embeddings(), llm(), pool).close()
+        db.tables shouldBe List("docs", "docs_keyword", "docs_registry")
+        pool.isClosed shouldBe false
+      }
     }
 
     "close the pipeline it opens" in withDocs { docs =>
