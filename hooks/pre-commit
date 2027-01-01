@@ -116,6 +116,7 @@ map_file_to_project() {
     modules/llm4s-ox/*)                   echo "llm4sOx" ;;
     modules/java-api/*)                   echo "javaApi" ;;
     modules/java-rag/*)                   echo "javaRag" ;;
+    modules/vectorstore-chroma/*)         echo "vectorstoreChroma" ;;
     modules/vectorstore-elasticsearch/*)  echo "vectorstoreElasticsearch" ;;
     modules/vectorstore-redis/*)          echo "vectorstoreRedis" ;;
     modules/vectorstore-skunk/*)          echo "vectorstoreSkunk" ;;
@@ -256,6 +257,9 @@ DOWNSTREAM_COMPILE=""
 propagate_downstream() {
   local proj="$1"
   case "$proj" in
+    vectorstoreChroma)
+      set_add DOWNSTREAM_COMPILE it
+      ;;
     vectorstoreElasticsearch)
       set_add DOWNSTREAM_COMPILE it
       ;;
@@ -316,6 +320,7 @@ propagate_downstream() {
       set_add DOWNSTREAM_COMPILE it
       set_add DOWNSTREAM_COMPILE benchmarks
       set_add DOWNSTREAM_COMPILE javaRag
+      set_add DOWNSTREAM_COMPILE vectorstoreChroma
       set_add DOWNSTREAM_COMPILE vectorstoreElasticsearch
       set_add DOWNSTREAM_COMPILE vectorstoreRedis
       set_add DOWNSTREAM_COMPILE vectorstoreSkunk
@@ -394,6 +399,7 @@ propagate_downstream() {
       set_add DOWNSTREAM_COMPILE springAi
       set_add DOWNSTREAM_COMPILE deployService
       set_add DOWNSTREAM_COMPILE javaRag
+      set_add DOWNSTREAM_COMPILE vectorstoreChroma
       set_add DOWNSTREAM_COMPILE vectorstoreElasticsearch
       set_add DOWNSTREAM_COMPILE vectorstoreRedis
       set_add DOWNSTREAM_COMPILE vectorstoreSkunk
@@ -411,6 +417,7 @@ propagate_downstream() {
       set_add DOWNSTREAM_COMPILE it
       set_add DOWNSTREAM_COMPILE benchmarks
       set_add DOWNSTREAM_COMPILE javaRag
+      set_add DOWNSTREAM_COMPILE vectorstoreChroma
       set_add DOWNSTREAM_COMPILE vectorstoreElasticsearch
       set_add DOWNSTREAM_COMPILE vectorstoreRedis
       set_add DOWNSTREAM_COMPILE vectorstoreSkunk
@@ -426,6 +433,7 @@ propagate_downstream() {
       set_add DOWNSTREAM_COMPILE it
       set_add DOWNSTREAM_COMPILE benchmarks
       set_add DOWNSTREAM_COMPILE javaRag
+      set_add DOWNSTREAM_COMPILE vectorstoreChroma
       set_add DOWNSTREAM_COMPILE vectorstoreElasticsearch
       set_add DOWNSTREAM_COMPILE vectorstoreRedis
       set_add DOWNSTREAM_COMPILE vectorstoreSkunk
@@ -442,6 +450,7 @@ propagate_downstream() {
       set_add DOWNSTREAM_COMPILE it
       set_add DOWNSTREAM_COMPILE benchmarks
       set_add DOWNSTREAM_COMPILE javaRag
+      set_add DOWNSTREAM_COMPILE vectorstoreChroma
       set_add DOWNSTREAM_COMPILE vectorstoreElasticsearch
       set_add DOWNSTREAM_COMPILE vectorstoreRedis
       set_add DOWNSTREAM_COMPILE vectorstoreSkunk
@@ -465,6 +474,7 @@ propagate_downstream() {
       set_add DOWNSTREAM_COMPILE it
       set_add DOWNSTREAM_COMPILE benchmarks
       set_add DOWNSTREAM_COMPILE javaRag
+      set_add DOWNSTREAM_COMPILE vectorstoreChroma
       set_add DOWNSTREAM_COMPILE vectorstoreElasticsearch
       set_add DOWNSTREAM_COMPILE vectorstoreRedis
       set_add DOWNSTREAM_COMPILE vectorstoreSkunk
@@ -667,6 +677,7 @@ propagate_downstream() {
       set_add DOWNSTREAM_COMPILE it
       set_add DOWNSTREAM_COMPILE benchmarks
       set_add DOWNSTREAM_COMPILE javaRag
+      set_add DOWNSTREAM_COMPILE vectorstoreChroma
       set_add DOWNSTREAM_COMPILE vectorstoreElasticsearch
       set_add DOWNSTREAM_COMPILE vectorstoreRedis
       set_add DOWNSTREAM_COMPILE vectorstoreSkunk

@@ -133,8 +133,10 @@ class BoundedWebSocketSpec extends AnyFlatSpec with Matchers with BeforeAndAfter
     ws.sendText("still open", true).get(10, TimeUnit.SECONDS)
     Option(received.poll(10, TimeUnit.SECONDS)) shouldBe Some("echo:10")
     closed.isDone shouldBe false
-    // not an earlier test's connection, which may be closing still
-    events.asScala.toList.filterNot(_.startsWith("close")) shouldBe payloads.map(p => s"ping:$p") :+ "text:10"
+    // only pings and texts: an earlier test's connection may still be reporting its error or its close
+    events.asScala.toList.filter(e => e.startsWith("ping:") || e.startsWith("text:")) shouldBe payloads.map(p =>
+      s"ping:$p"
+    ) :+ "text:10"
     ws.sendClose(WebSocket.NORMAL_CLOSURE, "").get(10, TimeUnit.SECONDS)
   }
 
