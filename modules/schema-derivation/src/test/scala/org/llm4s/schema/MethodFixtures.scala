@@ -152,6 +152,41 @@ object MethodFixtures {
     def download(url: String): Future[java.io.InputStream]
   }
 
+  trait UnwritableFutureResult {
+    def download(url: String): Future[Result[java.io.InputStream]]
+  }
+
+  trait UnwritableFutureEither {
+    def download(url: String): Future[Either[String, java.io.InputStream]]
+  }
+
+  /** Async methods returning `Either[String, A]`, `Result[A]` and `Try[A]` inside `Future`. */
+  trait AsyncResults {
+    def findEither(id: String): Future[Either[String, Int]]
+    def findResult(id: String): Future[Result[Int]]
+    def findTry(id: String): Future[Try[Int]]
+  }
+
+  object LiveAsyncResults extends AsyncResults {
+    def findEither(id: String): Future[Either[String, Int]] = id match {
+      case "missing" => Future.successful(Left("no such order"))
+      case "fail"    => Future.failed(new IllegalStateException("backend down"))
+      case _         => Future.successful(Right(7))
+    }
+
+    def findResult(id: String): Future[Result[Int]] = id match {
+      case "missing" => Future.successful(Left(ValidationError.invalid("id", "no such order")))
+      case "fail"    => Future.failed(new IllegalStateException("backend down"))
+      case _         => Future.successful(Right(7))
+    }
+
+    def findTry(id: String): Future[Try[Int]] = id match {
+      case "missing" => Future.successful(Failure(new IllegalArgumentException("no such order")))
+      case "fail"    => Future.failed(new IllegalStateException("backend down"))
+      case _         => Future.successful(Success(7))
+    }
+  }
+
   /** Three-method service covering `Result`, `Either[String, _]`, `Future`, Scaladoc, `@description` and no doc. */
   trait WeatherService {
 

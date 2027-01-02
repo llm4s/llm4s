@@ -311,13 +311,17 @@ private[schema] object ToolMacros {
       val either    = TypeRepr.of[Either].typeSymbol
       val tryCls    = TypeRepr.of[scala.util.Try].typeSymbol
       val futureCls = TypeRepr.of[scala.concurrent.Future].typeSymbol
-      val (kind, value) = result.dealias match {
+      def classify(t: TypeRepr): (String, TypeRepr) = t.dealias match {
         case AppliedType(c, List(l, r)) if c.typeSymbol == either && l <:< TypeRepr.of[LLMError] => ("result", r)
         case AppliedType(c, List(l, r)) if c.typeSymbol == either && l =:= TypeRepr.of[String]   => ("either", r)
         case AppliedType(c, List(r)) if c.typeSymbol == tryCls                                   => ("try", r)
-        case AppliedType(c, List(r)) if c.typeSymbol == futureCls                                => ("future", r)
         case other                                                                               => ("value", other)
       }
+      val (isFuture, inner) = result.dealias match {
+        case AppliedType(c, List(r)) if c.typeSymbol == futureCls => (true, r)
+        case other                                                => (false, other)
+      }
+      val (kind, value) = classify(inner)
 
       value.asType match {
         case '[r] =>
@@ -337,12 +341,31 @@ private[schema] object ToolMacros {
                 t.asType match { case '[p] => '{ $arguments(${ Expr(i) }).asInstanceOf[p] }.asTerm }
               }
               val called = call(decoded)
-              val wrapped = kind match {
-                case "result" => '{ MethodTools.fromResult[r](${ called.asExprOf[Result[r]] }) }
-                case "either" => called.asExprOf[Either[String, r]]
-                case "try"    => '{ MethodTools.fromTry[r](${ called.asExprOf[scala.util.Try[r]] }) }
-                case "future" => '{ MethodTools.fromFuture[r](${ called.asExprOf[scala.concurrent.Future[r]] }) }
-                case _        => '{ Right[String, r](${ called.asExprOf[r] }) }
+              val wrapped = (isFuture, kind) match {
+                case (false, "result") => '{ MethodTools.fromResult[r](${ called.asExprOf[Result[r]] }) }
+                case (false, "either") => called.asExprOf[Either[String, r]]
+                case (false, "try")    => '{ MethodTools.fromTry[r](${ called.asExprOf[scala.util.Try[r]] }) }
+                case (false, _)        => '{ Right[String, r](${ called.asExprOf[r] }) }
+                case (true, "result") =>
+                  '{
+                    MethodTools
+                      .fromFuture[Result[r]](${ called.asExprOf[scala.concurrent.Future[Result[r]]] })
+                      .flatMap(MethodTools.fromResult[r])
+                  }
+                case (true, "either") =>
+                  '{
+                    MethodTools
+                      .fromFuture[Either[String, r]](${ called.asExprOf[scala.concurrent.Future[Either[String, r]]] })
+                      .flatten
+                  }
+                case (true, "try") =>
+                  '{
+                    MethodTools
+                      .fromFuture[scala.util.Try[r]](${ called.asExprOf[scala.concurrent.Future[scala.util.Try[r]]] })
+                      .flatMap(MethodTools.fromTry[r])
+                  }
+                case (true, _) =>
+                  '{ MethodTools.fromFuture[r](${ called.asExprOf[scala.concurrent.Future[r]] }) }
               }
               wrapped.asTerm.changeOwner(owner)
             }

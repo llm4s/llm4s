@@ -203,6 +203,35 @@ class DerivedToolsSpec extends AnyFlatSpec with Matchers {
     MethodTools.fromFuture(Future.successful("ok"), 20.millis) shouldBe Right("ok")
   }
 
+  it should "unwrap Either, Result and Try inside a Future the same way as plain results" in {
+    val asyncTools = built(Tools.derive[AsyncResults](LiveAsyncResults)).map(t => t.name -> t).toMap
+
+    asyncTools("find_either").execute(ujson.Obj("id" -> "ok")) shouldBe Right(ujson.Num(7))
+    asyncTools("find_either").execute(ujson.Obj("id" -> "missing")) shouldBe
+      Left(ToolCallError.HandlerError("find_either", "no such order"))
+    asyncTools("find_either").execute(ujson.Obj("id" -> "fail")) shouldBe
+      Left(ToolCallError.HandlerError("find_either", "backend down"))
+
+    asyncTools("find_result").execute(ujson.Obj("id" -> "ok")) shouldBe Right(ujson.Num(7))
+    asyncTools("find_result").execute(ujson.Obj("id" -> "missing")) match {
+      case Left(ToolCallError.HandlerError("find_result", message)) => message should include("no such order")
+      case other                                                    => fail(s"expected the Result's error, got $other")
+    }
+    asyncTools("find_result").execute(ujson.Obj("id" -> "fail")) shouldBe
+      Left(ToolCallError.HandlerError("find_result", "backend down"))
+
+    asyncTools("find_try").execute(ujson.Obj("id" -> "ok")) shouldBe Right(ujson.Num(7))
+    asyncTools("find_try").execute(ujson.Obj("id" -> "missing")) shouldBe
+      Left(ToolCallError.HandlerError("find_try", "no such order"))
+    asyncTools("find_try").execute(ujson.Obj("id" -> "fail")) shouldBe
+      Left(ToolCallError.HandlerError("find_try", "backend down"))
+
+    val fromEitherMethod: ToolFunction[Int] = built(Tool.fromMethod(LiveAsyncResults.findEither))
+    val fromResultMethod: ToolFunction[Int] = built(Tool.fromMethod(LiveAsyncResults.findResult))
+    fromEitherMethod.execute(ujson.Obj("id" -> "ok")) shouldBe Right(ujson.Num(7))
+    fromResultMethod.execute(ujson.Obj("id" -> "ok")) shouldBe Right(ujson.Num(7))
+  }
+
   "Tools.derive with default parameters" should "omit synthetic default getters and keep parameters required" in {
     val derived = built(Tools.derive[WithDefaults](LiveWithDefaults))
     derived.map(_.name) shouldBe Seq("greet")
