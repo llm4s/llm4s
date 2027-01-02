@@ -10,7 +10,7 @@ redirect_from:
   - /getting-started/testing-guide
   - /getting-started/testing-guide.html
 type: guide
-module: llm4s-testkit
+module: [llm4s-testkit, llm4s-testcontainers]
 ---
 
 # Testing LLM Code
@@ -656,6 +656,87 @@ class LLMIntegrationSpec extends AnyFlatSpec with Matchers {
 ```
 
 Assert on what is stable - the reply arrived and is not empty, it mentions what it must, a tool was called - never on the exact text. A small model and a low temperature (`CompletionOptions().withTemperature(0.0)`) make answers more repeatable, not identical.
+
+## Integration tests with Testcontainers
+
+When Docker is available, `llm4s-testcontainers` starts Ollama and the server-backed vector stores for you, pulls Ollama models once into a named Docker volume cache (`llm4s-ollama-models` by default), binds random host ports to avoid clashes, and returns typed llm4s config values pointing at the running container ([#4495](https://github.com/llm4s/llm4s/issues/4495)).
+
+```sbt
+// same version as llm4s-core; test scope only
+libraryDependencies += "org.llm4s" %% "llm4s-testcontainers" % llm4sVersion % Test
+```
+
+### ScalaTest with Ollama
+
+```scala
+Using.resource(OllamaLlm4sContainer().withChatModel("qwen2.5:0.5b")) { ollama =>
+  ollama.start()
+
+  val reply = for {
+    registry <- ModelRegistryService.default()
+    given ModelRegistryService = registry
+    client <- LLMConnect.getClient(ollama.providerConfig)
+    answer <- Using.resource(client)(_.complete(Conversation(Seq(UserMessage("Say hi in one word")))))
+  } yield answer
+
+  reply.map(_.content.trim.nonEmpty) shouldBe Right(true)
+}
+```
+
+### JUnit 5 with Ollama
+
+```java
+@Testcontainers(disabledWithoutDocker = true)
+class OllamaJUnit5Example {
+
+  @Container
+  static final OllamaLlm4sContainer OLLAMA =
+      OllamaLlm4sContainer.defaultContainer().withChatModel("qwen2.5:0.5b");
+
+  @Test
+  void completesPromptWithNoHandWrittenConfig() {
+    try (JLlmClient client = Llm4s.createClient(OLLAMA.providerConfig()).get()) {
+      LlmResult<String> result = client.complete("Say hi in one word");
+      assertTrue(result.isSuccess());
+      assertFalse(result.get().trim().isEmpty());
+    }
+  }
+}
+```
+
+### Available containers
+
+All default images match the service containers used in llm4s's own CI (`.github/workflows/ci.yml`), and every constructor accepts a custom image tag or mirror:
+
+| Container | Default image | Returns |
+|---|---|---|
+| `OllamaLlm4sContainer` | `ollama/ollama:0.40.15` | `ollamaConfig` (`OllamaConfig`), `providerConfig` (`ProviderConfig`), `embeddingConfig` (`EmbeddingProviderConfig`) |
+| `PgVectorLlm4sContainer` | `pgvector/pgvector:pg16` | `config` (`PgVectorStore.Config`), `keywordIndexConfig` (`PgKeywordIndex.Config`) |
+| `QdrantLlm4sContainer` | `qdrant/qdrant:v1.13.0` | `config` (`QdrantVectorStore.Config`) |
+| `RedisLlm4sContainer` | `redis/redis-stack-server:7.4.0-v8` | `config` (`RedisConfig`) |
+| `RedisLlm4sContainer.valkey()` | `valkey/valkey-bundle:9.0.6` | `config` (`RedisConfig`) |
+| `ElasticsearchLlm4sContainer` | `docker.elastic.co/elasticsearch/elasticsearch:8.15.3` | `config` (`ElasticsearchConfig`) |
+| `OpenSearchLlm4sContainer` | `opensearchproject/opensearch:2.19.1` | `config` (`OpenSearchConfig`) |
+
+`OllamaLlm4sContainer` caches pulled models in the `llm4s-ollama-models` volume mounted at `/root/.ollama` and checks `GET /api/tags` before running `ollama pull`. Call `.withModelCacheVolume(name)` to isolate a cache or `.withoutModelCache()` to disable it.
+
+### Spring Boot `@ServiceConnection`
+
+Add `org.springframework.boot:spring-boot-testcontainers` and `org.testcontainers:ollama` (or `llm4s-testcontainers`) to your test classpath. `llm4s-spring-boot-starter` registers `OllamaContainerConnectionDetailsFactory` in `META-INF/spring.factories` so `@ServiceConnection` on an `OllamaContainer` or `OllamaLlm4sContainer` bean automatically wires `JLlmClient`:
+
+```java
+@TestConfiguration(proxyBeanMethods = false)
+class TestcontainersConfiguration {
+
+  @Bean
+  @ServiceConnection
+  OllamaLlm4sContainer ollamaContainer() {
+    return OllamaLlm4sContainer.defaultContainer().withChatModel("qwen2.5:0.5b");
+  }
+}
+```
+
+When you use a plain Testcontainers `OllamaContainer` instead of `OllamaLlm4sContainer`, set `llm4s.model` in your test properties so the starter knows which model to request.
 
 ## Keep live calls out of CI
 

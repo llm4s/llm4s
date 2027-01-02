@@ -182,7 +182,8 @@ expect 'a provider the Docker tier does not reach' 'code'                "touchp
 expect 'the it module'         'code integration other'                  "touchp modules/it/src/test/scala/org/llm4s/it/PgSpec.scala"
 expect 'deploy/'               'code integration other'                  "touchp deploy/overlays/enterprise/application.conf"
 expect 'java-api'              'code integration consumers'              "touchp modules/java-api/src/main/scala/J.scala"
-expect 'the Spring starter'    'code consumers spring other'             "touchp modules/spring-boot-starter/src/main/scala/S.scala"
+# spring-boot-starter is in INTEGRATION because OllamaServiceConnectionSpec in modules/it tests @ServiceConnection (#4495).
+expect 'the Spring starter'    'code integration consumers spring other' "touchp modules/spring-boot-starter/src/main/scala/S.scala"
 expect 'boot4: Spring and other, not the consumers job' 'code spring other' \
   "touchp modules/spring-boot-starter/boot4/src/main/scala/B.scala"
 expect 'a Gradle sample'       'code consumers other'                    "touchp modules/samples/micronaut-java/build.gradle"
@@ -392,8 +393,9 @@ real 'this repo: a core main change runs all four legs, every module but media (
 real 'this repo: a media change runs all four legs in full' \
   'legs.map { |r| r.reject { |k, _| k == "reports" } } == full && legs.all? { |r| r["reports"] == r["modules"] } && kv["full"] == "false"' \
   "touchp modules/media/src/main/scala/org/llm4s/media/X.scala"
+# Bound raised 11 -> 12 after testcontainers (#4495) joined the rag leg (Chroma #4654 raised it 10 -> 11).
 real 'this repo: a rag-only change runs one or two legs, no core' \
-  'legs.size <= 2 && !sel.include?("core") && sel.include?("ragCore") && legs.sum { |r| r["modules"].size } <= 11' \
+  'legs.size <= 2 && !sel.include?("core") && sel.include?("ragCore") && legs.sum { |r| r["modules"].size } <= 12' \
   "touchp modules/rag-core/src/main/scala/org/llm4s/rag/RAG.scala"
 real 'this repo: an agent-tools change runs only its leg' 'legs.map { |r| r["leg"] } == ["core"] && legs[0]["modules"].include?("agentTools")' \
   "touchp modules/agent-tools/src/main/scala/org/llm4s/toolapi/builtin/X.scala"

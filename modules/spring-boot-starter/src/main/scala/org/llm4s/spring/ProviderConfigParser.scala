@@ -17,6 +17,20 @@ object ProviderConfigParser {
   private def invalid(message: String, key: String): LlmResult[ProviderConfig] =
     LlmResult.failure(ConfigurationError(message, List(key)))
 
+  /** Validates `llm4s.context-window` and `llm4s.reserve-completion`, returning a failure result when invalid. */
+  private[spring] def validateTokenLimits(properties: Llm4sProperties): Option[LlmResult[ProviderConfig]] =
+    if (properties.contextWindow <= 0) {
+      Some(invalid(s"llm4s.context-window must be positive, got ${properties.contextWindow}", "llm4s.context-window"))
+    } else if (properties.reserveCompletion < 0 || properties.reserveCompletion >= properties.contextWindow) {
+      Some(
+        invalid(
+          s"llm4s.reserve-completion must be >= 0 and less than llm4s.context-window " +
+            s"(${properties.contextWindow}), got ${properties.reserveCompletion}",
+          "llm4s.reserve-completion"
+        )
+      )
+    } else None
+
   def parse(properties: Llm4sProperties): LlmResult[ProviderConfig] = {
     val provider = text(properties.provider).toLowerCase(java.util.Locale.ROOT)
     val model    = text(properties.model)
@@ -25,35 +39,29 @@ object ProviderConfigParser {
       invalid("llm4s.provider is required", "llm4s.provider")
     } else if (model.isEmpty) {
       invalid("llm4s.model is required", "llm4s.model")
-    } else if (properties.contextWindow <= 0) {
-      invalid(s"llm4s.context-window must be positive, got ${properties.contextWindow}", "llm4s.context-window")
-    } else if (properties.reserveCompletion < 0 || properties.reserveCompletion >= properties.contextWindow) {
-      invalid(
-        s"llm4s.reserve-completion must be >= 0 and less than llm4s.context-window " +
-          s"(${properties.contextWindow}), got ${properties.reserveCompletion}",
-        "llm4s.reserve-completion"
-      )
     } else {
-      provider match {
-        // The provider modules are optional dependencies of the starter (#1496): the application declares the one
-        // it uses, and a provider whose module is absent fails here with the artifact to add.
-        case "openai" =>
-          ProviderModules.guard(ProviderModules.OpenAI, "llm4s.provider=openai")(parseOpenAI(properties, model))
-        case "anthropic" =>
-          ProviderModules.guard(ProviderModules.Anthropic, "llm4s.provider=anthropic")(
-            parseAnthropic(properties, model)
-          )
-        case "ollama" =>
-          ProviderModules.guard(ProviderModules.Ollama, "llm4s.provider=ollama")(parseOllama(properties, model))
-        case unknown =>
-          val registered = ProviderRegistry.default.descriptors.map(_.id.asString).mkString("[", ", ", "]")
-          invalid(
-            s"Unknown provider: '$unknown'. The flat llm4s.provider key supports openai, anthropic and ollama; " +
-              s"configure any other provider under llm4s.providers.<name> " +
-              s"(llm4s.default-provider=<name>, llm4s.providers.<name>.provider=<id>). " +
-              s"Providers on the classpath: $registered",
-            "llm4s.provider"
-          )
+      validateTokenLimits(properties).getOrElse {
+        provider match {
+          // The provider modules are optional dependencies of the starter (#1496): the application declares the one
+          // it uses, and a provider whose module is absent fails here with the artifact to add.
+          case "openai" =>
+            ProviderModules.guard(ProviderModules.OpenAI, "llm4s.provider=openai")(parseOpenAI(properties, model))
+          case "anthropic" =>
+            ProviderModules.guard(ProviderModules.Anthropic, "llm4s.provider=anthropic")(
+              parseAnthropic(properties, model)
+            )
+          case "ollama" =>
+            ProviderModules.guard(ProviderModules.Ollama, "llm4s.provider=ollama")(parseOllama(properties, model))
+          case unknown =>
+            val registered = ProviderRegistry.default.descriptors.map(_.id.asString).mkString("[", ", ", "]")
+            invalid(
+              s"Unknown provider: '$unknown'. The flat llm4s.provider key supports openai, anthropic and ollama; " +
+                s"configure any other provider under llm4s.providers.<name> " +
+                s"(llm4s.default-provider=<name>, llm4s.providers.<name>.provider=<id>). " +
+                s"Providers on the classpath: $registered",
+              "llm4s.provider"
+            )
+        }
       }
     }
   }

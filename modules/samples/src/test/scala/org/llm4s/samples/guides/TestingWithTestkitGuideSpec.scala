@@ -227,7 +227,8 @@ object TestingWithTestkitGuideSpec {
     "modules/samples/src/test/scala/org/llm4s/samples/guides/TestkitMUnitCatsEffectSuite.scala",
     "modules/samples/src/test/scala/org/llm4s/samples/guides/TestkitWeaverSuite.scala",
     "modules/samples/src/test/scala/org/llm4s/samples/guides/TestkitZioSpec.scala",
-    "modules/testkit/src/test/scala/org/llm4s/testkit/guides/CassetteGuideSpec.scala"
+    "modules/testkit/src/test/scala/org/llm4s/testkit/guides/CassetteGuideSpec.scala",
+    "modules/it/src/test/scala/org/llm4s/testcontainers/OllamaScalaTestExampleSpec.scala"
   )
 
   final case class Temperature(city: String, celsius: Double) derives ReadWriter

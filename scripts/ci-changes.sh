@@ -185,8 +185,10 @@ INTEGRATION=(
   '^deploy/'
   '^config/'
   '^modules/(media|core|rag|rag-core|rag-documents|rag-s3|rag-loader-api|rag-loader-testkit|rag-testkit|vectorstore-chroma|vectorstore-elasticsearch|vectorstore-redis|vectorstore-skunk|knowledgegraph|knowledgegraph-neo4j|knowledgegraph-postgres)/'
-  '^modules/(memory|memory-postgres|memory-testkit|observability|openai|openai-compatible|testkit|provider-testkit)/'
+  '^modules/(memory|memory-postgres|memory-testkit|observability|openai|openai-compatible|testkit|testcontainers|provider-testkit)/'
   '^modules/(agent|agent-testkit|agent-memory|agent-checkpoint-sqlite|agent-checkpoint-postgres|deploy-service|java-api|java-rag)/'
+  # Match the spring-boot-starter directory and its src/, not the nested boot4/ module.
+  '^modules/spring-boot-starter/(src/|[^/]+$)'
   '^modules/(secrets-vault|secrets-aws)/'
   # sources modules/it compiles into its own tests (`Test / unmanagedSources`): the Kafka pipeline sample
   '^modules/samples/src/main/scala/org/llm4s/samples/kafka/'

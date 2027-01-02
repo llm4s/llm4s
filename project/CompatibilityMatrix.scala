@@ -96,6 +96,7 @@ object CompatibilityMatrix {
       Stack("Micrometer", "llm4s-observability-micrometer", Seq(Versions.micrometer), ""),
       Stack("OpenTelemetry", "llm4s-observability-otel", Seq(Versions.opentelemetry), ""),
       Stack("Prometheus client", "llm4s-observability-prometheus", Seq(Versions.prometheus), ""),
+      Stack("Testcontainers", "llm4s-testcontainers, llm4s-spring-boot-starter", Seq(Versions.testcontainers), ""),
       Stack("circe", "docs/guide/json-libraries.md (tested recipe)", Seq(Versions.circe), ""),
       Stack("Play JSON", "docs/guide/json-libraries.md (tested recipe)", Seq(Versions.playJson), ""),
       Stack(
