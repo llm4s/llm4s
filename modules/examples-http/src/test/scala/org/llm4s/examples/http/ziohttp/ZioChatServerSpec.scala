@@ -5,7 +5,6 @@ import org.llm4s.examples.http.ServerSettings
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model.{ Completion, CompletionOptions, Conversation, StreamedChunk }
 import org.llm4s.types.Result
-import org.llm4s.zio.LLMClientZ
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import zio.{ Duration, Scope, ZIO }
@@ -25,7 +24,7 @@ class ZioChatServerSpec extends AnyFlatSpec with Matchers {
 
   /** A server over `client` on an ephemeral port, for as long as the scope is open; its port. */
   private def serving(client: LLMClient, heartbeat: FiniteDuration = 15.seconds): ZIO[Scope, Throwable, Int] =
-    ZioChatServer.agent(LLMClientZ(client)).mapError(e => new IllegalStateException(e.message)).flatMap { agent =>
+    ZioChatServer.agent(client).mapError(e => new IllegalStateException(e.message)).flatMap { agent =>
       ZioChatServer.start(agent, "127.0.0.1", 0, Duration.fromScala(heartbeat))
     }
 
@@ -33,17 +32,21 @@ class ZioChatServerSpec extends AnyFlatSpec with Matchers {
    * POSTs `{"message": message}` to `path` with the JDK's HTTP client, and reads the whole response body: an
    * independent client, so the test checks the wire format rather than ZIO HTTP agreeing with itself.
    */
-  private def chat(port: Int, path: String, message: String): ZIO[Any, Throwable, (Int, String)] =
+  private def post(port: Int, path: String, body: String): ZIO[Any, Throwable, (Int, String)] =
     ZIO.attemptBlockingInterrupt {
       val http = HttpClient.newHttpClient()
       val request = HttpRequest
         .newBuilder(URI.create(s"http://127.0.0.1:$port$path"))
         .timeout(java.time.Duration.ofSeconds(30))
-        .POST(HttpRequest.BodyPublishers.ofString(ujson.Obj("message" -> message).render()))
+        .POST(HttpRequest.BodyPublishers.ofString(body))
         .build()
       val response = http.send(request, HttpResponse.BodyHandlers.ofString())
       response.statusCode() -> response.body()
     }
+
+  /** [[post]] with a chat request body. */
+  private def chat(port: Int, path: String, message: String): ZIO[Any, Throwable, (Int, String)] =
+    post(port, path, ujson.Obj("message" -> message).render())
 
   "The ZIO HTTP app" should "answer POST /chat with the final answer as JSON" in {
     val (status, body) = unsafeRun(serving(ServerSettings.fakeClient).flatMap(chat(_, "/chat", "hello")))
@@ -94,6 +97,33 @@ class ZioChatServerSpec extends AnyFlatSpec with Matchers {
     })
     sawDelta shouldBe true
     withClue("the provider call was never interrupted: ")(provider.interrupted.getCount shouldBe 0L)
+  }
+
+  it should "serve an AG-UI agent run on POST /agent/run, started first and finished last" in {
+    val body = ujson
+      .Obj(
+        "threadId" -> "thread-1",
+        "runId"    -> "run-1",
+        "messages" -> ujson.Arr(ujson.Obj("id" -> "m1", "role" -> "user", "content" -> "hello")),
+        "tools"    -> ujson.Arr(),
+        "context"  -> ujson.Arr()
+      )
+      .render()
+    val (status, response) = unsafeRun(serving(ServerSettings.fakeClient).flatMap(post(_, "/agent/run", body)))
+    status shouldBe 200
+    val types = response
+      .split("\n\n")
+      .toVector
+      .flatMap(block =>
+        block.linesIterator
+          .collectFirst { case line if line.startsWith("data: ") => ujson.read(line.stripPrefix("data: ")) }
+      )
+      .flatMap(_.objOpt)
+      .flatMap(_.get("type"))
+      .flatMap(_.strOpt)
+    types.headOption shouldBe Some("RUN_STARTED")
+    types.lastOption shouldBe Some("RUN_FINISHED")
+    response should include("You said: hello")
   }
 
   it should "accept a 200 KB message, which the server's own limit would refuse without request streaming" in {
