@@ -355,7 +355,10 @@ final class SQLiteKeywordIndex private (
     "EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(d.metadata) THEN d.metadata ELSE '{}' END) " +
       s"WHERE key = ? AND type = 'text' AND $condition)"
 
-  private def filterToSql(filter: MetadataFilter): (String, Seq[String]) = filter match {
+  // balanced first: a long chain of And or Or is rendered as a tree of logarithmic depth, never overflowing the stack (#4682)
+  private def filterToSql(filter: MetadataFilter): (String, Seq[String]) = renderFilter(MetadataFilter.balanced(filter))
+
+  private def renderFilter(filter: MetadataFilter): (String, Seq[String]) = filter match {
     case MetadataFilter.All                => ("1=1", Seq.empty)
     case MetadataFilter.Equals(key, value) => (metadataEntry("value = ?"), Seq(key, value))
     // instr is a literal, case-sensitive substring test: LIKE would read % and _ as wildcards and fold ASCII case
@@ -379,15 +382,15 @@ final class SQLiteKeywordIndex private (
     case MetadataFilter.ContainsAll(key, values) =>
       (metadataEntry(ListMetadata.sqliteAll(values.size)), Seq(key) ++ values.toSeq)
     case MetadataFilter.And(left, right) =>
-      val (l, lp) = filterToSql(left)
-      val (r, rp) = filterToSql(right)
+      val (l, lp) = renderFilter(left)
+      val (r, rp) = renderFilter(right)
       (s"($l AND $r)", lp ++ rp)
     case MetadataFilter.Or(left, right) =>
-      val (l, lp) = filterToSql(left)
-      val (r, rp) = filterToSql(right)
+      val (l, lp) = renderFilter(left)
+      val (r, rp) = renderFilter(right)
       (s"($l OR $r)", lp ++ rp)
     case MetadataFilter.Not(inner) =>
-      val (i, ip) = filterToSql(inner)
+      val (i, ip) = renderFilter(inner)
       (s"NOT ($i)", ip)
   }
 

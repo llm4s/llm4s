@@ -1,6 +1,6 @@
 package org.llm4s.toolapi.builtin.search
 
-import org.llm4s.config.{ BraveSearchToolConfig, DuckDuckGoSearchToolConfig }
+import org.llm4s.config.{ BraveSearchToolConfig, DuckDuckGoSearchToolConfig, ExaSearchToolConfig }
 import org.llm4s.http.{ HttpResponse, MockHttpClient }
 import org.llm4s.security.Secret
 import org.llm4s.toolapi.SafeParameterExtractor
@@ -49,6 +49,16 @@ class SearchToolsValidationSpec extends AnyFlatSpec with Matchers with EitherVal
     BraveSearchTool.create(brave(), config = Some(BraveSearchConfig(timeout = Duration.Zero))).isLeft shouldBe true
   }
 
+  it should "use the loaded timeout, count and safeSearch when it is given no config" in {
+    val client = ok("""{"web": {"results": []}}""")
+    val tool   = BraveSearchTool.create(brave(count = 7).copy(timeout = 25.seconds), httpClient = client).value
+    tool.handler(SafeParameterExtractor(ujson.Obj("search_query" -> "scala"))).isRight shouldBe true
+    client.lastTimeout.value shouldBe 25.seconds
+    client.lastParams.value("count") shouldBe "7"
+    client.lastParams.value("safesearch") shouldBe "moderate"
+    BraveSearchTool.create(brave().copy(timeout = Duration.Zero)).isLeft shouldBe true
+  }
+
   it should "refuse an empty query, and read \"web\": null as no results" in {
     val tool = BraveSearchTool.create(brave(), httpClient = ok("""{"web": null}""")).value
     tool.handler(SafeParameterExtractor(ujson.Obj("search_query" -> "  "))).isLeft shouldBe true
@@ -72,11 +82,49 @@ class SearchToolsValidationSpec extends AnyFlatSpec with Matchers with EitherVal
       SearchHttp.readBounded(new ByteArrayInputStream(Array[Byte](1)), 10, Deadline.now - 1.second)
   }
 
+  "ExaSearchTool" should "use the loaded timeout and numResults when it is given no config" in {
+    val client = ok("""{"results": []}""")
+    val loaded = ExaSearchToolConfig(Secret("k"), "https://api.exa.ai", 4, "auto", 500, 25.seconds)
+    val tool   = ExaSearchTool.create(loaded, httpClient = client).value
+    tool.handler(SafeParameterExtractor(ujson.Obj("query" -> "scala"))).isRight shouldBe true
+    client.lastTimeout.value shouldBe 25.seconds
+    ujson.read(client.lastBody.value)("numResults").num shouldBe 4
+    ExaSearchTool.create(loaded.copy(timeout = 6.minutes)).isLeft shouldBe true
+  }
+
   "DuckDuckGoSearchTool" should "refuse an http URL and a zero timeout" in {
     DuckDuckGoSearchTool.create(DuckDuckGoSearchToolConfig("http://api.duckduckgo.com")).isLeft shouldBe true
     DuckDuckGoSearchTool
-      .create(DuckDuckGoSearchToolConfig("https://api.duckduckgo.com"), DuckDuckGoSearchConfig(timeout = Duration.Zero))
+      .create(
+        DuckDuckGoSearchToolConfig("https://api.duckduckgo.com"),
+        Some(DuckDuckGoSearchConfig(timeout = Duration.Zero))
+      )
       .isLeft shouldBe true
+  }
+
+  private def threeTopics = """{"RelatedTopics": [{"Text": "a"}, {"Text": "b"}, {"Text": "c"}]}"""
+
+  it should "use the loaded timeout, maxResults and safeSearch when it is given no config" in {
+    val client = ok(threeTopics)
+    val loaded =
+      DuckDuckGoSearchToolConfig("https://api.duckduckgo.com", 25.seconds, maxResults = 2, safeSearch = false)
+    val tool   = DuckDuckGoSearchTool.create(loaded, httpClient = client).value
+    val result = tool.handler(SafeParameterExtractor(ujson.Obj("search_query" -> "scala"))).value
+    result.relatedTopics.map(_.text) shouldBe Seq("a", "b")
+    client.lastTimeout.value shouldBe 25.seconds
+    client.lastParams.value("safesearch") shouldBe "-1"
+  }
+
+  it should "use the given config in place of the loaded one" in {
+    val client = ok(threeTopics)
+    val loaded =
+      DuckDuckGoSearchToolConfig("https://api.duckduckgo.com", 25.seconds, maxResults = 2, safeSearch = false)
+    val given_ = DuckDuckGoSearchConfig(timeout = 5.seconds, maxResults = 1)
+    val tool   = DuckDuckGoSearchTool.create(loaded, Some(given_), client).value
+    val result = tool.handler(SafeParameterExtractor(ujson.Obj("search_query" -> "scala"))).value
+    result.relatedTopics.map(_.text) shouldBe Seq("a")
+    client.lastTimeout.value shouldBe 5.seconds
+    client.lastParams.value("safesearch") shouldBe "1"
   }
 
   it should "flatten grouped topics, drop those without text, and only then take maxResults" in {

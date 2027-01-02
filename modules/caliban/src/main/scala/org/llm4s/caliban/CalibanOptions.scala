@@ -15,7 +15,7 @@ import scala.concurrent.duration.{ DurationInt, FiniteDuration }
  * @param maxCost           maximum allowed estimated query cost, using Caliban's `@cost` directive heuristic where
  *                          each unannotated field costs `1.0` (must be positive and finite)
  * @param maxSelectionDepth maximum nesting depth when auto-deriving a field tool's selection set (must be positive)
- * @param maxOutputChars    maximum number of characters quoted from a query, argument or error message (must be positive)
+ * @param maxOutputChars    maximum number of characters allowed in successful results and error messages (must be positive)
  * @param timeout           execution timeout applied to each GraphQL request (must be positive)
  */
 @Experimental
@@ -40,7 +40,7 @@ final case class CalibanOptions private (
   /** Sets the maximum nesting depth for auto-derived field tool selection sets. */
   def withMaxSelectionDepth(maxSelectionDepth: Int): CalibanOptions = copy(maxSelectionDepth = maxSelectionDepth)
 
-  /** Sets the maximum number of characters quoted in tool error messages. */
+  /** Sets the maximum number of characters allowed in successful results and tool error messages. */
   def withMaxOutputChars(maxOutputChars: Int): CalibanOptions = copy(maxOutputChars = maxOutputChars)
 
   /** Sets the execution timeout for each GraphQL call. */

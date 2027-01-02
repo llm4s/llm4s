@@ -474,4 +474,53 @@ class CalibanFieldToolsSpec extends AnyFlatSpec with Matchers with EitherValues 
       ToolCallError.HandlerError
     ]
   }
+
+  it should "truncate oversized successful results honestly and leave smaller results unchanged" in {
+    val lib = new LibraryApi()
+    val reg = CalibanTools
+      .registry(
+        lib.api,
+        CalibanOptions.default.withMaxOutputChars(30),
+        CalibanTools.query("get_book", "book"),
+        CalibanTools.query("book_count", "bookCount")
+      )
+      .value
+
+    val small = reg.tool("book_count").get.execute(ujson.Obj()).value
+    small.num.toInt shouldBe 3
+
+    val large = reg.tool("get_book").get.execute(ujson.Obj("id" -> "b1")).value
+    large("truncated").bool shouldBe true
+    large("originalChars").num.toInt should be > 30
+    large("content").str should include("more characters")
+  }
+
+  it should "fail at build time when a default selection exceeds maxDepth or maxCost" in {
+    val lib = new LibraryApi()
+
+    val overDepth = CalibanTools.registry(
+      lib.api,
+      CalibanOptions.default.withMaxDepth(1).withMaxSelectionDepth(3),
+      CalibanTools.query("get_book", "book")
+    )
+    overDepth.left.value shouldBe a[ValidationError]
+    overDepth.left.value.message should include("get_book")
+    overDepth.left.value.message should include("max depth")
+
+    val overCost = CalibanTools.registry(
+      lib.api,
+      CalibanOptions.default.withMaxCost(2.0).withMaxSelectionDepth(3),
+      CalibanTools.query("get_book", "book")
+    )
+    overCost.left.value shouldBe a[ValidationError]
+    overCost.left.value.message should include("get_book")
+    overCost.left.value.message should include("max cost")
+
+    val valid = CalibanTools.registry(
+      lib.api,
+      CalibanOptions.default.withMaxDepth(4).withMaxCost(20.0).withMaxSelectionDepth(3),
+      CalibanTools.query("get_book", "book")
+    )
+    valid.isRight shouldBe true
+  }
 }

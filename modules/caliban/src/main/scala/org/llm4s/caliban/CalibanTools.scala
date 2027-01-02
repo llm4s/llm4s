@@ -278,16 +278,30 @@ object CalibanTools {
               val schemaResult = Introspection.deriveArgsSchema(field, desc, schema)
               (selectionResult, schemaResult) match {
                 case (Right(sel), Right(argsSchema)) =>
-                  Right(
-                    ToolFunction[ujson.Value](
-                      tool.name,
-                      desc,
-                      argsSchema,
-                      args =>
-                        executeFieldTool(interpreter, tool.operation, field, sel, schema, args.params, options).left
-                          .map(ToolHandlerError.failed)
-                    )
-                  )
+                  val limitCheck =
+                    if (tool.selection.isEmpty) {
+                      val docText = buildFieldDocument(tool.operation, field, Nil, sel)
+                      Parser
+                        .parseQuery(docText)
+                        .left
+                        .map(e => s"default selection could not be parsed: ${e.msg}")
+                        .flatMap(doc => checkDocumentLimits(doc, None, options))
+                    } else Right(())
+                  limitCheck match {
+                    case Left(err) =>
+                      Left(List(s"${tool.name}: default selection violates configured limits: $err"))
+                    case Right(()) =>
+                      Right(
+                        ToolFunction[ujson.Value](
+                          tool.name,
+                          desc,
+                          argsSchema,
+                          args =>
+                            executeFieldTool(interpreter, tool.operation, field, sel, schema, args.params, options).left
+                              .map(ToolHandlerError.failed)
+                        )
+                      )
+                  }
                 case (selRes, schemaRes) =>
                   val selErrs    = selRes.left.toOption.toList
                   val schemaErrs = schemaRes.left.getOrElse(Nil)
@@ -334,10 +348,13 @@ object CalibanTools {
         present  = field.args.filter(a => vars.contains(a.name))
         document = buildFieldDocument(operation, field, present, selection)
         data <- runGraphQL(interpreter, document, None, vars, options)
-      } yield data match {
-        case ujson.Obj(map) => map.getOrElse(field.name, ujson.Null)
-        case other          => other
-      }
+      } yield limitOutput(
+        data match {
+          case ujson.Obj(map) => map.getOrElse(field.name, ujson.Null)
+          case other          => other
+        },
+        options.maxOutputChars
+      )
     }.toEither.left
       .map(e =>
         s"the call failed: ${GraphQLValues.truncate(Option(e.getMessage).getOrElse(e.getClass.getSimpleName), options.maxOutputChars)}"
@@ -392,12 +409,23 @@ object CalibanTools {
         variables     <- extractVariables(provided)
         operationName <- extractOperationName(provided)
         data          <- runGraphQL(interpreter, query, operationName, variables, options)
-      } yield data
+      } yield limitOutput(data, options.maxOutputChars)
     }.toEither.left
       .map(e =>
         s"the call failed: ${GraphQLValues.truncate(Option(e.getMessage).getOrElse(e.getClass.getSimpleName), options.maxOutputChars)}"
       )
       .flatten
+
+  private def limitOutput(value: ujson.Value, maxOutputChars: Int): ujson.Value = {
+    val rendered = ujson.write(value)
+    if (rendered.length <= maxOutputChars) value
+    else
+      ujson.Obj(
+        "truncated"     -> ujson.Bool(true),
+        "originalChars" -> ujson.Num(rendered.length.toDouble),
+        "content"       -> ujson.Str(GraphQLValues.truncate(rendered, maxOutputChars))
+      )
+  }
 
   private def parseArgsObject(rawArgs: ujson.Value): Either[String, Map[String, ujson.Value]] = rawArgs match {
     case ujson.Obj(fields) => Right(fields.toMap)

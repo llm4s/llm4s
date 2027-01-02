@@ -583,26 +583,24 @@ final class QdrantVectorStore private (
   /** Refuses a filter on a key holding `"` or a backslash, which Qdrant's path syntax cannot quote. */
   private def checkFilter(filter: Option[MetadataFilter]): Result[Unit] = {
     def keys(f: MetadataFilter): Seq[String] = f match {
-      case MetadataFilter.All              => Seq.empty
-      case MetadataFilter.Equals(key, _)   => Seq(key)
-      case MetadataFilter.Contains(key, _) => Seq(key)
-      case MetadataFilter.HasKey(key)      => Seq(key)
-      case MetadataFilter.In(key, _)       => Seq(key)
-      case MetadataFilter.Gt(key, _)       => Seq(key)
-      case MetadataFilter.Gte(key, _)      => Seq(key)
-      case MetadataFilter.Lt(key, _)       => Seq(key)
-      case MetadataFilter.Lte(key, _)      => Seq(key)
-      case t: MetadataFilter.CompareTime   => Seq(t.key)
-      case MetadataFilter.And(left, right) => keys(left) ++ keys(right)
-      case MetadataFilter.Or(left, right)  => keys(left) ++ keys(right)
-      case MetadataFilter.Not(inner)       => keys(inner)
+      case MetadataFilter.All                                                   => Seq.empty
+      case MetadataFilter.Equals(key, _)                                        => Seq(key)
+      case MetadataFilter.Contains(key, _)                                      => Seq(key)
+      case MetadataFilter.HasKey(key)                                           => Seq(key)
+      case MetadataFilter.In(key, _)                                            => Seq(key)
+      case MetadataFilter.Gt(key, _)                                            => Seq(key)
+      case MetadataFilter.Gte(key, _)                                           => Seq(key)
+      case MetadataFilter.Lt(key, _)                                            => Seq(key)
+      case MetadataFilter.Lte(key, _)                                           => Seq(key)
+      case t: MetadataFilter.CompareTime                                        => Seq(t.key)
+      case _: MetadataFilter.And | _: MetadataFilter.Or | _: MetadataFilter.Not => Seq.empty // never a leaf
 
       case i: MetadataFilter.CompareInteger   => Seq(i.key)
       case MetadataFilter.ContainsAny(key, _) => Seq(key)
       case MetadataFilter.ContainsAll(key, _) => Seq(key)
     }
     MetadataFilter.refuseComparisons("Qdrant", filter).toLeft(()).flatMap { _ =>
-      filter.toSeq.flatMap(keys).find(k => k.contains('"') || k.contains('\\')) match {
+      filter.toSeq.flatMap(MetadataFilter.leaves).flatMap(keys).find(k => k.contains('"') || k.contains('\\')) match {
         case Some(key) =>
           Left(
             ValidationError(
@@ -615,7 +613,10 @@ final class QdrantVectorStore private (
     }
   }
 
-  private def filterToQdrant(filter: MetadataFilter): ujson.Obj = filter match {
+  // balanced first: a long chain of And or Or is rendered as a tree of logarithmic depth, never overflowing the stack (#4682)
+  private def filterToQdrant(filter: MetadataFilter): ujson.Obj = renderFilter(MetadataFilter.balanced(filter))
+
+  private def renderFilter(filter: MetadataFilter): ujson.Obj = filter match {
     case MetadataFilter.All =>
       ujson.Obj()
 
@@ -664,22 +665,22 @@ final class QdrantVectorStore private (
     case MetadataFilter.And(left, right) =>
       ujson.Obj(
         "must" -> ujson.Arr(
-          filterToQdrant(left),
-          filterToQdrant(right)
+          renderFilter(left),
+          renderFilter(right)
         )
       )
 
     case MetadataFilter.Or(left, right) =>
       ujson.Obj(
         "should" -> ujson.Arr(
-          filterToQdrant(left),
-          filterToQdrant(right)
+          renderFilter(left),
+          renderFilter(right)
         )
       )
 
     case MetadataFilter.Not(inner) =>
       ujson.Obj(
-        "must_not" -> ujson.Arr(filterToQdrant(inner))
+        "must_not" -> ujson.Arr(renderFilter(inner))
       )
   }
 }

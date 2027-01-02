@@ -88,9 +88,10 @@ Recursive input objects are refused at build time with a `ValidationError` namin
 ### Selection sets
 
 For scalar and enum return types, no selection set is sent. For objects, interfaces, and unions, a default selection
-set is derived from the introspection schema up to `CalibanOptions.maxSelectionDepth` (default `3`), avoiding cycles.
-Use `.withSelection("id title")` to choose exact fields; selections are parsed and validated against the introspected
-schema at build time.
+set is derived from the introspection schema up to `CalibanOptions.maxSelectionDepth` (default `3`), avoiding cycles,
+and checked against `maxDepth` and `maxCost` at build time (failing with a `ValidationError` naming the tool and limit
+if it exceeds either). Use `.withSelection("id title")` to choose exact fields; selections are parsed and validated
+against the introspected schema at build time.
 
 ### Argument checking and errors
 
@@ -102,8 +103,9 @@ Before executing any resolver, each field tool checks that:
 - every scalar, enum, list, and input object field matches its GraphQL type.
 
 Failures, throwing resolvers, failed ZIO effects, and timeouts are returned as tool errors the model can read; nothing
-throws. Error messages quoting queries or responses are truncated at `maxOutputChars` (default `2000`) without
-splitting UTF-16 surrogate pairs.
+throws. Both successful results and error messages are limited to `maxOutputChars` (default `2000`) without splitting
+UTF-16 surrogate pairs. A truncated successful result is returned as a JSON object with `truncated: true`,
+`originalChars`, and `content` (the truncated JSON text ending with the omitted character count).
 
 ## Mode 2: Guarded `graphql_query` tool
 

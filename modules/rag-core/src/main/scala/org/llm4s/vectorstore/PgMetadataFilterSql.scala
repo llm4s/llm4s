@@ -44,7 +44,10 @@ private[llm4s] object PgMetadataFilterSql {
     else Right(filter.fold(("TRUE", Seq.empty[String]))(apply))
   }
 
-  def apply(filter: MetadataFilter): (String, Seq[String]) = filter match {
+  // balanced first: a long chain of And or Or is rendered as a tree of logarithmic depth, never overflowing the stack (#4682)
+  def apply(filter: MetadataFilter): (String, Seq[String]) = render(MetadataFilter.balanced(filter))
+
+  private def render(filter: MetadataFilter): (String, Seq[String]) = filter match {
     case MetadataFilter.All => ("TRUE", Seq.empty)
 
     case MetadataFilter.Equals(key, value) =>
@@ -76,17 +79,17 @@ private[llm4s] object PgMetadataFilterSql {
     case MetadataFilter.ContainsAll(key, values)                 => list(key, "jsonb_exists_all", values.toSeq)
 
     case MetadataFilter.And(left, right) =>
-      val (leftSql, leftParams)   = apply(left)
-      val (rightSql, rightParams) = apply(right)
+      val (leftSql, leftParams)   = render(left)
+      val (rightSql, rightParams) = render(right)
       (s"($leftSql AND $rightSql)", leftParams ++ rightParams)
 
     case MetadataFilter.Or(left, right) =>
-      val (leftSql, leftParams)   = apply(left)
-      val (rightSql, rightParams) = apply(right)
+      val (leftSql, leftParams)   = render(left)
+      val (rightSql, rightParams) = render(right)
       (s"($leftSql OR $rightSql)", leftParams ++ rightParams)
 
     case MetadataFilter.Not(inner) =>
-      val (innerSql, innerParams) = apply(inner)
+      val (innerSql, innerParams) = render(inner)
       (s"NOT ($innerSql)", innerParams)
   }
 

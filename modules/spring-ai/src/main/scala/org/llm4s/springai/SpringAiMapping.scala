@@ -2,6 +2,7 @@ package org.llm4s.springai
 
 import org.llm4s.types.ProviderModelTypes.ModelName
 import org.llm4s.error.ValidationError
+import org.llm4s.util.BoundedJson
 import org.llm4s.javaapi.LlmException
 import org.llm4s.llmconnect.model.{
   AssistantMessage,
@@ -115,13 +116,22 @@ private[springai] object SpringAiMapping {
 
   private def textOf(message: SpringMessage): String = Option(message.getText).getOrElse("")
 
-  /** A tool call's arguments, as JSON; blank arguments are an empty object, as a call with no parameters sends. */
+  /**
+   * A tool call's arguments, as JSON; blank arguments are an empty object, as a call with no parameters sends. They are
+   * the model's text, so arguments nested more than `BoundedJson.MaxDepth` levels deep are refused unparsed (#4687), as
+   * every other provider's are: read, they overflowed the stack of whatever rendered them, the next request included.
+   */
   private def arguments(tool: String, json: String): Result[ujson.Value] =
     if (json == null || json.trim.isEmpty) Right(ujson.Obj())
     else
-      Try(ujson.read(json)).toResult.left.map(_ =>
-        ValidationError("arguments", s"the arguments of the call of tool '$tool' are not JSON: $json")
-      )
+      BoundedJson.read(json).left.map {
+        case BoundedJson.TooDeep() =>
+          ValidationError(
+            "arguments",
+            s"the arguments of the call of tool '$tool' are nested more than ${BoundedJson.MaxDepth} levels deep"
+          )
+        case _ => ValidationError("arguments", s"the arguments of the call of tool '$tool' are not JSON: $json")
+      }
 
   /**
    * The request options: temperature, top-p, max tokens, presence and frequency penalty and the tool definitions are

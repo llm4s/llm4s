@@ -244,8 +244,15 @@ object ExaSearchTool {
   }
 
   private[llm4s] def validateTimeout(timeout: FiniteDuration): Result[FiniteDuration] =
-    if (timeout >= 1.second && timeout <= 5.minutes) Right(timeout)
-    else Left(ValidationError.invalid("timeout", s"must be between 1 second and 5 minutes, got $timeout"))
+    ExaSearchToolConfig
+      .validateTimeout(timeout)
+      .left
+      .map {
+        case ConfigurationError(msg, keys) =>
+          ValidationError(keys.headOption.getOrElse("timeout"), msg)
+        case other => ValidationError("timeout", other.message)
+      }
+
   private[llm4s] def validateUserLocation(location: Option[String]): Result[Option[String]] =
     location match {
       case Some(loc) =>
@@ -280,12 +287,14 @@ object ExaSearchTool {
       validatedNumResults    <- validateNumResults(config.numResults)
       validatedSearchType    <- validateSearchType(config.searchType)
       validatedMaxCharacters <- validateMaxCharacters(config.maxCharacters)
+      validatedTimeout       <- validateTimeout(config.timeout)
     } yield ExaSearchToolConfig(
       apiKey = validatedApiKey,
       apiUrl = validatedApiUrl,
       numResults = validatedNumResults,
       searchType = validatedSearchType,
-      maxCharacters = validatedMaxCharacters
+      maxCharacters = validatedMaxCharacters,
+      timeout = validatedTimeout
     )
 
   private def createSchema = Schema
@@ -346,6 +355,7 @@ object ExaSearchTool {
 
       // Build default config from validated toolConfig
       defaultConfig = ExaSearchConfig(
+        timeout = validatedConfig.timeout,
         numResults = validatedConfig.numResults,
         searchType = searchType,
         maxCharacters = validatedConfig.maxCharacters

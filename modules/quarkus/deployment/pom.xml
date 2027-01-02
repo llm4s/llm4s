@@ -35,11 +35,20 @@
       <groupId>io.quarkus</groupId>
       <artifactId>quarkus-devservices-deployment</artifactId>
     </dependency>
+    <dependency>
+      <groupId>io.quarkus</groupId>
+      <artifactId>quarkus-devui-deployment-spi</artifactId>
+    </dependency>
 
     <!-- The tests: QuarkusExtensionTest apps over the Ollama provider module and a loopback stub server, no model, no key. -->
     <dependency>
       <groupId>io.quarkus</groupId>
       <artifactId>quarkus-junit-internal</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>io.quarkus</groupId>
+      <artifactId>quarkus-devui-test-spi</artifactId>
       <scope>test</scope>
     </dependency>
     <dependency>

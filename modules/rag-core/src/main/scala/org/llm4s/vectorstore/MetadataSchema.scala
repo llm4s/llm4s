@@ -148,11 +148,13 @@ object MetadataSchema {
   /** What one part of a filter asks of a field. `values` are the ones to look up in the field's allowed values. */
   final private case class Condition(key: String, operator: String, values: Set[String] = Set.empty)
 
-  private def conditions(filter: MetadataFilter): Vector[Condition] = filter match {
+  // read from the filter's leaves, never by recursion, so a filter of any depth is checked (#4682)
+  private def conditions(filter: MetadataFilter): Vector[Condition] =
+    MetadataFilter.leaves(filter).flatMap(condition)
+
+  private def condition(leaf: MetadataFilter): Vector[Condition] = leaf match {
     case All                       => Vector.empty
-    case And(left, right)          => conditions(left) ++ conditions(right)
-    case Or(left, right)           => conditions(left) ++ conditions(right)
-    case Not(inner)                => conditions(inner)
+    case _: And | _: Or | _: Not   => Vector.empty // never a leaf
     case Equals(key, value)        => Vector(Condition(key, "Equals", Set(value)))
     case In(key, values)           => Vector(Condition(key, "In", values))
     case Contains(key, _)          => Vector(Condition(key, "Contains"))

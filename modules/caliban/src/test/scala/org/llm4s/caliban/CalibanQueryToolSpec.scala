@@ -254,4 +254,17 @@ class CalibanQueryToolSpec extends AnyFlatSpec with Matchers with EitherValues {
     CalibanTools.queryTool(lib.api, name = "bad name!").left.value shouldBe a[ValidationError]
     CalibanTools.queryTool(lib.api, CalibanOptions.default.withMaxDepth(0)).left.value shouldBe a[ValidationError]
   }
+
+  it should "truncate oversized successful results honestly and leave smaller results unchanged" in {
+    val lib  = new LibraryApi()
+    val tool = CalibanTools.queryTool(lib.api, CalibanOptions.default.withMaxOutputChars(30)).value
+
+    val small = tool.execute(ujson.Obj("query" -> "query { bookCount }")).value
+    small("bookCount").num.toInt shouldBe 3
+
+    val large = tool.execute(ujson.Obj("query" -> """query { book(id: "b1") { id title year } }""")).value
+    large("truncated").bool shouldBe true
+    large("originalChars").num.toInt should be > 30
+    large("content").str should include("more characters")
+  }
 }

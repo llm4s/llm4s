@@ -574,7 +574,7 @@ final class OpenAIClient private[provider] (
           // The accumulator holds the service's own usage report, with its reasoning and cached-token
           // breakdown and its total (`StreamingAccumulator.updateUsage`).
           accumulator.toCompletion.map { c =>
-            val cost = c.usage.flatMap(u => CostEstimator.estimate(modelName, u))
+            val cost = c.usage.flatMap(u => CostEstimator.estimate(provider, modelName, u))
             c
               .withEstimatedCost(cost)
               .withAdjustments(adjustments)
@@ -1090,7 +1090,7 @@ final class OpenAIClient private[provider] (
   }
 
   private def estimatedCostOf(usage: Option[TokenUsage]): Option[BigDecimal] =
-    usage.flatMap(u => CostEstimator.estimate(modelName, u))
+    usage.flatMap(u => CostEstimator.estimate(provider, modelName, u))
 
   private def completionOf(
     response: ChatCompletion,

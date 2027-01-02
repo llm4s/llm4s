@@ -418,7 +418,10 @@ final class SQLiteVectorStore private (
   private def metadataEntry(condition: String): String =
     s"EXISTS (SELECT 1 FROM json_each(${SQLiteVectorStore.metadataJson}) WHERE key = ? AND type = 'text' AND $condition)"
 
-  private def filterToSql(filter: MetadataFilter): (String, Seq[Any]) = filter match {
+  // balanced first: a long chain of And or Or is rendered as a tree of logarithmic depth, never overflowing the stack (#4682)
+  private def filterToSql(filter: MetadataFilter): (String, Seq[Any]) = renderFilter(MetadataFilter.balanced(filter))
+
+  private def renderFilter(filter: MetadataFilter): (String, Seq[Any]) = filter match {
     case MetadataFilter.All => ("1=1", Seq.empty)
 
     case MetadataFilter.Equals(key, value) =>
@@ -459,17 +462,17 @@ final class SQLiteVectorStore private (
       (metadataEntry(ListMetadata.sqliteAll(values.size)), Seq(key) ++ values.toSeq)
 
     case MetadataFilter.And(left, right) =>
-      val (leftSql, leftParams)   = filterToSql(left)
-      val (rightSql, rightParams) = filterToSql(right)
+      val (leftSql, leftParams)   = renderFilter(left)
+      val (rightSql, rightParams) = renderFilter(right)
       (s"($leftSql AND $rightSql)", leftParams ++ rightParams)
 
     case MetadataFilter.Or(left, right) =>
-      val (leftSql, leftParams)   = filterToSql(left)
-      val (rightSql, rightParams) = filterToSql(right)
+      val (leftSql, leftParams)   = renderFilter(left)
+      val (rightSql, rightParams) = renderFilter(right)
       (s"($leftSql OR $rightSql)", leftParams ++ rightParams)
 
     case MetadataFilter.Not(inner) =>
-      val (innerSql, innerParams) = filterToSql(inner)
+      val (innerSql, innerParams) = renderFilter(inner)
       (s"NOT ($innerSql)", innerParams)
   }
 

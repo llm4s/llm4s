@@ -89,6 +89,9 @@ object PositionalPatternsGainFields {
     "org/llm4s/toolapi/builtin/http/HTTPResult"                 -> 11,
     "org/llm4s/trace/TraceEvent.CompletionReceived"             -> 17,
     "org/llm4s/trace/TraceEvent.ToolExecuted"                   -> 8,
+    "org/llm4s/trace/TraceEvent.EmbeddingUsageRecorded"         -> 8,
+    "org/llm4s/trace/TraceEvent.CostRecorded"                   -> 7,
+    "org/llm4s/trace/TraceEvent.RAGOperationCompleted"          -> 9,
     "org/llm4s/llmconnect/config/AnthropicConfig"               -> 11,
     "org/llm4s/llmconnect/config/OllamaConfig"                  -> 7,
     "org/llm4s/llmconnect/config/VertexAIConfig"                -> 11,
@@ -114,6 +117,9 @@ object PositionalPatternsGainFields {
     "org/llm4s/mcp/SSETransport"                                -> 3,
     "org/llm4s/mcp/StreamableHTTPTransport"                     -> 3,
     "org/llm4s/imagegeneration/GeneratedImage"                  -> 10,
+    "org/llm4s/config/BraveSearchToolConfig"                    -> 5,
+    "org/llm4s/config/DuckDuckGoSearchToolConfig"               -> 4,
+    "org/llm4s/config/ExaSearchToolConfig"                      -> 6,
     "org/llm4s/imagegeneration/ImageRateLimitError"             -> 2,
     "org/llm4s/imagegeneration/OpenAIConfig"                    -> 5,
     "org/llm4s/imagegeneration/HuggingFaceConfig"               -> 5,
@@ -192,7 +198,9 @@ object PositionalPatternsGainFields {
     "org/llm4s/trace/TraceEvent.AgentRunEnded"                      -> (7  -> 14),
     "org/llm4s/trace/TraceEvent.CompletionReceived"                 -> (5  -> 17),
     "org/llm4s/trace/TraceEvent.CustomEvent"                        -> (3  -> 4),
-    "org/llm4s/trace/TraceEvent.EmbeddingUsageRecorded"             -> (5  -> 7),
+    "org/llm4s/trace/TraceEvent.CostRecorded"                       -> (6  -> 7),
+    "org/llm4s/trace/TraceEvent.EmbeddingUsageRecorded"             -> (5  -> 8),
+    "org/llm4s/trace/TraceEvent.RAGOperationCompleted"              -> (7  -> 9),
     "org/llm4s/trace/TraceEvent.TokenUsageRecorded"                 -> (4  -> 5),
     "org/llm4s/vectorstore/VectorStoreFactory.Config"               -> (4  -> 5)
   ) ++ toCurrent(
@@ -237,7 +245,8 @@ object PositionalPatternsGainFields {
    * `EvalSummary` `failures` (#3017), `Commit` `id`
    * (#3262), `ClaimRequest` `id` (#3338), `RunResumedDetails` `skipped` and `edited` (#1749), `Suspension` `taskCalls` (#2451) and `clientCalls` (#3457), `ToolQuestion` and `ToolQuestionRequest` `answerSchema` (#3456), `WriteConfig` `blockedPaths` and `blockedNames` (#3055), `DateTimeResult` `rfc3339` and `epochSeconds`
    * (#3065), `HTTPResult` `binary` (#3057), `ChunkMetadata` `sectionHeadings` (#3010), and `TraceEvent.CompletionReceived`
-   * and `TraceEvent.ToolExecuted` `span` (#2950) and `agentContent` (#3459), `RunOrigin` `background` (#2452),
+   * and `TraceEvent.ToolExecuted` `span` (#2950) and `agentContent` (#3459), `TraceEvent.EmbeddingUsageRecorded`,
+   * `TraceEvent.CostRecorded` and `TraceEvent.RAGOperationCompleted` `span` (#4416), `RunOrigin` `background` (#2452),
    * `AnthropicConfig` `headers` (#3133), `OllamaConfig` `headers` (#4570),
    * `VertexAIConfig` `baseUrl` (#3134), `StringSchema` `pattern` (#2954),
    * `SweepPolicy` `threadAge` and `ThreadQuery` `updatedBefore` and `oldestFirst` (#3260), `AgentInput` `media`
@@ -250,7 +259,7 @@ object PositionalPatternsGainFields {
    * `maxQueryDepth`, `maxCompositeSteps` and `maxPaths` (#2974), `maxEntities`, `maxPropertyChars` and
    * `maxContextTokens` (#2975) and `maxNodeCitations` and `maxEdgeCitations` (#2979), and `GraphRAGConfig`
    * `routeToHybrid` (#3336) and `summaryConcurrency` and `summaryStore` (#2981), and, in the modules outside the
-   * frozen tier (mcp, image, speech, knowledgegraph, knowledgegraph-neo4j, rag, observability, workspace-shared), `MCPTool` `outputSchema`, `MCPServerConfig` `onToolChange`, `toolPrefix` and `resourceTool` (#4224), `MCPServerOptions` `allowedHosts`, `allowedOrigins`, `sessionIdleTimeout`, `maxSessions` and `instructions` (#4353), `StdioTransport` `env`, `workingDirectory` and `inheritEnvironment`, `SSETransport` `http`, `StreamableHTTPTransport` `http`, `GeneratedImage` `quality` and `usage`, `ImageRateLimitError` `retryAfter` (#4569), `imagegeneration.OpenAIConfig` `apiKeyProvider`, `HuggingFaceConfig` `apiKeyProvider`, `StabilityAIConfig` `apiKeyProvider`, `StableDiffusionConfig` `apiKeyProvider`, `OpenAIVisionConfig` `maxOutputTokens` and `apiKeyProvider`, `AnthropicVisionConfig` `maxOutputTokens` and `apiKeyProvider`, `GeminiVisionConfig` `maxOutputTokens` and `apiKeyProvider`, `ImageAnalysisResult` `usage`, `STTConfig` `apiKeyProvider`, `TTSConfig` `apiKeyProvider`, `ExtractionConfig` `maxChunkChars`, `maxDisambiguationCandidates` and `disambiguationBatchSize`, `SourceTrackedGraph` `propertyConflicts`, `GraphQuery.FindPath` `direction`, `GraphQueryResult` `missingNodeIds`, `GraphHybridSearchResult` `communities`, `Neo4jGraphStore.Config` `connectionTimeout`, `CrawlerConfig` `maxCrawlDelay`, `SyncStats` `failed` and `failures`, `BenchmarkRunnerOptions` `maxConcurrentExperiments` and `evaluatorOptions`, `MigrationStats` `vectorsSkipped`, `SearchIndex.PgConfig` `keywordSearch` and `PgKeywordIndex.Config` `url` and `searchOptions` (#4291), `SQLiteKeywordIndex.Config` `tokenizer`, `LangfuseConfig` `captureContent`, `OpenTelemetryConfig` `protocol` (#4573), `ExecuteCommandResponse` `outOfMemory`, `GetWorkspaceInfoResponse` `protocolVersion` and `runnerVersion`, `WorkspaceSandboxConfig` `trustedLaunchers`, `readExecPaths`, `inheritedVariables`, `maxConcurrentCommands`, `commandMemoryBytes`, `commandPidsLimit` and `commandCpus`. Three of these also changed a field in place, which no `_` mends: `GeminiVisionConfig`'s two timeouts became `FiniteDuration`s and `ImageAnalysisResult.confidence` an `Option` (#3147), and `MigrationStats.defaultCollectionId` was renamed `collectionId`. 0.7.0 had the same arities, so
+   * frozen tier (agent-tools, mcp, image, speech, knowledgegraph, knowledgegraph-neo4j, rag, observability, workspace-shared), `MCPTool` `outputSchema`, `MCPServerConfig` `onToolChange`, `toolPrefix` and `resourceTool` (#4224), `MCPServerOptions` `allowedHosts`, `allowedOrigins`, `sessionIdleTimeout`, `maxSessions` and `instructions` (#4353), `StdioTransport` `env`, `workingDirectory` and `inheritEnvironment`, `SSETransport` `http`, `StreamableHTTPTransport` `http`, `GeneratedImage` `quality` and `usage`, `ImageRateLimitError` `retryAfter` (#4569), `BraveSearchToolConfig` and `ExaSearchToolConfig` `timeout`, `DuckDuckGoSearchToolConfig` `timeout`, `maxResults` and `safeSearch` (#4559), `imagegeneration.OpenAIConfig` `apiKeyProvider`, `HuggingFaceConfig` `apiKeyProvider`, `StabilityAIConfig` `apiKeyProvider`, `StableDiffusionConfig` `apiKeyProvider`, `OpenAIVisionConfig` `maxOutputTokens` and `apiKeyProvider`, `AnthropicVisionConfig` `maxOutputTokens` and `apiKeyProvider`, `GeminiVisionConfig` `maxOutputTokens` and `apiKeyProvider`, `ImageAnalysisResult` `usage`, `STTConfig` `apiKeyProvider`, `TTSConfig` `apiKeyProvider`, `ExtractionConfig` `maxChunkChars`, `maxDisambiguationCandidates` and `disambiguationBatchSize`, `SourceTrackedGraph` `propertyConflicts`, `GraphQuery.FindPath` `direction`, `GraphQueryResult` `missingNodeIds`, `GraphHybridSearchResult` `communities`, `Neo4jGraphStore.Config` `connectionTimeout`, `CrawlerConfig` `maxCrawlDelay`, `SyncStats` `failed` and `failures`, `BenchmarkRunnerOptions` `maxConcurrentExperiments` and `evaluatorOptions`, `MigrationStats` `vectorsSkipped`, `SearchIndex.PgConfig` `keywordSearch` and `PgKeywordIndex.Config` `url` and `searchOptions` (#4291), `SQLiteKeywordIndex.Config` `tokenizer`, `LangfuseConfig` `captureContent`, `OpenTelemetryConfig` `protocol` (#4573), `ExecuteCommandResponse` `outOfMemory`, `GetWorkspaceInfoResponse` `protocolVersion` and `runnerVersion`, `WorkspaceSandboxConfig` `trustedLaunchers`, `readExecPaths`, `inheritedVariables`, `maxConcurrentCommands`, `commandMemoryBytes`, `commandPidsLimit` and `commandCpus`. Three of these also changed a field in place, which no `_` mends: `GeminiVisionConfig`'s two timeouts became `FiniteDuration`s and `ImageAnalysisResult.confidence` an `Option` (#3147), and `MigrationStats.defaultCollectionId` was renamed `collectionId`. 0.7.0 had the same arities, so
    * [[Llm4sMigrateFrom_0_7]] and [[Llm4sMigrateFrom_1_0]] both run this map.
    */
   val arity10: Map[String, (Int, Int)] = toCurrent(
@@ -282,6 +291,9 @@ object PositionalPatternsGainFields {
       "org/llm4s/toolapi/builtin/http/HTTPResult"                 -> 10,
       "org/llm4s/trace/TraceEvent.CompletionReceived"             -> 15,
       "org/llm4s/trace/TraceEvent.ToolExecuted"                   -> 6,
+      "org/llm4s/trace/TraceEvent.EmbeddingUsageRecorded"         -> 7,
+      "org/llm4s/trace/TraceEvent.CostRecorded"                   -> 6,
+      "org/llm4s/trace/TraceEvent.RAGOperationCompleted"          -> 8,
       "org/llm4s/llmconnect/config/AnthropicConfig"               -> 10,
       "org/llm4s/llmconnect/config/OllamaConfig"                  -> 6,
       "org/llm4s/llmconnect/config/VertexAIConfig"                -> 10,
@@ -307,6 +319,9 @@ object PositionalPatternsGainFields {
       "org/llm4s/mcp/SSETransport"                                -> 2,
       "org/llm4s/mcp/StreamableHTTPTransport"                     -> 2,
       "org/llm4s/imagegeneration/GeneratedImage"                  -> 8,
+      "org/llm4s/config/BraveSearchToolConfig"                    -> 4,
+      "org/llm4s/config/DuckDuckGoSearchToolConfig"               -> 1,
+      "org/llm4s/config/ExaSearchToolConfig"                      -> 5,
       "org/llm4s/imagegeneration/ImageRateLimitError"             -> 1,
       "org/llm4s/imagegeneration/OpenAIConfig"                    -> 4,
       "org/llm4s/imagegeneration/HuggingFaceConfig"               -> 4,
