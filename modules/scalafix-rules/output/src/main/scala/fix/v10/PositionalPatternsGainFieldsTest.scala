@@ -207,9 +207,9 @@ object PositionalPatternsGainFieldsTest {
     case org.llm4s.mcp.MCPTool(first, _, _, _, _) => first
   }
 
-  // MCPServerConfig gained `onToolChange`, `toolPrefix` and `resourceTool` (#4224)
+  // MCPServerConfig gained `onToolChange`, `toolPrefix`, `resourceTool` and `maxResultChars` (#4224)
   def gained19(value: org.llm4s.mcp.MCPServerConfig): Any = value match {
-    case org.llm4s.mcp.MCPServerConfig(first, _, _, _, _, _, _) => first
+    case org.llm4s.mcp.MCPServerConfig(first, _, _, _, _, _, _, _) => first
   }
 
   // MCPServerOptions gained `allowedHosts`, `allowedOrigins`, `sessionIdleTimeout`, `maxSessions` and `instructions` (#4353)

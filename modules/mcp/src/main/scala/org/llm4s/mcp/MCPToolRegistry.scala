@@ -392,7 +392,7 @@ class MCPToolRegistry(
           s"the server has, or had, a tool named '$name' itself"
         )
         _    <- Either.cond(client.hasResources, (), "the server declares no resources")
-        tool <- MCPResourceTool(name, server.name)(readListed(server, _)).left.map(_.message)
+        tool <- MCPResourceTool(name, server.name, server.maxResultChars)(readListed(server, _)).left.map(_.message)
       } yield tool
       made.left.foreach { why =>
         if (warnedResourceTools.add(s"${server.name}\u0000$why"))

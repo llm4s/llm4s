@@ -45,7 +45,7 @@ On [Upgrading from 1.1 to 1.2](https://llm4s.org/migrations/1-1-to-1-2).
 - <a id="ragconfig-gains-diversification-4643"></a>[`RAGConfig` gains `diversification`](https://llm4s.org/migrations/1-1-to-1-2#ragconfig-gains-diversification-4643) ([#4643](https://github.com/llm4s/llm4s/issues/4643))
 - <a id="sttpllm4shttpclient-follows-no-redirect-3712"></a>[`SttpLlm4sHttpClient` follows no redirect](https://llm4s.org/migrations/1-1-to-1-2#sttpllm4shttpclient-follows-no-redirect-3712) ([#3712](https://github.com/llm4s/llm4s/issues/3712))
 - <a id="opentelemetryconfig-gains-protocol-4573"></a>[`OpenTelemetryConfig` gains `protocol`](https://llm4s.org/migrations/1-1-to-1-2#opentelemetryconfig-gains-protocol-4573) ([#4573](https://github.com/llm4s/llm4s/issues/4573))
-- <a id="mcpserverconfig-gains-resourcetool-4224"></a>[`MCPServerConfig` gains `resourceTool`](https://llm4s.org/migrations/1-1-to-1-2#mcpserverconfig-gains-resourcetool-4224) ([#4224](https://github.com/llm4s/llm4s/issues/4224))
+- <a id="mcpserverconfig-gains-resourcetool-4224"></a>[`MCPServerConfig` gains `resourceTool` and `maxResultChars`](https://llm4s.org/migrations/1-1-to-1-2#mcpserverconfig-gains-resourcetool-4224) ([#4224](https://github.com/llm4s/llm4s/issues/4224))
 - <a id="mcpserver-serves-resources-and-prompts-4224"></a>[`MCPServer` serves resources and prompts](https://llm4s.org/migrations/1-1-to-1-2#mcpserver-serves-resources-and-prompts-4224) ([#4224](https://github.com/llm4s/llm4s/issues/4224))
 - <a id="ollama-sends-a-sections-headers-4570"></a>[Ollama sends a section's `headers`](https://llm4s.org/migrations/1-1-to-1-2#ollama-sends-a-sections-headers-4570) ([#4570](https://github.com/llm4s/llm4s/issues/4570))
 

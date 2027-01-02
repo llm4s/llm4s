@@ -1,5 +1,6 @@
 package org.llm4s.mcp
 
+import cats.implicits._
 import org.llm4s.error.{ LLMError, SimpleError }
 import org.llm4s.toolapi.{ Schema, ToolBuilder, ToolFunction, ToolHandlerError, ToolHints }
 import org.llm4s.types.Result
@@ -32,8 +33,11 @@ private[mcp] object MCPResourceTool {
   /** The most listed URIs a refusal names, for the model to choose from. */
   private val MaxSuggested = 20
 
-  /** The tool, offered as `name`, for the server called `serverName`; `read` gives the text for a URI. */
-  def apply(name: String, serverName: String)(read: String => Result[String]): Result[ToolFunction[?]] =
+  /**
+   * The tool, offered as `name`, for the server called `serverName`; `read` gives the text for a URI. The model is given
+   * at most `maxChars` characters of that text, or of the error.
+   */
+  def apply(name: String, serverName: String, maxChars: Int)(read: String => Result[String]): Result[ToolFunction[?]] =
     ToolBuilder[String](
       name,
       s"Reads a resource of the MCP server '$serverName' by its URI: one the server lists, one that fills in a " +
@@ -45,7 +49,14 @@ private[mcp] object MCPResourceTool {
           Schema.string("The resource's URI, exactly as the server gave it, or a template filled in")
         )
     ).withHandler(params =>
-      params.getString("uri").flatMap(uri => read(uri).left.map(e => ToolHandlerError.failed(e.message)))
+      params
+        .getString("uri")
+        .flatMap(uri =>
+          read(uri).bimap(
+            e => ToolHandlerError.failed(MCPClientImpl.limited(e.message, maxChars)),
+            MCPClientImpl.limited(_, maxChars)
+          )
+        )
     ).build()
 
   /**

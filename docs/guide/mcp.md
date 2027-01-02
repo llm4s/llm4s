@@ -131,6 +131,7 @@ llm4s.mcp.servers {
 | `onToolChange` | all | `report` (the default) or `refuse`; see [a tool that changes after approval](#a-tool-that-changes-after-approval) |
 | `toolPrefix` | all | Prepended to the names its tools are offered under |
 | `resourceTool` | all | `true` lets [the model read its resources](#letting-the-model-read-resources); needs a `toolPrefix`. `false` by default |
+| `maxResultChars` | all | The most characters of [one result](#limiting-what-one-result-gives-the-model) the model is given; 1,048,576 by default |
 
 `apiKeyFile` is read when the section loads and again whenever the file changes, so a key a secret manager rotates
 is used from the next request on. A blank `apiKey`, such as `${?VAR}` with the variable unset, counts as unset. Put a
@@ -369,7 +370,34 @@ itself. A server with resources and no tools gets it too.
   server offers a tool of its own under the same name, this one has no hints from then on, so an agent built later asks
   for approval; of the two, the one of the server configured first is offered. A template also lets the model send that
   server a value of its own choosing.
-- **What the model gets.** Text as it is, as untrusted as any result of the server's. Binary data is described, not sent.
+- **What the model gets.** Text as it is, as untrusted as any result of the server's, up to
+  [the server's limit](#limiting-what-one-result-gives-the-model). Binary data is described, not sent.
+
+### Limiting what one result gives the model
+
+A server decides how much a tool returns, and a resource is often a whole file. `maxResultChars` is the most characters
+of one result that the model is given. It covers a tool's result, the error of a call that failed, and what
+`read_resource` reads:
+
+```scala
+import org.llm4s.mcp.{ MCPServerConfig, MCPToolRegistry }
+
+val logs = MCPServerConfig
+  .streamableHTTP("logs", "http://localhost:8080/mcp")
+  .withMaxResultChars(40000)
+
+val limited = new MCPToolRegistry(Seq(logs))
+```
+
+A longer result is cut, and starts with a note such as `[cut at 40000 characters: the whole result has 5000000]`. A structured
+result over the limit becomes the text of its JSON, cut. What your application reads itself with `readResource` is whole.
+
+The default is 1,048,576 characters, more than most models' context holds. Which to use depends on the agent:
+
+- **With [`ToolOutputOffload`](agents/context-and-history#large-tool-results)**, keep the default, or at least its `maxResultBytes`
+  if you raise that. It moves a result over 80,000 characters to a file that the model reads in pages, and what is cut
+  here never gets there.
+- **Without it**, set a lower one. The built-in tools use 40,000.
 
 ## Exposing your own tools
 
