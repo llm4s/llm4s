@@ -8,7 +8,7 @@ import org.llm4s.error.ValidationError
 import org.llm4s.types.Result
 
 import java.time.Duration as JDuration
-import java.util.concurrent.{ ConcurrentHashMap, TimeUnit }
+import java.util.concurrent.ConcurrentHashMap
 import scala.concurrent.duration.*
 
 /** Real in-process child execution over B1 registration and unfenced recovery. */
@@ -176,35 +176,29 @@ final private[agent] class InProcessBackgroundDriver extends BackgroundDriver:
       case RunEvent.Custom(SubagentEvents.BackgroundTaskStarted.name, _, payload) =>
         scala.util.Try(upickle.default.read[BackgroundTaskStarted](payload)).toOption.exists(_.child.threadId == child)
       case _ => false
+    @scala.annotation.tailrec
     def page(after: Long): Option[RunId] =
-      bound.agent.runtime.storedEvents(origin.parent, after, 256).toOption.flatMap { records =>
-        records
-          .collectFirst { case record if isStart(record) => RunId(record.runId) }
-          .orElse(if records.size < 256 then None else page(records.last.seq))
-      }
+      bound.agent.runtime.storedEvents(origin.parent, after, 256) match
+        case Left(_) => None
+        case Right(records) =>
+          records.collectFirst { case record if isStart(record) => RunId(record.runId) } match
+            case None if records.size == 256 => page(records.last.seq)
+            case found                       => found
     page(0L)
 
   def cancel[I, O](bound: BoundAgent[I, O], child: ThreadId, config: RunConfig): Result[Unit] =
-    lock(child).synchronized {
-      val message = "cancelled by cancel_task"
+    val message = "cancelled by cancel_task"
+    val outcome = RunOutcome.Failed("Cancelled", message)
+    val stopping = lock(child).synchronized {
       Option(handles.get(child.value)).filter(_.status == RunStatus.Running) match
         case Some(run) =>
-          run.stopSettling(message, RunOutcome.Failed("Cancelled", message), atBoundary = false)
-          // A terminal commit is normally immediate; bound the wait so cancellation cannot hang a parent turn.
-          val deadline = System.nanoTime() + AgentRun.Drain.toNanos
-          while run.status == RunStatus.Running && System.nanoTime() < deadline do TimeUnit.MILLISECONDS.sleep(1L)
-          Right(())
-        case None =>
-          bound.agent.runtime.settleChild(
-            child,
-            bound.agent.loop.graph,
-            RunOutcome.Failed("Cancelled", message),
-            message,
-            config.withRunId(RunId.random()),
-            amend = ChildUsage.foldLost(bound.agent, child),
-            parentClaim = None
-          )
+          run.stopSettling(message, outcome, atBoundary = false)
+          Right(Some(run))
+        // A foreign owner can keep the claim. Return its current status so the parent can retry.
+        case None => settle(bound, child, outcome, message, config).map(_ => None)
     }
+    // Never hold a stripe while waiting for a live child to release its claim.
+    stopping.map(_.foreach(run => run.awaitEnd(AgentRun.Drain): Unit))
 
   private def settle[I, O](
     bound: BoundAgent[I, O],

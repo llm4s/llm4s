@@ -63,6 +63,9 @@ final class AgentRun private[agent] (
       StopSettlement(outcome, state => toolloop.SettledTurn.closing(state, s"${runId.value}/settled", result))
     handle.stopSettling(settlement, Option.when(atBoundary)(loop.cuttable))
 
+  /** Wait for an already requested settlement without issuing a second, ordinary cancellation. */
+  private[agent] def awaitEnd(within: FiniteDuration): Boolean = DefaultRunHandle.awaitEnd(handle, within)
+
   /**
    * Cancels the turn and waits, within `within` and whatever interrupts the waiting thread, for it to
    * end, so the thread is free for `recover` when this returns. A turn still running then - its
@@ -71,7 +74,7 @@ final class AgentRun private[agent] (
    */
   private[llm4s] def cancelAndAwaitEnd(within: FiniteDuration = AgentRun.Drain): Boolean =
     handle.cancel()
-    val ended = DefaultRunHandle.awaitEnd(handle, within)
+    val ended = awaitEnd(within)
     if !ended then
       AgentRun.logger.warn(
         s"Run ${runId.value} on ${threadId.value} did not end within $within of being cancelled; returning without it"

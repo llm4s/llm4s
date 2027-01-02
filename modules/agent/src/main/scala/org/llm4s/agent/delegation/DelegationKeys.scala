@@ -59,6 +59,10 @@ private[agent] object DelegationKeys:
   val collected: StateKey[Option[IdempotencyKey], Option[IdempotencyKey]] =
     StateKey.replace[Option[IdempotencyKey]]("delegation-background-collected", None)
 
+  /** Cumulative tokens collected from background children. The budget excludes only the delta since admission. */
+  val backgroundTokens: StateKey[Long, Long] =
+    StateKey[Long, Long]("delegation-background-tokens", 0L)((total, more) => Right(total + more))
+
   /** The SHA-256 of `input`'s canonical encoding, in hex: what [[input]] records. */
   def digest(input: AgentInput): String =
     val bytes = upickle.default.write(input).getBytes(java.nio.charset.StandardCharsets.UTF_8)

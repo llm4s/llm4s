@@ -747,6 +747,7 @@ trait BackgroundTaskBehaviours extends AnyFlatSpec with Matchers with EitherValu
           case 0 => Right(calling(call("c1", "start_task_researcher", ujson.Obj("topic" -> "budget"))))
           case 1 => Right(CompletionFixture.simple("started"))
           case 2 => Right(calling(call("c2", "check_task", ujson.Obj("task_id" -> idFrom(messages)))))
+          case 4 => Right(calling(call("c3", "list_tasks", ujson.Obj())))
           case _ => Right(CompletionFixture.simple(toolResults(messages).last))
       case Child("researcher", _) => Right(CompletionFixture.simple("""{"summary":"budget","sources":1}"""))
     }
@@ -761,6 +762,13 @@ trait BackgroundTaskBehaviours extends AnyFlatSpec with Matchers with EitherValu
     collected.answer.value should include("budget")
     collected.runUsage.requestCount shouldBe 3 // two parent model calls plus the collected child, not a token-budget stop
     collected.usage.requestCount shouldBe 5
+
+    // The next run still pays for its own model calls. Earlier collections give it no extra allowance.
+    val limited = RunConfig().withBudgets(RunBudgets.default.withMaxTokens(30))
+    val next    = agent.run(parent, "list", limited).value
+    next.status shouldBe AgentStatus.TokenLimitReached
+    next.runUsage.requestCount shouldBe 1
+    next.usage.requestCount shouldBe 6
   }
 
   it should "bound nine mixed parallel starts by committed call order without waiting" in {
@@ -1150,7 +1158,9 @@ trait BackgroundTaskBehaviours extends AnyFlatSpec with Matchers with EitherValu
     // A different runtime owns the child. A cancellation must leave the parent free to retry.
     val owner = store.claim(registered, ClaimRequest(RunId("other-runtime"), None, 1.minute)).value
     try
-      jsonOutcome(executeCancel(tools, registeredId, toolContext(parent, "cancel-busy")))("status").str shouldBe "running"
+      jsonOutcome(executeCancel(tools, registeredId, toolContext(parent, "cancel-busy")))(
+        "status"
+      ).str shouldBe "running"
       collectedKey(bound, registered) shouldBe None
     finally store.release(registered, owner.token).value
 
@@ -1185,9 +1195,11 @@ trait BackgroundTaskBehaviours extends AnyFlatSpec with Matchers with EitherValu
       .value
     awaitTerminal(bound.agent.runtime, completed)
     val completedId = BackgroundTools.taskId(completed)
-    val collector = store.claim(completed, ClaimRequest(RunId("collector"), None, 1.minute)).value
+    val collector   = store.claim(completed, ClaimRequest(RunId("collector"), None, 1.minute)).value
     try
-      jsonOutcome(executeCancel(tools, completedId, toolContext(parent, "cancel-collecting")))("status").str shouldBe "completed"
+      jsonOutcome(executeCancel(tools, completedId, toolContext(parent, "cancel-collecting")))(
+        "status"
+      ).str shouldBe "completed"
       collectedKey(bound, completed) shouldBe None
     finally store.release(completed, collector.token).value
     jsonOutcome(executeCancel(tools, completedId, toolContext(parent, "cancel-completed")))(

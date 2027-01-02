@@ -55,8 +55,7 @@ final private[agent] class BackgroundTools(
 
   private def error(message: String): ToolOutcome =
     ToolOutcome.Error(ToolErrors.bounded(message, config.maxReportBytes))
-  private def json(value: ujson.Value): ToolOutcome    = ToolOutcome.success(ToolContent.Json(value))
-  private def childConfig(ctx: ToolContext): RunConfig = ctx.run.config.withTenantId(ctx.run.config.tenantId)
+  private def json(value: ujson.Value): ToolOutcome = ToolOutcome.success(ToolContent.Json(value))
 
   private def sharedStart(args: BackgroundTools.StartCall, ctx: ToolContext): ToolOutcome =
     shaped.find(_.id.value == args.subagent_type) match
@@ -106,7 +105,7 @@ final private[agent] class BackgroundTools(
           val query    = AgentInput(bound.definition.rendered(input))
           val digest   = DelegationKeys.digest(query)
           val child    = ThreadId.child(origin.parent, origin.agent, origin.call)
-          val existing = bound.agent.runtime.storedCheckpoint(child, childConfig(ctx))
+          val existing = bound.agent.runtime.storedCheckpoint(child, ctx.run.config)
           existing match
             case Left(error) => ToolOutcome.Fatal(error)
             case Right(None) =>
@@ -220,13 +219,10 @@ final private[agent] class BackgroundTools(
 
   private def terminalCheck[I, O](bound: BoundAgent[I, O], resolved: Resolved, ctx: ToolContext): ToolOutcome =
     val child = ThreadId(resolved.checkpoint.threadId)
-    if resolved.checkpoint.status == CheckpointStatus.Running then
-      driver.ensureRunning(bound, child, ctx.run.config) match
-        case Left(_: GraphError.ThreadBusy) => ()
-        case Left(error)                    => return ToolOutcome.Fatal(error)
-        case Right(_)                       => ()
     // Re-read after an ownership attempt so a fast child is reported terminal when it has already settled.
-    bound.agent.runtime.childAtRest(child, bound.agent.loop.graph, ctx.run.config) match
+    val ready =
+      if resolved.checkpoint.status == CheckpointStatus.Running then driveResolved(bound, child, ctx) else Right(())
+    ready.flatMap(_ => bound.agent.runtime.childAtRest(child, bound.agent.loop.graph, ctx.run.config)) match
       case Left(error) => ToolOutcome.Fatal(error)
       case Right(None) => error("background task disappeared")
       case Right(Some((checkpoint, execution))) =>
@@ -262,7 +258,7 @@ final private[agent] class BackgroundTools(
                     val bytes      = ToolErrors.storedText(reportJson).getBytes(StandardCharsets.UTF_8).length
                     if bytes > config.maxReportBytes then
                       // An oversized terminal report still commits a collecting tool error, so its usage/event follow it.
-                      collect(checkpoint, child, usage, ended, result, ctx) match
+                      collect(bound, child, usage, ended, result, ctx) match
                         case fatal: ToolOutcome.Fatal => fatal
                         case _ =>
                           error(
@@ -270,10 +266,10 @@ final private[agent] class BackgroundTools(
                           )
                     else
                       result("report") = reportJson
-                      collect(checkpoint, child, usage, ended, result, ctx)
+                      collect(bound, child, usage, ended, result, ctx)
                   case TaskOutcome.Refused(_, reason, _) =>
                     result("error") = reason.describe
-                    collect(checkpoint, child, usage, ended, result, ctx)
+                    collect(bound, child, usage, ended, result, ctx)
                   case TaskOutcome.Suspended(_, _) =>
                     result("status") = "waiting"
                     json(result)
@@ -281,31 +277,27 @@ final private[agent] class BackgroundTools(
                     result("error") = reason.describe
                     json(result)
 
-  private def collect(
-    checkpoint: Checkpoint,
+  private def collect[I, O](
+    bound: BoundAgent[I, O],
     child: ThreadId,
     usage: org.llm4s.llmconnect.model.UsageSummary,
     ended: org.llm4s.agent.events.TaskEnded,
     result: ujson.Obj,
     ctx: ToolContext
   ): ToolOutcome =
-    // Resolve the graph again through the actual bound agent to keep collection and report on the same child.
-    catalog.resolve(checkpoint.origin.get) match
-      case Left(error) => ToolOutcome.Fatal(error)
-      case Right(bound) =>
-        bound.agent.runtime.collectBackgroundChild(
-          child,
-          bound.agent.loop.graph,
-          ctx.idempotencyKey,
-          ctx.run.config
-        ) match
-          // A concurrent collector owns the child claim: read the report without collecting a second time.
-          case Left(_: GraphError.ThreadBusy) => json(result)
-          case Left(error)                    => ToolOutcome.Fatal(error)
-          case Right((_, authorized)) if authorized =>
-            if ctx.run.usage.mergeBackground(usage, child) then SubagentEvents.TaskEnded.emit(ctx.run, ended)
-            json(result)
-          case Right(_) => json(result)
+    bound.agent.runtime.collectBackgroundChild(
+      child,
+      bound.agent.loop.graph,
+      ctx.idempotencyKey,
+      ctx.run.config
+    ) match
+      // A concurrent collector owns the child claim: read the report without collecting a second time.
+      case Left(_: GraphError.ThreadBusy) => json(result)
+      case Left(error)                    => ToolOutcome.Fatal(error)
+      case Right((_, authorized)) if authorized =>
+        if ctx.run.usage.mergeBackground(usage, child) then SubagentEvents.TaskEnded.emit(ctx.run, ended)
+        json(result)
+      case Right(_) => json(result)
 
   private def cancel(args: BackgroundTools.TaskIdCall, ctx: ToolContext): ToolOutcome =
     resolve(args.task_id, ctx) match
@@ -401,7 +393,7 @@ final private[agent] class BackgroundTools(
               .flatMap { _ =>
                 val visible = backgroundChildren.filter { child =>
                   if child.status == CheckpointStatus.Running || child.status == CheckpointStatus.Suspended then true
-                  else collected(child, context.run.config).getOrElse(false) == false
+                  else !probe.agent.runtime.backgroundCollected(child.threadId, context.run.config).getOrElse(false)
                 }
                 if visible.isEmpty then Right(Vector.empty)
                 else
@@ -426,15 +418,6 @@ final private[agent] class BackgroundTools(
     driver.ensureRunning(bound, child, context.run.config) match
       case Left(_: GraphError.ThreadBusy) => Right(())
       case other                          => other
-
-  private def collected(child: ChildThread, config: RunConfig): Result[Boolean] =
-    catalog.resolve(child.origin).flatMap(bound => collectedResolved(bound, child.threadId, config))
-
-  private def collectedResolved[I, O](bound: BoundAgent[I, O], child: ThreadId, config: RunConfig): Result[Boolean] =
-    bound.agent.runtime.childAtRest(child, bound.agent.loop.graph, config).flatMap {
-      case None                 => Right(false)
-      case Some((_, execution)) => execution.state.get(DelegationKeys.collected).map(_.nonEmpty)
-    }
 
 final private class BackgroundTool[A](base: AgentToolSpec[A], val maxErrorBytes: Int)(
   run: (A, ToolContext) => ToolOutcome

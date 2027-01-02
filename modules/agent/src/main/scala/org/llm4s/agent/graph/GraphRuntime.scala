@@ -2028,6 +2028,15 @@ final class GraphRuntime(
     }
   }
 
+  /** A prompt needs only the collection marker, not a restored graph for each past child. */
+  private[agent] def backgroundCollected(threadId: ThreadId, config: RunConfig): Result[Boolean] =
+    val key = DelegationKeys.collected
+    storedCheckpoint(threadId, config).flatMap { checkpoint =>
+      checkpoint.flatMap(_.snapshot.state.get(key.id.value)) match
+        case None         => Right(false)
+        case Some(stored) => key.decode(stored).map(_.nonEmpty)
+    }
+
   /**
    * Marks a terminal background child collected by `collector`, under its own claim. Returns the latest checkpoint and
    * whether this call is authorized to add usage and emit TaskEnded (new mark or same-key replay). No task state is

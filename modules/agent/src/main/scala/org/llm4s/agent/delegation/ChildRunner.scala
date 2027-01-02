@@ -94,8 +94,6 @@ private[agent] object ChildRunner:
 
   private val logger = org.slf4j.LoggerFactory.getLogger(getClass)
 
-  /** Synchronous and background children share the same whole-life roll-up. */
-
   /**
    * Runs `agent` on the child thread `origin` names, or reattaches to it, with `input` as its turn's input, for the
    * tool call `ctx`. See the object's description.

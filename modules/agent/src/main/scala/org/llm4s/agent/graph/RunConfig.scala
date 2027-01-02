@@ -523,6 +523,11 @@ final private[agent] class TaskUsage:
   /** Usage counted by the run token budget: own model calls and synchronous children only. */
   def budgetSummary: UsageSummary = recorded.get.merge(delegated.get)
 
+  /** The part of the committed usage excluded from this run's token budget. */
+  def backgroundTokens: Long =
+    val collected = background.get
+    collected.inputTokens + collected.outputTokens
+
   /** Everything the task's result commits, including background collection. */
   def summary: UsageSummary = budgetSummary.merge(background.get)
 

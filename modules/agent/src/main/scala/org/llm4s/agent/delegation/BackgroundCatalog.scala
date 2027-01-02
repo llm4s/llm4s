@@ -7,10 +7,13 @@ import org.llm4s.types.Result
 
 /** Family-wide real bound agents used to restore a background child through its recorded origin. */
 final private[agent] class BackgroundCatalog:
-  private var bound = Map.empty[(AgentId, AgentId), BoundAgent[?, ?]]
+  // AgentBuilder binds the entire handoff family before any tool can run. Publish one immutable snapshot
+  // on first use, after the last family member has contributed its subagents.
+  private val entries    = Map.newBuilder[(AgentId, AgentId), BoundAgent[?, ?]]
+  private lazy val bound = entries.result()
 
   private[agent] def add(parent: AgentId, child: BoundAgent[?, ?]): Unit =
-    bound = bound.updated((parent, child.id), child)
+    entries.addOne((parent, child.id) -> child): Unit
 
   def probe: Option[BoundAgent[?, ?]] = bound.values.headOption
 
