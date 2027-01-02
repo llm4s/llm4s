@@ -307,6 +307,32 @@ case class MCPSession(
 private[mcp] object JsonRpcReplies {
 
   /**
+   * Whether a message a server sent nests JSON more than [[org.llm4s.util.BoundedJson.MaxDepth]] levels deep (#4687).
+   * Such a message is never decoded. `ujson.read` builds it without trouble, but reading it as a [[JsonRpcResponse]],
+   * converting a tool's input schema and rendering the schema into every later model request each recurse once per
+   * level, and the `StackOverflowError` that throws is not an `Exception`: `Try` does not catch it, so it reached
+   * the thread that called the server. The server side of this boundary is bounded the same way (#4139).
+   */
+  def tooDeep(text: String): Boolean = org.llm4s.util.BoundedJson.exceedsDepth(text)
+
+  /** Why a reply [[tooDeep]] refused is refused, as the call it answers reports it. */
+  val TooDeepReason: String =
+    s"the server's reply nests JSON more than ${org.llm4s.util.BoundedJson.MaxDepth} levels deep"
+
+  /**
+   * The id of the request a message too deep to decode answers, if it is a response to this client: read from its top
+   * level only. `ujson.read` builds the value iteratively, and nothing below the top level is visited.
+   */
+  def responseIdOf(text: String): Option[String] =
+    scala.util
+      .Try(ujson.read(text))
+      .toOption
+      .flatMap(_.objOpt)
+      .filterNot(_.contains("method"))
+      .flatMap(_.get("id"))
+      .flatMap(_.strOpt)
+
+  /**
    * Whether `json` is the JSON-RPC response to the request with id `requestId` ([[https://github.com/llm4s/llm4s/issues/1846 #1846]]):
    * an object with no `method` (a server-to-client request or notification has one) and the request's `id`.
    * upickle ignores unknown keys, so without this check a server request or a response to another id read as

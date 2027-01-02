@@ -703,6 +703,8 @@ object TraceEvent {
    * @param inputCount Number of texts embedded in this operation
    * @param provider the canonical id of the provider called (`openai`, `voyage`, ...), when known
    * @param duration how long the call took; the event's `timestamp` is its end
+   * @param span where the call sits in a trace (#4416): an [[org.llm4s.llmconnect.EmbeddingClient]] called inside a
+   *             [[TraceScope]] places it under the scope's span
    */
   final case class EmbeddingUsageRecorded private (
     usage: EmbeddingUsage,
@@ -711,7 +713,8 @@ object TraceEvent {
     inputCount: Int,
     timestamp: Instant,
     provider: Option[ProviderId],
-    duration: Option[FiniteDuration]
+    duration: Option[FiniteDuration],
+    override val span: Option[TraceSpan]
   ) extends TraceEvent {
     def withUsage(usage: EmbeddingUsage): EmbeddingUsageRecorded               = copy(usage = usage)
     def withModel(model: ModelName): EmbeddingUsageRecorded                    = copy(model = model)
@@ -722,6 +725,8 @@ object TraceEvent {
     def withProvider(provider: Option[ProviderId]): EmbeddingUsageRecorded     = copy(provider = provider)
     def withDuration(duration: FiniteDuration): EmbeddingUsageRecorded         = copy(duration = Some(duration))
     def withDuration(duration: Option[FiniteDuration]): EmbeddingUsageRecorded = copy(duration = duration)
+    def withSpan(span: TraceSpan): EmbeddingUsageRecorded                      = copy(span = Some(span))
+    def withSpan(span: Option[TraceSpan]): EmbeddingUsageRecorded              = copy(span = span)
 
     def eventType: String = "embedding_usage_recorded"
     def toJson: ujson.Value = {
@@ -736,7 +741,7 @@ object TraceEvent {
       )
       provider.foreach(p => json("provider") = p.asString)
       duration.foreach(d => json("duration_ms") = d.toMillis.toDouble)
-      json
+      TraceSpan.annotate(json, span)
     }
   }
 
@@ -748,9 +753,22 @@ object TraceEvent {
       inputCount: Int,
       timestamp: Instant = Instant.now(),
       provider: Option[ProviderId] = None,
-      duration: Option[FiniteDuration] = None
+      duration: Option[FiniteDuration] = None,
+      span: Option[TraceSpan] = None
     ): EmbeddingUsageRecorded =
-      new EmbeddingUsageRecorded(usage, model, operation, inputCount, timestamp, provider, duration)
+      new EmbeddingUsageRecorded(usage, model, operation, inputCount, timestamp, provider, duration, span)
+
+    /** The 1.0 signature, kept for binary compatibility: [[apply]] with no `span`. */
+    def apply(
+      usage: EmbeddingUsage,
+      model: ModelName,
+      operation: String,
+      inputCount: Int,
+      timestamp: Instant,
+      provider: Option[ProviderId],
+      duration: Option[FiniteDuration]
+    ): EmbeddingUsageRecorded =
+      new EmbeddingUsageRecorded(usage, model, operation, inputCount, timestamp, provider, duration, None)
   }
 
   /**
@@ -761,6 +779,8 @@ object TraceEvent {
    * @param operation Type of operation: "embedding", "completion", "evaluation"
    * @param tokenCount Total tokens consumed
    * @param costType Category: "embedding", "completion", "total"
+   * @param span where the cost sits in a trace (#4416): an [[org.llm4s.llmconnect.EmbeddingClient]] called inside a
+   *             [[TraceScope]] places a call's cost under the call's own span
    */
   final case class CostRecorded private (
     costUsd: Double,
@@ -768,7 +788,8 @@ object TraceEvent {
     operation: String,
     tokenCount: Int,
     costType: String,
-    timestamp: Instant
+    timestamp: Instant,
+    override val span: Option[TraceSpan]
   ) extends TraceEvent {
     def withCostUsd(costUsd: Double): CostRecorded      = copy(costUsd = costUsd)
     def withModel(model: ModelName): CostRecorded       = copy(model = model)
@@ -776,16 +797,21 @@ object TraceEvent {
     def withTokenCount(tokenCount: Int): CostRecorded   = copy(tokenCount = tokenCount)
     def withCostType(costType: String): CostRecorded    = copy(costType = costType)
     def withTimestamp(timestamp: Instant): CostRecorded = copy(timestamp = timestamp)
+    def withSpan(span: TraceSpan): CostRecorded         = copy(span = Some(span))
+    def withSpan(span: Option[TraceSpan]): CostRecorded = copy(span = span)
 
     def eventType: String = "cost_recorded"
-    def toJson: ujson.Value = ujson.Obj(
-      "event_type"  -> eventType,
-      "timestamp"   -> timestamp.toString,
-      "cost_usd"    -> costUsd,
-      "model"       -> model.asString,
-      "operation"   -> operation,
-      "token_count" -> tokenCount,
-      "cost_type"   -> costType
+    def toJson: ujson.Value = TraceSpan.annotate(
+      ujson.Obj(
+        "event_type"  -> eventType,
+        "timestamp"   -> timestamp.toString,
+        "cost_usd"    -> costUsd,
+        "model"       -> model.asString,
+        "operation"   -> operation,
+        "token_count" -> tokenCount,
+        "cost_type"   -> costType
+      ),
+      span
     )
   }
 
@@ -796,9 +822,21 @@ object TraceEvent {
       operation: String,
       tokenCount: Int,
       costType: String,
-      timestamp: Instant = Instant.now()
+      timestamp: Instant = Instant.now(),
+      span: Option[TraceSpan] = None
     ): CostRecorded =
-      new CostRecorded(costUsd, model, operation, tokenCount, costType, timestamp)
+      new CostRecorded(costUsd, model, operation, tokenCount, costType, timestamp, span)
+
+    /** The 1.0 signature, kept for binary compatibility: [[apply]] with no `span`. */
+    def apply(
+      costUsd: Double,
+      model: ModelName,
+      operation: String,
+      tokenCount: Int,
+      costType: String,
+      timestamp: Instant
+    ): CostRecorded =
+      new CostRecorded(costUsd, model, operation, tokenCount, costType, timestamp, None)
   }
 
   /**
@@ -812,6 +850,8 @@ object TraceEvent {
    * @param totalCostUsd Optional accumulated cost in USD
    * @param stageDurations How long each stage took, by name (a RAG query's `rewrite`, `embedding`, `search`,
    *                       `rerank`, `answer`); empty when not measured
+   * @param span where the operation sits in a trace (#4416), when whoever emits it places it; `None` leaves it on its
+   *             own
    */
   final case class RAGOperationCompleted private (
     operation: String,
@@ -821,7 +861,8 @@ object TraceEvent {
     llmCompletionTokens: Option[Int],
     totalCostUsd: Option[Double],
     timestamp: Instant,
-    stageDurations: Map[String, FiniteDuration]
+    stageDurations: Map[String, FiniteDuration],
+    override val span: Option[TraceSpan]
   ) extends TraceEvent {
     def withOperation(operation: String): RAGOperationCompleted          = copy(operation = operation)
     def withDuration(duration: FiniteDuration): RAGOperationCompleted    = copy(duration = duration)
@@ -840,6 +881,8 @@ object TraceEvent {
     def withTimestamp(timestamp: Instant): RAGOperationCompleted              = copy(timestamp = timestamp)
     def withStageDurations(stageDurations: Map[String, FiniteDuration]): RAGOperationCompleted =
       copy(stageDurations = stageDurations)
+    def withSpan(span: TraceSpan): RAGOperationCompleted         = copy(span = Some(span))
+    def withSpan(span: Option[TraceSpan]): RAGOperationCompleted = copy(span = span)
 
     def eventType: String = "rag_operation_completed"
     def toJson: ujson.Value = {
@@ -854,7 +897,7 @@ object TraceEvent {
       llmCompletionTokens.foreach(t => base("llm_completion_tokens") = t)
       totalCostUsd.foreach(c => base("total_cost_usd") = c)
       if (stageDurations.nonEmpty) base("stage_durations_ms") = TraceEvent.stageDurationsJson(stageDurations)
-      base
+      TraceSpan.annotate(base, span)
     }
   }
 
@@ -884,7 +927,8 @@ object TraceEvent {
       llmCompletionTokens: Option[Int] = None,
       totalCostUsd: Option[Double] = None,
       timestamp: Instant = Instant.now(),
-      stageDurations: Map[String, FiniteDuration] = Map.empty
+      stageDurations: Map[String, FiniteDuration] = Map.empty,
+      span: Option[TraceSpan] = None
     ): RAGOperationCompleted =
       new RAGOperationCompleted(
         operation,
@@ -894,7 +938,31 @@ object TraceEvent {
         llmCompletionTokens,
         totalCostUsd,
         timestamp,
-        stageDurations
+        stageDurations,
+        span
+      )
+
+    /** The 1.0 signature, kept for binary compatibility: [[apply]] with no `span`. */
+    def apply(
+      operation: String,
+      duration: FiniteDuration,
+      embeddingTokens: Option[Int],
+      llmPromptTokens: Option[Int],
+      llmCompletionTokens: Option[Int],
+      totalCostUsd: Option[Double],
+      timestamp: Instant,
+      stageDurations: Map[String, FiniteDuration]
+    ): RAGOperationCompleted =
+      new RAGOperationCompleted(
+        operation,
+        duration,
+        embeddingTokens,
+        llmPromptTokens,
+        llmCompletionTokens,
+        totalCostUsd,
+        timestamp,
+        stageDurations,
+        None
       )
   }
 

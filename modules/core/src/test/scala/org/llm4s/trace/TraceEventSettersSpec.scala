@@ -170,6 +170,17 @@ class TraceEventSettersSpec extends AnyFlatSpec with Matchers {
     )
   }
 
+  it should "default its span to none, set it, and keep the 1.0 apply (#4416)" in {
+    val d = TraceEvent.EmbeddingUsageRecorded(EmbeddingUsage(1, 1), ModelName("m"), "query", 1)
+    d.span shouldBe None
+    d.withSpan(span).span shouldBe Some(span)
+    d.withSpan(span).withSpan(None).span shouldBe None
+    d.withSpan(Some(span)).span shouldBe Some(span)
+    // the 1.0 signature, every argument positional, is the same event with no span
+    TraceEvent.EmbeddingUsageRecorded(EmbeddingUsage(1, 1), ModelName("m"), "query", 1, t1, None, None) shouldBe
+      TraceEvent.EmbeddingUsageRecorded(EmbeddingUsage(1, 1), ModelName("m"), "query", 1, timestamp = t1, span = None)
+  }
+
   "CostRecorded" should "default its timestamp and set every field" in {
     val d = TraceEvent.CostRecorded(0.1, ModelName("m"), "op", 1, "total")
     stampedNow(d.timestamp)
@@ -179,6 +190,15 @@ class TraceEventSettersSpec extends AnyFlatSpec with Matchers {
       .withTokenCount(2)
       .withCostType("completion")
       .withTimestamp(t1) shouldBe TraceEvent.CostRecorded(0.2, ModelName("m2"), "op2", 2, "completion", t1)
+  }
+
+  it should "default its span to none, set it, and keep the 1.0 apply (#4416)" in {
+    val d = TraceEvent.CostRecorded(0.1, ModelName("m"), "op", 1, "total")
+    d.span shouldBe None
+    d.withSpan(span).span shouldBe Some(span)
+    d.withSpan(span).withSpan(None).span shouldBe None
+    TraceEvent.CostRecorded(0.1, ModelName("m"), "op", 1, "total", t1) shouldBe
+      TraceEvent.CostRecorded(0.1, ModelName("m"), "op", 1, "total", timestamp = t1, span = None)
   }
 
   "RAGOperationCompleted" should "default its optional metrics and timestamp and set every field" in {
@@ -204,6 +224,15 @@ class TraceEventSettersSpec extends AnyFlatSpec with Matchers {
       .withTotalCostUsd(Some(0.5)) shouldBe c
   }
 
+  "RAGOperationCompleted" should "default its span to none, set it, and keep the 1.0 apply (#4416)" in {
+    val d = TraceEvent.RAGOperationCompleted("answer", 1.milli)
+    d.span shouldBe None
+    d.withSpan(span).span shouldBe Some(span)
+    d.withSpan(span).withSpan(None).span shouldBe None
+    d.withSpan(Some(span)).span shouldBe Some(span)
+    TraceEvent.RAGOperationCompleted("answer", 1.milli, None, None, None, None, t1, Map.empty) shouldBe
+      TraceEvent.RAGOperationCompleted("answer", 1.milli, timestamp = t1, span = None)
+  }
   "ImageGenerationCompleted" should "default cost, success, error and timestamp and set every field" in {
     val d = TraceEvent.ImageGenerationCompleted(ModelName("m"), "generate", 1, "1024x1024", "hd", 1.milli)
     stampedNow(d.timestamp)

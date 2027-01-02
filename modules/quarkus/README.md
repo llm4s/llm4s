@@ -2,8 +2,8 @@
 
 The Quarkus extension for llm4s ([#2280](https://github.com/llm4s/llm4s/issues/2280)): `JLlmClient` and
 `JEmbeddingClient` beans configured in `application.properties`, checked when the application is built, with a
-readiness check and, with Micrometer, metrics. The guide is [docs/guide/quarkus.md](../../docs/guide/quarkus.md); the sample that uses it is
-[modules/samples/quarkus-java](../samples/quarkus-java).
+readiness check, a local Dev UI prompt form and, with Micrometer, metrics. The guide is
+[docs/guide/quarkus.md](../../docs/guide/quarkus.md). The sample is [modules/samples/quarkus-java](../samples/quarkus-java).
 
 Built and tested against Quarkus 3.40.1, JVM mode only. Not yet published.
 
@@ -26,11 +26,13 @@ cd modules/quarkus
 mvn install
 ```
 
-The default suite uses `QuarkusExtensionTest` applications with `llm4s-ollama` and a stub Ollama server on a loopback port.
+The default suite uses `QuarkusExtensionTest` and `QuarkusDevModeTest` applications with `llm4s-ollama` and a stub
+Ollama server on a loopback port.
 CI's `Kotlin, Java and framework consumers` job runs that suite, then builds and tests the sample against the extension.
-The Ollama Dev Services container tests are opt-in. Running them in CI is a follow-up under
-[#2725](https://github.com/llm4s/llm4s/issues/2725). With Docker or Podman running, run them from
-`modules/quarkus` after publishing the llm4s modules:
+The same job runs the Ollama Dev Services tests nightly and on manual CI runs with `tier=ollama` or `tier=all`.
+One test pulls a small model and checks a completion and readiness against a real Ollama container. The other
+checks that a stalled model pull times out. Pull requests skip these downloads. To run both tests locally,
+start Docker or Podman and run this from `modules/quarkus` after publishing the llm4s modules:
 
 ```bash
 mvn -Dllm4s.test.ollama-dev-services=true -Dtest=OllamaDevServicesTest,OllamaDevServicesTimeoutTest -Dsurefire.failIfNoSpecifiedTests=false test

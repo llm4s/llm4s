@@ -3,7 +3,7 @@
 // configuration, so it lays them over `ConfigSource.default`, as `Llm4sConfig` does for a HOCON file.
 package org.llm4s.javaapi
 
-import com.typesafe.config.ConfigValueFactory
+import com.typesafe.config.{ ConfigUtil, ConfigValueFactory }
 import org.llm4s.config.Llm4sConfig
 import org.llm4s.error.{ ConfigurationError, LLMError }
 import org.llm4s.llmconnect.spi.ProviderRegistry
@@ -13,6 +13,8 @@ import pureconfig.{ ConfigObjectSource, ConfigSource }
 
 import java.util.{ LinkedHashMap => JLinkedHashMap, List => JList, Map => JMap, Optional }
 import scala.jdk.CollectionConverters._
+import scala.jdk.OptionConverters._
+import scala.util.Try
 
 /**
  * Not part of the API: what the Quarkus extension (`modules/quarkus`, built by Maven, in Java) needs from llm4s to turn
@@ -40,7 +42,13 @@ private[llm4s] object FrameworkConfig {
 
   /** The sections of `llm4s.providers`, in alphabetical order. */
   def sections(properties: JMap[String, String]): JList[String] =
-    keys(properties).collect { case "llm4s" :: "providers" :: section :: _ :: _ => section }.distinct.asJava
+    keys(properties).collect { case "llm4s" :: "providers" :: section :: _ :: _ => section }.distinct.sorted.asJava
+
+  /** A provider property as the client reads it, including when the section name uses quotes. */
+  def providerProperty(properties: JMap[String, String], section: String, name: String): Optional[String] = {
+    val path = List("llm4s", "providers", section, name)
+    Optional.ofNullable(entries(properties).reverseIterator.collectFirst { case (`path`, value) => value }.orNull)
+  }
 
   /**
    * The default section: the one `llm4s.defaultProvider` names, else the only section there is; empty when there
@@ -73,20 +81,22 @@ private[llm4s] object FrameworkConfig {
    * Keys and other values are not checked here: they may be supplied only when the application runs.
    */
   def problems(properties: JMap[String, String]): JList[String] = {
-    val registry           = ProviderRegistry.default
-    def value(key: String) = Option(properties.get(key)).map(_.trim).filter(_.nonEmpty)
-    val all                = sections(properties).asScala.toList
+    val registry                 = ProviderRegistry.default
+    val values                   = entries(properties).toMap
+    def value(key: List[String]) = values.get(key).map(_.trim).filter(_.nonEmpty)
+    val all                      = sections(properties).asScala.toList
 
     val sectionProblems = all.flatMap { section =>
-      val prefix = s"llm4s.providers.$section"
-      val provider = value(s"$prefix.provider") match {
+      val path   = List("llm4s", "providers", section)
+      val prefix = ConfigUtil.joinPath(path.asJava)
+      val provider = value(path :+ "provider") match {
         case None =>
           List(s"$prefix.provider is not set: name the provider of section '$section' (${known(registry.ids)})")
         case Some(raw) =>
           registry.resolve(ProviderId(raw), Some(s"$prefix.provider")).left.map(_.message).left.toSeq.toList
       }
       val model =
-        value(s"$prefix.model").fold(List(s"$prefix.model is not set: name the model of section '$section'"))(_ => Nil)
+        value(path :+ "model").fold(List(s"$prefix.model is not set: name the model of section '$section'"))(_ => Nil)
       provider ++ model
     }
 
@@ -96,7 +106,7 @@ private[llm4s] object FrameworkConfig {
           s"(${if (all.isEmpty) "no section is configured" else s"sections: ${all.mkString(", ")}"})"
     }
 
-    val embeddingProblem = value("llm4s.embeddings.model").toList.flatMap { spec =>
+    val embeddingProblem = embeddingModel(properties).toScala.toList.flatMap { spec =>
       spec.split("/", 2).toList match {
         case provider :: model :: Nil if provider.trim.nonEmpty && model.trim.nonEmpty =>
           registry
@@ -137,7 +147,7 @@ private[llm4s] object FrameworkConfig {
 
   /** The HOCON path a property stands for, or None for a key that is not llm4s's own. */
   def hoconPath(key: String): Option[List[String]] =
-    key.split("\\.").toList match {
+    segments(key).flatMap {
       case "llm4s" :: key :: Nil if camel(key) == "defaultProvider" => Some(DefaultPath)
       case "llm4s" :: "embeddings" :: "model" :: Nil                => Some(List("llm4s", "embeddings", "model"))
       case "llm4s" :: block :: name :: first :: rest if Sectioned.contains(block) =>
@@ -147,18 +157,24 @@ private[llm4s] object FrameworkConfig {
       case _                                  => None
     }
 
+  private def segments(key: String): Option[List[String]] =
+    if (key.contains('"')) Try(ConfigUtil.splitPath(key).asScala.toList).toOption
+    else Some(key.split("\\.").toList)
+
   private def keys(properties: JMap[String, String]): List[List[String]] =
     properties.keySet.asScala.toList.sorted.flatMap(key => Option(key).flatMap(hoconPath))
+
+  private def entries(properties: JMap[String, String]): List[(List[String], String)] =
+    properties.asScala.toList.sortBy(_._1).flatMap { case (key, value) =>
+      Option(key).flatMap(hoconPath).filter(_ => value != null).map(_ -> value)
+    }
 
   private def known(ids: Seq[String]): String = ids.mkString("registered providers: ", ", ", "")
 
   private def source(properties: JMap[String, String], section: Option[String]): Either[LLMError, ConfigSource] = {
-    val root = new JLinkedHashMap[String, AnyRef]()
-    val entries = properties.asScala.toList.sortBy(_._1).flatMap { case (key, value) =>
-      Option(key).flatMap(hoconPath).filter(_ => value != null).map(_ -> value)
-    } ++ section.map(name => DefaultPath -> name)
-
-    val conflicts = entries.flatMap { case (path, value) => put(root, path, value) }
+    val root      = new JLinkedHashMap[String, AnyRef]()
+    val overrides = entries(properties) ++ section.map(name => DefaultPath -> name)
+    val conflicts = overrides.flatMap { case (path, value) => put(root, path, value) }
     conflicts.headOption match {
       case Some(key) =>
         Left(ConfigurationError(s"$key is set both as a value and as a section of values", List(key)))

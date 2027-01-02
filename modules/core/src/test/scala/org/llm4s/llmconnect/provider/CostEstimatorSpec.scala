@@ -3,7 +3,14 @@ package org.llm4s.llmconnect.provider
 import org.llm4s.types.ProviderModelTypes.ProviderId
 import org.llm4s.types.ProviderModelTypes.ModelName
 import org.llm4s.llmconnect.model.{ Completion, TokenUsage }
-import org.llm4s.model.{ ModelMetadata, ModelPricing, ModelCapabilities, ModelMode }
+import org.llm4s.model.{
+  ModelCapabilities,
+  ModelMetadata,
+  ModelMode,
+  ModelPricing,
+  ModelRegistryService,
+  ModelRegistryTestSupport
+}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import java.time.Instant
@@ -362,6 +369,51 @@ class CostEstimatorSpec extends AnyFlatSpec with Matchers {
     cost shouldBe defined
     // 100000 * 0.00001 + 50000 * 0.00002 = 1.0 + 1.0 = 2.0
     cost.get.toDouble shouldBe 2.0 +- 0.01
+  }
+
+  behavior.of("CostEstimator for a provider's model")
+
+  // listed as the bundled registry lists models: under the provider only, by the bare id only, or both ways
+  private def listedBothWays: ModelRegistryService = {
+    import ModelRegistryTestSupport.priced
+    ModelRegistryService.fromModels(
+      Seq(
+        priced("mistral/mistral-large", "mistral", input = 0.0000005, output = 0.0000015),
+        priced("gpt-sol", "openai", input = 0.000005, output = 0.00003),
+        priced("azure/gpt-sol", "azure", input = 0.000004, output = 0.00002),
+        priced("ollama/llama", "ollama", input = 0, output = 0),
+        unpricedMetadata.withModelId(ModelName("xai/grok")).withProvider(ProviderId("xai"))
+      )
+    )
+  }
+
+  private def cost(provider: String, model: String): Option[BigDecimal] = {
+    given ModelRegistryService = listedBothWays
+    CostEstimator.estimate(ProviderId(provider), ModelName(model), sampleUsage)
+  }
+
+  it should "find the price of a model listed only under its provider, which its bare id does not" in {
+    cost("mistral", "mistral-large") shouldBe Some(BigDecimal("0.000125"))
+    CostEstimator.estimate(ModelName("mistral-large"), sampleUsage)(using listedBothWays) shouldBe None
+  }
+
+  it should "use the price of the provider it is given when two providers list the model" in {
+    cost("azure", "gpt-sol") shouldBe Some(BigDecimal("0.0014"))
+    cost("openai", "gpt-sol") shouldBe Some(BigDecimal("0.002"))
+  }
+
+  it should "use the bare id's price for a provider with no entry of its own" in {
+    cost("requesty", "gpt-sol") shouldBe Some(BigDecimal("0.002"))
+  }
+
+  it should "cost nothing for a free model, rather than being unknown" in {
+    cost("ollama", "llama") shouldBe Some(BigDecimal(0))
+  }
+
+  it should "return None for a model the registry does not list or has no price for, whoever else has one" in {
+    cost("mistral", "no-such-model") shouldBe None
+    cost("xai", "grok") shouldBe None
+    cost("openai", "mistral-large") shouldBe None
   }
 
   behavior.of("Completion with estimatedCost")

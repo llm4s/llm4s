@@ -242,6 +242,38 @@ class SpringAiLlmClientSpec extends AnyFlatSpec with Matchers with EitherValues 
       .message should include("not JSON")
   }
 
+  it should "refuse a tool call whose arguments are nested too deeply, never an overflow (#4687)" in {
+    // the model's text: read, arguments this deep overflowed whatever rendered them, the next request included
+    val deep = "{\"a\":" * 100000 + "1" + "}" * 100000
+    val model = new FakeChatModel(_ =>
+      reply("", calls = Seq(new SpringAssistantMessage.ToolCall(ToolCallId("c").asString, "function", "weather", deep)))
+    )
+    val outcome = org.llm4s.testutil.SmallStack.run(
+      new SpringAiLlmClient(model)
+        .complete(Conversation(Seq(UserMessage("hi"))), CompletionOptions())
+        .map(done => done.toolCalls.map(_.arguments.render().length))
+        .left
+        .map(_.message)
+    )
+    outcome match {
+      case Right(Left(message)) => message should include("nested more than 512 levels deep")
+      case Right(Right(_))      => fail("expected a Left, got a completion")
+      case Left(thrown)         => fail(s"expected a Left, but the call threw $thrown")
+    }
+    val atLimit = "{\"a\":" * 512 + "1" + "}" * 512
+    val fine = new FakeChatModel(_ =>
+      reply(
+        "",
+        calls = Seq(new SpringAssistantMessage.ToolCall(ToolCallId("c").asString, "function", "weather", atLimit))
+      )
+    )
+    new SpringAiLlmClient(fine)
+      .complete(Conversation(Seq(UserMessage("hi"))), CompletionOptions())
+      .value
+      .toolCalls
+      .map(_.arguments.obj.keySet) shouldBe List(Set("a"))
+  }
+
   it should "return the model's exception as a Left" in {
     val model = new FakeChatModel(_ => throw new IllegalStateException("model down"))
     val error =

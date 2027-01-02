@@ -76,8 +76,8 @@ Plainly, as of the date above:
 - **A stable schema derivation.** `llm4s-schema-derivation` is Experimental, outside the 1.0 frozen surface.
 - **A smaller integration catalogue.** Vector stores for SQLite, PostgreSQL, Qdrant, Chroma, Elasticsearch, OpenSearch, Redis
   and Valkey, against the long lists of LangChain4j and Spring AI. Quarkus has a [guide](quarkus) and a
-  JVM-mode extension, built from source and outside the 1.0 scope, with [Ollama Dev Services](quarkus#ollama-dev-services).
-  A Dev UI card is still pending.
+  JVM-mode extension, built from source and outside the 1.0 scope, with [Ollama Dev Services](quarkus#ollama-dev-services)
+  and a [prompt form in Dev UI](quarkus#try-a-prompt-in-dev-ui).
 - **No Scala 2.13 artifact.** The artifacts are Scala 3 only.
 - **A frozen API beyond seven modules.** The 1.x compatibility promise covers `llm4s-core`, the Stable core of
   `llm4s-agent` and five provider modules; RAG, memory, MCP, the Java and Kotlin APIs and the rest of the agent
