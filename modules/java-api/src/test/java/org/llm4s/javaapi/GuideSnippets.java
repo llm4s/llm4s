@@ -4,6 +4,7 @@ import java.util.Arrays;
 import java.nio.file.Path;
 import java.time.Duration;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
@@ -28,6 +29,9 @@ import org.llm4s.javaapi.JGuardrail;
 import org.llm4s.javaapi.JGuardrailResult;
 import org.llm4s.javaapi.JGuardrails;
 import org.llm4s.javaapi.JLlmClient;
+import org.llm4s.javaapi.JPromptCache;
+import org.llm4s.javaapi.JPromptCacheScope;
+import org.llm4s.javaapi.JPromptCacheTtl;
 import org.llm4s.javaapi.JReasoningEffort;
 import org.llm4s.javaapi.JRetry;
 import org.llm4s.javaapi.JTool;
@@ -143,6 +147,31 @@ final class GuideSnippets {
 
         LlmResult<String> answer = client.complete(conversation, options);
         System.out.println(answer.get());
+    }
+
+    /** The "Prompt caching" block: asking the provider to cache the start of the request. */
+    static void promptCaching(JLlmClient client, Conversation conversation) {
+        // Use the default cache (system + tools, short TTL)
+        JCompletionOptions defaults = JCompletionOptions.builder()
+            .temperature(0.2)
+            .promptCache(JPromptCache.defaults())
+            .build();
+        System.out.println(client.complete(conversation, defaults).get());
+
+        // Or configure a custom cache
+        var scopes = new java.util.HashSet<JPromptCacheScope>();
+        scopes.add(JPromptCacheScope.SYSTEM);
+        scopes.add(JPromptCacheScope.CONVERSATION);
+        JCompletionOptions custom = JCompletionOptions.builder()
+            .promptCache(JPromptCache.of(scopes, JPromptCacheTtl.LONG))
+            .build();
+        System.out.println(client.complete(conversation, custom).get());
+
+        // Clear a previously configured cache
+        JCompletionOptions cleared = custom.toBuilder()
+            .promptCache(java.util.Optional.empty())
+            .build();
+        System.out.println(client.complete(conversation, cleared).get());
     }
 
     /** The "Reading a result" block: the ways to take a value out of an {@link LlmResult}. */

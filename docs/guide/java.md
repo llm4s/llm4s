@@ -375,6 +375,9 @@ import org.llm4s.javaapi.JGuardrail;
 import org.llm4s.javaapi.JGuardrailResult;
 import org.llm4s.javaapi.JGuardrails;
 import org.llm4s.javaapi.JLlmClient;
+import org.llm4s.javaapi.JPromptCache;
+import org.llm4s.javaapi.JPromptCacheScope;
+import org.llm4s.javaapi.JPromptCacheTtl;
 import org.llm4s.javaapi.JReasoningEffort;
 import org.llm4s.javaapi.JRetry;
 import org.llm4s.javaapi.JTool;
@@ -441,6 +444,54 @@ level or thinking mode. The built options have an accessor of the same name for 
 `presencePenalty()` and `frequencyPenalty()` return an `OptionalDouble`, `maxTokens()` an
 `OptionalInt`, `reasoning()` an `Optional<JReasoningEffort>` and `thinking()` an `Optional<JThinking>`, empty when unset.
 Their setters also take an `OptionalInt` or `Optional`, so an empty one clears the value.
+
+### Prompt caching
+
+`promptCache` asks the provider to cache the start of the request (the system prompt, tool definitions, and/or the
+conversation so far) so a later request with the same start reads it from the cache at a lower price and latency. This
+is provider-side caching that changes what a call costs, not what it returns — not client-side answer caching.
+
+The builder takes a `JPromptCache`, which you create with:
+
+- `JPromptCache.defaults()` — caches the system prompt and tool definitions with a short lifetime (5 minutes on
+  Anthropic), what most repeated requests share.
+- `JPromptCache.of(Set<JPromptCacheScope>, JPromptCacheTtl)` — custom configuration.
+
+Scopes (`JPromptCacheScope`):
+- `SYSTEM` — the system prompt
+- `TOOLS` — the tool definitions
+- `CONVERSATION` — the conversation so far, up to the last message
+
+TTL (`JPromptCacheTtl`):
+- `SHORT` — the provider's short lifetime (5 minutes on Anthropic, refreshed on each read)
+- `LONG` — the provider's long lifetime (1 hour on Anthropic, at a higher write price)
+
+```java
+// Use the default cache (system + tools, short TTL)
+JCompletionOptions defaults = JCompletionOptions.builder()
+    .temperature(0.2)
+    .promptCache(JPromptCache.defaults())
+    .build();
+System.out.println(client.complete(conversation, defaults).get());
+
+// Or configure a custom cache
+var scopes = new java.util.HashSet<JPromptCacheScope>();
+scopes.add(JPromptCacheScope.SYSTEM);
+scopes.add(JPromptCacheScope.CONVERSATION);
+JCompletionOptions custom = JCompletionOptions.builder()
+    .promptCache(JPromptCache.of(scopes, JPromptCacheTtl.LONG))
+    .build();
+System.out.println(client.complete(conversation, custom).get());
+
+// Clear a previously configured cache
+JCompletionOptions cleared = custom.toBuilder()
+    .promptCache(java.util.Optional.empty())
+    .build();
+System.out.println(client.complete(conversation, cleared).get());
+```
+
+The accessor `promptCache()` returns an `Optional<JPromptCache>`, empty when unset. See [Cost controls](cost-controls#prompt-caching)
+for provider-specific details on what each provider caches and how it is billed.
 
 The builder is immutable like `ConversationBuilder`: each setter returns a new builder, and `options.toBuilder()` starts
 one from existing options. A value no provider accepts throws `IllegalArgumentException` at once: a negative or

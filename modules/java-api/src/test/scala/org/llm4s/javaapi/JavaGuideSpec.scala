@@ -158,6 +158,42 @@ class JavaGuideSpec extends AnyWordSpec with TestTimeLimit with Matchers {
     }
   }
 
+  "The prompt-caching block" should {
+
+    "configure default and custom prompt caches, then clear the cache" in {
+      val options = ArrayBuffer.empty[CompletionOptions]
+      val capturing = new Recording("Briefly.") {
+        override def complete(c: Conversation, o: CompletionOptions): Result[Completion] = {
+          options += o
+          super.complete(c, o)
+        }
+      }
+      val conversation = ConversationBuilder.create().user("What is a monad?").build()
+
+      captured(GuideSnippets.promptCaching(client(capturing), conversation)) shouldBe Printed(
+        "Briefly.\nBriefly.\nBriefly.\n",
+        ""
+      )
+
+      val sentOptions = options.toList
+      sentOptions.size shouldBe 3
+
+      // First call: defaults (system + tools, short TTL)
+      sentOptions(0).promptCache shouldBe Some(PromptCache.default)
+
+      // Second call: custom cache (system + conversation, long TTL)
+      sentOptions(1).promptCache shouldBe Some(
+        PromptCache(
+          scope = Set(PromptCache.Scope.System, PromptCache.Scope.Conversation),
+          ttl = PromptCache.Ttl.Long
+        )
+      )
+
+      // Third call: cleared (no prompt cache)
+      sentOptions(2).promptCache shouldBe None
+    }
+  }
+
   "The whole-reply block" should {
 
     "print the model, the text, the usage, the cost and each tool call, and return the reply" in {
