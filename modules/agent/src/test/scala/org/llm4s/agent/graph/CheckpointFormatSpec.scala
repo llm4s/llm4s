@@ -1,14 +1,17 @@
 package org.llm4s.agent.graph
 
+import org.llm4s.agent.AgentId
+import org.llm4s.agent.delegation.DelegationKeys
 import org.llm4s.agent.graph.GraphTestSupport.*
+import org.llm4s.toolapi.IdempotencyKey
 import org.llm4s.types.Result
-import org.scalatest.EitherValues
+import org.scalatest.{ EitherValues, OptionValues }
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import java.time.Instant
 
-class CheckpointFormatSpec extends AnyFlatSpec with Matchers with EitherValues {
+class CheckpointFormatSpec extends AnyFlatSpec with Matchers with EitherValues with OptionValues {
 
   private val renameField: ujson.Value => Result[ujson.Value] = json => Right(ujson.Obj("name" -> json("label")))
   private val wrap: ujson.Value => Result[ujson.Value]        = json => Right(ujson.Arr(json))
@@ -77,6 +80,61 @@ class CheckpointFormatSpec extends AnyFlatSpec with Matchers with EitherValues {
       graph.snapshot(graph.start(())).value
     )
     Checkpoint.fromJson(Checkpoint.toJson(checkpoint)).value shouldBe checkpoint
+  }
+
+  it should "restore a pre-B2 format-10 background checkpoint without a collection key" in {
+    val builder = GraphBuilder("background-collection-format", "v1")
+    val start = builder.node[Unit]("start", writes = Set(DelegationKeys.collected)) { (_, _, _) =>
+      continue(Command.empty)
+    }
+    val graph = builder.compile(start)(_ => Right(())).value
+    val origin = RunOrigin(
+      ThreadId("legacy-parent"),
+      IdempotencyKey("legacy-call"),
+      AgentId.unsafe("researcher"),
+      Instant.parse("2026-12-01T00:00:00Z"),
+      1,
+      None,
+      Some(AgentId.unsafe("lead"))
+    )
+    val old = Checkpoint(
+      Checkpoint.CurrentFormat,
+      "legacy-run/1",
+      None,
+      "legacy-parent/~task/researcher/0123456789abcdef01234567",
+      "legacy-run",
+      CheckpointStatus.Completed,
+      Instant.parse("2026-12-01T00:00:01Z"),
+      graph.snapshot(graph.start(())).value,
+      origin = Some(origin),
+      outcome = Some(RunOutcome.Answered)
+    )
+    val oldJson = Checkpoint.toJson(old)
+    oldJson("formatVersion").num shouldBe 10
+    oldJson("snapshot")("state").obj.keySet should not contain DelegationKeys.collected.id.value
+    old.snapshot.state.contains(DelegationKeys.collected.id.value) shouldBe false
+
+    val restoredCheckpoint = Checkpoint.fromJson(oldJson).value
+    val restored           = graph.restoreStored(restoredCheckpoint).value
+    restored.state.get(DelegationKeys.collected).value shouldBe None
+    restoredCheckpoint.runId shouldBe "legacy-run"
+    restoredCheckpoint.outcome shouldBe Some(RunOutcome.Answered)
+    restoredCheckpoint.origin shouldBe Some(origin)
+
+    val marked = graph
+      .edit(restored, StateUpdate.update(DelegationKeys.collected, Some(IdempotencyKey("collector"))), None)
+      .value
+    val markedSnapshot = graph.snapshot(marked).value
+    markedSnapshot.state(DelegationKeys.collected.id.value).value shouldBe ujson.Str("collector")
+    val markedCheckpoint = Checkpoint.fromJson(Checkpoint.toJson(old.withSnapshot(markedSnapshot))).value
+    graph.restoreStored(markedCheckpoint).value.state.get(DelegationKeys.collected).value shouldBe Some(
+      IdempotencyKey("collector")
+    )
+
+    val oldBuilder = GraphBuilder("background-collection-format", "v1")
+    val oldStart   = oldBuilder.node[Unit]("start")((_, _, _) => continue(Command.empty))
+    val oldGraph   = oldBuilder.compile(oldStart)(_ => Right(())).value
+    oldGraph.restoreStored(markedCheckpoint).left.value.message should include(DelegationKeys.collected.id.value)
   }
 
   it should "set its parent from an id or an Option" in {

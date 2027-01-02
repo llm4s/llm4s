@@ -949,7 +949,8 @@ object ToolLoop:
     root: AgentId,
     agents: Vector[LoopAgent],
     tracing: Option[org.llm4s.trace.Tracing],
-    offering: Set[AgentId]
+    offering: Set[AgentId],
+    backgroundCollection: Boolean = false
   ): Result[ToolLoop] =
     for
       _ <- familyValid(root, agents)
@@ -957,7 +958,7 @@ object ToolLoop:
         acc.flatMap(done => prepare(agent).map(done :+ _))
       }
       _    <- boundaryPlacements(root, prepared)
-      loop <- assemble(id, version, root, prepared, tracing, offering)
+      loop <- assemble(id, version, root, prepared, tracing, offering, backgroundCollection)
     yield loop
 
   /**
@@ -1065,7 +1066,9 @@ object ToolLoop:
         DelegationKeys.counted.id,
         DelegationKeys.timedOut.id,
         DelegationKeys.grant.id,
-        Compensations.journal.id
+        Compensations.journal.id,
+        DelegationKeys.collected.id,
+        DelegationKeys.backgroundTokens.id
       )
     def touches(keys: Set[StateKey[?, ?]]) = keys.exists(k => owned.contains(k.id))
     val clause =
@@ -1098,7 +1101,8 @@ object ToolLoop:
     val askClient: Option[ResumeRef[ToolQuestionRequest, ujson.Value]],
     val askedRefs: Map[(MiddlewareId, MiddlewareHook), AskedRef[?]],
     familyLocks: Boolean,
-    familyCompensates: Boolean
+    familyCompensates: Boolean,
+    backgroundCollection: Boolean
   ):
     def agent: LoopAgent             = prepared.agent
     def tools: ToolSet               = prepared.tools
@@ -1135,7 +1139,7 @@ object ToolLoop:
         LoopKeys.usage,
         DelegationKeys.counted,
         DelegationKeys.timedOut
-      ) ++ journalKey
+      ) ++ journalKey ++ Option.when(backgroundCollection)(DelegationKeys.backgroundTokens)
 
     /** The keys this agent's tools and middleware may write: what an output Block may have to restore. */
     def harnessWrites: Set[StateKey[?, ?]] = tools.tools.flatMap(_.writes).toSet ++ stack.writes
@@ -1168,7 +1172,8 @@ object ToolLoop:
     prepared: Prepared,
     familyLocks: Boolean,
     familyCompensates: Boolean,
-    offersClientTools: Boolean
+    offersClientTools: Boolean,
+    backgroundCollection: Boolean
   ): AgentNodes =
     val prefix  = s"${prepared.agent.id.value}/"
     val collect = b.declare[Unit](s"${prefix}collect")
@@ -1204,7 +1209,8 @@ object ToolLoop:
       askClient = askClient,
       askedRefs = askedRefs,
       familyLocks = familyLocks,
-      familyCompensates = familyCompensates
+      familyCompensates = familyCompensates,
+      backgroundCollection = backgroundCollection
     )
 
   private def hookName(hook: MiddlewareHook): String =
@@ -1281,7 +1287,12 @@ object ToolLoop:
 
   /** The usage the task recorded, as its update to [[LoopKeys.usage]]; nothing when it recorded none. */
   private def usageOf(context: RunContext): StateUpdate =
-    if context.usage.isEmpty then StateUpdate.empty else StateUpdate.update(LoopKeys.usage, context.usage.summary)
+    if context.usage.isEmpty then StateUpdate.empty
+    else
+      val update    = StateUpdate.update(LoopKeys.usage, context.usage.summary)
+      val collected = context.usage.backgroundTokens
+      if collected == 0L then update
+      else update.combine(StateUpdate.update(DelegationKeys.backgroundTokens, collected))
 
   /**
    * The step limit of an agent whose `maxSteps` is `maxSteps` on a thread in `state`: `maxSteps`, or on a child thread
@@ -1291,21 +1302,28 @@ object ToolLoop:
   private[agent] def stepLimit(maxSteps: Int, state: ThreadState): Int =
     state.get(DelegationKeys.grant).toOption.flatten.flatMap(_.stepCap).fold(maxSteps)(_.min(maxSteps))
 
-  /**
-   * The input and output tokens the run has used, for `RunBudgets.maxTokens` (design 4.43): the thread's usage in
-   * `state` less its usage when the run was admitted, plus what this task has recorded and not yet committed.
-   * Outside a runtime there is no admission, so the thread's whole usage counts.
-   */
   /** What a model step's call returns when a call of the step was refused at the token budget (#2084). */
   private case object TokenLimitStop extends LLMError:
     def message: String = "a model call was refused at the run's token budget"
 
+  /**
+   * Input and output tokens spent since admission, including this task's uncommitted calls. A background
+   * collection commits its tokens with the usage it reports, so later steps can exclude them from the budget
+   * even after a checkpoint restore. Both counters are cumulative and must use the same admission snapshot.
+   */
   private[agent] def runTokens(state: ThreadState, context: RunContext): Result[Long] =
     def tokens(usage: UsageSummary): Long = usage.inputTokens + usage.outputTokens
+    def chargeable(snapshot: ThreadState): Result[Long] =
+      for
+        total <- snapshot.get(LoopKeys.usage)
+        collected <-
+          if snapshot.isSet(DelegationKeys.backgroundTokens) then snapshot.get(DelegationKeys.backgroundTokens)
+          else Right(0L)
+      yield tokens(total) - collected
     for
-      now   <- state.get(LoopKeys.usage)
-      start <- context.admitted.fold[Result[UsageSummary]](Right(UsageSummary()))(_.get(LoopKeys.usage))
-    yield tokens(now) - tokens(start) + tokens(context.usage.summary)
+      now   <- chargeable(state)
+      start <- context.admitted.fold[Result[Long]](Right(0L))(chargeable)
+    yield now - start + tokens(context.usage.budgetSummary)
 
   /** The fingerprint of `key`'s stored value in `state`: its encoded form's SHA-256, or `None` with no entry. */
   private def fingerprint(key: StateKey[?, ?], state: ThreadState): Option[String] =
@@ -1465,7 +1483,8 @@ object ToolLoop:
     root: AgentId,
     prepared: Vector[Prepared],
     tracing: Option[org.llm4s.trace.Tracing],
-    offering: Set[AgentId]
+    offering: Set[AgentId],
+    backgroundCollection: Boolean
   ): Result[ToolLoop] =
     val messages = Messages.key
     val b        = GraphBuilder(id, version)
@@ -1474,10 +1493,15 @@ object ToolLoop:
     b.stateKey(DelegationKeys.input)
     b.stateKey(DelegationKeys.timedOut)
     b.stateKey(DelegationKeys.grant)
+    if backgroundCollection then
+      b.stateKey(DelegationKeys.collected)
+      b.stateKey(DelegationKeys.backgroundTokens)
     val locking = prepared.exists(_.tools.tools.exists(_.spec.locksOf.isDefined))
     // whether any agent's tool declares a compensation: the journal is then part of the graph (#2454)
     val compensating = prepared.exists(_.tools.tools.exists(_.spec.compensation.isDefined))
-    val agents       = prepared.map(p => p.agent.id -> declare(b, p, locking, compensating, offering(p.agent.id))).toMap
+    val agents = prepared
+      .map(p => p.agent.id -> declare(b, p, locking, compensating, offering(p.agent.id), backgroundCollection))
+      .toMap
     val journalWrites: Set[StateKey[?, ?]] = if compensating then Set(Compensations.journal) else Set.empty
     // A turn's input clears the journal, so that it holds the latest turn's calls only - on every path that commits,
     // an input Block included: a turn refused at its input must not leave the turn before it to be compensated in

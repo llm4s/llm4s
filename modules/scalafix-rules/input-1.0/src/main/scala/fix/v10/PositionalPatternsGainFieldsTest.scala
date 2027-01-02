@@ -109,6 +109,14 @@ object PositionalPatternsGainFieldsTest {
     case org.llm4s.agent.graph.RunOrigin(parent, _, _, _, _, _) => parent
   }
 
+  // DelegationConfig gained `background`; GeneralPurposeConfig gained its eligibility marker (#2452)
+  def depthOf(config: org.llm4s.agent.delegation.DelegationConfig): Int = config match {
+    case org.llm4s.agent.delegation.DelegationConfig(_, _, depth, _, _) => depth
+  }
+  def descriptionOf(config: org.llm4s.agent.harness.GeneralPurposeConfig): String = config match {
+    case org.llm4s.agent.harness.GeneralPurposeConfig(description, _, _, _) => description
+  }
+
   // RunResumedDetails gained `skipped` and `edited` (#1749)
   def answeredOf(details: RunResumedDetails): Vector[String] = details match {
     case RunResumedDetails(answered, _, _) => answered

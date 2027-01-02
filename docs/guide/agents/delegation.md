@@ -239,9 +239,28 @@ So rules on the parent are the whole policy for the subagents below it too: allo
 child's history through the runtime by its id. A child thread cannot be run, resumed or forgotten directly; forgetting
 its parent forgets it.
 
-An origin whose `background` names an agent is a background child, one its parent does not wait for: background
-subagents ([#2452](https://github.com/llm4s/llm4s/issues/2452)) are being built in slices, and no agent starts one
-yet. Child retention leaves a background child alone, settled or not, and does not count it against `childRetention`.
+### Background tasks
+
+Enable background work with `DelegationConfig().withBackground(BackgroundConfig())` and mark each eligible
+subagent with `.withBackground()`. Only the top-level agent can start these tasks. It receives a task ID as
+soon as it starts a child and can finish its own turn while that child runs.
+
+| Tool | What the parent gets |
+|---|---|
+| `start_task` or `start_task_<id>` | An ID for the new task |
+| `list_tasks` | Task IDs and statuses for this parent thread |
+| `check_task` | The current status and, when available, the typed report |
+| `cancel_task` | The status after a cancellation attempt. If another runtime holds the task, check again or retry. |
+
+The first terminal check records `TaskEnded` and includes the child's usage once in the parent’s reported totals.
+That usage does not consume the collecting run’s token budget. Later checks can read the same report again.
+Use the `ChildRef` from `BackgroundTaskStarted` to subscribe to the child independently. Its events do not
+appear in the parent’s nested stream.
+
+These tasks run in process. Reading a task after a restart can resume an unowned child from its checkpoint.
+Child retention leaves background children alone and excludes them from `childRetention`. Automatic recovery
+at admission, retention expiry and cancellation when the parent stops are tracked in
+[#2452](https://github.com/llm4s/llm4s/issues/2452).
 
 ## Following children
 

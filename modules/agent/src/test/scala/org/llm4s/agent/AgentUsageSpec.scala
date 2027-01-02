@@ -3,7 +3,7 @@ package org.llm4s.agent
 import org.llm4s.types.ProviderModelTypes.ModelName
 import org.llm4s.agent.AgentFixture._
 import org.llm4s.agent.SpecTools.call
-import org.llm4s.agent.graph.{ RunConfig, ThreadId }
+import org.llm4s.agent.graph.{ RunConfig, TaskUsage, ThreadId }
 import org.llm4s.agent.graph.middleware.ApprovalMiddleware
 import org.llm4s.agent.graph.tool.{ ToolContent, ToolOutcome }
 import org.llm4s.agent.guardrails.builtin.JSONValidator
@@ -294,6 +294,20 @@ class AgentUsageSpec extends AnyFlatSpec with Matchers {
 
     result.runUsage.byModel.keySet shouldBe Set(ModelName("fake/parent"), ModelName("fake/child"))
     result.runUsage shouldBe result.usage
+  }
+
+  "TaskUsage" should "collect background usage once without charging the budget or failed-task lost usage" in {
+    val own   = UsageSummary().add(ModelName("parent"), TokenUsage(2, 3, 5), Some(BigDecimal("0.01")))
+    val child = UsageSummary().add(ModelName("child"), TokenUsage(20, 30, 50), None)
+    val usage = new TaskUsage
+    usage.add(ModelName("parent"), TokenUsage(2, 3, 5), Some(BigDecimal("0.01")))
+
+    usage.mergeBackground(child, ThreadId("background-child")) shouldBe true
+    usage.mergeBackground(child, ThreadId("background-child")) shouldBe false
+    usage.budgetSummary shouldBe own
+    usage.summary shouldBe own.merge(child)
+    usage.lost shouldBe own
+    usage.countedChildren shouldBe empty
   }
 
   "AgentRun.usageSince" should "subtract every total and each model's, leaving out a model with nothing new" in {
