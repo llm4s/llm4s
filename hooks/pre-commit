@@ -119,6 +119,7 @@ map_file_to_project() {
     modules/vectorstore-chroma/*)         echo "vectorstoreChroma" ;;
     modules/vectorstore-elasticsearch/*)  echo "vectorstoreElasticsearch" ;;
     modules/vectorstore-redis/*)          echo "vectorstoreRedis" ;;
+    modules/vectorstore-skunk/*)          echo "vectorstoreSkunk" ;;
     modules/rag-loader-api/*)             echo "ragLoaderApi" ;;
     modules/rag-loader-testkit/*)         echo "ragLoaderTestkit" ;;
     modules/rag-core/*)                   echo "ragCore" ;;
@@ -262,7 +263,7 @@ propagate_downstream() {
     vectorstoreElasticsearch)
       set_add DOWNSTREAM_COMPILE it
       ;;
-    vectorstoreRedis)
+    vectorstoreRedis | vectorstoreSkunk)
       set_add DOWNSTREAM_COMPILE it
       ;;
     ragTestkit)
@@ -322,6 +323,7 @@ propagate_downstream() {
       set_add DOWNSTREAM_COMPILE vectorstoreChroma
       set_add DOWNSTREAM_COMPILE vectorstoreElasticsearch
       set_add DOWNSTREAM_COMPILE vectorstoreRedis
+      set_add DOWNSTREAM_COMPILE vectorstoreSkunk
       set_add DOWNSTREAM_COMPILE ragTestkit
       ;;
     core)
@@ -400,6 +402,7 @@ propagate_downstream() {
       set_add DOWNSTREAM_COMPILE vectorstoreChroma
       set_add DOWNSTREAM_COMPILE vectorstoreElasticsearch
       set_add DOWNSTREAM_COMPILE vectorstoreRedis
+      set_add DOWNSTREAM_COMPILE vectorstoreSkunk
       set_add DOWNSTREAM_COMPILE ragTestkit
       ;;
     knowledgegraph)
@@ -417,6 +420,7 @@ propagate_downstream() {
       set_add DOWNSTREAM_COMPILE vectorstoreChroma
       set_add DOWNSTREAM_COMPILE vectorstoreElasticsearch
       set_add DOWNSTREAM_COMPILE vectorstoreRedis
+      set_add DOWNSTREAM_COMPILE vectorstoreSkunk
       set_add DOWNSTREAM_COMPILE ragTestkit
       ;;
     llm4sEval)
@@ -432,6 +436,7 @@ propagate_downstream() {
       set_add DOWNSTREAM_COMPILE vectorstoreChroma
       set_add DOWNSTREAM_COMPILE vectorstoreElasticsearch
       set_add DOWNSTREAM_COMPILE vectorstoreRedis
+      set_add DOWNSTREAM_COMPILE vectorstoreSkunk
       set_add DOWNSTREAM_COMPILE ragTestkit
       ;;
     ragLoaderApi)
@@ -448,6 +453,7 @@ propagate_downstream() {
       set_add DOWNSTREAM_COMPILE vectorstoreChroma
       set_add DOWNSTREAM_COMPILE vectorstoreElasticsearch
       set_add DOWNSTREAM_COMPILE vectorstoreRedis
+      set_add DOWNSTREAM_COMPILE vectorstoreSkunk
       set_add DOWNSTREAM_COMPILE ragTestkit
       ;;
     ragLoaderTestkit)
@@ -471,6 +477,7 @@ propagate_downstream() {
       set_add DOWNSTREAM_COMPILE vectorstoreChroma
       set_add DOWNSTREAM_COMPILE vectorstoreElasticsearch
       set_add DOWNSTREAM_COMPILE vectorstoreRedis
+      set_add DOWNSTREAM_COMPILE vectorstoreSkunk
       set_add DOWNSTREAM_COMPILE ragTestkit
       ;;
     rag)
@@ -673,6 +680,7 @@ propagate_downstream() {
       set_add DOWNSTREAM_COMPILE vectorstoreChroma
       set_add DOWNSTREAM_COMPILE vectorstoreElasticsearch
       set_add DOWNSTREAM_COMPILE vectorstoreRedis
+      set_add DOWNSTREAM_COMPILE vectorstoreSkunk
       set_add DOWNSTREAM_COMPILE ragTestkit
       ;;
     observabilityPrometheus)

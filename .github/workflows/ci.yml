@@ -1750,7 +1750,7 @@ jobs:
     env:
       TEST_MODULES: >-
         samples configPolicy it springBootStarterBoot4 knowledgegraphNeo4j benchmarks
-        workspaceShared workspaceRunner workspaceClient workspaceSamples
+        workspaceShared workspaceRunner workspaceClient workspaceSamples vectorstoreSkunk
         scalafixRules scalafixInput scalafixOutput scalafixTests scalafixInput05 scalafixTests05 scalafixInput06 scalafixTests06
         scalafixInput07 scalafixTests07 scalafixInput10 scalafixTests10
         bom relocationCore relocationWorkspaceClient relocationWorkspaceShared relocationTraceOpentelemetry

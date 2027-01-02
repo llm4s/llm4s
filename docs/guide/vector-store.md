@@ -8,7 +8,7 @@ nav_order: 302
 grand_parent: User Guide
 has_children: true
 type: guide
-module: [llm4s-vectorstore-chroma, llm4s-vectorstore-elasticsearch, llm4s-vectorstore-redis, llm4s-rag-testkit]
+module: [llm4s-vectorstore-chroma, llm4s-vectorstore-elasticsearch, llm4s-vectorstore-redis, llm4s-vectorstore-skunk, llm4s-rag-testkit]
 ---
 
 # Vector Store
@@ -543,6 +543,57 @@ A reranker reorders the hits of a search by relevance to the query, with Cohere'
 Moved: <a id="quick-start-2"></a>[Quick Start](reranking#quick-start), <a id="reranker-options"></a>[Reranker Options](reranking#reranker-options), <a id="llm-reranker"></a>[LLM Reranker](reranking#llm-reranker), <a id="reranking-in-the-rag-pipeline"></a>[Reranking in the RAG pipeline](reranking#reranking-in-the-rag-pipeline), <a id="direct-reranking-api"></a>[Direct Reranking API](reranking#direct-reranking-api), <a id="configuration"></a>[Configuration](reranking#configuration).
 
 ---
+
+## Non-blocking pgvector with Skunk
+
+`llm4s-vectorstore-skunk` (experimental) is a pgvector store over [Skunk](https://typelevel.org/skunk/), for applications that have no JDBC pool. It uses the same table as `PgVectorStore`, so each reads what the other wrote.
+
+The module builds against Skunk 1.0.0 (cats-effect 3.7 and fs2 3.13), not Skunk 0.6. It uses your application's
+Skunk session pool, with otel4s tracing and metrics instead of natchez. It does not require the separate
+`llm4s-effect` adapter module.
+
+```sbt
+libraryDependencies += "org.llm4s" %% "llm4s-vectorstore-skunk" % llm4sVersion
+```
+
+```scala
+import cats.effect.IO
+import org.llm4s.vectorstore.skunk.SkunkVectorStore
+import org.typelevel.otel4s.metrics.Meter
+import org.typelevel.otel4s.trace.Tracer
+import skunk.{ RedactionStrategy, Session }
+
+def pool(dbPassword: String) = {
+  given Meter[IO]  = Meter.noop[IO]
+  given Tracer[IO] = Tracer.noop[IO]
+  Session
+    .Builder[IO]
+    .withHost("localhost")
+    .withUserAndPassword("postgres", dbPassword)
+    .withDatabase("postgres")
+    .withRedactionStrategy(RedactionStrategy.All)
+    .pooled(10)
+}
+
+def run(dbPassword: String, queryVector: Array[Float]) =
+  pool(dbPassword).use { sessions =>
+    SkunkVectorStore.create(sessions, "vectors").flatMap {
+      case Left(error)  => IO.println(error.message)
+      case Right(store) => store.search(queryVector, 5, None).flatMap(IO.println)
+    }
+  }
+```
+
+Every operation returns `IO[Result[A]]`. Your application owns the session pool and closes it. `store.blocking` gives a `VectorStore` for code that takes one. The store does not build HNSW indexes: create them with `PgVectorStore.createHnswIndex`, or in SQL.
+
+The pool in this example redacts bound values from Skunk's diagnostics and tracing; keep that setting when enabling
+real tracing if queries carry private content. The store itself returns short errors without attaching the database
+exception and its full diagnostic.
+
+Skunk supports at most 32,767 parameters per statement. A large `In` filter uses a parameter per value, plus one for
+the key and any other parameters in the operation. Varying the number of values also produces different SQL statements;
+for workloads with many different filter shapes, consider the lifetime and cache settings of the caller-owned session
+pool. Initialise the table before starting multiple application instances, as with `PgVectorStore`.
 
 ## Document Chunking
 
