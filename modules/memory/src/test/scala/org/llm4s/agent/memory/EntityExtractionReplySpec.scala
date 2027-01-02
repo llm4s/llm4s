@@ -28,6 +28,9 @@ class EntityExtractionReplySpec extends AnyFlatSpec with Matchers with EitherVal
   private val fact = "Alice is allergic to peanuts"
   private val json = s"""[{"entity_name":"Alice","entity_type":"person","fact":"$fact"}]"""
 
+  private val outer     = s"""[{"entity_name":"Outer","fact":"Outer context","related":$json}]"""
+  private val truncated = outer.dropRight(1)
+
   private def extracted(reply: String): Result[Seq[String]] =
     LLMMemoryManager
       .forTesting(new Replying(reply))
@@ -48,6 +51,7 @@ class EntityExtractionReplySpec extends AnyFlatSpec with Matchers with EitherVal
     "a citation after the JSON"        -> s"$json\nSource: [1]",
     "an empty array before the JSON"   -> s"The list is not empty ([]), it is: $json",
     "a Markdown link before the JSON"  -> s"From [the chat](https://example.com): $json",
+    "a stray bracket before the JSON"  -> s"From [the chat: $json",
     "a fence that is never closed"     -> s"```json\n$json",
     "another array of objects first"   -> s"""From [{"role":"user"}]: $json"""
   ).foreach { case (shape, reply) =>
@@ -85,6 +89,21 @@ class EntityExtractionReplySpec extends AnyFlatSpec with Matchers with EitherVal
       s"""Here is the entity: $alice,"aliases":[]}""",
       s"""The list is not empty ([]), it is: [$alice}$cut"""
     ).foreach(reply => withClue(reply)(extracted(reply).isLeft shouldBe true))
+  }
+
+  Seq(
+    "bare JSON"                  -> truncated,
+    "a citation before the JSON" -> s"Per [1]: $truncated",
+    "a fenced reply"             -> s"```json\n$truncated\n```"
+  ).foreach { case (shape, reply) =>
+    s"extractEntities given a truncated outer array with a complete nested entity in $shape" should "return an error" in {
+      val result = extracted(reply)
+      withClue(s"$result: ")(result.isLeft shouldBe true)
+    }
+  }
+
+  "extractEntities given the complete outer array" should "store the outer entity" in {
+    extracted(outer).value.map(_.contains("Outer context")) shouldBe Seq(true)
   }
 
   "extractEntities given an array of plain values" should "store nothing, as before" in {

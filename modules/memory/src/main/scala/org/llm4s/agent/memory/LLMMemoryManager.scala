@@ -362,9 +362,9 @@ final case class LLMMemoryManager(
   /**
    * The JSON array of entities in a model's reply, found as `JsonReply` finds JSON: a reply that is an array is read as
    * it is, and otherwise the first array holding an object with an `entity_name` is taken, passing over a code fence,
-   * the text around it and other arrays, such as the citation `[1]`. Failing that, an empty array says there are no
-   * entities, unless the reply names one: the array may then come from inside entities that were cut off. When there is
-   * none of these, text that is no array, so the caller reports it.
+   * the text around it and other arrays, such as the citation `[1]`. If an outer array of objects is cut off, report
+   * the malformed reply instead of reading an array inside it. An empty array says there are no entities unless the
+   * reply names one. When there is no readable array, return text that lets the caller report an error.
    */
   private def entityPayload(raw: String): String = {
     def arrayIn(json: String) = BoundedJson.read(json).toOption.flatMap(_.arrOpt)
@@ -372,7 +372,7 @@ final case class LLMMemoryManager(
 
     @scala.annotation.tailrec
     def loop(text: String, passOver: Int, empty: Option[String]): String = {
-      val json = JsonReply.extractOf(text, '[')
+      val json = JsonReply.extractArray(text)
       arrayIn(json) match {
         case Some(values) if values.exists(_.objOpt.exists(_.contains("entity_name"))) => json
         case Some(values) if passOver > 0 =>

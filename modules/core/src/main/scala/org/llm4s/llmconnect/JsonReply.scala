@@ -72,6 +72,25 @@ object JsonReply {
     if (isJson(text)) text else firstBlock(text, Set('{'), passOver = Set('[')).getOrElse(extract(reply))
   }
 
+  /**
+   * Finds an array in a reply without taking one from inside an unclosed JSON array of objects. A bracket in prose
+   * can still be passed over. If the array is cut off, return the reply itself so the caller can report the parse error.
+   */
+  private[llm4s] def extractArray(reply: String): String = {
+    val text = unfenced(reply)
+    def startsWithObject(start: Int): Boolean = {
+      val firstItem = text.indexWhere(c => !c.isWhitespace, start + 1)
+      if (firstItem < 0 || text(firstItem) != '{') false
+      else {
+        val firstField = text.indexWhere(c => !c.isWhitespace, firstItem + 1)
+        firstField >= 0 && (text(firstField) == '"' || text(firstField) == '}')
+      }
+    }
+
+    if (isJson(text)) text
+    else firstBlock(text, Set('['), stopAtUnbalanced = startsWithObject).getOrElse(text)
+  }
+
   private val FencePattern = """(?s)^```[A-Za-z0-9_-]*[ \t]*\r?\n?(.*?)\r?\n?```\s*$""".r
 
   /** Upper bound on how many `{`/`[` start positions are tried, keeping extraction linear in practice. */
@@ -89,7 +108,12 @@ object JsonReply {
   private def isJson(text: String): Boolean = BoundedJson.read(text).isRight
 
   /** The first block that parses and starts with one of `opens`; whole blocks starting with `passOver` are skipped. */
-  private def firstBlock(text: String, opens: Set[Char], passOver: Set[Char] = Set.empty): Option[String] = {
+  private def firstBlock(
+    text: String,
+    opens: Set[Char],
+    passOver: Set[Char] = Set.empty,
+    stopAtUnbalanced: Int => Boolean = _ => false
+  ): Option[String] = {
     val starts = opens ++ passOver
     @scala.annotation.tailrec
     def tryFrom(from: Int, attempts: Int): Option[String] =
@@ -97,13 +121,16 @@ object JsonReply {
       else {
         val start = text.indexWhere(starts.contains, from)
         if (start < 0) None
-        else
-          balancedFrom(text, start).filter(isJson) match {
+        else {
+          val balanced = balancedFrom(text, start)
+          balanced.filter(isJson) match {
             // blocks passed over do not overlap, so they cost no attempt and the search stays linear
-            case Some(block) if passOver.contains(block.head) => tryFrom(start + block.length, attempts)
-            case found @ Some(_)                              => found
-            case None                                         => tryFrom(start + 1, attempts + 1)
+            case Some(block) if passOver.contains(block.head)        => tryFrom(start + block.length, attempts)
+            case found @ Some(_)                                     => found
+            case None if balanced.isEmpty && stopAtUnbalanced(start) => None
+            case None                                                => tryFrom(start + 1, attempts + 1)
           }
+        }
       }
     tryFrom(0, 0)
   }
