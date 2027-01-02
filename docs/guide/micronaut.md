@@ -1,20 +1,21 @@
 ---
 layout: page
 title: Micronaut
-description: "Call a model from a Micronaut 4 app with LLM4S: a @Factory bean for JLlmClient, settings in application.yml, blocking and streamed endpoints and a health indicator."
+description: "Call a model from a Micronaut 4 app with LLM4S: llm4s-micronaut gives clients, an agent, a health indicator and metrics as beans, configured in application.yml."
 search_title: "Use LLM4S with Micronaut: LLM client as a bean"
 parent: Java and Kotlin
 nav_order: 410
 grand_parent: User Guide
 cites_open_issues: [1463]
 type: guide
-module: llm4s-java-api
+module: llm4s-micronaut
+since: 1.2.0
 ---
 
 # Using LLM4S with Micronaut
 {: .no_toc }
 
-Call a model from a Micronaut 4 application: a `@Factory` bean for the `JLlmClient`, its settings in `application.yml`, a blocking and a streamed endpoint, a health indicator, and tests with `FakeLlmClient`.
+Call a model from a Micronaut 4 application: `llm4s-micronaut` makes the clients, an embedding client, an agent, a health indicator and metrics beans, configured in `application.yml`.
 {: .fs-6 .fw-300 }
 
 ## Table of contents
@@ -25,21 +26,22 @@ Call a model from a Micronaut 4 application: a `@Factory` bean for the `JLlmClie
 
 ---
 
-There is no Micronaut module for llm4s. This page wires the [Java API](java) into Micronaut with a factory and
-`@ConfigurationProperties`, which is all a first application needs. Every Java, YAML and Gradle snippet is an excerpt
-of the runnable sample,
+The module (Experimental) is for Micronaut 4, not Micronaut 5, which needs a newer JDK. Its beans are the [Java API](java)'s types.
+Every Java, YAML and Gradle snippet on this page is an excerpt of the runnable sample,
 [`modules/samples/micronaut-java`](https://github.com/llm4s/llm4s/tree/main/modules/samples/micronaut-java), which CI
 builds and tests against the library on every pull request.
 
 ## Run the sample
 
-You need **JDK 21 or newer** and **Gradle 8.11 or newer**. The sample's default provider is a local
+You need **JDK 21 or newer** and **Gradle 8.11 or newer**. The module is new in 1.2.0; until that is released, publish
+your checkout to your local Maven repository, which the sample's build reads by default. Its default provider is a local
 [Ollama](../getting-started/ollama-quickstart) server at `http://localhost:11434`, which needs no key:
 
 ```bash
+sbt 'set ThisBuild / version := "0.1.0-SNAPSHOT"; publishM2'
 ollama pull llama3.2
 cd modules/samples/micronaut-java
-gradle run -Pllm4sVersion=1.1.0
+gradle run
 ```
 
 Then ask it something, once as a whole reply and once streamed:
@@ -50,19 +52,18 @@ curl -N -X POST -H 'Content-Type: text/plain' -d 'What is Micronaut?' http://loc
 curl http://localhost:8080/health
 ```
 
-Without `-Pllm4sVersion` the build uses `0.1.0-SNAPSHOT`, the code of your checkout, which you first publish to your
-local Maven repository with `sbt publishM2` as the sample's README shows. `gradle test` needs neither Ollama nor a
-key: the tests replace the client with a [`FakeLlmClient`](#testing).
+`-Pllm4sVersion=` builds against a release instead. `gradle test` needs neither Ollama nor a key: the tests use a
+[`FakeLlmClient`](#testing) or a stub server.
 
 ## Dependencies
 
-llm4s is Scala 3 only, and the `_3` suffix is part of every artifact name. `llm4s-java-api` brings `llm4s-core`,
-`llm4s-agent` and the Scala library, but no provider: declare the provider modules the factory builds clients for.
-Set `llm4sVersion` to {{ site.data.project.latest_release }} (or later).
+`llm4s-micronaut` brings `llm4s-java-api`, `llm4s-agent` and the Scala library, but no provider: declare the provider
+modules your configuration names. llm4s is Scala 3 only, and the `_3` suffix is part of every artifact name. Set
+`llm4sVersion` to 1.2.0 or later.
 
 ```kotlin
-    // Micronaut's dependency injection is compile-time: its annotation processor writes the bean definitions for this
-    // project's classes. It never sees inside the llm4s jars, so the client becomes a bean through a @Factory.
+    // The annotation processor writes the bean definitions of this project's classes, the controller's here. The llm4s
+    // beans need none: llm4s-micronaut's jar brings their definitions.
     annotationProcessor(platform("io.micronaut.platform:micronaut-platform:$micronautVersion"))
     annotationProcessor("io.micronaut:micronaut-inject-java")
     annotationProcessor("io.micronaut.serde:micronaut-serde-processor")
@@ -73,87 +74,60 @@ Set `llm4sVersion` to {{ site.data.project.latest_release }} (or later).
     runtimeOnly("org.yaml:snakeyaml")
     runtimeOnly("ch.qos.logback:logback-classic")
 
-    // Scala 3 only, and the _3 suffix is part of the name. The POM brings llm4s-core, llm4s-agent and the Scala
-    // library; llm4s-java-api brings no provider, so declare the ones the factory builds clients for.
-    implementation("org.llm4s:llm4s-java-api_3:$llm4sVersion")
-    implementation("org.llm4s:llm4s-ollama_3:$llm4sVersion")
-    implementation("org.llm4s:llm4s-openai-compatible_3:$llm4sVersion")
+    // Scala 3 only, and the _3 suffix is part of the name. llm4s-micronaut brings llm4s-java-api, llm4s-agent and the
+    // Scala library, but no provider: declare the ones application.yml names.
+    implementation("org.llm4s:llm4s-micronaut_3:$llm4sVersion")
+    runtimeOnly("org.llm4s:llm4s-ollama_3:$llm4sVersion")
+    runtimeOnly("org.llm4s:llm4s-openai-compatible_3:$llm4sVersion")
 ```
 
-The sample builds with Micronaut 4.10. Maven works the same way: the Micronaut parent POM, and the three llm4s
-artifacts above as dependencies.
+The sample builds with Micronaut 4.10. Maven works the same way: the Micronaut parent POM and the llm4s artifacts above
+as dependencies.
 
 ## Configuration
 
-The client's settings are an `llm4s` block of `application.yml`:
+Each section of `llm4s.providers` is a client, and its name is yours to choose:
 
 ```yaml
 llm4s:
-  provider: ollama
-  model: llama3.2
-  # base-url: http://localhost:11434
-  # api-key:
+  providers:
+    main:
+      provider: ollama
+      model: llama3.2
+      # base-url: http://localhost:11434
 ```
 
-Micronaut binds the block to a record at startup. Each key can also come from a system property
-(`-Dllm4s.model=...`) or an environment variable (`LLM4S_MODEL`, `LLM4S_BASE_URL`, `LLM4S_API_KEY`), so a key never
-has to be in the file:
+The keys are those of the [Spring Boot starter](spring-boot) and the [Quarkus extension](quarkus), and every
+[provider](providers)'s own are there too.
 
-```java
-@ConfigurationProperties("llm4s")
-public record Llm4sSettings(
-    @Bindable(defaultValue = "ollama") String provider,
-    String model,
-    @Nullable String baseUrl,
-    @Nullable String apiKey) {
-}
-```
+| Property | Meaning |
+|---|---|
+| `llm4s.providers.<name>.*` | a client: `provider`, `model`, `base-url`, `api-key` and the provider's other settings |
+| `llm4s.default-provider` | the section of the default client; needed only when there are several |
+| `llm4s.credentials.<vendor>.*` | a vendor's key, shared by its sections |
+| `llm4s.embeddings.model` | the embedding model, `provider/model`, such as `ollama/nomic-embed-text` |
+| `llm4s.embeddings.<provider>.*` | that provider's embedding settings |
+| `llm4s.agent.*` | the [agent](#an-agent) |
+| `llm4s.health.*` | the [health check](#health-check) |
+| `llm4s.enabled` | `false` registers no client, embedding client, agent or health indicator |
 
-These are the sample's own keys, mapped onto the [Java API's builders](java#configure-in-code) below; llm4s itself
-does not read `application.yml`. The sample builds `ollama` and `openai-compatible` clients, the second reaching any
-`/chat/completions` endpoint, OpenAI's included, by its base URL.
+An environment variable overrides a file, as everywhere in Micronaut: `LLM4S_PROVIDERS_MAIN_MODEL` is
+`llm4s.providers.main.model`, and `LLM4S_PROVIDERS_MAIN_API_KEY` is its `api-key`. A variable cannot spell a key with
+dots of its own, such as a header; give that one a placeholder in the file, `${TEAM_ID}`. A provider's own variable,
+such as `OPENAI_API_KEY`, supplies a key no section sets.
 
-## The client as a bean
+The sections come from Micronaut's configuration alone: a `llm4s.providers` block of an `application.conf` is not read.
 
-Micronaut computes its beans at compile time from the classes it compiles. The llm4s classes are already compiled,
-so Micronaut cannot make a bean of `JLlmClient` by itself: a `@Factory` builds it. `@Bean(preDestroy = "close")`
-closes the client, and the connections it holds, when the application context stops.
+## The client beans
 
-```java
-@Factory
-public class LlmClientFactory {
+Inject `JLlmClient` for the default client, and `@Named("fast") JLlmClient` for the client of section `fast`. A section
+written `bigModel` is named `big-model`, as Micronaut names configuration.
 
-    @Singleton
-    @Bean(preDestroy = "close")
-    JLlmClient llmClient(Llm4sSettings settings) {
-        LlmResult<JLlmClient> client = build(settings);
-        if (client.isFailure()) {
-            // a missing base URL or an unknown provider: fail the first injection with llm4s's message
-            throw new IllegalStateException(
-                "Cannot build the llm4s client: " + client.getError().getMessage(), client.getError());
-        }
-        return client.get();
-    }
+A client is built when it is first injected, and one that cannot be built fails that injection with the section and the
+reason. It is thread-safe, serves the whole application, and is closed when the application context stops.
 
-    static LlmResult<JLlmClient> build(Llm4sSettings settings) {
-        return switch (settings.provider()) {
-            case "ollama" -> {
-                var builder = Llm4s.ollama().model(settings.model());
-                yield (settings.baseUrl() == null ? builder : builder.baseUrl(settings.baseUrl())).build();
-            }
-            case "openai-compatible" -> {
-                var builder = Llm4s.openAiCompatible().model(settings.model()).baseUrl(settings.baseUrl());
-                yield (settings.apiKey() == null ? builder : builder.apiKey(settings.apiKey())).build();
-            }
-            default -> throw new IllegalStateException(
-                "Unknown llm4s.provider '" + settings.provider() + "': use ollama or openai-compatible");
-        };
-    }
-}
-```
-
-One client serves the whole application: it is thread-safe, and building one per request would open a connection
-pool per request.
+With `llm4s.embeddings.model` set there is a `JEmbeddingClient` too. To use a client of your own instead, give its
+factory method `@Replaces(JLlmClient.class)`.
 
 ## Calling it from a controller
 
@@ -204,33 +178,58 @@ thread of its own; `FlowAdapters` (from Reactive Streams, which Micronaut alread
 Return `Event`s, not bare `String`s: a `Publisher<String>` is written as raw text with no `data:` framing, which a
 browser's `EventSource` cannot read.
 
+## An agent
+
+`llm4s.agent.enabled=true` adds a `JAgent` bean over the default client. It offers the application's `JTool` beans to
+the model, keeps its threads in the application's `Checkpointer` bean, or in memory without one, and reports to its
+`Tracing` bean when there is one.
+
+| Property | Default | Meaning |
+|---|---|---|
+| `llm4s.agent.id` | `assistant` | the agent's name in runs and traces |
+| `llm4s.agent.system-prompt` | none | sent first on every model call |
+| `llm4s.agent.streaming` | `false` | whether model calls stream, so `JAgent.stream` carries the text as it comes |
+| `llm4s.agent.max-steps` | `50` | the most model calls and tool rounds of one turn |
+| `llm4s.agent.timeout` | none | the longest one turn may take, such as `30s` |
+| `llm4s.agent.max-tokens` | none | the most tokens one turn may use |
+
+For several agents, or tools read from `@Tool` methods with `JTool.fromAnnotated`, build them in a `@Factory` with
+[`Llm4s.agentBuilder`](java) over the injected client.
+
 ## Health check
 
-`micronaut-management` serves `GET /health`. The sample adds an `llm4s` entry that is UP once the client is built
-and shows the provider and model. It does not call the model, so a probe costs no tokens and does not go DOWN when
-the provider is slow:
+With `micronaut-management`, `GET /health` and `/health/readiness` have an `llm4s` entry with the default client's
+section, provider and model. It does not call the model: UP with `probe: disabled` says that the client was built, not
+that the provider answers. It is not part of `/health/liveness`, since restarting the application does not bring a
+provider back.
 
-```java
-    @Override
-    protected Map<String, String> getHealthInformation() {
-        healthStatus = HealthStatus.UP;
-        return Map.of("provider", settings.provider(), "model", settings.model());
-    }
-```
+| Property | Default | Meaning |
+|---|---|---|
+| `llm4s.health.enabled` | `true` | whether there is an entry |
+| `llm4s.health.probe` | `false` | send a one-token completion, which costs tokens; DOWN when it fails |
+| `llm4s.health.probe-timeout` | `10s` | how long to wait for it |
+| `llm4s.health.probe-ttl` | `60s` | how long its outcome is reused |
 
 `endpoints.health.details-visible: ANONYMOUS` in `application.yml` shows the details to every caller; restrict it
 in production.
 
+## Metrics
+
+Add `llm4s-observability-micrometer` and one of Micronaut's Micrometer registries. The clients' requests, tokens, cost
+and errors are then recorded in the application's `MeterRegistry`, under the names the
+[Micrometer guide](observability/micrometer) lists. `MetricsCollector` beans of your own are told of every call too.
+
 ## Testing
 
 `FakeLlmClient` from `llm4s-java-api` ([Testing your code](java#testing-your-code)) is a real `JLlmClient` that
-answers from a script, with no network and no key. `JLlmClient` is a final class, so `@MockBean`, which proxies the
-bean it replaces, cannot replace it; a test factory with `@Replaces` does:
+answers from a script, with no network and no key. When the context has a bean of that type, it answers for the default
+client and for every named one:
 
 ```java
-    // JLlmClient is final, so @MockBean (which proxies) cannot replace it: a factory with @Replaces does.
+    // llm4s-micronaut answers every client with this bean when there is one. The property keeps it to this test.
     @Factory
-    static class FakeClients {
+    @Requires(property = "spec.name", value = "ChatControllerTest")
+    static class FakeClient {
 
         @Singleton
         FakeLlmClient fake() {
@@ -240,12 +239,6 @@ bean it replaces, cannot replace it; a test factory with `@Replaces` does:
                 .reply("Streamed answer")
                 .build();
         }
-
-        @Singleton
-        @Replaces(JLlmClient.class)
-        JLlmClient client(FakeLlmClient fake) {
-            return fake.client();
-        }
     }
 ```
 
@@ -254,11 +247,10 @@ the scripted failure and the prompt the fake recorded (`fake.prompts()`).
 
 ## Pitfalls
 
-- **Compile-time injection and the Scala jars.** Micronaut's annotation processor sees only your sources. No llm4s
-  class is a bean, an introspected type or serializable by Micronaut Serde: build the client in a `@Factory`, and
-  map llm4s results to your own records before returning them as JSON.
-- **The event loop.** Every blocking `JLlmClient` method needs `@ExecuteOn(TaskExecutors.BLOCKING)`; the streamed
-  and `*Async` methods do not.
+- **Scala results as JSON.** Micronaut's annotation processor sees only your sources, so no llm4s class is
+  introspected or serializable by Micronaut Serde: map llm4s results to your own records before returning them.
+- **The event loop.** Every blocking `JLlmClient` and `JAgent` method needs `@ExecuteOn(TaskExecutors.BLOCKING)`; the
+  streamed and `*Async` methods do not.
 - **JDK 21.** llm4s is JDK 21 bytecode; compile and run the application on 21 or newer.
 - **Vendor SDKs.** `llm4s-openai` and `llm4s-anthropic` bring the vendors' Java SDKs and their Jackson; the Micronaut
   platform BOM may pin a different Jackson. The sample avoids both with `openai-compatible`; if you add them, check

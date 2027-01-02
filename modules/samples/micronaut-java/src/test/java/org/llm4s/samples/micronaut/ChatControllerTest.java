@@ -5,7 +5,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.micronaut.context.annotation.Factory;
-import io.micronaut.context.annotation.Replaces;
+import io.micronaut.context.annotation.Property;
+import io.micronaut.context.annotation.Requires;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.MediaType;
 import io.micronaut.http.MutableHttpRequest;
@@ -22,16 +23,17 @@ import java.net.http.HttpResponse.BodyHandlers;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.llm4s.javaapi.FakeLlmClient;
-import org.llm4s.javaapi.JLlmClient;
 import org.llm4s.javaapi.LlmErrorKind;
 
 /** The application with its client replaced by a FakeLlmClient: no model, no key, no network. */
 @MicronautTest
+@Property(name = "spec.name", value = "ChatControllerTest")
 class ChatControllerTest {
 
-    // JLlmClient is final, so @MockBean (which proxies) cannot replace it: a factory with @Replaces does.
+    // llm4s-micronaut answers every client with this bean when there is one. The property keeps it to this test.
     @Factory
-    static class FakeClients {
+    @Requires(property = "spec.name", value = "ChatControllerTest")
+    static class FakeClient {
 
         @Singleton
         FakeLlmClient fake() {
@@ -40,12 +42,6 @@ class ChatControllerTest {
                 .failWith(LlmErrorKind.RATE_LIMIT, "slow down")
                 .reply("Streamed answer")
                 .build();
-        }
-
-        @Singleton
-        @Replaces(JLlmClient.class)
-        JLlmClient client(FakeLlmClient fake) {
-            return fake.client();
         }
     }
 

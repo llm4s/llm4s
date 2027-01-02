@@ -17,6 +17,10 @@ stacks:
     artifact: "llm4s-spring-ai"
     versions: ["2.0.0", "2.0.2"]
     note: "Built against 2.0.0, with Spring Boot 4; CI also runs the module's specs on 2.0.2."
+  - name: "Micronaut"
+    artifact: "llm4s-micronaut"
+    versions: ["4.10.36"]
+    note: "Micronaut 4, its core's version. Micronaut 5 needs Java 25."
   - name: "Cats Effect"
     artifact: "llm4s-effect"
     versions: ["3.7.1"]

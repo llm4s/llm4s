@@ -1,8 +1,8 @@
-// A standalone Micronaut 4 application that calls llm4s from Java through llm4s-java-api: a @Factory bean for the
-// JLlmClient, configured from application.yml, a controller at /chat and /chat/stream, and an llm4s health indicator.
+// A standalone Micronaut 4 application that calls llm4s from Java through llm4s-micronaut: a JLlmClient and an llm4s
+// health indicator configured in application.yml, and a controller at /chat and /chat/stream.
 // See README.md and docs/guide/micronaut.md.
 //
-// Build against a release with `-Pllm4sVersion=1.1.0` (or later). The default is the locally built snapshot that
+// Build against a release with `-Pllm4sVersion=1.2.0` (or later). The default is the locally built snapshot that
 // `sbt publishM2` puts in your local Maven repository; CI builds and tests the sample against it, so the sample cannot
 // drift from the API on main.
 plugins {
@@ -19,8 +19,8 @@ repositories {
 }
 
 dependencies {
-    // Micronaut's dependency injection is compile-time: its annotation processor writes the bean definitions for this
-    // project's classes. It never sees inside the llm4s jars, so the client becomes a bean through a @Factory.
+    // The annotation processor writes the bean definitions of this project's classes, the controller's here. The llm4s
+    // beans need none: llm4s-micronaut's jar brings their definitions.
     annotationProcessor(platform("io.micronaut.platform:micronaut-platform:$micronautVersion"))
     annotationProcessor("io.micronaut:micronaut-inject-java")
     annotationProcessor("io.micronaut.serde:micronaut-serde-processor")
@@ -31,11 +31,11 @@ dependencies {
     runtimeOnly("org.yaml:snakeyaml")
     runtimeOnly("ch.qos.logback:logback-classic")
 
-    // Scala 3 only, and the _3 suffix is part of the name. The POM brings llm4s-core, llm4s-agent and the Scala
-    // library; llm4s-java-api brings no provider, so declare the ones the factory builds clients for.
-    implementation("org.llm4s:llm4s-java-api_3:$llm4sVersion")
-    implementation("org.llm4s:llm4s-ollama_3:$llm4sVersion")
-    implementation("org.llm4s:llm4s-openai-compatible_3:$llm4sVersion")
+    // Scala 3 only, and the _3 suffix is part of the name. llm4s-micronaut brings llm4s-java-api, llm4s-agent and the
+    // Scala library, but no provider: declare the ones application.yml names.
+    implementation("org.llm4s:llm4s-micronaut_3:$llm4sVersion")
+    runtimeOnly("org.llm4s:llm4s-ollama_3:$llm4sVersion")
+    runtimeOnly("org.llm4s:llm4s-openai-compatible_3:$llm4sVersion")
 
     testAnnotationProcessor(platform("io.micronaut.platform:micronaut-platform:$micronautVersion"))
     testAnnotationProcessor("io.micronaut:micronaut-inject-java")

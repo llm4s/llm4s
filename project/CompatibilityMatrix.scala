@@ -63,6 +63,12 @@ object CompatibilityMatrix {
         Seq(Versions.springAiBaseline, springAi).distinct,
         s"Built against ${Versions.springAiBaseline}, with Spring Boot 4; CI also runs the module's specs on $springAi."
       ),
+      Stack(
+        "Micronaut",
+        "llm4s-micronaut",
+        Seq(Versions.micronaut),
+        "Micronaut 4, its core's version. Micronaut 5 needs Java 25."
+      ),
       Stack("Cats Effect", "llm4s-effect", Seq(Versions.catsEffect), ""),
       Stack("fs2", "llm4s-effect", Seq(Versions.fs2), ""),
       Stack("ZIO", "llm4s-zio", Seq(Versions.zio), ""),

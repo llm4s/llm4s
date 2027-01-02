@@ -148,6 +148,7 @@ llm4s/
 │   ├── java-rag/              # Java facade for RAG over llm4s-rag: JRag (published)
 │   ├── reactor/               # Reactor Flux over the Java facade's streamed reply: Streams.toFlux (published)
 │   ├── spring-boot-starter/   # Spring Boot auto-configuration on java-api (published)
+│   ├── micronaut/             # Micronaut 4 beans on java-api: clients, agent, health, metrics; Java sources (published, experimental)
 │   ├── spring-ai/             # Spring AI interop: llm4s as ChatModel/EmbeddingModel, a ChatModel as LLMClient (published, experimental)
 │   ├── quarkus/               # quarkus-llm4s: Quarkus extension, a separate Maven build (unpublished; not part of 1.0)
 │   ├── kotlin-api/            # Kotlin coroutine API: a separate Gradle build, published from 0.6.0
