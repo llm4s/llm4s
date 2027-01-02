@@ -492,6 +492,7 @@ lazy val llm4s = (project in file("."))
     openai,
     azureIdentity,
     spiffe,
+    vectorstoreSkunk,
     secretsVault,
     secretsAws,
     openaiCompatible,
@@ -2133,6 +2134,22 @@ lazy val azureIdentity = (project in file("modules/providers/azure-identity"))
     )
   )
 
+// A non-blocking pgvector store over Skunk (#4520), on the tables of PgVectorStore.
+lazy val vectorstoreSkunk = (project in file("modules/vectorstore-skunk"))
+  .dependsOn(ragCore)
+  .settings(
+    name := "llm4s-vectorstore-skunk",
+    commonSettings,
+    // Database suites are in modules/it (@Docker); unit tests cover placeholder rewriting and error handling.
+    coverageDisabled,
+    libraryDependencies ++= Seq(
+      // Twiddles 1.0.0 declares MUnit on its compile classpath, but Skunk and Twiddles do not use it.
+      Deps.skunk.exclude("org.scalameta" %% "munit"),
+      Deps.catsEffect,
+      Deps.scalatest % Test
+    )
+  )
+
 // JWT-SVIDs from the SPIFFE Workload API (#4294). java-spiffe brings gRPC, so it is a module of its own.
 lazy val spiffe = (project in file("modules/spiffe"))
   .dependsOn(core % "compile->compile;test->test", providerTestkit % Test, openaiCompatible % Test)
@@ -2415,6 +2432,7 @@ lazy val samples = (project in file("modules//samples"))
     openai,
     azureIdentity,
     spiffe,
+    vectorstoreSkunk % Test,
     openaiCompatible,
     voyage,
     bedrock,
@@ -3149,6 +3167,7 @@ lazy val it = (project in file("modules/it"))
     openai,
     azureIdentity,
     spiffe,
+    vectorstoreSkunk,
     openaiCompatible,
     voyage,
     bedrock,
@@ -3285,6 +3304,7 @@ lazy val docs = (project in file("modules/docs"))
     openai,
     azureIdentity,
     spiffe,
+    vectorstoreSkunk,
     secretsVault,
     secretsAws,
     openaiCompatible,
@@ -3376,6 +3396,7 @@ lazy val docs = (project in file("modules/docs"))
       (openai / Compile / sources).value,
       (azureIdentity / Compile / sources).value,
       (spiffe / Compile / sources).value,
+      (vectorstoreSkunk / Compile / sources).value,
       (secretsVault / Compile / sources).value,
       (secretsAws / Compile / sources).value,
       (openaiCompatible / Compile / sources).value,
