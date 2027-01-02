@@ -6,6 +6,8 @@ import org.testcontainers.containers.wait.strategy.Wait
 import org.testcontainers.elasticsearch.ElasticsearchContainer
 import org.testcontainers.utility.DockerImageName
 
+import java.time.Duration
+
 /**
  * Testcontainers wrapper for a single-node Elasticsearch cluster with security disabled and a small JVM heap, matching
  * `.github/workflows/ci.yml` (`docker.elastic.co/elasticsearch/elasticsearch:8.15.3`, `ES_JAVA_OPTS=-Xms512m -Xmx512m`).
@@ -33,6 +35,7 @@ class ElasticsearchLlm4sContainer(val configuredImage: DockerImageName)
       .forHttp("/_cluster/health")
       .forPort(Llm4sContainerDefaults.ElasticsearchPort)
       .forStatusCode(200)
+      .withStartupTimeout(Duration.ofMinutes(3))
   )
 
   override def start(): Unit =
