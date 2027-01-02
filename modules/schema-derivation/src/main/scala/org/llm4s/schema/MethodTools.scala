@@ -4,6 +4,8 @@ import org.llm4s.toolapi.ToolFunction
 import org.llm4s.types.Result
 import upickle.default.{ ReadWriter, Reader }
 
+import scala.concurrent.{ Await, Future }
+import scala.concurrent.duration.{ DurationInt, FiniteDuration }
 import scala.util.Try
 
 /**
@@ -44,9 +46,16 @@ private[schema] object MethodTools {
   /** A method's `Result`: its error, formatted, is the tool's. */
   def fromResult[R](result: Result[R]): Either[String, R] = result.left.map(_.formatted)
 
+  /** Default wait when a derived tool calls a method that returns a `Future`. */
+  private[schema] val DefaultFutureTimeout: FiniteDuration = 30.seconds
+
   /** A method's `Try`: a failure's message is the tool's error. */
   def fromTry[R](result: Try[R]): Either[String, R] =
     result.toEither.left.map(e => Option(e.getMessage).getOrElse(e.getClass.getName))
+
+  /** A method's `Future`: awaited up to `timeout`; a failure or timeout's message is the tool's error. */
+  def fromFuture[R](result: Future[R], timeout: FiniteDuration = DefaultFutureTimeout): Either[String, R] =
+    fromTry(Try(Await.result(result, timeout)))
 
   /** The tools of a service, or the first that could not be built. */
   def all(tools: List[Result[ToolFunction[?]]]): Result[Seq[ToolFunction[?]]] =

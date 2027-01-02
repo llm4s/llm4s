@@ -146,8 +146,13 @@ object Tool {
    *    a call's arguments, are those of [[of]] for a case class with the same fields. A parameter with a default value
    *    is still required, as a case class field with one is.
    *  - '''Result''': `Either[String, R]` (a `Left` is the error the model sees), `Result[R]` (an `LLMError` is the
-   *    error, formatted), `Try[R]` (a failure's message is the error), or any other `R`, each written with `R`'s
-   *    `ReadWriter`. An exception the method throws propagates, as from an [[of]] handler.
+   *    error, formatted), `Try[R]` (a failure's message is the error), `Future` of any of those or of `R` (awaited up
+   *    to 30 seconds; a failure or timeout's message is the error, an inner `Either`/`Result`/`Try` is handled the
+   *    same way, and `InterruptedException` propagates), or any other `R`, each written with `R`'s `ReadWriter`.
+   *    Because `ToolFunction` is synchronous, a `Future` blocks the calling thread while it runs; after a timeout the
+   *    `Future` keeps running and its side effects may still happen, so a model that sees the error may call the tool
+   *    again. The 30-second wait cannot be extended, so a method that needs longer should return a plain value and wait
+   *    for itself. An exception the method throws propagates, as from an [[of]] handler.
    *
    * Refused at compile time, with a message naming the method: a parameter type without a [[SchemaOf]] or `Reader`, a
    * result without a `ReadWriter`, a polymorphic method, a by-name, repeated or context parameter, several parameter

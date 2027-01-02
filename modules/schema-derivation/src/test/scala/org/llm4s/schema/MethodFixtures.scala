@@ -4,6 +4,7 @@ import org.llm4s.error.ValidationError
 import org.llm4s.types.Result
 import upickle.default.ReadWriter
 
+import scala.concurrent.Future
 import scala.util.{ Failure, Success, Try }
 
 /** Services whose methods are made into tools, shared by the method-tool specs. */
@@ -145,5 +146,91 @@ object MethodFixtures {
   trait BadName {
     @toolName("find orders")
     def findOrders(id: String): String
+  }
+
+  trait UnwritableFuture {
+    def download(url: String): Future[java.io.InputStream]
+  }
+
+  trait UnwritableFutureResult {
+    def download(url: String): Future[Result[java.io.InputStream]]
+  }
+
+  trait UnwritableFutureEither {
+    def download(url: String): Future[Either[String, java.io.InputStream]]
+  }
+
+  /** Async methods returning `Either[String, A]`, `Result[A]` and `Try[A]` inside `Future`. */
+  trait AsyncResults {
+    def findEither(id: String): Future[Either[String, Int]]
+    def findResult(id: String): Future[Result[Int]]
+    def findTry(id: String): Future[Try[Int]]
+  }
+
+  object LiveAsyncResults extends AsyncResults {
+    def findEither(id: String): Future[Either[String, Int]] = id match {
+      case "missing" => Future.successful(Left("no such order"))
+      case "fail"    => Future.failed(new IllegalStateException("backend down"))
+      case _         => Future.successful(Right(7))
+    }
+
+    def findResult(id: String): Future[Result[Int]] = id match {
+      case "missing" => Future.successful(Left(ValidationError.invalid("id", "no such order")))
+      case "fail"    => Future.failed(new IllegalStateException("backend down"))
+      case _         => Future.successful(Right(7))
+    }
+
+    def findTry(id: String): Future[Try[Int]] = id match {
+      case "missing" => Future.successful(Failure(new IllegalArgumentException("no such order")))
+      case "fail"    => Future.failed(new IllegalStateException("backend down"))
+      case _         => Future.successful(Success(7))
+    }
+  }
+
+  /** Three-method service covering `Result`, `Either[String, _]`, `Future`, Scaladoc, `@description` and no doc. */
+  trait WeatherService {
+
+    /**
+     * Current temperature in Celsius.
+     *
+     * @param city city name
+     */
+    def currentTemp(city: String): Result[Double]
+
+    @description("Forecast rain probability as a percentage")
+    def rainChance(@description("City name") city: String): Either[String, Int]
+
+    def summary(city: String): Future[String]
+  }
+
+  object LiveWeatherService extends WeatherService {
+    def currentTemp(city: String): Result[Double] =
+      if (city == "unknown") Left(ValidationError.invalid("city", "unknown city")) else Right(18.5)
+
+    def rainChance(city: String): Either[String, Int] =
+      if (city.isEmpty) Left("city is required") else Right(20)
+
+    def summary(city: String): Future[String] =
+      if (city == "fail") Future.failed(new IllegalStateException("weather backend down"))
+      else if (city == "boom") Future.failed(new RuntimeException())
+      else Future.successful(s"Mild in $city")
+  }
+
+  trait WithDefaults {
+    def greet(name: String, greeting: String = "Hello"): String
+  }
+
+  object LiveWithDefaults extends WithDefaults {
+    def greet(name: String, greeting: String = "Hello"): String = s"$greeting, $name"
+  }
+
+  class WithPrivate {
+    def publicTool(x: Int): Int = x + secret(Map("a" -> x))
+
+    private def secret(weights: Map[String, Int]): Int = weights.size
+
+    protected def hidden(weights: Map[String, Int]): Int = weights.size
+
+    private[schema] def internal(weights: Map[String, Int]): Int = weights.size
   }
 }
