@@ -1,15 +1,16 @@
 package org.llm4s.agent.a2a
 
 import org.llm4s.agent.{ Agent, AgentFixture, CompletionFixture, ScriptedLLMClient, SpecTools }
-import org.llm4s.agent.SpecTools.{ call, calling }
+import org.llm4s.agent.SpecTools.{ call, calling, Text }
 import org.llm4s.agent.graph.middleware.ApprovalMiddleware
-import org.llm4s.agent.graph.tool.{ ToolContent, ToolOutcome }
+import org.llm4s.agent.graph.tool.{ AgentTool, ToolContent, ToolContext, ToolOutcome }
 import org.llm4s.error.CancelledError
 import org.llm4s.http.Llm4sHttpClient
 import org.llm4s.testutil.TestTimeLimit
 import org.llm4s.types.Result
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
+import upickle.default.ReadWriter
 
 import java.util.concurrent.{ CopyOnWriteArrayList, CountDownLatch, TimeUnit }
 import java.util.concurrent.atomic.AtomicReference
@@ -20,6 +21,8 @@ import scala.util.Using
 class A2aClientSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
 
   import A2aTestSupport.{ Served, Slow, StreamingClient }
+
+  final case class Confirm(prompt: String) derives ReadWriter
 
   private def withClient[A](agent: Agent, streaming: Boolean = true)(test: (A2aClient, Served) => A): A =
     Using.resource(new Served(agent, streaming)) { served =>
@@ -82,6 +85,44 @@ class A2aClientSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
         asked.contextId should not be empty
         client.cancel(asked.taskId.get) shouldBe Right(A2aTaskState.Canceled)
         served.methods.asScala.last shouldBe "CancelTask"
+      }
+  }
+
+  "An answer" should "decide an approval, and answer a plain question with text" in {
+    val deploy = SpecTools.tool("deploy")((_, _) => ToolOutcome.success(ToolContent.Json(ujson.Str("deployed"))))
+    val asking = new AgentTool.Asking[Text, Confirm, String](SpecTools.spec("name")) {
+      def execute(args: Text, context: ToolContext): ToolOutcome = ask(Confirm("your name?"))
+      def resume(args: Text, question: Confirm, answer: String, context: ToolContext): ToolOutcome =
+        ToolOutcome.success(ToolContent.Json(ujson.Str(s"hello $answer")))
+    }
+    for streaming <- Seq(true, false) do
+      val model = ScriptedLLMClient.of(
+        calling(call("c1", "deploy", "prod")),
+        calling(call("c2", "name", "x")),
+        CompletionFixture.simple("greeted")
+      )
+      val agent = AgentFixture.built(
+        Agent
+          .builder("assistant", model)
+          .withToolSet(SpecTools.set(deploy, asking))
+          .withMiddleware(new ApprovalMiddleware(c => Option.when(c.call.name == "deploy")("review it")))
+      )
+      withClient(agent, streaming) { (client, served) =>
+        def question(answer: Result[A2aAnswer]) = answer.fold(e => fail(e.message), identity).question.get
+        val approval                            = question(client.send("deploy, then greet"))
+        val pending                             = approval.data.head("interrupts")(0)
+        pending("kind").str shouldBe "approval"
+        val decision = ujson.Obj("answers" -> ujson.Obj(pending("id").str -> ujson.Obj("decision" -> "approve")))
+
+        val name = question(client.answer(approval, A2aInput.Data(decision)))
+        name.taskId shouldBe approval.taskId
+        name.prompt should include("your name?")
+        // the approval was given already: the server is asked, and the decision is not sent to the next question
+        question(client.answer(approval, A2aInput.Data(decision))) shouldBe name
+
+        client.answer(name, A2aInput.Text("Ada")).map(_.text) shouldBe Right("greeted")
+        model.sent.last.map(_.content) should contain("hello Ada")
+        served.methods.asScala.count(_.startsWith("Send")) shouldBe 3
       }
   }
 

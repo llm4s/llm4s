@@ -72,9 +72,9 @@ object A2aTool:
 
   /** The remote task that may still be there after `error`, waiting or running with nobody to hear of it. */
   private def unfinished(error: LLMError): Option[String] = error match
-    case A2aError.NotCompleted(A2aTaskState.AuthRequired, taskId, _, _) => Some(taskId)
-    case A2aError.NoAnswer(taskId, _, _, _)                             => Some(taskId)
-    case _                                                              => None
+    case A2aError.SignInRequired(signIn)    => Some(signIn.taskId)
+    case A2aError.NoAnswer(taskId, _, _, _) => Some(taskId)
+    case _                                  => None
 
   /** The answer's text, and the names of the parts the client did not read, so the model does not take it for all. */
   private def shown(answer: A2aAnswer): String =

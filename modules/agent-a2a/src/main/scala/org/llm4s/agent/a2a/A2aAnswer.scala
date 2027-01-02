@@ -30,7 +30,9 @@ enum A2aTaskState(private[a2a] val wire: String):
  * @param taskId        the remote task; `None` when the agent replied with a message and made no task.
  * @param contextId     the conversation, to pass with the next message.
  * @param otherParts    what else the agent sent, one short name per part that is not text, such as
- *                      `file report.pdf (application/pdf)`. The client does not read these parts.
+ *                      `file report.pdf (application/pdf)`. The client does not read these parts, except for the
+ *                      data of a [[question]].
+ * @param question      what the agent asks, when `state` is `InputRequired`; [[A2aClient.answer]] takes it.
  */
 @Experimental
 final case class A2aAnswer private[a2a] (
@@ -39,7 +41,8 @@ final case class A2aAnswer private[a2a] (
   statusMessage: Option[String],
   taskId: Option[String],
   contextId: Option[String],
-  otherParts: Vector[String]
+  otherParts: Vector[String],
+  question: Option[A2aQuestion]
 )
 
 /** What [[A2aClient.stream]] tells its listener while the remote agent works. */
@@ -73,8 +76,8 @@ sealed trait A2aError extends LLMError:
 object A2aError:
 
   /**
-   * The task ended without an answer: `state` is `Failed`, `Canceled` or `Rejected`. Or it is `AuthRequired`: the task
-   * waits for a sign-in, which the client does not support yet. `reason` is the remote agent's text.
+   * The task ended without an answer: `state` is `Failed`, `Canceled` or `Rejected`. `reason` is the remote agent's
+   * text.
    */
   final case class NotCompleted(
     state: A2aTaskState,
@@ -83,9 +86,24 @@ object A2aError:
     reason: Option[String]
   ) extends A2aError:
     def message: String =
-      val what = if state == A2aTaskState.AuthRequired then "waits for a sign-in, which is not supported" else "ended"
-      s"The remote task $what (${state.wire})${reason.fold("")(r => s": $r")}"
+      s"The remote task ended (${state.wire})${reason.fold("")(r => s": $r")}"
     override def context: Map[String, String] = Map("taskId" -> Redaction.safeBody(taskId), "state" -> state.wire)
+
+  /**
+   * The task waits until somebody has signed in, as [[A2aSignIn.instructions]] say. [[A2aClient.signedIn]] goes on with
+   * it then. The text of the error quotes the instructions redacted and cut.
+   */
+  final case class SignInRequired(signIn: A2aSignIn) extends A2aError:
+    def message: String = s"The remote task waits for a sign-in: ${Redaction.safeBody(signIn.instructions)}"
+    override def context: Map[String, String] = Map("taskId" -> Redaction.safeBody(signIn.taskId))
+
+  /**
+   * The task to go on with is not there: the agent has forgotten it, or does not show it with this client's credentials;
+   * A2A does not tell the two apart. The client starts no other, since the agent may have acted on the first.
+   */
+  final case class TaskUnavailable(taskId: String) extends A2aError:
+    def message: String                       = "The remote task is no longer there, or this client may not see it"
+    override def context: Map[String, String] = Map("taskId" -> Redaction.safeBody(taskId))
 
   /**
    * The answer was lost: the reply broke off, or could not be read, with the task in `state` when last heard of. The

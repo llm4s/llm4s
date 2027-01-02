@@ -308,8 +308,10 @@ object A2aSse:
 
 ## Slice A3, first step: the client
 
-`A2aClient` (built) is what `A2aTool` stands on: card, send, stream, cancel. It answers no question of the remote
-agent, signs in nowhere (`AUTH_REQUIRED` is an error) and refuses an endpoint for one tenant.
+`A2aClient` (built) is what `A2aTool` stands on: card, send, stream, cancel. It also answers a question of the remote
+agent (`answer`, only while that question is still open) and waits for a task (`await`). It signs in nowhere:
+`AUTH_REQUIRED` is the error `SignInRequired`, and `signedIn` only waits until the agent has seen the sign-in. It refuses
+an endpoint for one tenant.
 
 - **The card is untrusted, and credentials follow it.** The endpoint it names must be https (or loopback) and on the
   origin the card came from, unless the application allows another. This is Google ADK's rule; the A2A SDKs use the URL
