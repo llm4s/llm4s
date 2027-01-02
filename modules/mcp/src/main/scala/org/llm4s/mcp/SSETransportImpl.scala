@@ -156,30 +156,38 @@ class SSETransportImpl(
 
     // A response goes to the call waiting for its id; a request the server sends is answered; a notification is logged.
     private def route(data: String): Unit =
-      Try(ujson.read(data)) match {
-        case Failure(_) => logger.debugPayload(s"SSETransport($name) skipping non-JSON SSE data: ", data)
-        case Success(json) =>
-          JsonRpcReplies.serverRequest(json) match {
-            case Some((id, method)) =>
-              logger.debug(s"SSETransport($name) answering the server's request $method")
-              val answer = JsonRpcReplies.answerToServerRequest(id, method).render()
-              // Posted off the reader thread, which must keep reading the stream the server may be writing to
-              val _ = Thread.ofVirtual().name(s"SSETransport-$name-answer").start { () =>
-                post(this, answer, Deadlines.after(timeout)).left.foreach { error =>
-                  logger.warn(s"SSETransport($name) could not answer the server's $method: ${error.message}")
-                }
-              }
-            case None =>
-              json.objOpt.filterNot(_.contains("method")).flatMap(_.get("id")).flatMap(_.strOpt) match {
-                case Some(id) =>
-                  Option(pending.remove(id)) match {
-                    case Some(future) => future.complete(json): Unit
-                    case None         => logger.warn(s"SSETransport($name) received a reply to unknown request $id")
+      if (JsonRpcReplies.tooDeep(data)) {
+        // never decoded (#4687): the call it answers, if any, fails now rather than overflow its stack
+        logger.warn(s"SSETransport($name) refusing a message: ${JsonRpcReplies.TooDeepReason}")
+        JsonRpcReplies
+          .responseIdOf(data)
+          .flatMap(id => Option(pending.remove(id)))
+          .foreach(_.completeExceptionally(new IOException(JsonRpcReplies.TooDeepReason)))
+      } else
+        Try(ujson.read(data)) match {
+          case Failure(_) => logger.debugPayload(s"SSETransport($name) skipping non-JSON SSE data: ", data)
+          case Success(json) =>
+            JsonRpcReplies.serverRequest(json) match {
+              case Some((id, method)) =>
+                logger.debug(s"SSETransport($name) answering the server's request $method")
+                val answer = JsonRpcReplies.answerToServerRequest(id, method).render()
+                // Posted off the reader thread, which must keep reading the stream the server may be writing to
+                val _ = Thread.ofVirtual().name(s"SSETransport-$name-answer").start { () =>
+                  post(this, answer, Deadlines.after(timeout)).left.foreach { error =>
+                    logger.warn(s"SSETransport($name) could not answer the server's $method: ${error.message}")
                   }
-                case None => logger.debugPayload(s"SSETransport($name) received a notification: ", data)
-              }
-          }
-      }
+                }
+              case None =>
+                json.objOpt.filterNot(_.contains("method")).flatMap(_.get("id")).flatMap(_.strOpt) match {
+                  case Some(id) =>
+                    Option(pending.remove(id)) match {
+                      case Some(future) => future.complete(json): Unit
+                      case None         => logger.warn(s"SSETransport($name) received a reply to unknown request $id")
+                    }
+                  case None => logger.debugPayload(s"SSETransport($name) received a notification: ", data)
+                }
+            }
+        }
   }
 
   private def refused: LLMError = SimpleError("SSE transport error: the transport is closed")

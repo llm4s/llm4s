@@ -221,6 +221,43 @@ class EndpointCallSpec extends AnyFlatSpec with Matchers with EitherValues {
     call(registry(asText.backend, EndpointTools.tool("s", e)), "s", "{}").value shouldBe ujson.Str("fine")
   }
 
+  "a JSON reply nested too deeply" should "be a tool error, never an overflow of the agent rendering it (#4687)" in {
+    val deep = "[" * 100000 + "]" * 100000
+    val raw  = endpoint.get.in("raw").out(stringJsonBody)
+    val loose = endpoint.get
+      .in("status")
+      .out(sttp.tapir.oneOf[String](oneOfVariant(sttp.model.StatusCode.Ok, stringBody)))
+    for (e <- Seq(raw, loose)) {
+      val recording = new Recording(body = deep)
+      // on a 1 MB stack, rendering the result as the agent does when it sends it to the model
+      @volatile var out: Either[Throwable, Either[String, Int]] = Left(new IllegalStateException("did not run"))
+      val worker = new Thread(
+        null,
+        () =>
+          out =
+            try
+              Right(
+                call(registry(recording.backend, EndpointTools.tool("t", e)), "t", "{}")
+                  .map(_.render().length)
+                  .left
+                  .map(_.message)
+              )
+            catch { case t: Throwable => Left(t) },
+        "tapir-deep-reply",
+        1L << 20
+      )
+      worker.start()
+      worker.join()
+      out match {
+        case Right(Left(error)) => error should include("nested more than 512 levels deep")
+        case Right(Right(_))    => fail("expected a tool error, got a result")
+        case Left(thrown)       => fail(s"expected a tool error, but the call threw $thrown")
+      }
+    }
+    val atLimit = new Recording(body = "[" * 512 + "]" * 512)
+    call(registry(atLimit.backend, EndpointTools.tool("t", raw)), "t", "{}").isRight shouldBe true
+  }
+
   "a call with no arguments" should "accept null for a tool with no required parameter" in {
     val recording = new Recording(body = "")
     registry(recording.backend, EndpointTools.tool("ping", endpoint.get.in("ping")))

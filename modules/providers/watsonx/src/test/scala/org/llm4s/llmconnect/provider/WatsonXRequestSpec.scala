@@ -30,6 +30,15 @@ class WatsonXRequestSpec extends AnyFunSuite with Matchers with LoneElement:
       .withProperty(Schema.property("b", Schema.integer("second")))
   ).withHandler(_ => Right("3")).build().fold(e => fail(e.toString), identity)
 
+  test("string arguments nested too deeply are sent as {}, never parsed and rendered (#4687)") {
+    // a streamed call whose arguments did not parse keeps the model's text; rendering it parsed overflowed the stack
+    val deep = "{\"a\":" * 100000 + "1" + "}" * 100000
+    org.llm4s.testutil.SmallStack.run(WatsonXClient.requestArguments(ujson.Str(deep))) shouldBe Right("{}")
+    val atLimit = "{\"a\":" * 512 + "1" + "}" * 512
+    WatsonXClient.requestArguments(ujson.Str(atLimit)) shouldBe atLimit
+    WatsonXClient.requestArguments(ujson.Str("""{"a":1}""")) shouldBe """{"a":1}"""
+  }
+
   test("golden: system + user") {
     body(Conversation(Seq(SystemMessage("be brief"), UserMessage("Hi"))), options) shouldBe
       """{"model_id":"ibm/granite-13b-instruct-v2","messages":[{"role":"system","content":"be brief"},{"role":"user","content":"Hi"}],"temperature":0.5,"project_id":"project-1","max_tokens":64}"""
