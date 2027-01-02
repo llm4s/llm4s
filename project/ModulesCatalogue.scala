@@ -87,6 +87,10 @@ object ModulesCatalogue {
     "llm4s-kotlin-api" -> (
       "Kotlin coroutine API for LLM4S: suspend functions and Flows over the Java facade, with a Kotlin DSL.",
       "modules/kotlin-api/build.gradle.kts"
+    ),
+    "llm4s-ktor" -> (
+      "Ktor server plugin for LLM4S Kotlin API: install(Llm4s) lifecycle management and SSE agent streaming.",
+      "modules/kotlin-api/ktor/build.gradle.kts"
     )
   )
 
@@ -167,6 +171,7 @@ object ModulesCatalogue {
       "llm4s-java-rag"                 -> Meta("Java, Kotlin and Spring", "guide/java-rag", "0.6.0"),
       "llm4s-reactor"                  -> Meta("Java, Kotlin and Spring", "guide/java-reactor", "0.7.0"),
       "llm4s-kotlin-api"               -> Meta("Java, Kotlin and Spring", "guide/kotlin", "0.6.0"),
+      "llm4s-ktor"                     -> Meta("Java, Kotlin and Spring", "guide/kotlin", NextRelease),
       "llm4s-spring-boot-starter"      -> Meta("Java, Kotlin and Spring", "guide/spring-boot", "0.5.0"),
       "llm4s-spring-ai"                -> Meta("Java, Kotlin and Spring", "guide/spring-ai", "0.6.0"),
       "llm4s-testkit"                  -> Meta("Testing", "guide/testing-with-the-testkit", "0.5.0", Test),

@@ -152,6 +152,8 @@ llm4s/
 │   ├── spring-ai/             # Spring AI interop: llm4s as ChatModel/EmbeddingModel, a ChatModel as LLMClient (published, experimental)
 │   ├── quarkus/               # quarkus-llm4s: Quarkus extension, a separate Maven build (unpublished; not part of 1.0)
 │   ├── kotlin-api/            # Kotlin coroutine API: a separate Gradle build, published from 0.6.0
+│   │   ├── ktor/              # llm4s-ktor: Ktor 3 server plugin and SSE route helpers (published, experimental)
+│   │   └── ktor-sample/       # Sample Ktor app using llm4s-ktor (unpublished)
 │   ├── samples/               # Usage examples
 │   ├── examples-http/         # Reference apps serving an agent over HTTP: http4s, ZIO HTTP (unpublished)
 │   ├── deploy-service/        # /health, /llm-check and an example agent service (run queue, worker, SSE) + image (unpublished)

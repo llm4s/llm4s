@@ -37,6 +37,8 @@ object CompatibilityMatrix {
     val kotlin   = find(kotlinKt, """kotlin\("jvm"\) version "([^"]+)"""".r, "Kotlin plugin version")
     val coroutines =
       find(kotlinKt, """kotlinx-coroutines-core:([0-9.]+)""".r, "kotlinx-coroutines-core version")
+    val ktorKt = base / "modules" / "kotlin-api" / "ktor" / "build.gradle.kts"
+    val ktor   = find(ktorKt, """val ktorVersion = "([^"]+)"""".r, "Ktor version")
     val quarkus =
       find(
         base / "modules" / "quarkus" / "pom.xml",
@@ -78,6 +80,7 @@ object CompatibilityMatrix {
         s"Pinned: Iron 3.4 and later are built with Scala 3.9, whose TASTy the ${Common.scala3} compiler cannot read."
       ),
       Stack("Kotlin", "llm4s-kotlin-api", Seq(kotlin), s"With kotlinx-coroutines $coroutines."),
+      Stack("Ktor", "llm4s-ktor", Seq(ktor), s"Built with Kotlin $kotlin and kotlinx-coroutines $coroutines."),
       Stack(
         "Quarkus",
         "quarkus-llm4s (modules/quarkus, not yet published)",

@@ -392,10 +392,10 @@ in all. CI's `Kotlin, Java and framework consumers` job builds the same bundle o
 signed with a throwaway key, never uploaded). What a release uploads follows from
 `sbt listPublishedArtifacts`: 16 files for each `artifact` line (the Scala 3 modules, and `llm4s-scalafix_2.13`, the
 [Scalafix migration rules](../reference/scalafix#migration-rules), a Scala 2.13 build-tool artifact that the BOM does
-not list), 4 for the BOM and for each relocation stub, plus 20 files
-from `llm4s-kotlin-api`. The limit the bundle is checked against is `CentralBundle.MaxFiles`
+not list), 4 for the BOM and for each relocation stub, plus 40 files
+from the Gradle Kotlin build (`llm4s-kotlin-api` and `llm4s-ktor`, 20 each). The limit the bundle is checked against is `CentralBundle.MaxFiles`
 (`project/CentralBundle.scala`); check a second release in a month (a patch release included) against what the first
-uploaded. The bundle is the sbt artifacts only: when it fits but the release with `llm4s-kotlin-api`'s 20 files does
+uploaded. The bundle is the sbt artifacts only: when it fits but the release with the Gradle Kotlin build's 40 files does
 not, `sonaBundle` logs a warning with the total instead of failing.
 `scripts/verify-release.sh` checks the published result: each file's `.asc`, `.md5` and `.sha1`, and no `.asc.md5` or
 `-cyclonedx.json`.
