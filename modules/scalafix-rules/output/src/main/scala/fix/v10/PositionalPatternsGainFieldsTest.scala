@@ -408,4 +408,15 @@ object PositionalPatternsGainFieldsTest {
   def gained52(value: org.llm4s.imagegeneration.ImageRateLimitError): Any = value match {
     case org.llm4s.imagegeneration.ImageRateLimitError(first, _) => first
   }
+
+  // the search tools' configs gained `timeout`, and DuckDuckGo's `maxResults` and `safeSearch` (#4559)
+  def gained53(value: org.llm4s.config.BraveSearchToolConfig): Any = value match {
+    case org.llm4s.config.BraveSearchToolConfig(first, _, _, _, _) => first
+  }
+  def gained54(value: org.llm4s.config.DuckDuckGoSearchToolConfig): Any = value match {
+    case org.llm4s.config.DuckDuckGoSearchToolConfig(first, _, _, _) => first
+  }
+  def gained55(value: org.llm4s.config.ExaSearchToolConfig): Any = value match {
+    case org.llm4s.config.ExaSearchToolConfig(first, _, _, _, _, _) => first
+  }
 }

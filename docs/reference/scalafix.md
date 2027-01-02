@@ -136,7 +136,8 @@ to 17), `TraceEvent.ToolExecuted` (6 to 8), `TraceEvent.EmbeddingUsageRecorded` 
 `PostgresCheckpointerConfig` (4 to 5), `JevConfig` (6 to 7), `AwsSecretsManagerSettings` (8 to 10), `VaultSettings` (9
 to 12), `GraphQAConfig` (7 to 15), `GraphRAGConfig` (7 to 10), `MCPTool` (4 to 5), `MCPServerConfig` (4 to 7),
 `MCPServerOptions` (6 to 11), `StdioTransport` (2 to 5), `SSETransport` (2 to 3), `StreamableHTTPTransport` (2 to 3),
-`GeneratedImage` (8 to 10), `ImageRateLimitError` (1 to 2), image generation's `OpenAIConfig`, `HuggingFaceConfig`,
+`GeneratedImage` (8 to 10), `ImageRateLimitError` (1 to 2), `BraveSearchToolConfig` (4 to 5),
+`DuckDuckGoSearchToolConfig` (1 to 4), `ExaSearchToolConfig` (5 to 6), image generation's `OpenAIConfig`, `HuggingFaceConfig`,
 `StabilityAIConfig` and `StableDiffusionConfig` (4 to 5 each), `OpenAIVisionConfig`, `AnthropicVisionConfig` and
 `GeminiVisionConfig` (5 to 7 each), `ImageAnalysisResult` (7 to 8), `STTConfig` (5 to 6), `TTSConfig` (6 to 7),
 `ExtractionConfig` (4 to 7),

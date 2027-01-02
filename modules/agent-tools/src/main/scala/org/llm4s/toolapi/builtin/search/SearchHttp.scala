@@ -22,7 +22,7 @@ import scala.util.Using
  *    result count in range, so a mistake fails at the edge rather than mid-conversation or with the key in clear
  *    text.
  */
-private[search] object SearchHttp {
+private[llm4s] object SearchHttp {
 
   /** The largest search response read: far above any page of results, far below what would hurt memory. */
   val MaxResponseBytes: Int = 4 * 1024 * 1024
