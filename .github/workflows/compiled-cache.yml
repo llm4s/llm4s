@@ -4,6 +4,7 @@ name: Compiled Output Cache
 # output` in every sbt job of ci.yml but ScalaDoc, #3179) to one entry per job kind and branch. CI's nightly run saves
 # a new entry for each kind; this deletes the older ones, so the cache holds about a dozen entries (the pilot's two
 # were 40-50 MB each) of the repository's 10 GB and cannot crowd out the sbt dependency cache (dependency-cache.yml).
+# It does the same for the consumers job's Maven dependencies (`maven-v1-`, ci.yml).
 # Its own workflow because deleting caches needs `actions: write`, which no ci.yml job may ask for: release.yml calls
 # ci.yml with `contents: read` only.
 
@@ -28,13 +29,15 @@ jobs:
     permissions:
       actions: write
     steps:
-      - name: Delete all but the newest compiled-v2 entry per job kind and branch
+      - name: Delete all but the newest entry per job kind and branch
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          gh api --paginate "repos/$REPO/actions/caches?key=compiled-v2-&per_page=100" \
-            --jq '.actions_caches[] | "\(.ref) \(.key | sub("-[0-9]+-[0-9]+$"; "")) \(.created_at) \(.id) \(.size_in_bytes) \(.key)"' |
+          for prefix in compiled-v2- maven-v1-; do
+            gh api --paginate "repos/$REPO/actions/caches?key=$prefix&per_page=100" \
+              --jq '.actions_caches[] | "\(.ref) \(.key | sub("-[0-9]+-[0-9]+$"; "")) \(.created_at) \(.id) \(.size_in_bytes) \(.key)"'
+          done |
             sort -k1,1 -k2,2 -k3,3r |
             awk '{ group = $1 " " $2; if (group == last) print; last = group }' |
             while read -r ref _ _ id size key; do
