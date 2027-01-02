@@ -547,7 +547,8 @@ final class WatsonXClient private[provider] (
       Left(ServiceError(502, provider, s"generation ended abnormally with finish_reason '$reason'"))
     else Right(())
 
-  private def estimateCost(usage: TokenUsage): Option[BigDecimal] = CostEstimator.estimate(config.model, usage)
+  private def estimateCost(usage: TokenUsage): Option[BigDecimal] =
+    CostEstimator.estimate(provider, config.model, usage)
 
   private[provider] def createRequestBody(conversation: Conversation, options: CompletionOptions): Result[ujson.Obj] =
     PartEncoding

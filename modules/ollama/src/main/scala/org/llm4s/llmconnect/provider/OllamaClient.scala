@@ -393,7 +393,7 @@ final class OllamaClient private[provider] (
           .flatMap(_ => accumulator.toCompletion)
           .map { c =>
             // the accumulator reports streamed calls on the message only
-            val cost = c.usage.flatMap(u => CostEstimator.estimate(config.model, u))
+            val cost = c.usage.flatMap(u => CostEstimator.estimate(provider, config.model, u))
             c.withEstimatedCost(cost)
           }
 
@@ -498,7 +498,7 @@ final class OllamaClient private[provider] (
     } yield TokenUsage(prompt, comp, prompt + comp)
 
     // Estimate cost using CostEstimator
-    val cost = usage.flatMap(u => CostEstimator.estimate(config.model, u))
+    val cost = usage.flatMap(u => CostEstimator.estimate(provider, config.model, u))
 
     OllamaClient.parseToolCalls(json.obj.get("message"), new OllamaClient.CallIds).map { calls =>
       Completion(

@@ -273,7 +273,7 @@ final class PerplexityClient private[provider] (
       estimatedCost = reply.cost
         .filter(_.isFinite)
         .map(BigDecimal.decimal)
-        .orElse(reply.usage.flatMap(CostEstimator.estimate(config.model, _))),
+        .orElse(reply.usage.flatMap(CostEstimator.estimate(provider, config.model, _))),
       citations = reply.citations,
       finishReason = finishReasonOf(reply)
     )
