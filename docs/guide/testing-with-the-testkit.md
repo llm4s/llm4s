@@ -10,7 +10,7 @@ redirect_from:
   - /getting-started/testing-guide
   - /getting-started/testing-guide.html
 type: guide
-module: llm4s-testkit
+module: [llm4s-testkit, llm4s-testkit-scalatest, llm4s-testkit-munit]
 ---
 
 # Testing LLM Code
@@ -683,6 +683,94 @@ A CI job that runs them starts Ollama first:
 ```
 
 Tests against a paid provider deserve a tag of their own, run by hand or on a schedule rather than on every push. How llm4s's own suites are split into tiers and run in CI is in the [Contributor Testing Guide](/contribute/testing-guide#10-tests-in-ci).
+
+## Assert on model output (ScalaTest and MUnit)
+
+A scripted client controls what the model returns, while an ordinary unit test often needs to assert on the shape or meaning of an answer. Two experimental test-scope modules build test-framework assertions over `llm4s-eval`'s scorers and `llm4s-schema-derivation`'s `SchemaOf`:
+
+- `llm4s-testkit-scalatest` (`org.llm4s.testkit.scalatest.LlmMatchers`): `meanSimilarTo("...")(threshold)`, `satisfy(judge("..."))` and `conformTo[A]`.
+- `llm4s-testkit-munit` (`org.llm4s.testkit.munit.LlmAssertions`): `assertSemanticallySimilar`, `assertSatisfiesJudge` and `assertConformsTo[A]`.
+
+On failure, semantic similarity prints both the computed score and the threshold, the judge matcher prints the score and the judge's reasoning, and schema conformance prints either the JSON parse failure or the schema validation errors.
+
+With ScalaTest, mix in `LlmMatchers` or import `LlmMatchers._`:
+
+```scala
+import org.llm4s.llmconnect.EmbeddingClient
+import org.llm4s.llmconnect.config.EmbeddingModelConfig
+import org.llm4s.llmconnect.model.{ EmbeddingRequest, EmbeddingResponse }
+import org.llm4s.llmconnect.provider.EmbeddingProvider
+import org.llm4s.model.ModelRegistryService
+import org.llm4s.schema.SchemaOf
+import org.llm4s.testkit.{ Reply, ScriptedLLMClient }
+import org.llm4s.testkit.scalatest.LlmMatchers._
+import org.llm4s.types.ProviderModelTypes.ModelName
+```
+
+Define any expected structured output with `derives SchemaOf`:
+
+```scala
+final case class Refund(orderId: String, amount: Double) derives SchemaOf
+```
+
+Provide an `EmbeddingClient` and `EmbeddingModelConfig` for `meanSimilarTo`, a judge `LLMClient` and `ModelName` for `satisfy(judge(...))`, and assert offline with stub embeddings and a scripted judge:
+
+```scala
+given ModelRegistryService = ModelRegistryService.default().value
+
+val vectors = Map(
+  "Your refund has been approved." -> Seq(1.0, 0.0),
+  "Refund approved"                -> Seq(1.0, 0.0)
+)
+given EmbeddingClient = EmbeddingClient(new EmbeddingProvider {
+  def embed(request: EmbeddingRequest) = Right(EmbeddingResponse(request.input.map(vectors)))
+})
+given EmbeddingModelConfig = EmbeddingModelConfig(ModelName("embed-test"), 2)
+
+given ScriptedLLMClient =
+  ScriptedLLMClient.always(Reply.text("""{"reasoning": "Polite and mentions the refund.", "score": 1}"""))
+given ModelName = ModelName("judge-model")
+
+val answer = "Your refund has been approved."
+val json   = """{"orderId": "ord-42", "amount": 19.95}"""
+
+answer should meanSimilarTo("Refund approved")(0.85)
+answer should satisfy(judge("is polite and mentions the refund"))
+json should conformTo[Refund]
+```
+
+With MUnit, mix in `LlmAssertions` or import `LlmAssertions._` in a `FunSuite`:
+
+```scala
+import org.llm4s.testkit.munit.LlmAssertions._
+```
+
+```scala
+given ModelRegistryService =
+  ModelRegistryService.default().fold(e => fail(e.message), identity)
+
+val vectors = Map(
+  "Your refund has been approved." -> Seq(1.0, 0.0),
+  "Refund approved"                -> Seq(1.0, 0.0)
+)
+given EmbeddingClient = EmbeddingClient(new EmbeddingProvider {
+  def embed(request: EmbeddingRequest) = Right(EmbeddingResponse(request.input.map(vectors)))
+})
+given EmbeddingModelConfig = EmbeddingModelConfig(ModelName("embed-test"), 2)
+
+given ScriptedLLMClient =
+  ScriptedLLMClient.always(Reply.text("""{"reasoning": "Polite and mentions the refund.", "score": 1}"""))
+given ModelName = ModelName("judge-model")
+
+val answer = "Your refund has been approved."
+val json   = """{"orderId": "ord-42", "amount": 19.95}"""
+
+assertSemanticallySimilar(answer, "Refund approved", threshold = 0.85)
+assertSatisfiesJudge(answer, "is polite and mentions the refund")
+assertConformsTo[Refund](json)
+```
+
+These examples live in `TestkitMatchersScalaTestGuideSpec` and `TestkitMatchersMUnitGuideSuite`. Both libraries also work offline with `FixtureEmbeddingProvider` (`org.llm4s.testutil.FixtureEmbeddingProvider`) in modules that depend on core's test sources.
 
 ## Good to know
 

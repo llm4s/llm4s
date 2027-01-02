@@ -216,6 +216,14 @@ flags:
     paths:
       - modules/testkit/src/main/scala
     carryforward: true
+  testkit-scalatest:
+    paths:
+      - modules/testkit-scalatest/src/main/scala
+    carryforward: true
+  testkit-munit:
+    paths:
+      - modules/testkit-munit/src/main/scala
+    carryforward: true
   capabilities:
     paths:
       - modules/capabilities/src/main/scala
