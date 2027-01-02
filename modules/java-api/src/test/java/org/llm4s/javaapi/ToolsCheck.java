@@ -35,6 +35,17 @@ final class ToolsCheck {
         }
     }
 
+    public static final class MeasurementTools {
+        @Tool(description = "Records a measured value")
+        public String measure(
+            @Param(name = "value", description = "Measured value") double value,
+            @Param(name = "boxed", description = "Second value") Double boxed
+        ) {
+            CALLS.add("measure:" + value + "," + boxed);
+            return "recorded";
+        }
+    }
+
     /** A class whose tool parameter has no name: refused unless compiled with -parameters. */
     public static final class Unnamed {
         @Tool(description = "No parameter name")

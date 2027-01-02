@@ -17,7 +17,7 @@ import scala.util.Try
  * component. Every property is required, as `completeStructured` sends schemas strictly.
  *
  * Reading is strict too: a missing or `null` field that is not an `Optional`, a value of the wrong JSON type, a
- * fraction or an out-of-range number for an integer, a number too large for a `float` (which would otherwise arrive as
+ * fraction or an out-of-range number for an integer, a number too large for a `float` or `double` (which would arrive as
  * `Infinity`), and an enum name that is not a constant each fail with a message naming the field's path
  * (`items[2].sku`). Extra fields are ignored. Numbers pass through a `double`, so a `long` above 2^53 is rounded; ask
  * for large identifiers as `String`s.
@@ -73,7 +73,9 @@ private[javaapi] object JavaRecords {
       case c: Class[?] if isInteger(c) => readInteger(c, json, path)
       case c: Class[?] if isNumber(c) =>
         json.numOpt.toRight(mismatch(path, "a number", json)).flatMap { d =>
-          if (c == classOf[Float] || c == classOf[java.lang.Float]) readFloat(d, path) else Right(d)
+          if (c == classOf[Float] || c == classOf[java.lang.Float]) readFloat(d, path)
+          else if (!d.isFinite) Left(s"${label(path)}: $d is not a finite double")
+          else Right(d)
         }
       case c: Class[?] if isBoolean(c) => json.boolOpt.toRight(mismatch(path, "a boolean", json))
       case c: Class[?] if c.isEnum =>
