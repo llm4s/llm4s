@@ -83,11 +83,10 @@ public class Llm4sReadinessCheck implements HealthCheck {
     private HealthCheckResponseBuilder named() {
         Map<String, String> properties = Llm4sProperties.current();
         String section = FrameworkConfig.defaultSection(properties).orElse("unknown");
-        String prefix = "llm4s.providers." + section;
         return HealthCheckResponse.named("llm4s")
             .withData("section", section)
-            .withData("provider", properties.getOrDefault(prefix + ".provider", "unknown"))
-            .withData("model", properties.getOrDefault(prefix + ".model", "unknown"));
+            .withData("provider", FrameworkConfig.providerProperty(properties, section, "provider").orElse("unknown"))
+            .withData("model", FrameworkConfig.providerProperty(properties, section, "model").orElse("unknown"));
     }
 
     private static String redact(String message) {
