@@ -192,8 +192,8 @@ val chatStream = ChatEndpoints.chatStream.serverLogicPure[IO] { body =>
 val routes = Http4sServerInterpreter[IO]().toRoutes(List(chat, chatStream) ++ docs)
 ```
 
-It is served on the http4s app's Ember server. Tapir 1.11.20 is the last release built on the cats-effect (3.5.7),
-fs2 (3.11.0) and http4s (0.23.30) versions the module uses; a later Tapir needs cats-effect 3.6.
+It is served on the http4s app's Ember server. The module uses Tapir 1.11.20 and http4s 0.23.30, both built
+on cats-effect 3.5 and binary compatible with the 3.7 the module resolves.
 
 ### The OpenAPI documentation
 

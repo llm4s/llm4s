@@ -326,7 +326,7 @@ class OpenAICompatibleClient private[provider] (
         c.withMessage(message)
           .withModel(servedModel.map(ModelName(_)).getOrElse(settings.model))
           .withUsage(finalUsage)
-          .withEstimatedCost(finalUsage.flatMap(u => CostEstimator.estimate(settings.model, u)))
+          .withEstimatedCost(finalUsage.flatMap(u => CostEstimator.estimate(provider, settings.model, u)))
       }
   }
 
@@ -675,7 +675,7 @@ class OpenAICompatibleClient private[provider] (
       model = json.obj.get("model").flatMap(_.strOpt).map(ModelName(_)).getOrElse(settings.model),
       message = AssistantMessage(text = content, toolCalls = toolCalls.toList, thinking = thinking),
       usage = usage,
-      estimatedCost = usage.flatMap(u => CostEstimator.estimate(settings.model, u)),
+      estimatedCost = usage.flatMap(u => CostEstimator.estimate(provider, settings.model, u)),
       citations = parseCitations(message),
       finishReason = finishReason
     )

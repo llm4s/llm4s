@@ -7,10 +7,12 @@ import org.llm4s.llmconnect.model.{ EmbeddingRequest, EmbeddingResponse }
 import org.llm4s.llmconnect.provider.EmbeddingProvider
 import org.llm4s.llmconnect.spi.{ EmbeddingBuildContext, ProviderRegistry }
 import org.llm4s.model.ModelRegistryService
-import org.llm4s.trace.{ TraceAttributeNames, TraceEvent, Tracing }
+import org.llm4s.trace.{ TraceAttributeNames, TraceEvent, TraceScope, TraceSpan, Tracing, UsageAccounting }
 import org.llm4s.types.ProviderModelTypes.ProviderId
 import org.llm4s.types.Result
 import org.slf4j.LoggerFactory
+
+import java.time.Instant
 
 import scala.concurrent.duration.{ FiniteDuration, NANOSECONDS }
 
@@ -18,7 +20,8 @@ import scala.concurrent.duration.{ FiniteDuration, NANOSECONDS }
  * Embeds text through an [[org.llm4s.llmconnect.provider.EmbeddingProvider]]. With a tracer, each call is traced: a completed call as one
  * [[org.llm4s.trace.TraceEvent.EmbeddingUsageRecorded]] (with the call's provider and duration) and, when its model's
  * pricing is known, a cost; a failed call as one [[org.llm4s.trace.TraceEvent.ErrorOccurred]] naming the `embeddings`
- * operation (#2275).
+ * operation (#2275). Called inside a [[org.llm4s.trace.TraceScope]], each event is placed in the scope's trace, as a
+ * child of its span, and the cost as a child of the call (#4416); inside an agent's model step, under the run's span.
  *
  * It is an [[org.llm4s.llmconnect.provider.EmbeddingProvider]] itself, so a decorator over one (such as
  * [[org.llm4s.llmconnect.caching.CachedEmbeddingClient]]) takes either, and an `EmbeddingClient` can wrap a decorator.
@@ -53,45 +56,74 @@ final class EmbeddingClient private (
     inputCount: Int,
     startedAt: Long
   ): Result[EmbeddingResponse] = {
-    val duration = Some(FiniteDuration(math.max(0L, System.nanoTime() - startedAt), NANOSECONDS))
+    val elapsed  = FiniteDuration(math.max(0L, System.nanoTime() - startedAt), NANOSECONDS)
+    val duration = Some(elapsed)
     tracer.foreach { t =>
+      val at = Instant.now()
+      // under the caller's span, when it set one (#4416): a child of it, named for the
+      // call's end; a failed call under the scope's failure parent, as TracingLLMClient places its events. Inside an
+      // agent's model step the scope's span is emitted only if the step commits, so every call goes under the
+      // failure parent, the run's span, which exists either way; its usage stays on it, as the step's chat span
+      // reports only the model call's tokens
+      val inModelStep = TraceScope.deferredFor.isDefined
+      val parentSpan  = if (result.isRight && !inModelStep) TraceScope.current else TraceScope.failureParent
+      // a part of our tracer the agent's tracer does not reach never receives the run's span: it gets the events
+      // unplaced (#3459)
+      val accountedBy = TraceScope.usageAccountedBy
+      def emit(event: TraceEvent): Unit =
+        accountedBy.fold(t.traceEvent(event))(UsageAccounting.route(t, event, _)(identity)): Unit
+      val placed = parentSpan.map { parent =>
+        TraceSpan(
+          parent.spanFor(s"llm4s.embedding/${at.toEpochMilli}/${System.nanoTime()}"),
+          Some(parent),
+          at.minusNanos(elapsed.toNanos)
+        )
+      }
       result match {
         case Right(response) =>
           response.usage.foreach { usage =>
-            t.traceEvent(
+            emit(
               TraceEvent.EmbeddingUsageRecorded(
                 usage = usage,
                 model = model,
                 operation = operation,
                 inputCount = inputCount,
+                timestamp = at,
                 provider = providerId,
-                duration = duration
+                duration = duration,
+                span = placed
               )
             )
 
-            // Try to calculate and emit cost
+            // Try to calculate and emit cost, under the call when it is placed
             service.lookup(model).foreach { meta =>
               meta.pricing.estimateCost(usage.promptTokens, 0).foreach { cost =>
-                t.traceCost(
-                  costUsd = cost,
-                  model = model,
-                  operation = operation,
-                  tokenCount = usage.totalTokens,
-                  costType = "embedding"
+                emit(
+                  TraceEvent.CostRecorded(
+                    costUsd = cost,
+                    model = model,
+                    operation = operation,
+                    tokenCount = usage.totalTokens,
+                    costType = "embedding",
+                    timestamp = at,
+                    span = placed.map(call => TraceSpan(call.context.spanFor("cost"), Some(call.context), at))
+                  )
                 )
               }
             }
           }
         case Left(error) =>
-          t.traceEvent(
+          emit(
             TraceEvent.ErrorOccurred(
               error.message,
               error.getClass.getSimpleName,
               TraceAttributeNames.Embeddings,
+              timestamp = at,
               operation = Some(TraceAttributeNames.Embeddings),
               model = Some(model),
               provider = providerId,
-              duration = duration
+              duration = duration,
+              span = placed
             )
           )
       }

@@ -55,18 +55,22 @@ object Versions {
   // NOTE: cask 0.11.x is available but 0.x minor bumps can be breaking; held for review.
   val cask = "0.10.2"
 
-  // cats-effect + fs2
-  val catsEffect = "3.5.7"
-  val fs2        = "3.11.0"
+  // cats-effect + fs2. llm4s-effect publishes both, so they are the floor its users resolve: raise them only in a
+  // minor release, with a migration note (#4606). fs2 3.13.0 needs cats-effect 3.7.0 or later.
+  val catsEffect = "3.7.1"
+  val fs2        = "3.13.0"
+
+  // Only llm4s-vectorstore-skunk (#4520). Skunk 1.0 needs cats-effect 3.7 and fs2 3.13.
+  val skunk = "1.0.0"
 
   // doobie, Test scope in the unpublished samples only, for the compiled doobie snippet of docs/guide/vector-store-pgvector.md
-  // (#2300). 1.0.0-RC5 is the last release built on the cats-effect above and on HikariCP 5.1.0 (RC8 takes HikariCP 6).
+  // (#2300). Held because RC8 takes HikariCP 6, not the 5.1.0 above.
   val doobie = "1.0.0-RC5"
 
   // Test frameworks other than ScalaTest, Test scope in the unpublished samples only: the tested examples of
-  // docs/guide/testing-with-the-testkit.md (#2335). Each is the last release built on the cats-effect above:
-  // munit-cats-effect 2.0.0 (2.1.0 needs cats-effect 3.6) on MUnit 1.0.0, and weaver 0.8.4, the last release under
-  // `com.disneystreaming` (from 0.9.0 it is `org.typelevel`, on cats-effect 3.6; its API is the same).
+  // docs/guide/testing-with-the-testkit.md (#2335). Built on cats-effect 3.5, which runs on the version above:
+  // munit-cats-effect 2.0.0 on MUnit 1.0.0, and weaver 0.8.4, the last release under `com.disneystreaming` (from 0.9.0
+  // it is `org.typelevel`; its API is the same).
   val munit           = "1.0.0"
   val munitCatsEffect = "2.0.0"
   val weaver          = "0.8.4"
@@ -74,18 +78,17 @@ object Versions {
   // `zio` below), since zio-test's macros must match the zio they run with.
   val zioTestSamples = "2.1.26"
   // docs/getting-started/configuration-in-code.md's ciris and zio-config examples (#2340), samples' Test scope only.
-  // ciris 3.7.0 is the last release on cats-effect 3.5 (3.8.0 needs 3.6); zio-config 4.0.8 is built on the zio
-  // 2.1.26 above.
+  // zio-config 4.0.8 is built on the zio 2.1.26 above.
   val ciris     = "3.7.0"
   val zioConfig = "4.0.8"
 
-  // http4s, for the unpublished reference app in modules/examples-http (#1459) only. 0.23.30 is built on the
-  // cats-effect and fs2 versions above.
+  // http4s, for the unpublished reference app in modules/examples-http (#1459) only. 0.23.30 is built on
+  // cats-effect 3.5 and runs on the version above.
   val http4s = "0.23.30"
 
   // Tapir (Apache 2.0), for the unpublished reference app in modules/examples-http (#1459) and for llm4s-tapir
-  // (#2299), whose tapir-core needs none of these. 1.11.20 is the last release built on the cats-effect, fs2 and
-  // http4s versions above (1.11.21 needs cats-effect 3.6); its Swagger UI bundle brings tapir-openapi-docs,
+  // (#2299), whose tapir-core needs none of these. 1.11.20 is built on cats-effect 3.5 and runs on the version above;
+  // its Swagger UI bundle brings tapir-openapi-docs,
   // sttp-apispec's YAML writer (circe, circe-yaml) and the swagger-ui webjar.
   val tapir = "1.11.20"
   // sttp client 3 (Apache 2.0), for llm4s-tapir: the version tapir-sttp-client 1.11.20 is built on.
@@ -131,8 +134,8 @@ object Versions {
   val jsoniterScala = "2.42.2"
 
   // fs2-kafka (Apache-2.0), for docs/guide/kafka.md (#2297): compile scope in the unpublished samples and test scope
-  // in modules/it only. 3.7.0 is the last release built on the cats-effect and fs2 versions above (3.8.0 needs
-  // cats-effect 3.6). kafka-clients (Apache-2.0) is pinned to 3.9.1 over the 3.9.0 it brings, for CVE-2025-27817.
+  // in modules/it only. 3.7.0 is built on cats-effect 3.5 and runs on the version above.
+  // kafka-clients (Apache-2.0) is pinned to 3.9.1 over the 3.9.0 it brings, for CVE-2025-27817.
   val fs2Kafka     = "3.7.0"
   val kafkaClients = "3.9.1"
 
@@ -222,6 +225,7 @@ object Deps {
 
   val openaiJava       = "com.openai"         % "openai-java"      % Versions.openaiJava
   val azureIdentity    = "com.azure"          % "azure-identity"   % Versions.azureIdentity
+  val skunk            = "org.tpolecat"      %% "skunk-core"       % Versions.skunk
   val spiffeCore       = "io.spiffe"          % "java-spiffe-core" % Versions.javaSpiffe
   val grpcApi          = "io.grpc"            % "grpc-api"         % Versions.grpc
   val grpcStub         = "io.grpc"            % "grpc-stub"        % Versions.grpc
