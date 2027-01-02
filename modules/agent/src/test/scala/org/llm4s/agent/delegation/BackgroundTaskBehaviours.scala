@@ -752,7 +752,8 @@ trait BackgroundTaskBehaviours extends AnyFlatSpec with Matchers with EitherValu
     }
     val agent  = backgroundAgent(client, runtime(storage()()))
     val parent = ThreadId("background-token-budget")
-    val config = RunConfig().withBudgets(RunBudgets(maxTokens = Some(70)))
+    // The parent has spent 30 tokens before its second call. Charging the child too would make that 60.
+    val config = RunConfig().withBudgets(RunBudgets(maxTokens = Some(50)))
     agent.run(parent, "start", config).value
     awaitChild(agent, parent)
     val collected = agent.run(parent, "collect", config).value
@@ -1119,7 +1120,8 @@ trait BackgroundTaskBehaviours extends AnyFlatSpec with Matchers with EitherValu
       childCalls.incrementAndGet()
       Right(CompletionFixture.simple("""{"summary":"completed","sources":1}"""))
     }
-    val bound  = researchBound(client, runtime(storage()()))
+    val store  = storage()()
+    val bound  = researchBound(client, runtime(store))
     val config = DelegationConfig().withBackground(BackgroundConfig())
     val driver = new InProcessBackgroundDriver
     val tools  = directTools(bound, config, driver)
@@ -1144,6 +1146,13 @@ trait BackgroundTaskBehaviours extends AnyFlatSpec with Matchers with EitherValu
       .value
     val registeredId = BackgroundTools.taskId(registered)
     childCalls.get shouldBe 0
+
+    // A different runtime owns the child. A cancellation must leave the parent free to retry.
+    val owner = store.claim(registered, ClaimRequest(RunId("other-runtime"), None, 1.minute)).value
+    try
+      jsonOutcome(executeCancel(tools, registeredId, toolContext(parent, "cancel-busy")))("status").str shouldBe "running"
+      collectedKey(bound, registered) shouldBe None
+    finally store.release(registered, owner.token).value
 
     jsonOutcome(executeCancel(tools, registeredId, toolContext(parent, "cancel-registered")))(
       "status"
@@ -1176,6 +1185,11 @@ trait BackgroundTaskBehaviours extends AnyFlatSpec with Matchers with EitherValu
       .value
     awaitTerminal(bound.agent.runtime, completed)
     val completedId = BackgroundTools.taskId(completed)
+    val collector = store.claim(completed, ClaimRequest(RunId("collector"), None, 1.minute)).value
+    try
+      jsonOutcome(executeCancel(tools, completedId, toolContext(parent, "cancel-collecting")))("status").str shouldBe "completed"
+      collectedKey(bound, completed) shouldBe None
+    finally store.release(completed, collector.token).value
     jsonOutcome(executeCancel(tools, completedId, toolContext(parent, "cancel-completed")))(
       "status"
     ).str shouldBe "completed"
