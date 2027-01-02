@@ -2491,6 +2491,18 @@ jobs:
           ../../../scripts/check-quarkus-guide-snippets.sh
           mvn -q -B verify
 
+      # Check the upper end of the supported range (#2280). Verify the extension without replacing the baseline
+      # artifacts in local Maven, so the sample checks the same binary with the newer platform BOM and plugin.
+      - name: Test Quarkus extension and consumer compatibility on 3.40.2.1
+        if: ${{ !cancelled() && steps.quarkus.outcome == 'success' }}
+        env:
+          QUARKUS_COMPAT_VERSION: '3.40.2.1'
+        run: |
+          mvn -B --no-transfer-progress -f modules/quarkus/pom.xml \
+            -Dquarkus.version="$QUARKUS_COMPAT_VERSION" clean verify
+          mvn -B --no-transfer-progress -f modules/samples/quarkus-java/pom.xml \
+            -Dquarkus.platform.version="$QUARKUS_COMPAT_VERSION" clean verify
+
       # The Micronaut and Helidon samples (docs/guide/micronaut.md, docs/guide/helidon.md). Their tests replace the
       # client with FakeLlmClient, so they need no model and no key (#2281).
       - name: Build and test the Micronaut sample
