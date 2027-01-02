@@ -313,7 +313,7 @@ areas:
         tier: "Experimental"
         other_tiers: []
         usage: "library"
-        purpose: "Mountable http4s routes for a chat completion, a streamed completion and an agent run, with the HTTP status and Retry-After of every LLMError."
+        purpose: "Mountable http4s routes for a chat completion and a streamed one, with the HTTP status and Retry-After of every LLMError."
         depends_on: ["llm4s-agent", "llm4s-core", "llm4s-effect"]
         optional: []
         since: "1.2.0"
