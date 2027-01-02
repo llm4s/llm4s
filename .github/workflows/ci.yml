@@ -2484,6 +2484,7 @@ jobs:
 
       # The image and model are large. Exercise the real Dev Service nightly and on demand, off the PR path (#2725).
       - name: Test Quarkus Ollama Dev Services
+        timeout-minutes: 12
         if: >-
           ${{ !cancelled() && steps.quarkus.outcome == 'success' &&
           (github.event_name == 'schedule' ||
@@ -2515,6 +2516,7 @@ jobs:
       # Check the upper end of the supported range (#2280). Verify the extension without replacing the baseline
       # artifacts in local Maven, so the sample checks the same binary with the newer platform BOM and plugin.
       - name: Test Quarkus extension and consumer compatibility on 3.40.2.1
+        timeout-minutes: 6
         if: ${{ !cancelled() && steps.quarkus.outcome == 'success' }}
         env:
           QUARKUS_COMPAT_VERSION: '3.40.2.1'
