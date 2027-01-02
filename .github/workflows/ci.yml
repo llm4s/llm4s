@@ -2147,7 +2147,7 @@ jobs:
 
       - name: Run containerised integration tests
         env:
-          COVERAGE_MODULES: ragCore vectorstoreChroma vectorstoreElasticsearch vectorstoreRedis memoryPostgres knowledgegraphNeo4j knowledgegraphPostgres agentCheckpointPostgres secretsVault secretsAws
+          COVERAGE_MODULES: ragCore vectorstoreChroma vectorstoreElasticsearch vectorstoreRedis memoryPostgres knowledgegraphNeo4j knowledgegraphPostgres agentCheckpointPostgres secretsVault secretsAws testcontainers
           LLM4S_IT_STRICT: "true"
           PGVECTOR_TEST_URL: jdbc:postgresql://localhost:5432/postgres
           PGVECTOR_USER: postgres
@@ -2298,6 +2298,16 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-secrets-aws/scoverage-report/scoverage.xml
           flags: secrets-aws
+          slug: llm4s/llm4s
+          fail_ci_if_error: false
+          verbose: true
+
+      - name: Upload testcontainers integration coverage to Codecov
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: target/out/jvm/scala-3.7.1/llm4s-testcontainers/scoverage-report/scoverage.xml
+          flags: testcontainers
           slug: llm4s/llm4s
           fail_ci_if_error: false
           verbose: true

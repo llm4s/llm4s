@@ -4,6 +4,7 @@ import org.llm4s.error.ConfigurationError
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import org.testcontainers.DockerClientFactory
+import org.testcontainers.utility.DockerImageName
 
 import scala.util.Try
 
@@ -99,6 +100,10 @@ class Llm4sContainersSpec extends AnyFlatSpec with Matchers {
     c.getDatabaseName shouldBe "postgres"
     c.getUsername shouldBe "postgres"
     c.getPassword shouldBe "postgres"
+    PgVectorLlm4sContainer().configuredImage.asCanonicalNameString shouldBe Llm4sContainerDefaults.PgVectorImage
+    PgVectorLlm4sContainer(
+      DockerImageName.parse(Llm4sContainerDefaults.PgVectorImage)
+    ).configuredImage.asCanonicalNameString shouldBe Llm4sContainerDefaults.PgVectorImage
 
     an[IllegalArgumentException] should be thrownBy PgVectorLlm4sContainer("")
     an[IllegalArgumentException] should be thrownBy c.config("  ")
@@ -116,6 +121,10 @@ class Llm4sContainersSpec extends AnyFlatSpec with Matchers {
   "QdrantLlm4sContainer" should "use CI defaults, reject invalid inputs and guard unstarted access" in {
     val c = QdrantLlm4sContainer.defaultContainer()
     c.configuredImage.asCanonicalNameString shouldBe Llm4sContainerDefaults.QdrantImage
+    QdrantLlm4sContainer().configuredImage.asCanonicalNameString shouldBe Llm4sContainerDefaults.QdrantImage
+    QdrantLlm4sContainer(
+      DockerImageName.parse(Llm4sContainerDefaults.QdrantImage)
+    ).configuredImage.asCanonicalNameString shouldBe Llm4sContainerDefaults.QdrantImage
 
     an[IllegalArgumentException] should be thrownBy QdrantLlm4sContainer("")
     an[IllegalArgumentException] should be thrownBy c.config("   ")
@@ -131,6 +140,13 @@ class Llm4sContainersSpec extends AnyFlatSpec with Matchers {
     redis.configuredImage.asCanonicalNameString shouldBe Llm4sContainerDefaults.RedisStackImage
     redis.pingCli shouldBe "redis-cli"
     redis.getExposedPorts should contain(Llm4sContainerDefaults.RedisPort)
+    RedisLlm4sContainer().configuredImage.asCanonicalNameString shouldBe Llm4sContainerDefaults.RedisStackImage
+    val customRedis = RedisLlm4sContainer("mirror.example.com/redis-stack:7.4.0-v8")
+    customRedis.configuredImage.asCanonicalNameString shouldBe "mirror.example.com/redis-stack:7.4.0-v8"
+    customRedis.pingCli shouldBe "redis-cli"
+    RedisLlm4sContainer(
+      DockerImageName.parse(Llm4sContainerDefaults.RedisStackImage)
+    ).pingCli shouldBe "redis-cli"
 
     val valkey = RedisLlm4sContainer.valkey()
     valkey.configuredImage.asCanonicalNameString shouldBe Llm4sContainerDefaults.ValkeyImage
@@ -156,6 +172,10 @@ class Llm4sContainersSpec extends AnyFlatSpec with Matchers {
     c.getEnvMap.get("discovery.type") shouldBe "single-node"
     c.getEnvMap.get("xpack.security.enabled") shouldBe "false"
     c.getEnvMap.get("ES_JAVA_OPTS") shouldBe "-Xms512m -Xmx512m"
+    ElasticsearchLlm4sContainer().configuredImage.asCanonicalNameString shouldBe Llm4sContainerDefaults.ElasticsearchImage
+    ElasticsearchLlm4sContainer(
+      DockerImageName.parse(Llm4sContainerDefaults.ElasticsearchImage)
+    ).configuredImage.asCanonicalNameString shouldBe Llm4sContainerDefaults.ElasticsearchImage
 
     an[IllegalArgumentException] should be thrownBy ElasticsearchLlm4sContainer("")
     an[IllegalArgumentException] should be thrownBy c.config("bad index")
@@ -174,6 +194,10 @@ class Llm4sContainersSpec extends AnyFlatSpec with Matchers {
     c.getEnvMap.get("DISABLE_INSTALL_DEMO_CONFIG") shouldBe "true"
     c.getEnvMap.get("OPENSEARCH_JAVA_OPTS") shouldBe "-Xms512m -Xmx512m"
     c.getExposedPorts should contain(Llm4sContainerDefaults.OpenSearchPort)
+    OpenSearchLlm4sContainer().configuredImage.asCanonicalNameString shouldBe Llm4sContainerDefaults.OpenSearchImage
+    OpenSearchLlm4sContainer(
+      DockerImageName.parse(Llm4sContainerDefaults.OpenSearchImage)
+    ).configuredImage.asCanonicalNameString shouldBe Llm4sContainerDefaults.OpenSearchImage
 
     an[IllegalArgumentException] should be thrownBy OpenSearchLlm4sContainer("")
     an[IllegalArgumentException] should be thrownBy c.config("bad index")
