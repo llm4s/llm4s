@@ -277,6 +277,17 @@ To test code that uses the client without any HTTP, produce a fake: `FakeLlmClie
 `llm4s-java-api` ([Testing your code](java#testing-your-code)) is a `JLlmClient`, and a test producer of it replaces the
 extension's bean.
 
+### Quarkus compatibility
+
+The extension supports **Quarkus 3.40.1 through 3.40.2.1** in JVM mode. CI runs the extension's tests at both ends of
+the range. It also builds the sample with both platform BOM and Maven plugin versions, using the extension artifacts
+built against 3.40.1 in both cases. To check the sample on 3.40.2.1 locally, install the extension as shown above, then
+run this command from `modules/samples/quarkus-java`.
+
+```bash
+mvn -Dquarkus.platform.version=3.40.2.1 clean verify
+```
+
 ## Without the extension
 
 An application that cannot use the extension (it needs a provider setting the extension does not pass, or builds
