@@ -16,7 +16,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.locks.LockSupport
 import scala.concurrent.duration.*
 
-/** Agents and clients the http4s and Tapir apps' specs share: both serve an `AgentIO[IO]`. */
+/** Agents and clients the Tapir and Play apps' specs share: each serves an `AgentIO[IO]`. */
 object TestAgents {
 
   /** The app's agent over `client`. */

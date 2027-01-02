@@ -84,7 +84,7 @@ object CompatibilityMatrix {
         Seq(quarkus),
         "The extension, built and tested against this release, in JVM mode only (#1463)."
       ),
-      Stack("http4s", "modules/examples-http (unpublished)", Seq(Versions.http4s), ""),
+      Stack("http4s", "llm4s-http4s, modules/examples-http (unpublished)", Seq(Versions.http4s), ""),
       Stack("Tapir", "modules/examples-http (unpublished)", Seq(Versions.tapir), ""),
       Stack("ZIO HTTP", "llm4s-zio-http, modules/examples-http (unpublished)", Seq(Versions.zioHttp), ""),
       Stack(

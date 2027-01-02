@@ -8,6 +8,7 @@ import org.http4s.server.Server
 import org.llm4s.agent.AgentBuilder
 import org.llm4s.effect.cats.{ AgentIO, LLMClientIO }
 import org.llm4s.examples.http.ChatAgent
+import org.llm4s.http4s.ChatRoutes
 
 import scala.concurrent.duration.*
 

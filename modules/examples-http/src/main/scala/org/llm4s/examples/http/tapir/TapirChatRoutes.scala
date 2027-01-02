@@ -4,7 +4,8 @@ import cats.effect.IO
 import org.http4s.{ HttpRoutes, ServerSentEvent }
 import org.llm4s.effect.cats.AgentIO
 import org.llm4s.examples.http.{ ChatProtocol, HttpErrors }
-import org.llm4s.examples.http.http4s.{ ChatEvents, ChatRoutes }
+import org.llm4s.examples.http.http4s.ChatEvents
+import org.llm4s.http4s.ChatRoutes
 import sttp.apispec.openapi.circe.yaml.*
 import sttp.capabilities.fs2.Fs2Streams
 import sttp.tapir.server.ServerEndpoint
@@ -21,7 +22,7 @@ import ChatEndpoints.ErrorResponse
  *
  * The logic is the http4s app's: `/chat` runs `AgentIO.run` and maps a failure through
  * [[org.llm4s.examples.http.HttpErrors.of HttpErrors.of]] to a typed [[ChatEndpoints.ErrorResponse ErrorResponse]];
- * `/chat/stream` encodes the same [[org.llm4s.examples.http.http4s.ChatEvents ChatEvents]] as server-sent events,
+ * `/chat/stream` encodes the app's [[org.llm4s.examples.http.http4s.ChatEvents ChatEvents]] as server-sent events,
  * so a client that disconnects cancels the run in the same way.
  */
 final class TapirChatRoutes(agent: AgentIO[IO], heartbeat: FiniteDuration = ChatRoutes.DefaultHeartbeat) {

@@ -4,7 +4,8 @@ import cats.effect.{ IO, Resource }
 import com.comcast.ip4s.{ Host, Port }
 import org.http4s.server.Server
 import org.llm4s.effect.cats.AgentIO
-import org.llm4s.examples.http.http4s.{ ChatRoutes, Http4sChatServer }
+import org.llm4s.examples.http.http4s.Http4sChatServer
+import org.llm4s.http4s.ChatRoutes
 
 import scala.concurrent.duration.FiniteDuration
 

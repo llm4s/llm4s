@@ -62,8 +62,8 @@ stacks:
     versions: ["3.40.1"]
     note: "The extension, built and tested against this release, in JVM mode only (#1463)."
   - name: "http4s"
-    artifact: "modules/examples-http (unpublished)"
-    versions: ["0.23.30"]
+    artifact: "llm4s-http4s, modules/examples-http (unpublished)"
+    versions: ["0.23.35"]
     note: ""
   - name: "Tapir"
     artifact: "modules/examples-http (unpublished)"

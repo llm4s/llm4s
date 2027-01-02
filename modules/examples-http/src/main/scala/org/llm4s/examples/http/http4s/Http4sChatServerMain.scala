@@ -5,6 +5,7 @@ import com.comcast.ip4s.{ Host, Port }
 import org.http4s.HttpApp
 import org.llm4s.effect.cats.AgentIO
 import org.llm4s.examples.http.ServerSettings
+import org.llm4s.http4s.ChatRoutes
 
 /**
  * Runs the http4s reference app: `sbt "examplesHttp/run [--host H] [--port N] [--fake]"`.

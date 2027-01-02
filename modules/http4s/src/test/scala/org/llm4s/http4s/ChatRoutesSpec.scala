@@ -1,10 +1,12 @@
-package org.llm4s.examples.http.http4s
+package org.llm4s.http4s
 
-import cats.effect.IO
+import cats.effect.{ Deferred, IO }
 import cats.effect.unsafe.implicits.global
+import fs2.Stream
 import org.http4s.{ MediaType, Method, Request, Response, ServerSentEvent, Status, Uri }
 import org.http4s.implicits.*
-import org.llm4s.effect.cats.{ AgentIO, LLMClientIO }
+import org.llm4s.agent.graph.{ RunConfig, ThreadId }
+import org.llm4s.effect.cats.{ AgentIO, AgentStreamItem, LLMClientIO }
 import org.llm4s.error.{
   AuthenticationError,
   CircuitOpenError,
@@ -12,7 +14,8 @@ import org.llm4s.error.{
   LLMError,
   NetworkError,
   RateLimitError,
-  TimeoutError
+  TimeoutError,
+  ValidationError
 }
 import org.llm4s.testkit.{ Reply, ScriptedLLMClient }
 import org.llm4s.toolapi.{ Schema, ToolBuilder, ToolRegistry }
@@ -28,7 +31,10 @@ import TestAgents.{ agentOver, Failing, Slow }
 class ChatRoutesSpec extends AnyFlatSpec with Matchers {
 
   private def post(agent: AgentIO[IO], path: String, body: String): Response[IO] =
-    new ChatRoutes(agent).routes.orNotFound
+    post(new ChatRoutes(agent), path, body)
+
+  private def post(routes: ChatRoutes, path: String, body: String): Response[IO] =
+    routes.routes.orNotFound
       .run(Request[IO](Method.POST, Uri.unsafeFromString(path)).withEntity(body))
       .unsafeRunSync()
 
@@ -122,9 +128,7 @@ class ChatRoutesSpec extends AnyFlatSpec with Matchers {
       .fold(e => fail(s"could not build the tool: $e"), identity)
     val client = ScriptedLLMClient.sequence(Reply.toolCall("clock", "{}", Some("call-1")), Reply.text("It is noon."))
     val agent = LLMClientIO[IO](client)
-      .agent("chat")(builder =>
-        Http4sChatServer.configureAgent(builder).withTools(ToolRegistry.of(Seq(clock)).toOption.get)
-      )
+      .agent("chat")(_.withStreaming().withTools(ToolRegistry.of(Seq(clock)).toOption.get))
       .unsafeRunSync()
     val received = events(post(agent, "/chat/stream", """{"message": "time?"}"""))
     received.head shouldBe ("tool_call" -> ujson.Obj("id" -> "call-1", "tool" -> "clock"))
@@ -165,5 +169,104 @@ class ChatRoutesSpec extends AnyFlatSpec with Matchers {
 
   "Another path" should "answer 404" in {
     post(agentOver(hello), "/nope", "{}").status shouldBe Status.NotFound
+  }
+
+  it should "answer 413 for a body over the limit, and 200 for one under it, without calling the model" in {
+    val client = ScriptedLLMClient.always(Reply.text("ok"))
+    val routes = new ChatRoutes(agentOver(client), maxBodyBytes = 64)
+    val under  = """{"message": "hi"}"""
+    post(routes, "/chat", under).status shouldBe Status.Ok
+    val over     = """{"message": """" + ("x" * 64) + """"}"""
+    val response = post(routes, "/chat", over)
+    response.status shouldBe Status.PayloadTooLarge
+    json(response)("error")("type").str shouldBe "PayloadTooLarge"
+    json(response)("error")("message").str should include("64")
+    post(routes, "/chat/stream", over).status shouldBe Status.PayloadTooLarge
+  }
+
+  it should "answer 413 for a body whose Content-Length alone is over the limit" in {
+    val routes = new ChatRoutes(agentOver(hello), maxBodyBytes = 64)
+    val request = Request[IO](Method.POST, uri"/chat")
+      .withEntity("""{"message": "hi"}""")
+      .putHeaders(org.http4s.headers.`Content-Length`(1000L))
+    routes.routes.orNotFound.run(request).unsafeRunSync().status shouldBe Status.PayloadTooLarge
+  }
+
+  it should "answer 413 for an over-limit body that arrives without a Content-Length" in {
+    val routes = new ChatRoutes(agentOver(hello), maxBodyBytes = 64)
+    val bytes  = ("""{"message": """" + ("x" * 200) + """"}""").getBytes(java.nio.charset.StandardCharsets.UTF_8)
+    val request = Request[IO](Method.POST, uri"/chat")
+      .withBodyStream(fs2.Stream.emits(bytes).covary[IO])
+    request.contentLength shouldBe None
+    routes.routes.orNotFound.run(request).unsafeRunSync().status shouldBe Status.PayloadTooLarge
+  }
+
+  it should "keep an internal error's text from the caller but give it to onError" in {
+    val seen = scala.collection.mutable.ListBuffer.empty[String]
+    val client = ScriptedLLMClient.always(
+      Reply.failure(ConfigurationError("Missing llm4s.credentials.openai.apiKey (OPENAI_API_KEY)"))
+    )
+    val routes   = new ChatRoutes(agentOver(client), onError = error => IO.delay(seen += error.message))
+    val response = post(routes, "/chat", """{"message": "hi"}""")
+    response.status shouldBe Status.InternalServerError
+    val body = json(response)("error")("message").str
+    body shouldBe "the server is misconfigured"
+    (body should not).include("apiKey")
+    seen.toList shouldBe List("Missing llm4s.credentials.openai.apiKey (OPENAI_API_KEY)")
+  }
+
+  it should "send a caller error's own text to the caller" in {
+    val response = post(agentOver(hello), "/chat", "not json")
+    response.status shouldBe Status.BadRequest
+    json(response)("error")("message").str should include("message")
+  }
+
+  it should "keep a provider's own 400 text from the caller, and give it to onError" in {
+    val seen         = scala.collection.mutable.ListBuffer.empty[String]
+    val providerText = "Invalid schema for function 'lookup_salary': http://10.0.3.7/v1"
+    val client = ScriptedLLMClient.always(
+      Reply.failure(ValidationError("request", providerText).withHttpStatus(400))
+    )
+    val routes   = new ChatRoutes(agentOver(client), onError = error => IO.delay(seen += error.message))
+    val response = post(routes, "/chat", """{"message": "hi"}""")
+    response.status shouldBe Status.BadRequest
+    val body = json(response)("error")("message").str
+    body shouldBe "the model provider rejected the request"
+    (body should not).include("10.0.3.7")
+    seen.toList shouldBe List(s"Invalid request: $providerText")
+    val streamed = events(post(routes, "/chat/stream", """{"message": "hi"}"""))
+    streamed.map(_._1) shouldBe Vector("error")
+    streamed.head._2("error")("message").str shouldBe "the model provider rejected the request"
+  }
+
+  it should "send the fixed sentence for a failed run's error event, and the error to onError" in {
+    val seen = scala.collection.mutable.ListBuffer.empty[String]
+    val client = ScriptedLLMClient.always(
+      Reply.failure(ConfigurationError("Missing llm4s.credentials.openai.apiKey (OPENAI_API_KEY)"))
+    )
+    val routes   = new ChatRoutes(agentOver(client), onError = error => IO.delay(seen += error.message))
+    val received = events(post(routes, "/chat/stream", """{"message": "hi"}"""))
+    val error    = received.collectFirst { case ("error", data) => data }.get
+    error("status").num shouldBe 500.0
+    error("error")("message").str shouldBe "the server is misconfigured"
+    seen.toList shouldBe List("Missing llm4s.credentials.openai.apiKey (OPENAI_API_KEY)")
+  }
+
+  it should "cancel the run when the client goes away mid-stream" in {
+    val finalised = new java.util.concurrent.atomic.AtomicBoolean(false)
+    // completed once the run is draining, so the test never races it with a sleep
+    val started = Deferred.unsafe[IO, Unit]
+    val agent = new TestAgents.Unsupported {
+      // A run that has started and never ends on its own, as a provider call that is still waiting is. The finaliser
+      // wraps the whole stream: on the second half alone, a cancel between `started` completing and that half being
+      // pulled would find no finaliser and the test would hang instead of failing.
+      override def stream(threadId: ThreadId, query: String, config: RunConfig): Stream[IO, AgentStreamItem] =
+        (Stream.eval(started.complete(()).void).drain ++ Stream.never[IO]).onFinalize(IO.delay(finalised.set(true)))
+    }
+    val response = post(new ChatRoutes(agent), "/chat/stream", """{"message": "hi"}""")
+    val draining = response.body.compile.drain.start.unsafeRunSync()
+    withClue("the run never started: ")(started.get.unsafeRunTimed(5.seconds) shouldBe Some(()))
+    draining.cancel.unsafeRunSync()
+    finalised.get shouldBe true
   }
 }

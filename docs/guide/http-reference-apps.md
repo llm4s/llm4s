@@ -192,8 +192,8 @@ val chatStream = ChatEndpoints.chatStream.serverLogicPure[IO] { body =>
 val routes = Http4sServerInterpreter[IO]().toRoutes(List(chat, chatStream) ++ docs)
 ```
 
-It is served on the http4s app's Ember server. The module uses Tapir 1.11.20 and http4s 0.23.30, both built
-on cats-effect 3.5 and binary compatible with the 3.7 the module resolves.
+It is served on the http4s app's Ember server. The module uses Tapir 1.11.20, built on cats-effect 3.5 and
+binary compatible with the 3.7 the module resolves, and http4s 0.23.35, built on 3.7.
 
 ### The OpenAPI documentation
 
@@ -348,22 +348,27 @@ error that failed the run, unwrapping the agent runtime's `GraphError.NodeFailed
 | a `CircuitOpenError`, and any other error that is `isRetryable` (network, provider 5xx) | `503`; an open circuit sends `Retry-After` (the time until the circuit lets a call through), a half-open one does not |
 | anything else | `502` |
 
-The http4s, Tapir and Play apps send the library's message, which can name the provider; a public service may want to
-log it and send less. The ZIO HTTP app answers from `llm4s-zio-http`, whose `HttpErrors` sends a fixed sentence for the
-status and hands the error itself to the routes' `onError` hook for the operator to log.
+In the Tapir and Play apps the message is the library's, which can name the provider; a public service may want to
+log it and send less. The http4s and ZIO HTTP apps serve the routes of the module that publishes them, whose
+`HttpErrors` keeps the error's own words for a body the routes could not read, sends a fixed sentence for anything a
+run raises, and hands the error to the `onError` callback ([http4s Routes](http4s-routes),
+[ZIO HTTP Routes](zio-http-routes)).
 
 ## Testing
 
-The tests need no API key and no network beyond the loopback. `ChatRoutesSpec` calls the routes in memory against a
-`ScriptedLLMClient` from [`llm4s-testkit`](testing-with-the-testkit): the JSON answer, the order of the streamed
-events, each error's status, and the stream's `error` event. `Http4sChatServerSpec` starts the server on an ephemeral
-port and calls it over real sockets, including the disconnect above. `ZioChatServerSpec` checks the ZIO HTTP app the same
-way - the routes it serves are `llm4s-zio-http`'s, tested in that module - and `TapirChatRoutesSpec` and `TapirChatServerSpec` the Tapir
+The tests need no API key and no network beyond the loopback. The routes themselves are tested with the module that
+publishes them: `ChatRoutesSpec` in `llm4s-http4s` calls them in memory against a `ScriptedLLMClient` from
+[`llm4s-testkit`](testing-with-the-testkit), checking the JSON answer, the order of the streamed events, each error's
+status, and the stream's `error` event, and `ChatRoutesSpec` in `llm4s-zio-http` checks the ZIO HTTP routes the same
+way. `Http4sChatServerSpec` starts this app's server on an ephemeral port and calls it over real sockets, including the
+disconnect above, `ZioChatServerSpec` checks the ZIO HTTP app the same way, and `TapirChatRoutesSpec` and
+`TapirChatServerSpec` the Tapir
 app. `ChatEndpointsSpec` checks the generated OpenAPI document: both endpoints, their schemas, every error status, and
 `Retry-After` on the `429` response.
 
 The Play app is tested with Play's test helpers. `ChatControllerSpec` sends `FakeRequest`s through `route` to an
-application built by `GuiceApplicationBuilder` with the agent overridden: the same checks as `ChatRoutesSpec`.
+application built by `GuiceApplicationBuilder` with the agent overridden, as the module's `ChatRoutesSpec` checks
+the routes.
 `PlayChatServerSpec` starts the app on Play's server on an ephemeral port, including the disconnect above, and
 `ChatModuleSpec` checks the wiring: the client from Play's configuration, the start that fails on a missing provider
 section, the blocking dispatcher, and the stop hook that closes the client. `PlayGuideSpec` checks that every line of
@@ -376,6 +381,7 @@ sbt examplesHttp/test
 ## What a real service adds
 
 These apps leave out authentication, rate limiting, conversation history (each request starts a new thread in the
-agent's in-memory store) and deployment. The ZIO HTTP app's routes do limit the request body - one megabyte by default,
-with request streaming on so that the server's own smaller limit does not answer first. See [Production Deployment](production-deployment) for
+agent's in-memory store) and deployment. They also leave out request size limits, except the http4s and ZIO HTTP
+apps, which serve their module's routes and so bound the body at one megabyte by default, the ZIO HTTP one with request
+streaming on so that the server's own smaller limit does not answer first. See [Production Deployment](production-deployment) for
 closing the client and the rest of running llm4s in production.
