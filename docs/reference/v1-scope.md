@@ -141,8 +141,8 @@ Every top-level package of the published modules, the module that ships it, and 
 | `javaapi.reactor` — Reactor for the Java facade (`Streams.toFlux`: a streamed reply as a `Flux<String>`), in a module of its own so `llm4s-java-api` does not bring `reactor-core` — **new** | `llm4s-reactor` (`modules/reactor`) | Experimental |
 | `spring` — Spring Boot auto-configuration (`Llm4sAutoConfiguration`, `Llm4sProperties`, `LLM4STemplate`, `LlmHealthIndicator`) — **new** | `llm4s-spring-boot-starter` (`modules/spring-boot-starter`) | Beta |
 | `springai` — Spring AI interop: `Llm4sChatModel` and `Llm4sEmbeddingModel` (an llm4s client as a Spring AI `ChatModel`, `StreamingChatModel` and `EmbeddingModel`), `SpringAiLlmClient` (a Spring AI `ChatModel` as an llm4s `LLMClient`) and `Llm4sSpringAiAutoConfiguration`; Spring AI is a provided dependency — **new** | `llm4s-spring-ai` (`modules/spring-ai`) | Experimental |
-| `effect.cats` — `LLMClientIO`, `AgentIO` (cats-effect 3, fs2) — **new** | `llm4s-effect` (`modules/llm4s-effect`) | Beta |
-| `zio` — `LLMClientZ`, `AgentZ` (ZIO 2, ZIO Streams) — **new** | `llm4s-zio` (`modules/llm4s-zio`) | Beta |
+| `effect.cats` — `LLMClientIO`, `AgentIO`, `ToolIO` (cats-effect 3, fs2) — **new** | `llm4s-effect` (`modules/llm4s-effect`) | Beta |
+| `zio` — `LLMClientZ`, `AgentZ`, `ToolZ` (ZIO 2, ZIO Streams) — **new** | `llm4s-zio` (`modules/llm4s-zio`) | Beta |
 | `kotlin` — coroutine API (`LLMClientKt`, `AgentKt`, `AgentStreamItem`); a separate Gradle build, not part of sbt or the MiMa baseline, published with each release at the release's version (no `_3` suffix; managed by `llm4s-bom`) — **new** <!-- tier-drift: ignore (a Gradle-built artifact, not an sbt project; see PublishedArtifacts.Gradle) --> | `llm4s-kotlin-api` (`modules/kotlin-api`) | Experimental |
 | `pekko` — `LLMClientPekko`, `AgentPekko` (Apache Pekko Streams) — **new** | `llm4s-pekko` (`modules/llm4s-pekko`) | Beta |
 | `ox` — `LLMClientOx` (`streamFlow`, `parComplete`, `raceProviders`), `RetrySchedule`, `LLMException` (direct style with Ox on JDK 21 virtual threads) — **new** | `llm4s-ox` (`modules/llm4s-ox`) | Experimental |

@@ -121,6 +121,44 @@ Cancellation is by thread interrupt, matching the llm4s core contract. `LLMClien
 methods all run the provider call on an interruptible blocking thread, so cancelling the fiber (or
 a timeout) interrupts the call instead of waiting for it to finish.
 
+## Effectful tools (`ToolIO`)
+
+`ToolIO` builds typed tools (using `SchemaOf` parameter validation and `ReadWriter` codecs just like `Tool.of`) whose
+handler returns `F[R]` (`IO[R]`). Handlers run on your cats-effect runtime through a `Dispatcher[F]`; when the agent run
+is cancelled or times out, the in-flight `IO` fiber is cancelled and its finalizers run before cancellation completes.
+Failed effects (`LLMException`, `Either[String, R]` via `ToolIO.either`, or other non-fatal errors) become tool errors
+that the model receives on its next turn:
+
+```scala
+import cats.effect.IO
+import org.llm4s.agent.Agent
+import org.llm4s.effect.cats.{ AgentIO, LLMException, ToolIO }
+import org.llm4s.llmconnect.LLMClient
+import org.llm4s.schema.SchemaOf
+import org.llm4s.toolapi.ToolRegistry
+import upickle.default.ReadWriter
+
+final case class WeatherArgs(city: String) derives SchemaOf, ReadWriter
+final case class Forecast(city: String, celsius: Double) derives ReadWriter
+
+def weatherAgent(client: LLMClient): IO[String] =
+  ToolIO
+    .resource[IO, WeatherArgs, Forecast]("get_weather", "Look up a city forecast") { args =>
+      IO.pure(Forecast(args.city, 21.0))
+    }
+    .use { tool =>
+      for {
+        registry <- IO.fromEither(ToolRegistry.of(Seq(tool)).left.map(LLMException(_)))
+        agent <- IO.fromEither(
+          Agent.builder("assistant", client).withTools(registry).build().left.map(LLMException(_))
+        )
+        result <- AgentIO[IO](agent).run("What is the weather in Oslo?")
+      } yield result.answer.getOrElse("")
+    }
+```
+
+If you already hold an implicit `Dispatcher[F]`, use `ToolIO.of` or `ToolIO.either` directly instead of `ToolIO.resource`.
+
 ## Error handling
 
 All `LLMError` values are raised as `LLMException` in the `F` error channel:

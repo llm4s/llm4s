@@ -120,6 +120,44 @@ Cancellation is by thread interrupt, matching the llm4s core contract. `LLMClien
 methods all run the provider call on an interruptible blocking thread, so cancelling the fiber (or
 a timeout) interrupts the call instead of waiting for it to finish.
 
+## Effectful tools (`ToolZ`)
+
+`ToolZ` builds typed tools (using `SchemaOf` parameter validation and `ReadWriter` codecs just like `Tool.of`) whose
+handler returns `ZIO[R, E, B]`. `ToolZ.of` captures the current ZIO `Runtime[R]`, preserving services in `R`, `FiberRef`
+context and ZIO thread pools. Interrupting the agent run interrupts the in-flight handler fiber and runs its finalizers;
+typed errors `E` (formatted via `ToolErrorRenderer[E]`, with built-in givens for `String`, `LLMError`, `Throwable` and
+`Nothing`) become tool errors that the model sees:
+
+```scala
+import org.llm4s.agent.Agent
+import org.llm4s.error.LLMError
+import org.llm4s.llmconnect.LLMClient
+import org.llm4s.schema.SchemaOf
+import org.llm4s.toolapi.ToolRegistry
+import org.llm4s.zio.{ AgentZ, ToolErrorRenderer, ToolZ }
+import upickle.default.ReadWriter
+import zio.ZIO
+
+final case class WeatherArgs(city: String) derives SchemaOf, ReadWriter
+final case class Forecast(city: String, celsius: Double) derives ReadWriter
+final case class LookupError(reason: String)
+
+given ToolErrorRenderer[LookupError] with {
+  def render(error: LookupError): String = error.reason
+}
+
+def weatherAgent(client: LLMClient): ZIO[Any, LLMError, String] =
+  for {
+    tool <- ToolZ.of[Any, LookupError, WeatherArgs, Forecast]("get_weather", "Look up a city forecast") { args =>
+      if (args.city.isEmpty) ZIO.fail(LookupError("city must not be empty"))
+      else ZIO.succeed(Forecast(args.city, 21.0))
+    }
+    registry <- ZIO.fromEither(ToolRegistry.of(Seq(tool)))
+    agent    <- ZIO.fromEither(Agent.builder("assistant", client).withTools(registry).build())
+    result   <- AgentZ(agent).run("What is the weather in Oslo?")
+  } yield result.answer.getOrElse("")
+```
+
 ## Serving an agent over HTTP
 
 [Serving an Agent over HTTP](http-reference-apps) includes a tested ZIO HTTP app over `AgentZ`: `POST /chat` answers

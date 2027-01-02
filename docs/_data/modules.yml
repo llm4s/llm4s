@@ -643,7 +643,7 @@ areas:
         other_tiers: []
         usage: "library"
         purpose: "cats-effect integration for LLM4S: the LLM client and agent calls as IO."
-        depends_on: ["llm4s-agent", "llm4s-core"]
+        depends_on: ["llm4s-agent", "llm4s-core", "llm4s-schema-derivation"]
         optional: []
         since: "0.5.0"
         released: true
@@ -676,7 +676,7 @@ areas:
         other_tiers: []
         usage: "library"
         purpose: "ZIO integration for LLM4S: ZIO wrappers for the LLM client and agent."
-        depends_on: ["llm4s-agent", "llm4s-core"]
+        depends_on: ["llm4s-agent", "llm4s-core", "llm4s-schema-derivation"]
         optional: []
         since: "0.5.0"
         released: true
