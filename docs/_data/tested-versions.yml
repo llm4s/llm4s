@@ -53,6 +53,10 @@ stacks:
     artifact: "llm4s-schema-iron"
     versions: ["3.3.2"]
     note: "Pinned: Iron 3.4 and later are built with Scala 3.9, whose TASTy the 3.7.1 compiler cannot read."
+  - name: "zio-schema"
+    artifact: "llm4s-zio-schema"
+    versions: ["1.6.6"]
+    note: "The version ZIO HTTP 3.2.0 brings; zio-schema 1.7 and later need a newer ZIO than 2.1.16."
   - name: "Kotlin"
     artifact: "llm4s-kotlin-api"
     versions: ["2.0.21"]

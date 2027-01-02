@@ -208,6 +208,10 @@ flags:
     paths:
       - modules/schema-iron/src/main/scala
     carryforward: true
+  zio-schema:
+    paths:
+      - modules/zio-schema/src/main/scala
+    carryforward: true
   prompt:
     paths:
       - modules/prompt/src/main/scala

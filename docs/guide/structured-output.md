@@ -7,7 +7,7 @@ parent: Calling Models
 nav_order: 106
 grand_parent: User Guide
 type: guide
-module: llm4s-core
+module: [llm4s-core, llm4s-zio-schema]
 ---
 
 # Structured Output with completeStructured
@@ -369,6 +369,84 @@ so the cost grows with the square of the reply's length: fine for structured out
 ```bash
 sbt "samples/runMain org.llm4s.samples.basic.StreamingStructuredOutputExample"
 ```
+
+## 11. Types with a zio-schema Schema
+
+A ZIO application often has a `zio.schema.Schema` for its domain types already. Add `llm4s-zio-schema`, and the same
+`Schema` describes the type to the model and reads the reply, for `completeStructuredOf` and for typed tools:
+
+```sbt
+libraryDependencies += "org.llm4s" %% "llm4s-zio-schema" % "{{ site.data.project.latest_release }}"
+```
+
+```scala
+import org.llm4s.llmconnect.LLMClient
+import org.llm4s.llmconnect.model.Conversation
+import org.llm4s.schema.{ completeStructuredOf, Tool }
+import org.llm4s.schema.zioschema.given
+import org.llm4s.toolapi.ToolFunction
+import org.llm4s.types.Result
+import zio.schema.{ DeriveSchema, Schema }
+import zio.schema.annotation.{ description, validate }
+import zio.schema.validation.Validation
+
+@description("A product review")
+case class Review(
+  @description("Short headline") @validate(Validation.minLength(1) && Validation.maxLength(80)) title: String,
+  @description("Stars") @validate(Validation.between(1, 5)) rating: Int,
+  @description("Topics") tags: List[String]
+)
+object Review { given Schema[Review] = DeriveSchema.gen }
+
+def review(client: LLMClient, conversation: Conversation): Result[Review] =
+  client.completeStructuredOf[Review](conversation)
+
+val publish: Result[ToolFunction[String]] =
+  Tool.of[Review, String]("publish_review", "Publishes a review")(r => Right(s"Published ${r.title}"))
+```
+
+The module brings zio-schema 1.6.6 and not its derivation: `DeriveSchema` is in `dev.zio:zio-schema-derivation`, which
+you have if you derive your schemas. The properties of the schema sent for `Review`:
+
+```json
+{
+  "title": {"type": "string", "description": "Short headline", "minLength": 1, "maxLength": 80},
+  "rating": {"type": "integer", "description": "Stars", "minimum": 1, "maximum": 5},
+  "tags": {"type": "array", "description": "Topics", "items": {"type": "string", "description": "string"}}
+}
+```
+
+A validation is checked again when the reply is read, so one that breaks it is a `Left(ValidationError)` naming the
+field and the bound (`$['rating']: 7 must be at least 1 and at most 5`), and a tool call that breaks it is an error the
+model sees and can correct.
+
+Records, enums, sums, options, collections and scalars get the JSON Schema, and the JSON, that
+[`derives SchemaOf, ReadWriter`](derived-schemas) gives the same type. It is not the JSON of zio-schema's own
+`JsonCodec`, which writes sums and decimals differently. An `Option` field the reply leaves out is read as `None`. A `null`
+for any other field, and a number an `Int` or `Long` cannot hold exactly, is an error. In addition:
+
+| In the `Schema` | For the model |
+|---|---|
+| `@description`, or Scaladoc where the derivation reads it | the description |
+| `@fieldName`, `@caseName`, `@discriminatorName` | the names written and read |
+| `@validate` with `minLength`, `maxLength`, `regex`, `greaterThan`, `lessThan`, `equalTo`, `between`, joined by `&&` | `minLength`, `maxLength`, `pattern`, `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum` |
+| `@transientField`, `@transientCase` | left out |
+| `transform`, `transformOrFail` | the type it is written as; a failure to read is reported |
+| `java.time` dates, times, instants and durations | ISO-8601 text |
+
+A `Schema` is a value, so what the model cannot be told is refused when the schema is built, not at compile time: the
+call returns a `Left` naming the type or the field, before anything is sent. That is a `Map`, an `Either`, a tuple, an
+`Option` directly inside an `Option`, a recursive type, a sealed trait nested in another, a sum under
+`@noDiscriminator` or with a field of the discriminator's name, a validation JSON Schema has no
+keyword for (such as a choice between two lengths, or a bound on a `BigDecimal`, which is written as a string), and
+`@caseName` on a case of a Scala 3 `enum`, which zio-schema 1.6.6 gives to every plain case of it: use a sealed trait
+there.
+
+`streamStructuredOf` (section 10) takes such a type too. Its partial values are read by the case class's own field names,
+so a field under `@fieldName` is only in the finished value.
+
+Import uPickle's `ReadWriter` by name next to these givens, not `upickle.default.*`, whose instances for `String` and
+the other scalars would be ambiguous with them.
 
 ## Related
 

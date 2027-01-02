@@ -127,6 +127,11 @@ as JSON and `POST /chat/stream` streams `AgentZ.stream` as server-sent events, w
 the run cancelled when the client disconnects. Run it with
 `sbt "examplesHttp/runMain org.llm4s.examples.http.ziohttp.ZioChatServerMain --fake"`.
 
+## Types with a zio-schema Schema
+
+A type that has a `zio.schema.Schema` needs no second description for structured output and typed tools: see
+[Types with a zio-schema Schema](structured-output#11-types-with-a-zio-schema-schema).
+
 ## Error handling
 
 `LLMError` flows naturally in the ZIO error channel:
