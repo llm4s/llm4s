@@ -110,6 +110,6 @@
     "workspaceRunner": {"base":"modules/workspace/workspaceRunner","deps":[["core","compile->compile"],["workspaceShared","compile->compile"]],"borrowed":[],"fp":{"compile":"897f08271e1cca2c","test":"c47d86a0ec367d6a"}},
     "workspaceSamples": {"base":"modules/workspace/workspaceSamples","deps":[["samples","compile->compile"],["workspaceClient","compile->compile"],["workspaceRunner","compile->compile"],["workspaceShared","compile->compile"]],"borrowed":[],"fp":{"compile":"71cce3729cb4628c","test":"c5e6f1fea45da86e"}},
     "workspaceShared": {"base":"modules/workspace/workspaceShared","deps":[],"borrowed":[],"fp":{"compile":"b5dd1e47359816df","test":"e004532efa09326f"}},
-    "zioHttp": {"base":"modules/zio-http","deps":[["agent","compile->compile"],["core","compile->compile"],["llm4sZio","compile->compile"],["testkit","test"]],"borrowed":[],"fp":{"compile":"74127cb994482cf7","test":"2d4d7b1b247c6ab8"}}
+    "zioHttp": {"base":"modules/zio-http","deps":[["agent","compile->compile"],["agentAgui","compile->compile"],["core","compile->compile"],["llm4sZio","compile->compile"],["testkit","test"]],"borrowed":[],"fp":{"compile":"74127cb994482cf7","test":"2d4d7b1b247c6ab8"}}
   }
 }

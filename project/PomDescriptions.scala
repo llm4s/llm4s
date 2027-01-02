@@ -39,7 +39,7 @@ object PomDescriptions {
     "llm4s-spiffe"            -> "SPIFFE Workload API identity tokens for llm4s workload identity.",
     "llm4s-vectorstore-skunk" -> "Non-blocking pgvector store for llm4s over Skunk.",
     "llm4s-zio-http" ->
-      "Mountable ZIO HTTP routes for a chat completion and a streamed one, with the HTTP status and Retry-After of every LLMError.",
+      "Mountable ZIO HTTP routes for a chat completion, a streamed one, and an agent run as AG-UI events with resume, with the HTTP status and Retry-After of every LLMError.",
     "llm4s-azure-identity" ->
       "Microsoft Entra ID for LLM4S's Azure OpenAI provider: keyless DefaultAzureCredential or any TokenCredential.",
     "llm4s-bedrock" ->

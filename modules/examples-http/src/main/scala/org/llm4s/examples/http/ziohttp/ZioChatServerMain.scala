@@ -1,7 +1,6 @@
 package org.llm4s.examples.http.ziohttp
 
 import org.llm4s.examples.http.ServerSettings
-import org.llm4s.zio.LLMClientZ
 import zio.*
 
 /**
@@ -20,14 +19,13 @@ object ZioChatServerMain extends ZIOAppDefault {
         case Left(message) => Console.printLine(message) *> exit(ExitCode(2))
         case Right(settings) =>
           for {
-            client <-
-              if (settings.fake) ZIO.succeed(LLMClientZ(ServerSettings.fakeClient))
-              else LLMClientZ.layer.build.map(_.get[LLMClientZ])
-            agent <- ZioChatServer.agent(client)
-            port  <- ZioChatServer.start(agent, settings.host, settings.port)
+            client <- if (settings.fake) ZIO.succeed(ServerSettings.fakeClient) else ZioChatServer.client
+            agent  <- ZioChatServer.agent(client)
+            port   <- ZioChatServer.start(agent, settings.host, settings.port)
             model = if (settings.fake) "the fake client (--fake)" else "the configured provider"
             _ <- Console.printLine(
-              s"Serving $model on http://${settings.host}:$port: POST /chat, POST /chat/stream. Ctrl-C to stop."
+              s"Serving $model on http://${settings.host}:$port: POST /chat, POST /chat/stream, POST /agent/run. " +
+                "Ctrl-C to stop."
             )
             _ <- ZIO.never
           } yield ()
