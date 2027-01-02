@@ -193,24 +193,32 @@ object MemoryFilter {
    * Combine two filters with AND logic.
    */
   final case class And(left: MemoryFilter, right: MemoryFilter) extends MemoryFilter {
+    // the whole chain of And, left to right, read without recursion: MemoryFilter.all over 10,000 filters is a chain
+    // 10,000 deep (#4685)
     def matches(memory: Memory): Boolean =
-      left.matches(memory) && right.matches(memory)
+      if (!left.isInstanceOf[And] && !right.isInstanceOf[And]) left.matches(memory) && right.matches(memory)
+      else MemoryFilter.operands(this, and = true).forall(_.matches(memory))
   }
 
   /**
    * Combine two filters with OR logic.
    */
   final case class Or(left: MemoryFilter, right: MemoryFilter) extends MemoryFilter {
+    // the whole chain of Or, left to right, read without recursion (#4685)
     def matches(memory: Memory): Boolean =
-      left.matches(memory) || right.matches(memory)
+      if (!left.isInstanceOf[Or] && !right.isInstanceOf[Or]) left.matches(memory) || right.matches(memory)
+      else MemoryFilter.operands(this, and = false).exists(_.matches(memory))
   }
 
   /**
    * Negate a filter.
    */
   final case class Not(filter: MemoryFilter) extends MemoryFilter {
-    def matches(memory: Memory): Boolean =
-      !filter.matches(memory)
+    // a run of Not, counted without recursion (#4685)
+    def matches(memory: Memory): Boolean = {
+      val (inner, nots) = MemoryFilter.unwrapped(this)
+      if (nots % 2 == 0) inner.matches(memory) else !inner.matches(memory)
+    }
   }
 
   /**
@@ -293,4 +301,95 @@ object MemoryFilter {
    */
   def any(filters: MemoryFilter*): MemoryFilter =
     filters.reduceOption(_ || _).getOrElse(None)
+
+  /**
+   * The operands of the chain of `And` (or of `Or`) at the top of `filter`, left to right, found with a list of the
+   * filters still to read, never by recursion (#4685).
+   */
+  private[memory] def operands(filter: MemoryFilter, and: Boolean): Vector[MemoryFilter] = {
+    val found   = Vector.newBuilder[MemoryFilter]
+    var pending = List(filter)
+    while (pending.nonEmpty) {
+      val next = pending.head
+      pending = pending.tail
+      next match {
+        case And(left, right) if and => pending = left :: right :: pending
+        case Or(left, right) if !and => pending = left :: right :: pending
+        case operand                 => found += operand
+      }
+    }
+    found.result()
+  }
+
+  /** The filter under a run of `Not`, and how many there are, counted without recursion. */
+  private[memory] def unwrapped(filter: MemoryFilter): (MemoryFilter, Int) = {
+    var inner = filter
+    var nots  = 0
+    while (inner.isInstanceOf[Not]) {
+      inner = inner.asInstanceOf[Not].filter
+      nots += 1
+    }
+    (inner, nots)
+  }
+
+  /** The filters in `filter` that are not `And`, `Or` or `Not`, left to right, found without recursion. */
+  private[memory] def leaves(filter: MemoryFilter): Vector[MemoryFilter] = {
+    val found   = Vector.newBuilder[MemoryFilter]
+    var pending = List(filter)
+    while (pending.nonEmpty) {
+      val next = pending.head
+      pending = pending.tail
+      next match {
+        case And(left, right) => pending = left :: right :: pending
+        case Or(left, right)  => pending = left :: right :: pending
+        case Not(inner)       => pending = inner :: pending
+        case leaf             => found += leaf
+      }
+    }
+    found.result()
+  }
+
+  /** The depth up to which [[balanced]] returns a filter as it is. */
+  private[memory] val BalancedDepth: Int = 64
+
+  /**
+   * `filter`, as deep as a store's recursive narrowing to SQL can take (#4685). A filter at most [[BalancedDepth]]
+   * deep is returned as it is; a deeper one has each chain of `And` (and of `Or`) rebuilt as a balanced tree of the
+   * same filters in the same order, and a `Not` of a `Not` dropped. Both match the same memories.
+   */
+  private[memory] def balanced(filter: MemoryFilter): MemoryFilter =
+    if (depth(filter) <= BalancedDepth) filter else rebalanced(filter)
+
+  private def depth(filter: MemoryFilter): Int = {
+    var deepest = 0
+    var pending = List(filter -> 1)
+    while (pending.nonEmpty) {
+      val (next, at) = pending.head
+      pending = pending.tail
+      deepest = math.max(deepest, at)
+      next match {
+        case And(left, right) => pending = (left -> (at + 1)) :: (right -> (at + 1)) :: pending
+        case Or(left, right)  => pending = (left -> (at + 1)) :: (right -> (at + 1)) :: pending
+        case Not(inner)       => pending = (inner -> (at + 1)) :: pending
+        case _                =>
+      }
+    }
+    deepest
+  }
+
+  private def rebalanced(filter: MemoryFilter): MemoryFilter = filter match {
+    case _: And => tree(operands(filter, and = true).map(rebalanced), And(_, _))
+    case _: Or  => tree(operands(filter, and = false).map(rebalanced), Or(_, _))
+    case _: Not =>
+      val (inner, nots) = unwrapped(filter)
+      if (nots % 2 == 0) rebalanced(inner) else Not(rebalanced(inner))
+    case leaf => leaf
+  }
+
+  private def tree(operands: Vector[MemoryFilter], join: (MemoryFilter, MemoryFilter) => MemoryFilter): MemoryFilter =
+    if (operands.size == 1) operands.head
+    else {
+      val (left, right) = operands.splitAt(operands.size / 2)
+      join(tree(left, join), tree(right, join))
+    }
 }

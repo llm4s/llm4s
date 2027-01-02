@@ -21,6 +21,10 @@ import scala.concurrent.duration.*
 class TraceEventSpec extends AnyFlatSpec with Matchers {
 
   private val fixedTimestamp = Instant.parse("2024-01-15T10:30:00Z")
+  // placement (#4416)
+  private val root           = TraceContext.rootFor("query")
+  private val placed         = TraceSpan(root.spanFor("rag.embedding"), Some(root), fixedTimestamp)
+  private val embeddingUsage = EmbeddingUsage(promptTokens = 10, totalTokens = 10)
 
   // ============ CompletionReceived ============
 
@@ -245,6 +249,43 @@ class TraceEventSpec extends AnyFlatSpec with Matchers {
     json("input_count").num shouldBe 5
     json("prompt_tokens").num shouldBe 500
     json("total_tokens").num shouldBe 500
+  }
+
+  // ============ Placement (#4416) ============
+
+  "An unplaced EmbeddingUsageRecorded, CostRecorded or RAGOperationCompleted" should "keep the JSON keys it had" in {
+    TraceEvent
+      .EmbeddingUsageRecorded(embeddingUsage, ModelName("m"), "query", 1, fixedTimestamp)
+      .toJson
+      .obj
+      .keySet shouldBe Set(
+      "event_type",
+      "timestamp",
+      "model",
+      "operation",
+      "input_count",
+      "prompt_tokens",
+      "total_tokens"
+    )
+    TraceEvent.CostRecorded(0.1, ModelName("m"), "query", 10, "embedding", fixedTimestamp).toJson.obj.keySet shouldBe
+      Set("event_type", "timestamp", "cost_usd", "model", "operation", "token_count", "cost_type")
+    TraceEvent.RAGOperationCompleted("answer", 5.millis, timestamp = fixedTimestamp).toJson.obj.keySet shouldBe
+      Set("event_type", "timestamp", "operation", "duration_ms")
+  }
+
+  "A placed EmbeddingUsageRecorded, CostRecorded or RAGOperationCompleted" should "carry its trace, span and parent" in {
+    val events: Seq[TraceEvent] = Seq(
+      TraceEvent.EmbeddingUsageRecorded(embeddingUsage, ModelName("m"), "query", 1, fixedTimestamp).withSpan(placed),
+      TraceEvent.CostRecorded(0.1, ModelName("m"), "query", 10, "embedding", fixedTimestamp).withSpan(placed),
+      TraceEvent.RAGOperationCompleted("answer", 5.millis, timestamp = fixedTimestamp).withSpan(placed)
+    )
+    events.foreach { event =>
+      val json = event.toJson
+      json("trace_id").str shouldBe root.traceId
+      json("span_id").str shouldBe placed.context.spanId
+      json("parent_span_id").str shouldBe root.spanId
+      event.span shouldBe Some(placed)
+    }
   }
 
   // ============ CostRecorded ============

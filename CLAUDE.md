@@ -90,8 +90,10 @@ llm4s/
 │   ├── rag-loader-api/        # llm4s-rag-loader-api: SourceConnector, DocumentSource; core only, what a connector depends on (published, experimental)
 │   ├── rag-loader-testkit/    # SourceConnectorContract: the suite every connector must pass (published, experimental)
 │   ├── rag-testkit/           # VectorStoreContract, KeywordIndexContract: the suites every store must pass (published)
+│   ├── vectorstore-chroma/    # ChromaVectorStore over Chroma REST API v2, via Llm4sHttpClient (published)
 │   ├── vectorstore-elasticsearch/ # ElasticsearchVectorStore and OpenSearchVectorStore over their REST APIs (published)
 │   ├── vectorstore-redis/     # RedisVectorStore over Redis Query Engine or valkey-search, via Jedis (published)
+│   ├── vectorstore-skunk/     # llm4s-vectorstore-skunk: SkunkVectorStore, non-blocking pgvector (published, experimental)
 │   ├── knowledgegraph/        # Knowledge graph model, storage, query (published)
 │   ├── memory/                # Agent memory: managers, in-memory + SQLite stores (published)
 │   ├── memory-postgres/       # Agent memory: Postgres/pgvector store (published)
@@ -150,6 +152,8 @@ llm4s/
 │   ├── spring-ai/             # Spring AI interop: llm4s as ChatModel/EmbeddingModel, a ChatModel as LLMClient (published, experimental)
 │   ├── quarkus/               # quarkus-llm4s: Quarkus extension, a separate Maven build (unpublished; not part of 1.0)
 │   ├── kotlin-api/            # Kotlin coroutine API: a separate Gradle build, published from 0.6.0
+│   │   ├── ktor/              # llm4s-ktor: Ktor 3 server plugin and SSE route helpers (published, experimental)
+│   │   └── ktor-sample/       # Sample Ktor app using llm4s-ktor (unpublished)
 │   ├── samples/               # Usage examples
 │   ├── examples-http/         # Reference apps serving an agent over HTTP: http4s, ZIO HTTP (unpublished)
 │   ├── deploy-service/        # /health, /llm-check and an example agent service (run queue, worker, SSE) + image (unpublished)

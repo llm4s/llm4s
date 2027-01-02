@@ -316,34 +316,46 @@ class StdioTransportImpl(
     // (#3077); a notification is logged.
     private def route(line: String): Unit = {
       logger.debugPayload(s"StdioTransport($name) received: ", line)
-      Try(ujson.read(line)) match {
-        case Failure(e) =>
-          logger.warn(
-            s"StdioTransport($name) ignoring a line that is not JSON (${e.getClass.getSimpleName}): " +
-              PayloadLog.preview(line)
-          )
-        case Success(json) =>
-          JsonRpcReplies.serverRequest(json) match {
-            case Some((id, method)) =>
-              logger.debug(s"StdioTransport($name) answering the server's request $method")
-              val answer = JsonRpcReplies.answerToServerRequest(id, method).render()
-              // Written off the reader thread: a server blocked writing stdout would never read its stdin.
-              val _ = Thread.ofVirtual().name(s"StdioTransport-$name-answer").start { () =>
-                write(answer).left.foreach(r => logger.debug(s"StdioTransport($name) could not answer the server: $r"))
-              }
-            case None =>
-              // A response to this client: no `method`, and the id as this client sent it, a string (#3071).
-              json.objOpt.filterNot(_.contains("method")).flatMap(_.get("id")).flatMap(_.strOpt) match {
-                case Some(id) =>
-                  Option(pending.remove(id)) match {
-                    case Some(future) => future.complete(line): Unit
-                    case None         => logger.warn(s"StdioTransport($name) received a reply to unknown request $id")
-                  }
-                case None =>
-                  logger.debugPayload(s"StdioTransport($name) received a notification or an unmatched message: ", line)
-              }
-          }
-      }
+      if (JsonRpcReplies.tooDeep(line)) {
+        // never decoded (#4687): the call it answers, if any, fails now rather than overflow its stack
+        logger.warn(s"StdioTransport($name) refusing a line: ${JsonRpcReplies.TooDeepReason}")
+        JsonRpcReplies
+          .responseIdOf(line)
+          .flatMap(id => Option(pending.remove(id)))
+          .foreach(_.completeExceptionally(new java.io.IOException(JsonRpcReplies.TooDeepReason)))
+      } else
+        Try(ujson.read(line)) match {
+          case Failure(e) =>
+            logger.warn(
+              s"StdioTransport($name) ignoring a line that is not JSON (${e.getClass.getSimpleName}): " +
+                PayloadLog.preview(line)
+            )
+          case Success(json) =>
+            JsonRpcReplies.serverRequest(json) match {
+              case Some((id, method)) =>
+                logger.debug(s"StdioTransport($name) answering the server's request $method")
+                val answer = JsonRpcReplies.answerToServerRequest(id, method).render()
+                // Written off the reader thread: a server blocked writing stdout would never read its stdin.
+                val _ = Thread.ofVirtual().name(s"StdioTransport-$name-answer").start { () =>
+                  write(answer).left
+                    .foreach(r => logger.debug(s"StdioTransport($name) could not answer the server: $r"))
+                }
+              case None =>
+                // A response to this client: no `method`, and the id as this client sent it, a string (#3071).
+                json.objOpt.filterNot(_.contains("method")).flatMap(_.get("id")).flatMap(_.strOpt) match {
+                  case Some(id) =>
+                    Option(pending.remove(id)) match {
+                      case Some(future) => future.complete(line): Unit
+                      case None         => logger.warn(s"StdioTransport($name) received a reply to unknown request $id")
+                    }
+                  case None =>
+                    logger.debugPayload(
+                      s"StdioTransport($name) received a notification or an unmatched message: ",
+                      line
+                    )
+                }
+            }
+        }
     }
 
     // Reads the server's stderr until it ends, for as long as the process lives: nothing else reads it while a request

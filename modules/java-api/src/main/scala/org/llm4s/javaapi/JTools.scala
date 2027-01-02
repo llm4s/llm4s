@@ -118,7 +118,8 @@ private[javaapi] object JTools {
             val f = d.toFloat
             if (f.isInfinite) Left(s"parameter '${p.name}': $d is not a number that fits a float")
             else Right(java.lang.Float.valueOf(f))
-          } else Right(java.lang.Double.valueOf(d))
+          } else if (!d.isFinite) Left(s"parameter '${p.name}': $d is not a finite double")
+          else Right(java.lang.Double.valueOf(d))
         }
     else if (Booleans.contains(c)) v.boolOpt.toRight(expected("a boolean")).map(java.lang.Boolean.valueOf)
     else

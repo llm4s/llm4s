@@ -27,7 +27,8 @@ or supply your own.
 
 `ModelRegistryService` (in `llm4s-core`, package `org.llm4s.model`) is an immutable snapshot of model metadata. The
 provider clients use it to find a model's context window and output limit, the request rules a model needs (which
-reasoning levels it takes, which parameters it rejects) and its prices, which give `Completion.estimatedCost`.
+reasoning levels it takes, which parameters it rejects) and its prices, which give `Completion.estimatedCost`. A client
+takes the price listed for its own provider, and the one for the bare model id if there is none.
 
 `LLMConnect.getClient` takes the registry as a `using` parameter, so an application builds one at its edge and passes
 it down:

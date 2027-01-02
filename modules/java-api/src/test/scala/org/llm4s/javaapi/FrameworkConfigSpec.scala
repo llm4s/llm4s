@@ -30,6 +30,22 @@ class FrameworkConfigSpec extends AnyFlatSpec with Matchers with LoneElement {
     FrameworkConfig.sections(p) shouldBe JList.of("main", "other")
   }
 
+  "providerProperty" should "read the same quoted section that client builds" in {
+    val p = props(
+      """llm4s.providers."local.test".provider""" -> "fixturechat",
+      """llm4s.providers."local.test".model"""    -> "fixture-model",
+      """llm4s.providers."local.test".api-key"""  -> "fixture-key",
+      "llm4s.providers.local.model"               -> "another-model"
+    )
+
+    FrameworkConfig.sections(p) shouldBe JList.of("local", "local.test")
+    FrameworkConfig.providerProperty(p, "local.test", "provider").get shouldBe "fixturechat"
+    FrameworkConfig.providerProperty(p, "local.test", "model").get shouldBe "fixture-model"
+    FrameworkConfig.providerProperty(p, "local.test", "baseUrl").isPresent shouldBe false
+    FrameworkConfig.problems(p).asScala.loneElement should startWith("llm4s.providers.local.provider is not set")
+    FrameworkConfig.client(p, "local.test", null).get().complete("hi").get() shouldBe FixtureChatClient.Reply
+  }
+
   "defaultSection" should "be the named section, else the only one, else empty" in {
     FrameworkConfig.defaultSection(props("llm4s.defaultProvider" -> " b ")).get shouldBe "b"
     FrameworkConfig.defaultSection(props(fixture: _*)).get shouldBe "main"
@@ -150,6 +166,7 @@ class FrameworkConfigSpec extends AnyFlatSpec with Matchers with LoneElement {
       List("llm4s", "http", "proxy", "nonProxyHosts")
     )
     FrameworkConfig.hoconPath("llm4s.health.probe") shouldBe None
+    FrameworkConfig.hoconPath("""llm4s.providers."unclosed.model""") shouldBe None
     FrameworkConfig.camel("plain") shouldBe "plain"
   }
 

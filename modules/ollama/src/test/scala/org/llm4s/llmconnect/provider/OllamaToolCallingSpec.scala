@@ -360,6 +360,36 @@ class OllamaToolCallingSpec extends AnyWordSpec with Matchers {
       }
     }
 
+    "refuse object arguments nested too deeply, Ollama's own form, never an overflow (#4687)" in {
+      // Ollama sends `arguments` as an object, native in the envelope, so the envelope parse is the boundary. Read,
+      // such arguments overflowed the stack of the next request, which sends the call back to the model.
+      val deep  = "{\"a\":" * 100000 + "1" + "}" * 100000
+      val reply = OllamaToolCallingSpec.reply("", call("get_weather", ujson.Str("DEEP"))).replace("\"DEEP\"", deep)
+      withOllama(reply) { (client, _) =>
+        val outcome = SmallStack.run(
+          ask(client).left.map(e => (e.getClass.getSimpleName, e.message)).map { completion =>
+            // what an agent does next: send the call back with its result
+            val messages = Seq(UserMessage("hi"), AssistantMessage(None, completion.toolCalls))
+            requestBody(Conversation(messages)).render().length
+          }
+        )
+        outcome match {
+          case Right(Left((kind, message))) =>
+            kind shouldBe "ProcessingError"
+            message should include("nested more than 512 levels deep")
+          case Right(Right(_)) => fail("expected a Left, got a completion")
+          case Left(thrown)    => fail(s"expected a Left, but the reply threw $thrown")
+        }
+      }
+    }
+
+    "read object arguments exactly as deep as the limit" in {
+      // the envelope adds five levels: the reply, its message, its tool_calls array, the call and its function
+      val atLimit = "{\"a\":" * (512 - 5) + "1" + "}" * (512 - 5)
+      val reply   = OllamaToolCallingSpec.reply("", call("get_weather", ujson.Str("DEEP"))).replace("\"DEEP\"", atLimit)
+      withOllama(reply)((client, _) => ask(client).toOption.get.toolCalls.head.arguments.obj.keySet shouldBe Set("a"))
+    }
+
     "read a call without arguments as an empty object" in {
       withOllama(reply("", ujson.Obj("function" -> ujson.Obj("name" -> "get_time")))) { (client, _) =>
         ask(client).toOption.get.toolCalls.head.arguments shouldBe ujson.Obj()
@@ -579,6 +609,19 @@ class OllamaToolCallingSpec extends AnyWordSpec with Matchers {
         CompletionOptions().withTools(Seq(weatherTool))
       )(chunks += _)
       (result, chunks.toList)
+    }
+
+    "end with an error at a line whose arguments are nested too deeply, never an overflow (#4687)" in {
+      val deep = "[" * 100000 + "]" * 100000
+      val lines =
+        ndjson(line("", Seq(call("get_weather", ujson.Str("DEEP")))), doneLine()).replace("\"DEEP\"", s"{\"a\":$deep}")
+      withOllama(lines) { (client, _) =>
+        SmallStack.run(stream(client)._1.left.map(_.message)) match {
+          case Right(Left(message)) => message should include("nested more than 512 levels deep")
+          case Right(Right(_))      => fail("expected a Left, got a completion")
+          case Left(thrown)         => fail(s"expected a Left, but the stream threw $thrown")
+        }
+      }
     }
 
     "read a whole tool call, with a synthesized id, and finish with `tool_calls`" in {

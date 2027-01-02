@@ -30,8 +30,8 @@ extension over the [Java API](java). Every snippet on this page is a file of the
 builds and tests against the extension on every pull request.
 
 **Status.** The extension is new ([#2280](https://github.com/llm4s/llm4s/issues/2280)) and **not published**: it is outside the 1.0 scope
-(publishing it with each release comes after 1.0), so build it from this repository as below. It is built and tested against **Quarkus 3.40.1**, in JVM mode only. A Dev UI
-card and native images are not there yet ([What is not supported](#what-is-not-supported)).
+(publishing it with each release comes after 1.0), so build it from this repository as below. It is built and tested
+against **Quarkus 3.40.1**, in JVM mode only.
 
 ## Run the sample
 
@@ -252,6 +252,18 @@ registry extension, or a `MeterRegistry` bean of your own, is added.
   `@Dependent` one would be made once per client.
 - The embedding client is not measured: `JEmbeddingClient` takes no `MetricsCollector`.
 
+## Try a prompt in Dev UI
+
+Run the application with `mvn quarkus:dev`. Open `http://localhost:8080/q/dev-ui/`, find the **llm4s** card and
+choose **Try a prompt**. Select a configured chat provider section, enter a prompt and select **Send prompt** to see
+the response. The picker shows the provider, model and default section. If Ollama Dev Services supplies the client,
+select `ollama-dev`.
+
+The form sends the prompt through the selected application's CDI chat client. Prompts go to the configured provider
+and may incur usual provider charges. If the provider fails, the form shows the error kind and the application logs a
+redacted warning with the section name and provider error message. The card is available in local dev mode on
+applications with Quarkus HTTP support ([#2725](https://github.com/llm4s/llm4s/issues/2725)).
+
 ## Testing
 
 `@QuarkusTest` starts the application with the extension's real client, pointed at a stub. The sample's `OllamaStub`
@@ -264,6 +276,17 @@ involved.
 To test code that uses the client without any HTTP, produce a fake: `FakeLlmClient.replying("...").client()` from
 `llm4s-java-api` ([Testing your code](java#testing-your-code)) is a `JLlmClient`, and a test producer of it replaces the
 extension's bean.
+
+### Quarkus compatibility
+
+The extension supports **Quarkus 3.40.1 through 3.40.2.1** in JVM mode. CI runs the extension's tests at both ends of
+the range. It also builds the sample with both platform BOM and Maven plugin versions, using the extension artifacts
+built against 3.40.1 in both cases. To check the sample on 3.40.2.1 locally, install the extension as shown above, then
+run this command from `modules/samples/quarkus-java`.
+
+```bash
+mvn -Dquarkus.platform.version=3.40.2.1 clean verify
+```
 
 ## Without the extension
 
@@ -279,8 +302,8 @@ The sample took that form before the extension; its last version is at commit
 - **Native image.** A native build (`-Dnative`) fails at once with a message: llm4s ships no GraalVM reachability
   metadata yet. That work is the spike in [#1463](https://github.com/llm4s/llm4s/issues/1463). Run the application on
   the JVM.
-- **Not yet in the extension** ([#2280](https://github.com/llm4s/llm4s/issues/2280),
-  [#2725](https://github.com/llm4s/llm4s/issues/2725)): a Dev UI card, tracing settings, and publication to Maven Central with an entry in `llm4s-bom`.
+- **Not yet in the extension** ([#2280](https://github.com/llm4s/llm4s/issues/2280)): tracing settings and publication
+  to Maven Central with an entry in `llm4s-bom`.
 - **The agent API from Java.** This page uses `JLlmClient` and `ConversationBuilder` only; the Java agent API is
   still changing.
 

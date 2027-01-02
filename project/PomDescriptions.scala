@@ -36,7 +36,8 @@ object PomDescriptions {
       "Built-in tools for LLM4S agents: core utilities, file system, HTTP, shell and web search.",
     "llm4s-anthropic" ->
       "Anthropic Claude chat provider for LLM4S, built on the Anthropic Java SDK.",
-    "llm4s-spiffe" -> "SPIFFE Workload API identity tokens for llm4s workload identity.",
+    "llm4s-spiffe"            -> "SPIFFE Workload API identity tokens for llm4s workload identity.",
+    "llm4s-vectorstore-skunk" -> "Non-blocking pgvector store for llm4s over Skunk.",
     "llm4s-zio-http" ->
       "Mountable ZIO HTTP routes for a chat completion and a streamed one, with the HTTP status and Retry-After of every LLMError.",
     "llm4s-azure-identity" ->
@@ -149,6 +150,8 @@ object PomDescriptions {
       "Tapir endpoints as LLM4S tools: each tool's parameter schema derived from its endpoint, called through sttp.",
     "llm4s-testkit" ->
       "Scriptable fake LLM client and recorded calls for testing applications built with LLM4S.",
+    "llm4s-vectorstore-chroma" ->
+      "Chroma vector store for LLM4S RAG: similarity search, metadata filters and batched upserts over the Chroma REST API v2.",
     "llm4s-vectorstore-elasticsearch" ->
       "Elasticsearch and OpenSearch vector stores for LLM4S RAG: kNN search (dense_vector, knn_vector), metadata filters and bulk upserts over the REST API.",
     "llm4s-vectorstore-redis" ->

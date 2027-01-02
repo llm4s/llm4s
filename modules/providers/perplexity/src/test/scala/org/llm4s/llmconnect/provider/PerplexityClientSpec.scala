@@ -184,6 +184,14 @@ class PerplexityClientSpec extends AnyWordSpec with Matchers:
       PerplexityClient.requestArguments(ujson.Str("not json")) shouldBe "{}"
       PerplexityClient.requestArguments(ujson.Arr(1)) shouldBe "{}"
     }
+
+    "send string arguments nested too deeply as {}, never parsed and rendered (#4687)" in {
+      // a streamed call whose arguments did not parse keeps the model's text; rendering it parsed overflowed the stack
+      val deep = "{\"a\":" * 100000 + "1" + "}" * 100000
+      org.llm4s.testutil.SmallStack.run(PerplexityClient.requestArguments(ujson.Str(deep))) shouldBe Right("{}")
+      val atLimit = "{\"a\":" * 512 + "1" + "}" * 512
+      PerplexityClient.requestArguments(ujson.Str(atLimit)) shouldBe atLimit
+    }
   }
 
   "the reply" should {
