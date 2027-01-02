@@ -602,7 +602,20 @@ jobs:
         run: |
           set -o pipefail
           sbt --client publishedSboms
-          sbt --client listPublishedArtifacts | sed 's/\x1b\[[0-9;?]*[A-Za-z]//g' | grep -E '^(artifact|stub) ' > target/published-artifacts.txt
+          # The client has hung here for nine minutes after the SBOMs were done, until the job's own limit stopped it
+          # (run 53071330618). The listing takes seconds, so it gets two minutes, then one more try; the stacks of the
+          # JVMs still running show where the sbt server was.
+          list_artifacts() { timeout -k 10 120 sbt --client listPublishedArtifacts > target/listing.txt; }
+          rc=0
+          list_artifacts || rc=$?
+          if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+            echo "::warning title=sbt client hung::listPublishedArtifacts gave no answer in two minutes; trying once more"
+            for pid in $(jps -q); do timeout 20 jstack "$pid" || true; done
+            rc=0
+            list_artifacts || rc=$?
+          fi
+          if [ "$rc" -ne 0 ]; then cat target/listing.txt; exit "$rc"; fi
+          sed 's/\x1b\[[0-9;?]*[A-Za-z]//g' target/listing.txt | grep -E '^(artifact|stub) ' > target/published-artifacts.txt
           scripts/test-check-sbom.sh
           scripts/test-osv-scan.sh
           scripts/check-sbom.sh target/sboms target/published-artifacts.txt
