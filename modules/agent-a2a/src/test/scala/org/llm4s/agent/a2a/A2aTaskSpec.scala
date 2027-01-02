@@ -2,9 +2,18 @@ package org.llm4s.agent.a2a
 
 import org.llm4s.agent.{ Agent, AgentFixture, CompletionFixture, FailingLLMClient, ScriptedLLMClient, SpecTools }
 import org.llm4s.agent.SpecTools.{ call, calling, Text }
-import org.llm4s.agent.graph.{ Principal, TenantId }
+import org.llm4s.agent.graph.{
+  ClaimRequest,
+  ForwardingCheckpointer,
+  GraphRuntime,
+  InMemoryCheckpointer,
+  Principal,
+  TenantId,
+  ThreadId
+}
 import org.llm4s.agent.graph.middleware.{ ApprovalMiddleware, GuardrailMiddleware }
 import org.llm4s.agent.graph.tool.{ AgentTool, ToolContent, ToolContext, ToolOutcome }
+import org.llm4s.agent.guardrails.InputGuardrail
 import org.llm4s.agent.guardrails.builtin.LengthCheck
 import org.llm4s.error.ValidationError
 import org.llm4s.llmconnect.model.{ ToolMessage, UserMessage }
@@ -467,4 +476,49 @@ class A2aTaskSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
     val _ = task(s.send(userMessage(Seq(text("four"))), tenant("new")))
     remembered(s, other, tenant("other")) shouldBe false
     remembered(s, next, tenant("acme")) shouldBe true
+  }
+
+  "A throw while a task starts or resumes" should "not leave a record that fills the server" in {
+    val throwing = new InputGuardrail:
+      val name = "throwing"
+      def validate(value: String) =
+        if value == "boom" then throw new LinkageError("the guardrail is broken") else Right(value)
+    val s = server(
+      AgentFixture.built(
+        Agent
+          .builder("assistant", ScriptedLLMClient.of(CompletionFixture.simple("fine")))
+          .withInputGuardrails(throwing)
+      ),
+      A2aOptions(maxTasks = 1)
+    )
+
+    a[LinkageError] should be thrownBy s.send(userMessage(Seq(text("boom")), Some("a")))
+    state(task(s.send(userMessage(Seq(text("ok")), Some("b"))))) shouldBe "TASK_STATE_COMPLETED"
+  }
+
+  it should "leave a resumed task waiting for input, so it can be answered again" in {
+    var broken = false
+    val store = new ForwardingCheckpointer(new InMemoryCheckpointer):
+      override def claim(threadId: ThreadId, request: ClaimRequest) =
+        if broken then throw new LinkageError("the store is broken") else super.claim(threadId, request)
+    val client = ScriptedLLMClient.of(calling(call("c1", "deploy", "prod")), CompletionFixture.simple("shipped"))
+    val s = server(
+      AgentFixture.built(
+        Agent
+          .builder("assistant", client)
+          .withToolSet(SpecTools.set(deploy))
+          .withMiddleware(new ApprovalMiddleware(request => Some(s"review ${request.call.id}")))
+          .withRuntime(new GraphRuntime(store))
+      )
+    )
+    val parked  = task(s.send(userMessage(Seq(text("deploy")), Some("c"))))
+    val id      = parked("id").str
+    val approve = answers(interrupts(parked).head("id").str -> ujson.Obj("decision" -> "approve"))
+    def answer  = s.send(userMessage(Seq(approve), Some("c"), Some(id)))
+
+    broken = true
+    a[LinkageError] should be thrownBy answer
+    state(s.rpcCall("GetTask", ujson.Obj("id" -> id))("result")) shouldBe "TASK_STATE_INPUT_REQUIRED"
+    broken = false
+    state(task(answer)) shouldBe "TASK_STATE_COMPLETED"
   }
