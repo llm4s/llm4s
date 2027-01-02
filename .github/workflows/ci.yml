@@ -2482,6 +2482,27 @@ jobs:
         working-directory: modules/quarkus
         run: mvn -B --no-transfer-progress install
 
+      # The image and model are large. Exercise the real Dev Service nightly and on demand, off the PR path (#2725).
+      - name: Test Quarkus Ollama Dev Services
+        if: >-
+          ${{ !cancelled() && steps.quarkus.outcome == 'success' &&
+          (github.event_name == 'schedule' ||
+          (github.event_name == 'workflow_dispatch' && (inputs.tier == 'all' || inputs.tier == 'ollama'))) }}
+        working-directory: modules/quarkus
+        run: |
+          tests=OllamaDevServicesTest,OllamaDevServicesTimeoutTest
+          mvn -B --no-transfer-progress -Dllm4s.test.ollama-dev-services=true \
+            -Dtest="$tests" -Dsurefire.failIfNoSpecifiedTests=false test
+          # Surefire also succeeds if the opt-in was lost and both tests were skipped.
+          python3 - "$tests" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          for name in sys.argv[1].split(","):
+              report = ET.parse(f"deployment/target/surefire-reports/TEST-org.llm4s.quarkus.test.{name}.xml").getroot()
+              if int(report.attrib["tests"]) == 0 or int(report.attrib["skipped"]) != 0:
+                  raise SystemExit(f"{name} did not run in full")
+          PY
+
       # The Quarkus sample (docs/guide/quarkus.md), on the extension just installed. Its @QuarkusTest runs the
       # extension's client against a stub Ollama server (#1468).
       - name: Build and test the Quarkus sample
