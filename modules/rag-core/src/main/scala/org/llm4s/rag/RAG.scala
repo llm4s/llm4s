@@ -126,6 +126,10 @@ final class RAG private (
   private lazy val questionCondenser: Option[QuestionCondenser] =
     tracer.fold(config.questionCondenser)(t => config.questionCondenser.map(_.withTracing(t)))
 
+  // The chunk contextualizer, traced (ChunkContextualizer.llm's calls tagged `rag.contextualize`) when there is a tracer
+  private lazy val chunkContextualizer: Option[ChunkContextualizer] =
+    tracer.fold(config.chunkContextualizer)(t => config.chunkContextualizer.map(_.withTracing(t)))
+
   // ========== Ingestion API ==========
 
   /**
@@ -218,7 +222,7 @@ final class RAG private (
     metadata: Map[String, String] = Map.empty
   ): Result[Int] =
     for {
-      chunks <- indexChunks(documentId, chunk(content), metadata)
+      chunks <- indexChunks(documentId, content, chunk(content), metadata)
       _      <- extractGraph(documentId, content)
     } yield chunks.size
 
@@ -251,7 +255,13 @@ final class RAG private (
     chunks: Seq[DocumentChunk],
     metadata: Map[String, String] = Map.empty
   ): Result[Seq[IndexedChunk]] =
-    RAG.sequentialIndices(chunks).flatMap(_ => indexChunks(documentId, chunks, metadata))
+    // no whole text: the chunks, in order, stand for the document their contexts are written from, each placed in it
+    RAG
+      .sequentialIndices(chunks)
+      .flatMap { _ =>
+        val (document, placed) = ChunkContextualizer.joined(chunks)
+        indexChunks(documentId, document, chunks, metadata, placed)
+      }
 
   // ========== Byte-Based Ingestion API ==========
 
@@ -1081,7 +1091,7 @@ final class RAG private (
     }
 
     val chunks = effectiveChunker.chunk(doc.content, effectiveConfig)
-    val result = indexChunks(doc.id, chunks, doc.metadata).flatMap(indexed =>
+    val result = indexChunks(doc.id, doc.content, chunks, doc.metadata).flatMap(indexed =>
       extractGraph(doc.id, doc.content).map(_ => indexed.size)
     )
 
@@ -2209,8 +2219,11 @@ final class RAG private (
 
   private def indexChunks(
     docId: String,
+    document: String,
     chunks: Seq[DocumentChunk],
-    metadata: Map[String, String]
+    metadata: Map[String, String],
+    // the chunks as the contextualizer reads them: offsets into `document` (#4674)
+    contextChunks: Seq[DocumentChunk] = Seq.empty
   ): Result[Seq[IndexedChunk]] = {
     // Replace, don't merge (#1318): the stores upsert by chunk id, so a document that now has fewer
     // chunks would otherwise keep its old tail and keep matching queries. Embed, read the previous
@@ -2221,12 +2234,22 @@ final class RAG private (
     val newIds = chunks.map(chunk => chunkId(docId, chunk.index))
 
     for {
-      _          <- plainIngestAllowed("ingest")
-      embeddings <- if (chunks.isEmpty) Right(Seq.empty[Array[Float]]) else embedBatch(chunks.map(_.content))
+      _ <- plainIngestAllowed("ingest")
+      contexts <- ChunkContextualizer.contexts(
+        chunkContextualizer,
+        document,
+        if (contextChunks.isEmpty) chunks else contextChunks
+      )
+      // what is embedded and keyword-indexed: each chunk after its context, when it has one (#4674)
+      searched = chunks.zip(contexts).map { case (chunk, context) =>
+        ChunkContextualizer.contextualized(context, chunk.content)
+      }
+      embeddings <- if (chunks.isEmpty) Right(Seq.empty[Array[Float]]) else embedBatch(searched)
       previous   <- storedVersion(docId)
-      recordMetadata = chunks.map { chunk =>
-        metadata ++ ChunkMetadata.toRecordMetadata(chunk.metadata) + ("docId" -> docId) +
+      recordMetadata = chunks.zip(contexts).map { case (chunk, context) =>
+        val base = metadata ++ ChunkMetadata.toRecordMetadata(chunk.metadata) + ("docId" -> docId) +
           ("chunkIndex"                                                       -> chunk.index.toString)
+        if (context.isEmpty) base else base + (ChunkContextualizer.ContextKey -> context)
       }
       vectorRecords = chunks.zip(embeddings).zip(recordMetadata).map { case ((chunk, embedding), meta) =>
         VectorRecord(
@@ -2236,8 +2259,8 @@ final class RAG private (
           metadata = meta
         )
       }
-      keywordDocs = chunks.zip(recordMetadata).map { case (chunk, meta) =>
-        KeywordDocument(id = chunkId(docId, chunk.index), content = chunk.content, metadata = meta)
+      keywordDocs = chunks.zip(searched).zip(recordMetadata).map { case ((chunk, text), meta) =>
+        KeywordDocument(id = chunkId(docId, chunk.index), content = text, metadata = meta)
       }
       _ <- replaceVersion(docId, previous, vectorRecords, keywordDocs, newIds)
     } yield chunks.zip(newIds).map { case (chunk, id) => IndexedChunk(id, chunk.index, chunk.content) }
@@ -2435,6 +2458,8 @@ final class RAG private (
     val candidates = if (reranker.isDefined) math.max(config.rerankTopK, pool) else pool
     meter
       .search(hybridSearcher.search(queryEmbedding, queryText, candidates, config.fusionStrategy, filter))
+      // a hit the keyword index returned holds the chunk's context too: the reranker and the caller see the chunk (#4674)
+      .map(_.map(hit => hit.copy(content = ChunkContextualizer.withoutContext(hit.content, hit.metadata))))
       .flatMap(rerankOrTake(queryText, _, pool, minScore, meter))
       .flatMap(diversified(_, topK))
   }
@@ -2768,7 +2793,7 @@ object RAG {
     resolveRerankerConfig: () => Result[Option[RerankProviderConfig]],
     existingSearcher: Option[HybridSearcher],
     cohereReranker: RerankProviderConfig => Reranker = defaultCohereReranker
-  ): Result[RAG] = ContextWindows.checked(config).flatMap { _ =>
+  ): Result[RAG] = ContextWindows.checked(config).flatMap(_ => ChunkContextualizer.checked(config)).flatMap { _ =>
     val chunker = createChunker(config, embeddingClient, embeddingModelConfig)
     // a test's searcher is the pipeline's to close, as before
     existingSearcher.fold(createBackend(config))(s => Right(Backend(s, () => s.close()))).flatMap { backend =>

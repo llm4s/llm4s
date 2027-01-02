@@ -17,7 +17,7 @@ class Arity11Spec extends AnyFlatSpec with Matchers {
     gained(maps, "org/llm4s/agent/Suspension", 7) shouldBe None
     gained(maps, "org/llm4s/vectorstore/PgKeywordIndex.Config", 9) shouldBe Some(1)
     gained(maps, "org/llm4s/mcp/MCPServerOptions", 10) shouldBe Some(1)
-    gained(maps, "org/llm4s/rag/RAGConfig", 34) shouldBe Some(1)
+    gained(maps, "org/llm4s/rag/RAGConfig", 34) shouldBe Some(2)
     gained(maps, "org/llm4s/mcp/MCPServerConfig", 6) shouldBe Some(1)
   }
 

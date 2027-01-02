@@ -113,7 +113,9 @@ final case class RAGConfig(
   // Extract each ingested document's entities and relations into the graph store; None = off (#2980)
   graphExtraction: Option[ExtractionConfig] = None,
   // Pick the results for variety as well as relevance: maximal marginal relevance (#4643)
-  diversification: Diversification = Diversification.Off
+  diversification: Diversification = Diversification.Off,
+  // A context written for each chunk at ingest, embedded and indexed with it; None = off (#4674)
+  chunkContextualizer: Option[ChunkContextualizer] = None
 ) {
 
   /**
@@ -123,6 +125,17 @@ final case class RAGConfig(
    */
   def withDiversification(diversification: Diversification): RAGConfig =
     copy(diversification = diversification)
+
+  /**
+   * Contextual retrieval (#4674): at ingest, each chunk gets a short context that places it in its document, written by
+   * `contextualizer` (`ChunkContextualizer.llm(client)` asks a model, one call per chunk). The context is embedded and
+   * keyword-indexed with the chunk and kept in its metadata under `ChunkContextualizer.ContextKey`; a search result's
+   * `content` stays the chunk. Off by default: it costs a model call for every chunk ingested. A failed call fails that
+   * document's ingest, and nothing of it is stored. The build refuses it on a pipeline with a search index, whose ingest
+   * does not run it.
+   */
+  def withChunkContextualizer(contextualizer: ChunkContextualizer): RAGConfig =
+    copy(chunkContextualizer = Some(contextualizer))
 
   /**
    * How the retrieved chunks become the answer's prompt (#3024): which near-duplicates are dropped, the prompt's token

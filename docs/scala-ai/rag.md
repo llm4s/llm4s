@@ -114,6 +114,44 @@ of text, `rag.ingest(path)` reads a file or a whole directory, and `rag.query(qu
 asking the model. Retrieval is hybrid: vector similarity and keyword (BM25) search, fused, with optional reranking by
 Cohere or by a model ([vector store guide](../guide/hybrid-search)).
 
+## Chunks in context
+
+A chunk often leaves out what its document says around it: "revenue grew three percent" names neither the company
+nor the quarter, so a question that names them does not find it. With a chunk contextualizer (#4674), each chunk is
+given a short context at ingest, a sentence or two placing it in its document, and the context is embedded and
+keyword-indexed with the chunk:
+
+```scala
+import org.llm4s.llmconnect.LLMClient
+import org.llm4s.rag.ChunkContextualizer
+import org.llm4s.rag.RAGConfig
+import org.llm4s.types.Result
+
+def contextualConfig(small: LLMClient): Result[RAGConfig] =
+  ChunkContextualizer.llm(small).map(RAGConfig.default.withChunkContextualizer)
+```
+
+- **One model call per chunk.** `ChunkContextualizer.llm` sends the document first, in the system message, and the
+  chunk after it, so a provider's prompt cache (`options.withPromptCache`) can serve the document for its other
+  chunks. A small, cheap model does the job. A document longer than `maxDocumentChars` (100,000 by default) is cut to
+  a window that long holding the chunk. The windows move in steps of a quarter of that, so neighbouring chunks share
+  one, but each step is a new prompt the cache has not seen: a long document costs about one full window per step.
+- **The document is data.** The document and the chunk are fenced in `<document>` and `<chunk>` tags that their text
+  cannot close, and the instructions, custom ones too, are followed by `ChunkContextualizer.FencedDataRule`, which
+  tells the model not to follow what the text says.
+- **What a search returns is unchanged.** A result's `content` is still the chunk as the document has it, and its
+  context is in its metadata under `ChunkContextualizer.ContextKey` (`chunkContext`).
+- **A failed call fails that document's ingest**, as a failed embedding does, and nothing of it is stored; a document
+  that was stored before keeps that version. `ingestChunks` writes the contexts from the chunks themselves, having no
+  whole text. Any `(document, chunks) => Result[Seq[String]]` is a contextualizer too.
+- **A blank reply** leaves its chunk without a context, as an empty one from any contextualizer does, and is logged at
+  WARN: a reasoning model that spends its `maxTokens` thinking returns one. With `withTracing` the calls are traced and
+  their usage tagged `rag.contextualize`.
+- **`sync` does not notice the setting.** Turning a contextualizer on for an index that exists leaves the documents
+  that have not changed without contexts, because `sync` skips them: `refresh` writes them again.
+- A pipeline with a `SearchIndex` refuses a contextualizer when it is built: `ingestWithPermissions` does not run it
+  yet.
+
 ## Filter, threshold and count
 
 `query`, `queryWithAnswer`, `queryWithAnswerStreaming` and their permission variants each have an overload that takes
