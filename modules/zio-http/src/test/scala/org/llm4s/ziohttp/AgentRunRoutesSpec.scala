@@ -2,7 +2,7 @@ package org.llm4s.ziohttp
 
 import org.llm4s.agent.Agent
 import org.llm4s.agent.agui.{ AguiInput, AguiOptions, AguiScope }
-import org.llm4s.error.{ LLMError, ValidationError }
+import org.llm4s.error.ValidationError
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model.{ Completion, CompletionOptions, Conversation, StreamedChunk }
 import org.llm4s.testkit.{ Reply, ScriptedLLMClient }
@@ -12,6 +12,7 @@ import zio.http.{ Body, Request, Response, Status }
 import zio.test.*
 
 import java.util.concurrent.{ CountDownLatch, TimeUnit }
+import java.util.concurrent.locks.LockSupport
 import scala.concurrent.duration.*
 
 /**
@@ -56,8 +57,12 @@ object AgentRunRoutesSpec extends ZIOSpecDefault {
       onChunk: StreamedChunk => Unit
     ): Result[Completion] = {
       started.countDown()
-      // A sleep that ends early was interrupted, which is the cancellation the route's client going away causes.
-      val interrupted = scala.util.Try(Thread.sleep(StallingClient.WaitMillis)).isFailure
+      // Park until the run is cancelled, which interrupts this thread: the flag is what says so, since `Try` does not
+      // catch an `InterruptedException` and this repository lints try and catch out of its sources.
+      val deadline = System.nanoTime() + StallingClient.WaitNanos
+      while (!Thread.currentThread().isInterrupted && System.nanoTime() < deadline)
+        LockSupport.parkNanos(10.millis.toNanos)
+      val interrupted = Thread.currentThread().isInterrupted
       if (interrupted) cancelled.countDown()
       Left(ValidationError("stalled", if (interrupted) "the run was cancelled" else "the run was not cancelled"))
     }
@@ -66,7 +71,7 @@ object AgentRunRoutesSpec extends ZIOSpecDefault {
   private object StallingClient {
 
     /** Longer than any test waits: only an interrupt ends the call. */
-    val WaitMillis: Long = 60000L
+    val WaitNanos: Long = 60.seconds.toNanos
   }
 
   /** A streaming agent over `client`, as `AgentRunRoutes` takes one. */
@@ -107,7 +112,7 @@ object AgentRunRoutesSpec extends ZIOSpecDefault {
     agent: Agent,
     body: String,
     maxBodyBytes: Long = ChatRoutes.DefaultMaxBodyBytes,
-    beforeRun: (Request, AguiInput) => ZIO[Any, LLMError, Unit] = AgentRunRoutes.NoCheck
+    beforeRun: (Request, AguiInput) => ZIO[Any, Response, Unit] = AgentRunRoutes.NoCheck
   ): Task[Answer] =
     ZIO.scoped {
       new AgentRunRoutes(agent, _ => AguiScope.Unscoped, beforeRun, maxBodyBytes = maxBodyBytes).routes
@@ -140,16 +145,17 @@ object AgentRunRoutesSpec extends ZIOSpecDefault {
           answer.body.contains("llm4s:")
         )
       },
-      test("refuses a run the before-run hook rejects, with a status and no run started") {
+      test("answers the before-run hook's own refusal, with no run started") {
         val client = hello
         val agent  = agentOf(client)
-        val hook: (Request, AguiInput) => ZIO[Any, LLMError, Unit] =
-          (_, _) => ZIO.fail(ValidationError("threadId", "the caller does not own this thread"))
+        // A service refuses a thread the caller does not own with a status of its own choosing, not with a status the
+        // provider error table would pick.
+        val hook: (Request, AguiInput) => ZIO[Any, Response, Unit] =
+          (_, _) => ZIO.succeed(Response.status(Status.Forbidden))
         for {
           answer <- post(agent, input("Hi"), beforeRun = hook)
         } yield assertTrue(
-          answer.response.status == Status.BadRequest,
-          answer.body.contains("the caller does not own this thread"),
+          answer.response.status == Status.Forbidden,
           answer.types.isEmpty,
           client.callCount == 0
         )
@@ -170,19 +176,21 @@ object AgentRunRoutesSpec extends ZIOSpecDefault {
         for {
           outcome <- ZIO.scoped {
             for {
-              response <- new AgentRunRoutes(agent, _ => AguiScope.Unscoped).routes
+              response <- new AgentRunRoutes(agent, _ => AguiScope.Unscoped, AgentRunRoutes.NoCheck).routes
                 .runZIO(Request.post("/agent/run", Body.fromString(input("Hi"))))
               fiber   <- response.body.asStream.runDrain.fork
               running <- ZIO.attemptBlocking(started.await(10, TimeUnit.SECONDS))
               stopped <- fiber.interrupt.timeout(Duration.fromScala(10.seconds))
-            } yield (running, stopped)
+              sawStop <- ZIO.attemptBlocking(cancelled.await(10, TimeUnit.SECONDS))
+            } yield (running, stopped, sawStop)
           }
         } yield assertTrue(
           outcome._1,
           // The interrupt returns only once the response stream's scope has closed, which waits for the run: a run
-          // left behind would keep this from completing. Whether the provider call's own thread is interrupted is the
-          // agent runtime's business, not the route's.
-          outcome._2.isDefined
+          // left behind would keep this from completing.
+          outcome._2.isDefined,
+          // And the run's own model call was interrupted, not merely abandoned.
+          outcome._3
         )
       } @@ TestAspect.withLiveClock,
       test("returns when a client that stopped reading goes away mid-reply") {
@@ -213,7 +221,7 @@ object AgentRunRoutesSpec extends ZIOSpecDefault {
             scopes.add(System.identityHashCode(request))
             AguiScope.Unscoped
           },
-          (request, _) => ZIO.succeed(hooks.add(System.identityHashCode(request)))
+          (request, _) => ZIO.succeed { hooks.add(System.identityHashCode(request)); Response.status(Status.Ok) }
         ).routes
         def run =
           ZIO.scoped(routes.runZIO(Request.post("/agent/run", Body.fromString(input("Hi")))).flatMap(_.body.asString))
@@ -221,25 +229,6 @@ object AgentRunRoutesSpec extends ZIOSpecDefault {
           _ <- run
           _ <- run
         } yield assertTrue(scopes.size == 2, hooks.size == 2)
-      },
-      test("refuses a run the pre-run hook refuses, with no run started") {
-        val agent = agentOf(hello)
-        val routes = new AgentRunRoutes(
-          agent,
-          _ => AguiScope.Unscoped,
-          (_, _) => ZIO.fail(ValidationError("thread", "the caller does not own this thread"))
-        ).routes
-        for {
-          answer <- ZIO.scoped(
-            routes
-              .runZIO(Request.post("/agent/run", Body.fromString(input("Hi"))))
-              .flatMap(response => response.body.asString.map(Answer(response, _)))
-          )
-        } yield assertTrue(
-          answer.response.status == Status.BadRequest,
-          !answer.body.contains("RUN_STARTED"),
-          answer.body.contains("the caller does not own this thread")
-        )
       },
       test("refuses a body over maxBodyBytes with a 413") {
         val agent = agentOf(hello)

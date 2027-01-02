@@ -60,10 +60,11 @@ object ZioChatServer {
         Server
           .install(
             Routes.fromIterable(
-              new ChatRoutes(AgentZ(agent), heartbeat).routes.routes ++ new AgentRunRoutes(
-                agent,
-                _ => AguiScope.Unscoped
-              ).routes.routes
+              new ChatRoutes(AgentZ(agent), heartbeat).routes.routes ++
+                // The reference app authenticates nobody and has no tenants, so it checks nothing before a run. A real
+                // service passes a check here instead: `beforeRun` has no default so that forgetting one is a compile
+                // error, and a refusal is the `Response` the hook fails with, such as a 403 for another caller's thread.
+                new AgentRunRoutes(agent, _ => AguiScope.Unscoped, AgentRunRoutes.NoCheck).routes.routes
             )
           )
           .provideEnvironment(server)

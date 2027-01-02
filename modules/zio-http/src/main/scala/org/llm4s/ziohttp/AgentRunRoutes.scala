@@ -34,7 +34,9 @@ import java.nio.charset.StandardCharsets
  * @param agent        the agent a run runs on
  * @param scopeOf      whose run it is, per request; `_ => AguiScope.Unscoped` for a server with no tenants
  * @param beforeRun    what the server checks or records before a run starts, given the request and the parsed input;
- *                     its error is answered as a refused request, with no run started
+ *                     fail with the `Response` to answer - a `403` for a thread the caller does not own - and no run
+ *                     starts. It has no default on purpose: a forgotten ownership check would be silent, so a service
+ *                     with nothing to check passes [[AgentRunRoutes.NoCheck]] and says so
  * @param options      how the run is shown to the client; `AguiOptions.default` unless the service chooses more
  * @param heartbeat    how often an idle stream sends a comment
  * @param maxBodyBytes the largest request body the routes read
@@ -43,7 +45,7 @@ import java.nio.charset.StandardCharsets
 final class AgentRunRoutes(
   agent: Agent,
   scopeOf: Request => AguiScope,
-  beforeRun: (Request, AguiInput) => ZIO[Any, LLMError, Unit] = AgentRunRoutes.NoCheck,
+  beforeRun: (Request, AguiInput) => ZIO[Any, Response, Unit],
   options: AguiOptions = AguiOptions.default,
   heartbeat: Duration = ChatRoutes.DefaultHeartbeat,
   maxBodyBytes: Long = ChatRoutes.DefaultMaxBodyBytes
@@ -57,10 +59,10 @@ final class AgentRunRoutes(
           AguiInput.parse(text) match {
             case Left(error)  => ZIO.succeed(failed(error))
             case Right(input) =>
-              // The hook runs before anything is started, so its refusal is a status like a refused body's, not a
-              // RUN_ERROR: no run has begun to report on.
+              // The hook runs before anything is started, so its refusal is a status of the service's choosing, not a
+              // RUN_ERROR: no run has begun to report on. The response it fails with is sent as it is.
               beforeRun(request, input).foldZIO(
-                error => ZIO.succeed(failed(error)),
+                refusal => ZIO.succeed(refusal),
                 _ =>
                   ZIO.succeed(
                     Response(
@@ -123,5 +125,11 @@ final class AgentRunRoutes(
 @Experimental
 object AgentRunRoutes:
 
-  /** The hook a service that checks nothing passes: every request is let through. */
-  private[ziohttp] val NoCheck: (Request, AguiInput) => ZIO[Any, LLMError, Unit] = (_, _) => ZIO.unit
+  /**
+   * The hook a service with nothing to check passes: every request is let through.
+   *
+   * A service with tenants or with threads of its own passes a real check instead, and this value is how it says it
+   * has none: `beforeRun` has no default, so forgetting the check is a compile error rather than a run in the shared
+   * space. The reference app uses this value, because it authenticates nobody.
+   */
+  val NoCheck: (Request, AguiInput) => ZIO[Any, Response, Unit] = (_, _) => ZIO.unit

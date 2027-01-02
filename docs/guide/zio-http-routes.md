@@ -144,8 +144,9 @@ import zio.http.Server
 for {
   // agent: an org.llm4s.agent.Agent, built with Agent.builder as anywhere else
   // The scope is the caller's, taken per request: AguiScope.Unscoped for a server with no tenants,
-  // AguiScope.Tenant(tenantId, principal) otherwise. AguiScope has no default, so a forgotten tenant is a compile error.
-  _ <- Server.serve(new AgentRunRoutes(agent, _ => AguiScope.Unscoped).routes)
+  // AguiScope.Tenant(tenantId, principal) otherwise. Neither it nor the hook has a default, so a forgotten tenant or
+  // a forgotten ownership check is a compile error; AgentRunRoutes.NoCheck is how a server says it checks nothing.
+  _ <- Server.serve(new AgentRunRoutes(agent, _ => AguiScope.Unscoped, AgentRunRoutes.NoCheck).routes)
 } yield ()
 ```
 
@@ -160,19 +161,27 @@ the run to end, so no thread of it outlives the request.
 The routes do not authenticate anyone, and AG-UI's own rule applies: the server checks that the caller owns the thread
 before a run continues it. Mount these behind the same middleware as the chat routes, take the caller's
 `AguiScope.Tenant` in `scopeOf`, and check ownership in `beforeRun`, which is given the request and the parsed input
-before anything runs; an error from it is answered as a refused request, with no run started:
+before anything runs. The hook fails with the `Response` to answer, so the service chooses the status: a `403` for a
+thread this caller does not own, a `401` for no session, a `404` for a thread its store does not hold. No run starts,
+and the response is sent as it is:
 
 ```scala
 import org.llm4s.agent.agui.AguiScope
 import org.llm4s.ziohttp.AgentRunRoutes
+import zio.ZIO
+import zio.http.{ Response, Status }
 
 new AgentRunRoutes(
   agent,
   // Whose run it is, per request: AguiScope.Tenant(TenantId(...), Principal(...)) when the service has tenants.
   scopeOf = request => AguiScope.Unscoped,
-  // Before anything runs, with the request and the parsed input: refuse a thread this caller does not own.
+  // Before anything runs, with the request and the parsed input: refuse a thread this caller does not own, with the
+  // status the caller should see. A service with nothing to check passes AgentRunRoutes.NoCheck instead.
   beforeRun = (request, input) =>
-    if input.threadId == threadId then zio.ZIO.unit
-    else zio.ZIO.fail(org.llm4s.error.ValidationError("thread", "the caller does not own this thread"))
+    if input.threadId == threadId then ZIO.unit else ZIO.succeed(Response.status(Status.Forbidden))
 )
 ```
+
+`NoCheck` is how a server that has nothing to check says so. It is a named value rather than a default because a
+forgotten ownership check would otherwise be silent: two callers sending the same thread id would see each other's
+messages.
