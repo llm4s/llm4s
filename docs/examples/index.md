@@ -129,6 +129,18 @@ must give and `[name]` one you may.
 
 ## Beyond the samples
 
+### Full-stack chat with Laminar
+
+**Files:** [`examples/chat-laminar`](https://github.com/llm4s/llm4s/tree/main/examples/chat-laminar)
+
+A Scala.js [Laminar](https://laminar.dev) chat page and an http4s backend sharing their message types. The reply
+streams in as it is generated, tool calls appear as they happen, and follow-up messages continue the conversation.
+It runs offline with a scripted model, or with Ollama. It is its own sbt build, so run it from its directory:
+
+```bash
+sbt ui/fastLinkJS server/run
+```
+
 ### Jupyter Notebooks
 
 **Files:** [`modules/samples/notebooks`](https://github.com/llm4s/llm4s/tree/main/modules/samples/notebooks)
