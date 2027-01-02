@@ -153,10 +153,22 @@ class TikaPdfLimitsSpec extends AnyFlatSpec with Matchers {
 
   it should "stop while the page is read, before the page's text is written (#4422)" in {
     // a writer with no limit: only the stripper's own count can stop it, before it keeps the next glyph
+    val meters = new PdfMeters(PdfLimits.forFile(0))
     Using.resource(Loader.loadPDF(actualText("b" * 100, repeats = 20))) { doc =>
       an[BoundedText.Full] should be thrownBy
-        new BoundedTextStripper(maxGlyphsPerPage = 1000, maxChars = 500).writeText(doc, new java.io.StringWriter)
+        new BoundedTextStripper(maxGlyphsPerPage = 1000, maxChars = 500, meters)
+          .writeText(doc, new java.io.StringWriter)
     }
+  }
+
+  it should "be refused by the text of one page, before the whole document's limit (#4422)" in {
+    // at most 10 glyphs a page, so at most 200 characters: 3 glyphs carry 300, well within the document's 10,000
+    val error = failure(TikaDocumentExtractor.extractPDF(actualText("b" * 100, repeats = 3), "actual.pdf", 10000, 10))
+    error.operation shouldBe "pdf-page-too-dense"
+    error.message should include("page 1 has over 200 characters of text")
+    TikaDocumentExtractor
+      .extractPDF(actualText("b" * 100, repeats = 2), "actual.pdf", 10000, 10)
+      .map(_.count(_ == 'b')) shouldBe Right(200)
   }
 
   "BoundedText" should "keep text up to its limit and fail the write that would pass it" in {

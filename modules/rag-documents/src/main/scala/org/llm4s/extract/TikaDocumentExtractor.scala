@@ -1,7 +1,9 @@
 package org.llm4s.extract
 
-import org.apache.pdfbox.Loader
+import org.apache.pdfbox.contentstream.operator.Operator
+import org.apache.pdfbox.cos.{ COSBase, COSDictionary, COSName }
 import org.apache.pdfbox.pdmodel.PDPage
+import org.apache.pdfbox.pdmodel.graphics.form.{ PDFormXObject, PDTransparencyGroup }
 import org.apache.pdfbox.text.{ PDFTextStripper, TextPosition }
 import org.apache.poi.xwpf.usermodel.XWPFDocument
 import org.apache.tika.Tika
@@ -30,7 +32,8 @@ import scala.util.{ Failure, Success, Try, Using }
  * the `tika-core` version `llm4s-rag-documents` uses): Tika finds a parser module on the classpath. Without one, such a format
  * is a `ProcessingError` whose `operation` is `unsupported-format` and whose message names the format and the module
  * to add. Text over 50 million characters is an error (`extracted-text-too-long`), never silently truncated, and so is
- * a PDF page that draws more than [[MaxPdfGlyphsPerPage]] characters (`pdf-page-too-dense`).
+ * a PDF page that draws more than [[MaxPdfGlyphsPerPage]] characters (`pdf-page-too-dense`), or a PDF that unpacks to
+ * far more than its size explains (`pdf-unpacks-too-large`).
  *
  * This object is the single Tika/PDFBox/POI entry point in the library. It replaces both
  * `org.llm4s.extract.TikaDocumentExtractor` and
@@ -65,9 +68,10 @@ object TikaDocumentExtractor extends BytesDocumentExtractor {
   /**
    * The most characters one PDF page may draw (#4422). PDFBox holds an object for every character a page draws until
    * the page is written, so a page that draws one string again and again costs gigabytes of memory from a file of a
-   * few kilobytes. A page that draws more is a `pdf-page-too-dense` error, never cut short. A dense printed page draws
-   * well under 20,000; a long export on one page, such as a sheet of several thousand rows, can draw a few hundred
-   * thousand, which this reads in a heap of about 512 MB.
+   * few kilobytes. A page that draws more is a `pdf-page-too-dense` error, never cut short. So is one whose text is
+   * over 20 times as long as this, which `/ActualText` can make it. A dense printed page draws well under 20,000; a
+   * long export on one page, such as a sheet of several thousand rows, can draw a few hundred thousand, which this
+   * reads in a heap of about 512 MB.
    */
   val MaxPdfGlyphsPerPage: Int = 300 * 1000
 
@@ -112,32 +116,51 @@ object TikaDocumentExtractor extends BytesDocumentExtractor {
   private def extractPDF(content: Array[Byte], filename: String): Result[String] =
     extractPDF(content, filename, MaxExtractedChars, MaxPdfGlyphsPerPage)
 
-  /**
-   * A PDF's text, at most `maxChars` characters of it, from pages that draw at most `maxGlyphsPerPage` characters
-   * each (#4422). The text is written into a bounded buffer as each page is read, and a page stops being read at the
-   * first character past either limit, its `/ActualText` replacements counted, so the text a PDF yields cannot take
-   * more memory than its limits allow. The streams PDFBox decodes to read it are not bounded here (#4422, part 2).
-   */
   private[extract] def extractPDF(
     content: Array[Byte],
     filename: String,
     maxChars: Int,
     maxGlyphsPerPage: Int
   ): Result[String] =
+    extractPDF(content, filename, maxChars, maxGlyphsPerPage, PdfLimits.forFile(content.length))
+
+  /**
+   * A PDF's text, at most `maxChars` characters of it, from pages that draw at most `maxGlyphsPerPage` characters
+   * each (#4422). The text is written into a bounded buffer as each page is read, and a page stops being read at the
+   * first character past either limit, its `/ActualText` replacements counted, so the text a PDF yields cannot take
+   * more memory than its limits allow. Nor can what PDFBox unpacks and parses to read it, which is held to `limits`.
+   */
+  private[extract] def extractPDF(
+    content: Array[Byte],
+    filename: String,
+    maxChars: Int,
+    maxGlyphsPerPage: Int,
+    limits: PdfLimits
+  ): Result[String] =
     Try {
-      Using.resource(Loader.loadPDF(content)) { doc =>
+      val meters = new PdfMeters(limits)
+      Using.resource(new BoundedPdfParser(content, meters).parse()) { doc =>
         val text = new BoundedText(maxChars)
-        new BoundedTextStripper(maxGlyphsPerPage, maxChars).writeText(doc, text)
+        new BoundedTextStripper(maxGlyphsPerPage, maxChars, meters).writeText(doc, text)
         text.toString
       }
     } match {
       case Failure(_: BoundedText.Full) => Left(tooLong(filename, maxChars))
+      case Failure(tooMuch: PdfMeter.TooMuch) =>
+        Left(
+          ProcessingError(
+            "pdf-unpacks-too-large",
+            s"'$filename' takes ${tooMuch.reason}: not extracted, as a PDF of its size (${content.length} bytes) " +
+              "should take far less",
+            None
+          )
+        )
       case Failure(dense: BoundedTextStripper.PageTooDense) =>
         Left(
           ProcessingError(
             "pdf-page-too-dense",
-            s"'$filename' page ${dense.page} draws over $maxGlyphsPerPage characters: not extracted, as reading it " +
-              "would hold an object for each of them in memory",
+            s"'$filename' page ${dense.page} ${dense.text}: not extracted, as reading it would hold an object for " +
+              "each of them in memory",
             None
           )
         )
@@ -272,30 +295,99 @@ private[extract] object BoundedText {
  * is written, about a kilobyte each, so the glyph count is checked before a character is kept. One glyph can carry any
  * amount of text: inside marked content with an `/ActualText`, the stripper gives the glyph that whole string, decoded
  * afresh each time. So the text is counted too, after the stripper has swapped it in.
+ *
+ * What a page makes PDFBox hold besides its text is counted in `meters`, and its content is unpacked as it is read.
  */
-final private[extract] class BoundedTextStripper(maxGlyphsPerPage: Int, maxChars: Int) extends PDFTextStripper {
+final private[extract] class BoundedTextStripper(maxGlyphsPerPage: Int, maxChars: Int, meters: PdfMeters)
+    extends PDFTextStripper {
   private var glyphs = 0
   private var chars  = 0L
+  // what the content being read holds between two operators: the graphics states saved, and, in a form, what the
+  // content that draws the form holds
+  private var held = PdfSize.Zero
 
   override def processPage(page: PDPage): Unit = {
     glyphs = 0
     chars = 0L
-    super.processPage(page)
+    held = PdfSize.Zero
+    meters.forPage(getCurrentPageNo) {
+      super.processPage(PdfContent.ofPage(page, meters))
+      meters.refusal.foreach(throw _)
+    }
+  }
+
+  override protected def processOperator(operator: Operator, operands: java.util.List[COSBase]): Unit = {
+    super.processOperator(operator, operands)
+    meters.content.to(held)
+  }
+
+  override def showForm(form: PDFormXObject): Unit = within(super.showForm(PdfContent.ofForm(form, meters)))
+
+  override def showTransparencyGroup(group: PDTransparencyGroup): Unit =
+    within(super.showTransparencyGroup(PdfContent.ofGroup(group, meters)))
+
+  /** Draws a form: until it is done, what has been read of the content that draws it stays held. */
+  private def within(drawForm: => Unit): Unit = {
+    val outside = held
+    held = meters.content.held
+    val drawn = Try(drawForm)
+    held = outside
+    drawn.get
+  }
+
+  override def saveGraphicsState(): Unit = {
+    super.saveGraphicsState()
+    held = held.copy(tokens = held.tokens + BoundedTextStripper.GraphicsStateTokens)
+  }
+
+  override def restoreGraphicsState(): Unit = {
+    super.restoreGraphicsState()
+    held = held.copy(tokens = held.tokens - BoundedTextStripper.GraphicsStateTokens)
+  }
+
+  override def beginMarkedContentSequence(tag: COSName, properties: COSDictionary): Unit = {
+    meters.marked.addToken()
+    super.beginMarkedContentSequence(tag, properties)
+  }
+
+  override def endMarkedContentSequence(): Unit = {
+    val open = meters.marked.held
+    meters.marked.to(open.copy(tokens = math.max(0, open.tokens - 1)))
+    super.endMarkedContentSequence()
   }
 
   override protected def processTextPosition(text: TextPosition): Unit = {
     glyphs += 1
-    if (glyphs > maxGlyphsPerPage) throw new BoundedTextStripper.PageTooDense(getCurrentPageNo)
+    if (glyphs > maxGlyphsPerPage) tooDense(s"draws over $maxGlyphsPerPage characters")
+    meters.whole.addBytes(BoundedTextStripper.GlyphBytes)
     super.processTextPosition(text)
     chars += Option(text.getUnicode).fold(0)(_.length)
     if (chars > maxChars) throw new BoundedText.Full
+    val maxCharsPerPage = maxGlyphsPerPage.toLong * BoundedTextStripper.CharsPerGlyph
+    if (chars > maxCharsPerPage) tooDense(s"has over $maxCharsPerPage characters of text")
   }
+
+  private def tooDense(text: String): Nothing = throw new BoundedTextStripper.PageTooDense(getCurrentPageNo, text)
 }
 
 private[extract] object BoundedTextStripper {
 
+  /** What a saved graphics state counts for: it takes about the memory of this many tokens. */
+  private val GraphicsStateTokens = 5
+
+  /** What a glyph counts for in all that a PDF unpacks: it takes about the time of reading this many bytes. */
+  private val GlyphBytes = 16
+
+  /**
+   * A page's text may be this many times its glyph limit: 6 million characters, which take about the heap that the
+   * glyphs do. A glyph is a character, or a few, but one that carries an `/ActualText` stands for all of it, and the
+   * 50 million of a whole document would take a gigabyte more on one page.
+   */
+  private val CharsPerGlyph = 20
+
   /** `page` (from 1) draws more characters than the limit. Control flow, as [[BoundedText.Full]]. */
-  final class PageTooDense(val page: Int) extends RuntimeException(s"page $page too dense", null, false, false)
+  final class PageTooDense(val page: Int, val text: String)
+      extends RuntimeException(s"page $page $text", null, false, false)
 }
 
 /** Registers [[TikaDocumentExtractor]] as [[DocumentExtractor.default]] (`META-INF/services`). */

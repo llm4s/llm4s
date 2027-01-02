@@ -187,7 +187,20 @@ read with the classpath you have. A document whose text runs past 50 million cha
 cut short, a PDF's too: its text is checked as each page is written. A PDF page that draws more than
 300,000 characters (`TikaDocumentExtractor.MaxPdfGlyphsPerPage`) fails with `pdf-page-too-dense`,
 because PDFBox holds an object for every character of a page while reading it, so a few kilobytes of
-file that draw a string again and again would take gigabytes of memory.
+file that draw a string again and again would take gigabytes of memory. So does a page with over
+6 million characters of text, which only `/ActualText` can give so few drawn ones.
+
+Most of a PDF is compressed, by up to about 1,000 to 1, and PDFBox keeps much of what it unpacks in
+memory. What a PDF may unpack to therefore depends on the size of its file, and one that passes a
+limit fails with `pdf-unpacks-too-large`:
+
+| Limited | At most |
+|---|---|
+| Each part held in memory at once: the structure of the file, the fonts of one page, what one drawing instruction is given | 32 MiB plus 10 times the size of the file |
+| The objects made from each of those parts, as a byte or two can make one of 90 bytes | 1 million plus 2 for each byte of the file |
+| All that the pages unpack, counted each time they use it | 256 MiB plus 200 times the size of the file |
+
+An ordinary PDF stays far below these. None of the limits can be raised.
 
 ### DirectoryLoader
 
