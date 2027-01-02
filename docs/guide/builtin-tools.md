@@ -126,7 +126,7 @@ a call without it comes back as a `Left` naming it. The others have defaults.
 | `json_tool` | core | **`operation`** (`parse`, `format`, `query`, `validate`), **`json`**, `path` (for `query`: `a.b[0]`, `["a.b"]` for a key holding `.` or brackets, a leading `$` for the document) | `success`, `result` (numbers as doubles), `formatted` (numbers exactly as written) |
 | `http_request` | http | **`url`**, `method`, `headers`, `body`, `content_type` | `statusCode`, `headers`, `body`, `contentType`, `truncated`, and more |
 | `read_file` | files | **`path`**, `start_line`, `max_lines`, `offset`, `encoding` | `path`, `content`, `size`, `lines`, `truncated`, `nextOffset` |
-| `list_directory` | files | **`path`**, `max_entries` (1 to 100), `include_hidden` | `entries`, `totalFiles` and `totalDirectories` (of the entries returned), `truncated` |
+| `list_directory` | files | **`path`**, `max_entries` (1 to 100), `include_hidden`, `pattern` (a glob over entry names, such as `*.scala`: not a path, so it holds no `/`) | `entries`, `totalFiles` and `totalDirectories` (of the entries returned), `truncated` (more matching names exist) |
 | `file_info` | files | **`path`** | `exists`, `size`, `sizeHuman`, timestamps, permissions, `isSymlink`, `extension` |
 | `write_file` | development | **`path`**, **`content`**, `append`, `encoding` | `path`, `bytesWritten`, `created`, `appended` |
 | `shell_command` | development | **`command`** | `exitCode`, `stdout`, `stderr`, `truncated`, `timedOut` |
@@ -150,7 +150,7 @@ them uses the workspace: `llm4s-workspace-client` keeps the files in a container
 | Write or append | `write_file` (development bundle), creating parent directories | `writeFile`, also as a compare-and-set on the file's hash; the harness `write_file` |
 | Edit in place | No | `modifyFile` (replace, insert, delete lines, regex replace); the harness `edit_file` |
 | Delete | No | `deleteFile` (a file or an empty directory); the harness `delete` |
-| List | `list_directory`: one directory, at most 100 entries | `exploreFiles`, recursive with exclusions and a depth; the harness `ls` and `glob` |
+| List | `list_directory`: one directory, at most 100 entries, optionally only the names a glob matches | `exploreFiles`, recursive with exclusions and a depth; the harness `ls` and `glob` |
 | Search contents | No | `searchFiles` (regex or literal, with context lines); the harness `grep` |
 | Move, or read and write bytes | No | No |
 

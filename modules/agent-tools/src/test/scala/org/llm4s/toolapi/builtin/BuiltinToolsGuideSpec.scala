@@ -122,7 +122,7 @@ class BuiltinToolsGuideSpec extends AnyFlatSpec with Matchers with EitherValues 
       "json_tool"            -> Set("operation", "json", "path"),
       "http_request"         -> Set("url", "method", "headers", "body", "content_type"),
       "read_file"            -> Set("path", "start_line", "max_lines", "offset", "encoding"),
-      "list_directory"       -> Set("path", "max_entries", "include_hidden"),
+      "list_directory"       -> Set("path", "max_entries", "include_hidden", "pattern"),
       "file_info"            -> Set("path"),
       "write_file"           -> Set("path", "content", "append", "encoding"),
       "shell_command"        -> Set("command"),

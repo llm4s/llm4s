@@ -4,7 +4,7 @@ import org.llm4s.toolapi._
 import org.llm4s.types.Result
 import upickle.default._
 
-import java.nio.file.{ Files, LinkOption, Path, Paths }
+import java.nio.file.{ FileSystems, Files, LinkOption, Path, PathMatcher, Paths }
 import java.nio.file.attribute.BasicFileAttributes
 import scala.jdk.CollectionConverters._
 import scala.collection.mutable
@@ -53,6 +53,7 @@ object ListDirectoryResult {
  * - List files and directories
  * - File metadata (size, modified time)
  * - Configurable max entries
+ * - Optional name pattern (a glob over entry names)
  * - Path restrictions
  *
  * @example
@@ -92,6 +93,16 @@ object ListDirectoryTool {
         required = false
       )
     )
+    .withProperty(
+      Schema.property(
+        "pattern",
+        Schema.string(
+          "Optional glob matched against entry names in this directory, not paths, so '*.scala' lists the Scala " +
+            "files and a name pattern cannot contain '/'. An absent or null pattern lists every name"
+        ),
+        required = false
+      )
+    )
 
   /**
    * Create a list directory tool with the given configuration, returning a Result for safe error handling.
@@ -101,6 +112,7 @@ object ListDirectoryTool {
       name = "list_directory",
       description = s"List contents of a directory. Returns file names, sizes, and types. " +
         s"Maximum entries: $MaxEntries. " +
+        s"Optional glob 'pattern' lists only the entry names it matches (e.g. '*.scala'). " +
         s"Blocked paths: ${config.describedBlockedPaths}. " +
         config.describedAllowedPaths.map(p => s"Allowed paths: $p").getOrElse(""),
       schema = createSchema
@@ -112,7 +124,8 @@ object ListDirectoryTool {
           .getOptionalInt("max_entries")
           .map(_.getOrElse(MaxEntries).max(1).min(MaxEntries))
         includeHidden <- extractor.getOptionalBoolean("include_hidden").map(_.getOrElse(false))
-        result        <- listDirectory(pathStr, maxEntries, includeHidden, config).left.map(ToolHandlerError.failed)
+        pattern       <- extractor.getOptionalString("pattern")
+        result <- listDirectory(pathStr, maxEntries, includeHidden, pattern, config).left.map(ToolHandlerError.failed)
       } yield result
     }.build()
       .map(
@@ -128,40 +141,66 @@ object ListDirectoryTool {
     pathStr: String,
     maxEntries: Int,
     includeHidden: Boolean,
+    pattern: Option[String],
     config: FileConfig
   ): Either[String, ListDirectoryResult] = {
     val pathResult =
       Try(Paths.get(pathStr).toAbsolutePath.normalize()).toEither.left.map(e => s"Invalid path: ${e.getMessage}")
 
-    pathResult.flatMap { path =>
-      // the entries are resolved once, for the directory and every child judged below
-      val entries = config.entries
-      // Security check: the policy judges the real location, and the directory is listed from that resolved path
-      PathPolicy.resolve(path, entries) match {
-        case None =>
-          Left(s"Access denied: path '$pathStr' is not allowed")
-        case Some(real) =>
-          // Without followSymlinks, a directory that is itself a symbolic link is refused, as read_file refuses a
-          // linked file. The policy above has already judged where the path really is; this is the final-component rule.
-          val directoryLinkOptions =
-            if (config.followSymlinks) Array.empty[LinkOption] else Array(LinkOption.NOFOLLOW_LINKS)
-          if (!Files.exists(path, directoryLinkOptions: _*)) {
-            Left(s"Directory not found: $pathStr")
-          } else if (!config.followSymlinks && Files.isSymbolicLink(path)) {
-            Left(s"Not a directory: '$pathStr' is a symbolic link, which is not followed (followSymlinks is off)")
-          } else if (!Files.isDirectory(path, directoryLinkOptions: _*)) {
-            Left(s"Not a directory: $pathStr")
-          } else {
-            listResolved(path, real, maxEntries, includeHidden, config, entries)
-          }
+    patternMatcher(pattern).flatMap { nameMatcher =>
+      pathResult.flatMap { path =>
+        // the entries are resolved once, for the directory and every child judged below
+        val entries = config.entries
+        // Security check: the policy judges the real location, and the directory is listed from that resolved path
+        PathPolicy.resolve(path, entries) match {
+          case None =>
+            Left(s"Access denied: path '$pathStr' is not allowed")
+          case Some(real) =>
+            // Without followSymlinks, a directory that is itself a symbolic link is refused, as read_file refuses a
+            // linked file. The policy above has already judged where the path really is; this is the final-component rule.
+            val directoryLinkOptions =
+              if (config.followSymlinks) Array.empty[LinkOption] else Array(LinkOption.NOFOLLOW_LINKS)
+            if (!Files.exists(path, directoryLinkOptions: _*)) {
+              Left(s"Directory not found: $pathStr")
+            } else if (!config.followSymlinks && Files.isSymbolicLink(path)) {
+              Left(s"Not a directory: '$pathStr' is a symbolic link, which is not followed (followSymlinks is off)")
+            } else if (!Files.isDirectory(path, directoryLinkOptions: _*)) {
+              Left(s"Not a directory: $pathStr")
+            } else {
+              listResolved(path, real, maxEntries, includeHidden, nameMatcher, config, entries)
+            }
+        }
       }
     }
   }
 
   /**
+   * The matcher for a `pattern`, or `None` when there is no pattern. The tool lists one directory, so a pattern
+   * matches a name in it and never a path: one holding `/` is refused with the pattern named, and so is a malformed
+   * glob, instead of a [[java.util.regex.PatternSyntaxException]] reaching the caller.
+   */
+  private def patternMatcher(pattern: Option[String]): Either[String, Option[PathMatcher]] =
+    pattern match {
+      case None => Right(None)
+      case Some(p) if p.contains("/") =>
+        Left(
+          s"Invalid pattern '$p': a pattern matches an entry name in this directory, not a path, so it cannot contain '/'"
+        )
+      case Some(p) =>
+        Try(FileSystems.getDefault.getPathMatcher("glob:" + p)).toEither.left
+          .map(e => s"Invalid pattern '$p': ${oneLine(e)}")
+          .map(Some(_))
+    }
+
+  /** An exception's message on one line, since a glob error's spans several. */
+  private def oneLine(e: Throwable): String =
+    Option(e.getMessage).getOrElse(e.getClass.getName).linesIterator.mkString("; ")
+
+  /**
    * Lists the directory at `real`, the resolved location of `path` (#3054):
    *
    *  - a child the policy refuses is left out, as the runner leaves it out, so a blocked `.ssh` is not described;
+   *  - a name the `pattern` does not match is left out before the cap, so `truncated` means more matching names exist;
    *  - the stream is closed, and only the first `maxEntries` names (by name) are kept while the directory is read,
    *    so a directory of millions of entries costs one pass and `maxEntries` entries of memory;
    *  - a child whose attributes cannot be read (deleted while listed) is left out rather than failing the call;
@@ -173,13 +212,16 @@ object ListDirectoryTool {
     real: Path,
     maxEntries: Int,
     includeHidden: Boolean,
+    nameMatcher: Option[PathMatcher],
     config: FileConfig,
     entries: PathPolicy.Entries
   ): Either[String, ListDirectoryResult] = {
     def visible(name: String): Boolean =
       (includeHidden || !name.startsWith(".")) &&
         // a write_file staging file a crash left behind is not an entry of the directory (#3272)
-        !WriteFileTool.isStagingName(name)
+        !WriteFileTool.isStagingName(name) &&
+        // a pattern matches a name in this directory, not a path (#4563)
+        nameMatcher.forall(_.matches(Paths.get(name)))
     def allowed(name: String): Boolean = PathPolicy.resolve(real.resolve(name), entries).isDefined
     def directoryKey(): Try[Option[AnyRef]] =
       Try(Files.readAttributes(real, classOf[BasicFileAttributes], LinkOption.NOFOLLOW_LINKS)).flatMap { attrs =>
