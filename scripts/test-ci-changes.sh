@@ -182,7 +182,8 @@ expect 'a provider the Docker tier does not reach' 'code'                "touchp
 expect 'the it module'         'code integration other'                  "touchp modules/it/src/test/scala/org/llm4s/it/PgSpec.scala"
 expect 'deploy/'               'code integration other'                  "touchp deploy/overlays/enterprise/application.conf"
 expect 'java-api'              'code integration consumers'              "touchp modules/java-api/src/main/scala/J.scala"
-expect 'the Spring starter'    'code consumers spring other'             "touchp modules/spring-boot-starter/src/main/scala/S.scala"
+# spring-boot-starter is in INTEGRATION because OllamaServiceConnectionSpec in modules/it tests @ServiceConnection (#4495).
+expect 'the Spring starter'    'code integration consumers spring other' "touchp modules/spring-boot-starter/src/main/scala/S.scala"
 expect 'boot4: Spring and other, not the consumers job' 'code spring other' \
   "touchp modules/spring-boot-starter/boot4/src/main/scala/B.scala"
 expect 'a Gradle sample'       'code consumers other'                    "touchp modules/samples/micronaut-java/build.gradle"

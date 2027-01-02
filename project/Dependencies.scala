@@ -11,6 +11,7 @@ object Versions {
   val scalamock               = "7.5.5"
   val scalatestplusScalacheck = "3.2.19.0"
   val junitJupiter            = "5.12.2"
+  val junitPlatform           = "1.12.2"
   // MIT. Only llm4s-testcontainers (#4495) and optional @ServiceConnection support in llm4s-spring-boot-starter.
   val testcontainers = "1.21.4"
   val reactor        = "3.8.8"
@@ -61,6 +62,9 @@ object Versions {
   // minor release, with a migration note (#4606). fs2 3.13.0 needs cats-effect 3.7.0 or later.
   val catsEffect = "3.7.1"
   val fs2        = "3.13.0"
+
+  // Only llm4s-vectorstore-skunk (#4520). Skunk 1.0 needs cats-effect 3.7 and fs2 3.13.
+  val skunk = "1.0.0"
 
   // doobie, Test scope in the unpublished samples only, for the compiled doobie snippet of docs/guide/vector-store-pgvector.md
   // (#2300). Held because RC8 takes HikariCP 6, not the 5.1.0 above.
@@ -210,6 +214,9 @@ object Deps {
   val scalatestplusScalacheck = "org.scalatestplus" %% "scalacheck-1-18"       % Versions.scalatestplusScalacheck
   // Only the annotations and assertions, so the Java guide's JUnit 5 example compiles; ScalaTest runs it (#1497)
   val junitJupiterApi = "org.junit.jupiter" % "junit-jupiter-api" % Versions.junitJupiter
+  // Test-only in modules/it: runs OllamaJUnit5Example and OllamaServiceConnectionTest via JUnit Platform (#4495)
+  val junitJupiterEngine    = "org.junit.jupiter"  % "junit-jupiter-engine"    % Versions.junitJupiter
+  val junitPlatformLauncher = "org.junit.platform" % "junit-platform-launcher" % Versions.junitPlatform
   // Testcontainers (MIT), for llm4s-testcontainers (#4495) and optional @ServiceConnection support in the starter.
   val testcontainersCore          = "org.testcontainers" % "testcontainers" % Versions.testcontainers
   val testcontainersOllama        = "org.testcontainers" % "ollama"         % Versions.testcontainers
@@ -231,6 +238,7 @@ object Deps {
 
   val openaiJava       = "com.openai"         % "openai-java"      % Versions.openaiJava
   val azureIdentity    = "com.azure"          % "azure-identity"   % Versions.azureIdentity
+  val skunk            = "org.tpolecat"      %% "skunk-core"       % Versions.skunk
   val spiffeCore       = "io.spiffe"          % "java-spiffe-core" % Versions.javaSpiffe
   val grpcApi          = "io.grpc"            % "grpc-api"         % Versions.grpc
   val grpcStub         = "io.grpc"            % "grpc-stub"        % Versions.grpc

@@ -50,15 +50,20 @@ private[memory] object FilterSupport {
    *     which would leave out rows `Not` accepts: for `Not(And(ByEntity(e), Custom(p)))` the rows of `e` that `p`
    *     rejects are accepted, and `NOT entity = e` would drop them.
    */
-  def narrow(filter: MemoryFilter)(leaf: MemoryFilter => Option[Sql]): Narrowing = filter match {
+  def narrow(filter: MemoryFilter)(leaf: MemoryFilter => Option[Sql]): Narrowing =
+    // balanced first: a long chain of And or Or, as MemoryFilter.all and any build, narrowed by recursion to a depth
+    // of its logarithm, never overflowing the stack (#4685). Regrouping a chain keeps its SQL and its exactness.
+    narrowed(MemoryFilter.balanced(filter))(leaf)
+
+  private def narrowed(filter: MemoryFilter)(leaf: MemoryFilter => Option[Sql]): Narrowing = filter match {
     case MemoryFilter.All  => Narrowing(None, exact = true)
     case MemoryFilter.None => Narrowing(Some(Nothing), exact = true)
 
     case _: MemoryFilter.Custom => Narrowing(None, exact = false) // code, not SQL
 
     case MemoryFilter.And(left, right) =>
-      val l = narrow(left)(leaf)
-      val r = narrow(right)(leaf)
+      val l = narrowed(left)(leaf)
+      val r = narrowed(right)(leaf)
       val sql = (l.sql, r.sql) match {
         case (Some(a), Some(b)) => Some(Sql(s"(${a.clause}) AND (${b.clause})", a.params ++ b.params))
         case (a, b)             => a.orElse(b)
@@ -66,8 +71,8 @@ private[memory] object FilterSupport {
       Narrowing(sql, l.exact && r.exact)
 
     case MemoryFilter.Or(left, right) =>
-      val l = narrow(left)(leaf)
-      val r = narrow(right)(leaf)
+      val l = narrowed(left)(leaf)
+      val r = narrowed(right)(leaf)
       val sql = (l.sql, r.sql) match {
         case (Some(a), Some(b)) => Some(Sql(s"(${a.clause}) OR (${b.clause})", a.params ++ b.params))
         case _                  => None
@@ -75,7 +80,7 @@ private[memory] object FilterSupport {
       Narrowing(sql, l.exact && r.exact)
 
     case MemoryFilter.Not(inner) =>
-      val i = narrow(inner)(leaf)
+      val i = narrowed(inner)(leaf)
       if (!i.exact) Narrowing(None, exact = false)
       else Narrowing(Some(i.sql.fold(Nothing)(s => Sql(s"NOT (${s.clause})", s.params))), exact = true)
 
@@ -92,13 +97,9 @@ private[memory] object FilterSupport {
    * store that reads rows only to run `matches` on them leaves the embedding column out when this is false, so it
    * neither reads nor decodes a vector per row.
    */
-  def readsEmbedding(filter: MemoryFilter): Boolean = filter match {
-    case _: MemoryFilter.Custom        => true
-    case MemoryFilter.And(left, right) => readsEmbedding(left) || readsEmbedding(right)
-    case MemoryFilter.Or(left, right)  => readsEmbedding(left) || readsEmbedding(right)
-    case MemoryFilter.Not(inner)       => readsEmbedding(inner)
-    case _                             => false
-  }
+  def readsEmbedding(filter: MemoryFilter): Boolean =
+    // its leaves, read without recursion (#4685)
+    MemoryFilter.leaves(filter).exists(_.isInstanceOf[MemoryFilter.Custom])
 
   /** The SQL for a condition that holds for every row, for a leaf that restricts nothing (an unbounded time range). */
   val unrestricted: Sql = Everything

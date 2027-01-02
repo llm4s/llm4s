@@ -602,7 +602,20 @@ jobs:
         run: |
           set -o pipefail
           sbt --client publishedSboms
-          sbt --client listPublishedArtifacts | sed 's/\x1b\[[0-9;?]*[A-Za-z]//g' | grep -E '^(artifact|stub) ' > target/published-artifacts.txt
+          # The client has hung here for nine minutes after the SBOMs were done, until the job's own limit stopped it
+          # (run 53071330618). The listing takes seconds, so it gets two minutes, then one more try; the stacks of the
+          # JVMs still running show where the sbt server was.
+          list_artifacts() { timeout -k 10 120 sbt --client listPublishedArtifacts > target/listing.txt; }
+          rc=0
+          list_artifacts || rc=$?
+          if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+            echo "::warning title=sbt client hung::listPublishedArtifacts gave no answer in two minutes; trying once more"
+            for pid in $(jps -q); do timeout 20 jstack "$pid" || true; done
+            rc=0
+            list_artifacts || rc=$?
+          fi
+          if [ "$rc" -ne 0 ]; then cat target/listing.txt; exit "$rc"; fi
+          sed 's/\x1b\[[0-9;?]*[A-Za-z]//g' target/listing.txt | grep -E '^(artifact|stub) ' > target/published-artifacts.txt
           scripts/test-check-sbom.sh
           scripts/test-osv-scan.sh
           scripts/check-sbom.sh target/sboms target/published-artifacts.txt
@@ -1748,7 +1761,7 @@ jobs:
     env:
       TEST_MODULES: >-
         samples configPolicy it springBootStarterBoot4 knowledgegraphNeo4j benchmarks
-        workspaceShared workspaceRunner workspaceClient workspaceSamples
+        workspaceShared workspaceRunner workspaceClient workspaceSamples vectorstoreSkunk
         scalafixRules scalafixInput scalafixOutput scalafixTests scalafixInput05 scalafixTests05 scalafixInput06 scalafixTests06
         scalafixInput07 scalafixTests07 scalafixInput10 scalafixTests10
         bom relocationCore relocationWorkspaceClient relocationWorkspaceShared relocationTraceOpentelemetry
@@ -2421,7 +2434,20 @@ jobs:
             echo 'systemProp.org.gradle.internal.repository.max.tentatives=5'
             echo 'systemProp.org.gradle.internal.repository.initial.backoff=2000'
           } >> ~/.gradle/gradle.properties
-          echo 'MAVEN_ARGS=-Daether.connector.http.retryHandler.count=5 -Daether.connector.http.retryHandler.interval=10000' >> "$GITHUB_ENV"
+          echo "MAVEN_ARGS=-Daether.connector.http.retryHandler.count=5 -Daether.connector.http.retryHandler.interval=10000 -Dmaven.repo.local.tail=$RUNNER_TEMP/maven-cache" >> "$GITHUB_ENV"
+
+      # What the Maven builds below downloaded in the last nightly run, so they don't ask Maven Central for all of it
+      # again: 429s there have held this job to its limit. Maven reads it as a second local repository
+      # (maven.repo.local.tail, above) and not as ~/.m2, which the Gradle samples' mavenLocal() also reads: Gradle fails
+      # on a POM it finds there without its jar. The nightly and manual runs restore nothing, so what they save holds
+      # only what the builds still use.
+      - name: Restore the Maven builds' dependencies
+        if: ${{ !cancelled() && steps.publish.outcome == 'success' && github.event_name != 'schedule' && github.event_name != 'workflow_dispatch' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/maven-cache
+          key: maven-v1-consumers-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: maven-v1-consumers-
 
       - name: Build and test Kotlin API with coverage check
         id: kotlin
@@ -2466,6 +2492,7 @@ jobs:
 
       # The Maven sample (docs/getting-started/maven.md), compiled the same way, with its enforcer rules.
       - name: Build the Maven sample
+        timeout-minutes: 6
         if: ${{ !cancelled() && steps.publish.outcome == 'success' }}
         working-directory: modules/samples/maven-java
         run: mvn -q -B compile
@@ -2473,6 +2500,7 @@ jobs:
       # A Gradle and a Maven project that import llm4s-bom and declare two modules with no version must build
       # against the library just published, and a Gradle project without the BOM must not (#1462).
       - name: Build a Gradle and a Maven project against llm4s-bom
+        timeout-minutes: 6
         if: ${{ !cancelled() && steps.publish.outcome == 'success' }}
         env:
           REQUIRE_MAVEN: '1'
@@ -2488,6 +2516,7 @@ jobs:
       # empty directories: `cs launch` with llm4s-ollama only (whose report must register `ollama` alone), and a Maven
       # and a Gradle project reading their own application.conf (#2283).
       - name: Launch the doctor from cs, Maven and Gradle
+        timeout-minutes: 6
         if: ${{ !cancelled() && steps.publish.outcome == 'success' }}
         env:
           REQUIRE_MAVEN: '1'
@@ -2498,6 +2527,7 @@ jobs:
       # beans from properties, a misconfigured provider failing the build with a message naming the property, the
       # readiness check UP and DOWN, a user's bean replacing the client, the Micrometer metrics.
       - name: Build and test the Quarkus extension
+        timeout-minutes: 6
         id: quarkus
         if: ${{ !cancelled() && steps.publish.outcome == 'success' }}
         working-directory: modules/quarkus
@@ -2527,6 +2557,7 @@ jobs:
       # The Quarkus sample (docs/guide/quarkus.md), on the extension just installed. Its @QuarkusTest runs the
       # extension's client against a stub Ollama server (#1468).
       - name: Build and test the Quarkus sample
+        timeout-minutes: 6
         if: ${{ !cancelled() && steps.quarkus.outcome == 'success' }}
         working-directory: modules/samples/quarkus-java
         run: |
@@ -2561,6 +2592,7 @@ jobs:
       # (the `it` profile) deploy it on Open Liberty, which Maven downloads and starts, with the client calling a stub
       # Ollama server the tests start (#2281).
       - name: Build and test the Jakarta EE sample on Open Liberty
+        timeout-minutes: 6
         id: jakartaee
         if: ${{ !cancelled() && steps.publish.outcome == 'success' }}
         working-directory: modules/samples/jakarta-ee-java
@@ -2606,6 +2638,21 @@ jobs:
           name: kotlin-coverage-report
           path: modules/kotlin-api/build/reports/jacoco/
           retention-days: 14
+
+      # Saved by the nightly run (and a manual run), as the compiled output below is, and only when every build above
+      # passed, so it is complete. Without llm4s's own artifacts, which each run publishes for itself.
+      - name: Collect the Maven builds' dependencies
+        if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+        run: |
+          rm -rf ~/.m2/repository/org/llm4s
+          mv ~/.m2/repository "$RUNNER_TEMP/maven-cache"
+
+      - name: Save the Maven builds' dependencies
+        if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/maven-cache
+          key: maven-v1-consumers-${{ github.run_id }}-${{ github.run_attempt }}
 
       # Saved by the nightly run (and a manual run), never by a pull request or a push.
       - name: Save the compiled output
