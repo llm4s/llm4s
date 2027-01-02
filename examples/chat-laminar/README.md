@@ -7,3 +7,5 @@ JDK 21 and sbt. From this directory:
     sbt server/test
 
 Then open http://localhost:8080.
+
+![The chat showing a tool call](screenshot.png)
