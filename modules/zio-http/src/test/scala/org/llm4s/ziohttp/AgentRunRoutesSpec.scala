@@ -2,7 +2,7 @@ package org.llm4s.ziohttp
 
 import org.llm4s.agent.Agent
 import org.llm4s.agent.agui.{ AguiInput, AguiOptions, AguiScope }
-import org.llm4s.error.ValidationError
+import org.llm4s.error.{ LLMError, ValidationError }
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model.{ Completion, CompletionOptions, Conversation, StreamedChunk }
 import org.llm4s.testkit.{ Reply, ScriptedLLMClient }
@@ -106,10 +106,11 @@ object AgentRunRoutesSpec extends ZIOSpecDefault {
   private def post(
     agent: Agent,
     body: String,
-    maxBodyBytes: Long = ChatRoutes.DefaultMaxBodyBytes
+    maxBodyBytes: Long = ChatRoutes.DefaultMaxBodyBytes,
+    beforeRun: (Request, AguiInput) => ZIO[Any, LLMError, Unit] = AgentRunRoutes.NoCheck
   ): Task[Answer] =
     ZIO.scoped {
-      new AgentRunRoutes(agent, _ => AguiScope.Unscoped, maxBodyBytes = maxBodyBytes).routes
+      new AgentRunRoutes(agent, _ => AguiScope.Unscoped, beforeRun, maxBodyBytes = maxBodyBytes).routes
         .runZIO(Request.post("/agent/run", Body.fromString(body)))
         .flatMap(response => response.body.asString.map(Answer(response, _)))
     }
@@ -137,6 +138,20 @@ object AgentRunRoutesSpec extends ZIOSpecDefault {
           answer.response.status == Status.Ok,
           answer.types.lastOption.contains("RUN_ERROR"),
           answer.body.contains("llm4s:")
+        )
+      },
+      test("refuses a run the before-run hook rejects, with a status and no run started") {
+        val client = hello
+        val agent  = agentOf(client)
+        val hook: (Request, AguiInput) => ZIO[Any, LLMError, Unit] =
+          (_, _) => ZIO.fail(ValidationError("threadId", "the caller does not own this thread"))
+        for {
+          answer <- post(agent, input("Hi"), beforeRun = hook)
+        } yield assertTrue(
+          answer.response.status == Status.BadRequest,
+          answer.body.contains("the caller does not own this thread"),
+          answer.types.isEmpty,
+          client.callCount == 0
         )
       },
       test("refuses a body that is not AG-UI input with a 400, before any run") {
