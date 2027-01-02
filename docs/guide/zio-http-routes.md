@@ -178,7 +178,7 @@ new AgentRunRoutes(
   // Before anything runs, with the request and the parsed input: refuse a thread this caller does not own, with the
   // status the caller should see. A service with nothing to check passes AgentRunRoutes.NoCheck instead.
   beforeRun = (request, input) =>
-    if input.threadId == threadId then ZIO.unit else ZIO.succeed(Response.status(Status.Forbidden))
+    if input.threadId == threadId then ZIO.unit else ZIO.fail(Response.status(Status.Forbidden))
 )
 ```
 

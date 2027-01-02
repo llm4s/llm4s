@@ -151,7 +151,7 @@ object AgentRunRoutesSpec extends ZIOSpecDefault {
         // A service refuses a thread the caller does not own with a status of its own choosing, not with a status the
         // provider error table would pick.
         val hook: (Request, AguiInput) => ZIO[Any, Response, Unit] =
-          (_, _) => ZIO.succeed(Response.status(Status.Forbidden))
+          (_, _) => ZIO.fail(Response.status(Status.Forbidden))
         for {
           answer <- post(agent, input("Hi"), beforeRun = hook)
         } yield assertTrue(
