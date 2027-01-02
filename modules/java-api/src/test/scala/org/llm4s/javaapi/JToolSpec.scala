@@ -89,6 +89,19 @@ class JToolSpec extends AnyFlatSpec with TestTimeLimit with Matchers with Before
     ToolsCheck.CALLS.asScala.toList shouldBe List("weather:x,CELSIUS,null")
   }
 
+  it should "reject overflow for a primitive or boxed double before calling the method" in {
+    val measure             = JTool.fromAnnotated(new ToolsCheck.MeasurementTools).get().get(0)
+    def call(json: String)  = measure.function.execute(ujson.read(json))
+    def error(json: String) = call(json).left.map(_.message).left.getOrElse("")
+
+    error("""{"value":1e999,"boxed":0}""") should include("parameter 'value': Infinity is not a finite double")
+    error("""{"value":0,"boxed":-1e999}""") should include("parameter 'boxed': -Infinity is not a finite double")
+    ToolsCheck.CALLS.asScala.toList shouldBe empty
+
+    call("""{"value":1.7976931348623157e308,"boxed":-1.7976931348623157e308}""") shouldBe Right(ujson.Str("recorded"))
+    ToolsCheck.CALLS.asScala.toList shouldBe List(s"measure:${Double.MaxValue},${-Double.MaxValue}")
+  }
+
   "A lambda Java tool" should "read each kind of argument, and return JSON for a map" in {
     run(ToolCall(ToolCallId("c1"), "add", ujson.Obj("a" -> 2, "b" -> 0.5))) shouldBe "tool said: 2.5"
     run(

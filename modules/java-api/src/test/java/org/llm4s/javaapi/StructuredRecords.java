@@ -39,4 +39,6 @@ public final class StructuredRecords {
     }
 
     public record Boxed(Integer count, Double ratio, Boolean flag, short small, float f) {}
+
+    public record Measurement(double value, Double boxed) {}
 }

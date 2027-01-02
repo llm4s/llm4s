@@ -95,6 +95,20 @@ class JStructuredOutputSpec extends AnyFlatSpec with TestTimeLimit with Matchers
     )
   }
 
+  it should "reject overflow for a primitive or boxed double field" in {
+    failure(ask("""{"value":1e999,"boxed":0}""", classOf[Measurement])) should include(
+      "field 'value': Infinity is not a finite double"
+    )
+    failure(ask("""{"value":0,"boxed":-1e999}""", classOf[Measurement])) should include(
+      "field 'boxed': -Infinity is not a finite double"
+    )
+  }
+
+  it should "read finite double fields at their limits" in {
+    ask("""{"value":1.7976931348623157e308,"boxed":-1.7976931348623157e308}""", classOf[Measurement]).get() shouldBe
+      new Measurement(Double.MaxValue, -Double.MaxValue)
+  }
+
   it should "read the record out of a fenced reply, as completeStructured does" in {
     ask("```json\n{\"city\":\"Oslo\",\"country\":\"NO\"}\n```", classOf[Address]).get() shouldBe new Address(
       "Oslo",
