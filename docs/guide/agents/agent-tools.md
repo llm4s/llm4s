@@ -247,7 +247,8 @@ which you set through the `RunConfig` you pass to `run`.
 
 **Every tool call gets exactly one result.** The agent, not the tool, writes the result the model
 sees, for every outcome: the tool's content on success, and an `{"error": ...}` result for a tool
-error, a thrown exception, invalid arguments, an unknown tool, a denial, a rejected approval and
+error, a thrown exception (a `StackOverflowError` or a `LinkageError` too; another error of the JVM, such as an
+`OutOfMemoryError`, crashes the run), invalid arguments, an unknown tool, a denial, a rejected approval and
 every call of a refused handoff batch. The model is called again only once every call of the batch
 has its result, so a call waiting for approval or an answer holds the model back, and a partial
 `resume` sends nothing to it. Before each model call the agent checks the request, as every

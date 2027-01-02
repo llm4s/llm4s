@@ -36,7 +36,9 @@ object ToolExecutor {
    *
    * With [[ToolExecutionConfig.default]] (no timeout, no retry) this delegates directly to `registry.execute(request)`
    * on the calling thread, catching non-fatal exceptions as [[ToolCallError.ExecutionError]] with the original
-   * throwable preserved (and interruptions as [[ToolCallError.Cancelled]] with the interrupt flag restored). A backoff
+   * throwable preserved (and interruptions as [[ToolCallError.Cancelled]] with the interrupt flag restored). A
+   * `LinkageError` or a `StackOverflowError` is an `ExecutionError` too, with or without a timeout; another error
+   * of the JVM, such as an `OutOfMemoryError`, is thrown on this thread, never reported as a timeout (#4691). A backoff
    * between two attempts waits on the calling thread, interruptibly: an interruption ends the call as
    * [[ToolCallError.Cancelled]].
    */
@@ -89,7 +91,7 @@ object ToolExecutor {
   ): Outcome =
     timeoutOpt match {
       case None =>
-        CancelledError.catchInterrupt(Try(registry.execute(request))) match {
+        CancelledError.catchInterrupt(ToolThrowables.attempt(registry.execute(request))) match {
           case Left(_) =>
             // InterruptedException cleared the flag; restore it so the caller still sees the cancellation.
             Thread.currentThread().interrupt()
@@ -106,7 +108,9 @@ object ToolExecutor {
       case Some(duration) if duration <= Duration.Zero =>
         Left(ToolCallError.Timeout(request.functionName, duration))
       case Some(duration) =>
-        val promise = Promise[Outcome]()
+        // A Try, so that an error of the JVM is a value: a Promise failed with one would box it in an
+        // ExecutionException, and the caller is to see the error the tool threw.
+        val promise = Promise[Try[Outcome]]()
 
         // The worker runs on a dedicated virtual thread instead of a shared pool. That is required, not
         // just tidier: interrupting a *pooled* thread is only safe if the interrupt is delivered before
@@ -126,25 +130,23 @@ object ToolExecutor {
           .ofVirtual()
           .name(s"tool-exec-${request.functionName}")
           .start { () =>
-            // InterruptedException is deliberately excluded from NonFatal (it signals
-            // cooperative cancellation, not a defect), but here it's the routine outcome
-            // whenever the caller thread's join times out and interrupts this thread
-            // mid-call, so it must be caught alongside NonFatal - otherwise it escapes
-            // uncaught and `promise` is never resolved from this side. That's harmless
-            // (the caller's own timeoutError below still resolves the promise), but the
-            // uncaught exception would otherwise propagate to this virtual thread's
-            // default uncaught-exception handler for no useful purpose.
+            // Every throw settles `promise`, so the caller's join and the Await below always find it settled
+            // (#4691). What ToolThrowables counts as the tool's failure is an ExecutionError. So is an
+            // InterruptedException: it is the routine outcome whenever the caller's join times out and
+            // interrupts this thread mid-call, and by then the caller has already settled `promise` with
+            // the Timeout. Anything else - an OutOfMemoryError - settles `promise` with it, and the
+            // caller rethrows it on its own thread, as if the tool had run there.
             // scalafix:off DisableSyntax.NoKeywordCatch
-            val resultOrEx: Either[Throwable, Outcome] =
-              try Right(registry.execute(request))
-              catch {
-                case NonFatal(t)             => Left(t)
-                case t: InterruptedException => Left(t)
-              }
+            val attempted: Try[Outcome] =
+              try Success(registry.execute(request))
+              catch { case thrown: Throwable => Failure(thrown) }
             // scalafix:on
-            promise.trySuccess(
-              resultOrEx.fold(t => Left(ToolCallError.ExecutionError(request.functionName, t)), identity)
-            )
+            attempted match {
+              case Success(outcome) => promise.trySuccess(Success(outcome)): Unit
+              case Failure(thrown) if thrown.isInstanceOf[InterruptedException] || ToolThrowables.failedTool(thrown) =>
+                promise.trySuccess(Success(Left(ToolCallError.ExecutionError(request.functionName, thrown)))): Unit
+              case Failure(thrown) => promise.trySuccess(Failure(thrown)): Unit
+            }
           }
 
         val joined = CancelledError.catchInterrupt(workerThread.join(DurationRounding.ceilMillis(duration)))
@@ -153,7 +155,7 @@ object ToolExecutor {
           // interrupting the worker, for the same ordering reason as the timeout below, then
           // restore the flag the throw cleared. No Await: it would throw on an interrupted thread.
           val cancelled = Left(ToolCallError.Cancelled(request.functionName))
-          promise.trySuccess(cancelled): Unit
+          promise.trySuccess(Success(cancelled)): Unit
           workerThread.interrupt()
           Thread.currentThread().interrupt()
           cancelled
@@ -166,19 +168,24 @@ object ToolExecutor {
             // interrupt delivery has no ordering guarantee relative to this thread's next line.
             // Claiming first makes the outcome deterministic: the worker's later trySuccess is
             // then always the no-op, regardless of how quickly it reacts to the interrupt.
-            promise.trySuccess(Left(ToolCallError.Timeout(request.functionName, duration))): Unit
+            promise.trySuccess(Success(Left(ToolCallError.Timeout(request.functionName, duration)))): Unit
             workerThread.interrupt()
           }
 
-          // The promise is already completed by this point - either the worker resolved it
-          // before the join deadline, or the timeout branch above just did. This Await is a
-          // formality that returns immediately; its duration is a defensive upper bound only.
-          Await.result(promise.future, 1.second)
+          // The promise is already completed by this point - either the worker settled it on
+          // its way out, whatever it threw, or the timeout branch above just did. This Await
+          // returns at once, and `get` rethrows the JVM's error the worker settled it with; its
+          // duration is a defensive upper bound only.
+          Await.result(promise.future, 1.second).get
         }
     }
 
   /**
    * Executes a tool call asynchronously, with the timeout and retry policy of `config`.
+   *
+   * The future always completes: a tool's failure is an `Either` as for [[execute]], and an error of the JVM such
+   * as an `OutOfMemoryError` fails the future, boxed in an `ExecutionException` as a `Promise` boxes every such
+   * error (#4691).
    *
    * Each attempt runs on a thread of `ec` and holds it for the attempt only; tool execution typically blocks
    * on I/O, so the attempt is marked `blocking`. The backoff between two attempts holds no thread: it is a
@@ -196,22 +203,40 @@ object ToolExecutor {
       case None         => attemptOnPool(registry, request, config.timeout)
     }
 
-  /** One attempt (with its optional timeout) on a pool thread; the thread is held for the attempt only. */
+  /**
+   * One attempt (with its optional timeout) on a pool thread; the thread is held for the attempt only.
+   *
+   * Not `Future(...)`: a `Future` whose body throws an error `NonFatal` excludes never completes, so a tool that
+   * threw an `OutOfMemoryError` left [[executeAsync]] and [[executeAll]] waiting for ever (#4691). Here the attempt
+   * fails with it, and the error is thrown on to the pool as well, which reports it as it would have.
+   */
   private def attemptOnPool(
     registry: ToolRegistry,
     request: ToolCallRequest,
     timeout: Option[FiniteDuration]
-  )(implicit ec: ExecutionContext): Future[Outcome] =
-    Future(blocking {
-      val result = runOneAttemptWithTimeout(registry, request, timeout)
+  )(implicit ec: ExecutionContext): Future[Outcome] = {
+    val attempted = Promise[Outcome]()
+    val attempt: Runnable = () => {
+      // scalafix:off DisableSyntax.NoKeywordCatch
+      val outcome: Try[Outcome] =
+        try Success(blocking(runOneAttemptWithTimeout(registry, request, timeout)))
+        catch { case thrown: Throwable => Failure(thrown) }
+      // scalafix:on
       // A Cancelled call left the flag set on this pool thread; the Future carries the outcome,
       // and a flag left behind would cancel the next, unrelated task the pool runs here.
-      result match {
-        case Left(_: ToolCallError.Cancelled) => Thread.interrupted(): Unit
-        case _                                => ()
+      outcome match {
+        case Success(Left(_: ToolCallError.Cancelled)) => Thread.interrupted(): Unit
+        case _                                         => ()
       }
-      result
-    })
+      attempted.tryComplete(outcome): Unit
+      outcome match {
+        case Failure(thrown) if !NonFatal(thrown) => throw thrown
+        case _                                    => ()
+      }
+    }
+    Try(ec.execute(attempt)).failed.foreach(rejected => attempted.tryFailure(rejected): Unit)
+    attempted.future
+  }
 
   /**
    * Attempts, and between attempts waits out the backoff without holding a thread: a positive delay is
@@ -280,7 +305,8 @@ object ToolExecutor {
    * @param requests The tool call requests to execute
    * @param strategy Sequential, parallel, or parallel with a concurrency limit
    * @param config   The timeout and retry policy of each call
-   * @return The results, in the same order as `requests`
+   * @return The results, in the same order as `requests`; a failed future only if a call met an error of the JVM
+   *         itself, such as an `OutOfMemoryError` (see [[executeAsync]])
    */
   def executeAll(
     registry: ToolRegistry,

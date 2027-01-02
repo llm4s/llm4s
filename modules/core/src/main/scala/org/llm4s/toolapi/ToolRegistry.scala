@@ -66,7 +66,8 @@ trait ToolRegistry {
    * Executes a tool call synchronously, on the calling thread.
    *
    * An exception the tool throws is caught and returned as [[ToolCallError.ExecutionError]] with the throwable
-   * preserved, so a caller never guards against exceptions from tool code. A call that ends while its thread
+   * preserved, so a caller never guards against exceptions from tool code; so are a `LinkageError` and a
+   * `StackOverflowError`. Only another error of the JVM itself, such as an `OutOfMemoryError`, is thrown. A call that ends while its thread
    * is interrupted is [[ToolCallError.Cancelled]], whatever it returned, and the interrupt flag is left set.
    *
    * @param request The tool name and pre-parsed JSON arguments.
@@ -107,11 +108,15 @@ object ToolRegistry {
    * flag restored. Every [[ToolRegistry]] in llm4s runs its tools through this, so cancellation reads the same
    * from all of them.
    *
-   * `Try` rather than `org.llm4s.error.Safety.safely`: the throwable is kept as it was thrown, so that
+   * A `LinkageError` (a tool whose jar is missing) and a `StackOverflowError` (a tool that recursed too deep) are
+   * the tool's failure too, as [[ToolThrowables]] sorts them, though `Try` lets them through (#4691): they were
+   * thrown past the caller. Another error of the JVM, such as an `OutOfMemoryError`, is thrown on.
+   *
+   * Not `org.llm4s.error.Safety.safely`: the throwable is kept as it was thrown, so that
    * retry logic can treat for example an `IOException` as retryable.
    */
   private[llm4s] def run(tool: ToolFunction[_], request: ToolCallRequest): Either[ToolCallError, ujson.Value] =
-    CancelledError.catchInterrupt(scala.util.Try(tool.execute(request.arguments))) match {
+    CancelledError.catchInterrupt(ToolThrowables.attempt(tool.execute(request.arguments))) match {
       case Left(_) =>
         // The throw cleared the flag; restore it so the caller still sees the cancellation.
         Thread.currentThread().interrupt()

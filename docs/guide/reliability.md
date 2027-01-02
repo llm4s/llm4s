@@ -355,7 +355,9 @@ for {
 `ToolExecutor` (experimental) works on any `ToolRegistry`: every attempt goes through the registry's own
 `execute`, so an `MCPToolRegistry`'s remote tools get the same timeout and retries. `ToolRetryPolicy(...)` and
 `ToolExecutionStrategy.parallelWithLimit(n)` return a `Result`: a value out of range is a `ValidationError`, not
-an exception.
+an exception. Every call ends, whatever the tool throws: a `StackOverflowError` or a `LinkageError` is an
+`ExecutionError`, like an exception, and an error of the JVM such as an `OutOfMemoryError` is thrown by `execute`, or
+fails the future of `executeAsync` and `executeAll`, never a timeout and never a future that does not complete.
 
 - **What is retried.** A `Timeout`, and an `ExecutionError` whose cause is an `IOException` or a
   `TimeoutException`. Not retried: an unknown tool, invalid or null arguments, a tool's own error result, and a

@@ -1,6 +1,6 @@
 package org.llm4s.agent.graph.toolloop
 
-import org.llm4s.toolapi.IdempotencyKey
+import org.llm4s.toolapi.{ IdempotencyKey, ToolThrowables }
 import org.llm4s.annotation.Experimental
 import org.llm4s.agent.{ AgentId, AgentNode, AgentTraceSpans }
 import org.llm4s.agent.delegation.{
@@ -2514,8 +2514,19 @@ object ToolLoop:
    * Runs `body`, returning what it throws as `Left`: a NonFatal exception, or a bare
    * `InterruptedException`, which `Try` alone rethrows (its flag is clear, so the caller restores it).
    */
-  private def attempt[A](body: => A): Either[Throwable, A] =
-    CancelledError.catchInterrupt(Try(body)) match
+  private def attempt[A](body: => A): Either[Throwable, A] = settled(CancelledError.catchInterrupt(Try(body)))
+
+  /**
+   * As [[attempt]], for a tool: a `LinkageError` (a tool whose jar is missing) or a `StackOverflowError` (a tool
+   * that recursed too deep) is returned as `Left` too, as [[ToolThrowables]] sorts them, so the call fails and the
+   * model is told, as `MCPServer` tells its client (#4353), rather than the run crashing (#4691). Another error of
+   * the JVM, such as an `OutOfMemoryError`, is still thrown on, and crashes the run.
+   */
+  private def attemptTool[A](body: => A): Either[Throwable, A] =
+    settled(CancelledError.catchInterrupt(ToolThrowables.attempt(body)))
+
+  private def settled[A](caught: Either[InterruptedException, Try[A]]): Either[Throwable, A] =
+    caught match
       case Right(Success(value))  => Right(value)
       case Right(Failure(thrown)) => Left(thrown)
       case Left(interrupted)      => Left(interrupted)
@@ -3157,13 +3168,13 @@ object ToolLoop:
       )
 
     /**
-     * Guards the tool so that wrappers see a throwing tool as an outcome. A thrown NonFatal exception
-     * is an error result; a thrown cancellation (a bare `InterruptedException`, an interrupt wrapped
+     * Guards the tool so that wrappers see a throwing tool as an outcome. A thrown NonFatal exception,
+     * `LinkageError` or `StackOverflowError` ([[attemptTool]]) is an error result; a thrown cancellation (a bare `InterruptedException`, an interrupt wrapped
      * in another exception, or one thrown with the flag set) restores the interrupt flag at once and
      * is `Fatal(CancelledError)`.
      */
     private def guarded(name: String)(run: => ToolOutcome): ToolOutcome =
-      attempt(run) match
+      attemptTool(run) match
         case Right(result) => result
         case Left(thrown) =>
           CancelledError.fromThrowable(thrown, s"tool $name") match
