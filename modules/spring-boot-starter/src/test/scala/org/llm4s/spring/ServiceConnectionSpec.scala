@@ -110,6 +110,37 @@ class ServiceConnectionSpec extends AnyFlatSpec with Matchers {
     resolved.getError().getMessage should include("llm4s.model")
   }
 
+  it should "validate context-window and reserve-completion with @ServiceConnection" in {
+    val env = new MockEnvironment
+    val cd  = Some(OllamaConnectionDetails("http://localhost:49999", Some("qwen2.5:0.5b")))
+
+    Seq(0, -1).foreach { badWindow =>
+      val props = new Llm4sProperties
+      props.contextWindow = badWindow
+      val resolved = ProviderSelection.resolve(props, env, cd)
+      resolved.isFailure shouldBe true
+      resolved.getError().getMessage should include("llm4s.context-window")
+      resolved.getError().getMessage should include(badWindow.toString)
+    }
+
+    Seq(-1, 4096, 8192).foreach { badReserve =>
+      val props = new Llm4sProperties
+      props.contextWindow = 4096
+      props.reserveCompletion = badReserve
+      val resolved = ProviderSelection.resolve(props, env, cd)
+      resolved.isFailure shouldBe true
+      resolved.getError().getMessage should include("llm4s.reserve-completion")
+      resolved.getError().getMessage should include(badReserve.toString)
+    }
+
+    val valid = new Llm4sProperties
+    valid.contextWindow = 8192
+    valid.reserveCompletion = 1024
+    val cfg = ProviderSelection.resolve(valid, env, cd).get().asInstanceOf[OllamaConfig]
+    cfg.contextWindow shouldBe 8192
+    cfg.reserveCompletion shouldBe 1024
+  }
+
   it should "override baseUrl when flat llm4s.provider is ollama" in {
     val props = new Llm4sProperties
     props.provider = "ollama"

@@ -1,5 +1,6 @@
 package org.llm4s.spring
 
+import org.llm4s.annotation.Experimental
 import org.springframework.boot.autoconfigure.service.connection.ConnectionDetails
 
 /**
@@ -9,7 +10,10 @@ import org.springframework.boot.autoconfigure.service.connection.ConnectionDetai
  * Lives in `llm4s-spring-boot-starter` with no runtime dependency on Testcontainers: only
  * [[OllamaContainerConnectionDetailsFactory]] (loaded via `META-INF/spring.factories` when `spring-boot-testcontainers`
  * is on the test classpath) touches `org.testcontainers`.
+ *
+ * Experimental: the shape may change after a release of feedback.
  */
+@Experimental
 trait OllamaConnectionDetails extends ConnectionDetails {
 
   /** Base HTTP URL of the Ollama server (for example `http://localhost:49152`). */
@@ -19,6 +23,7 @@ trait OllamaConnectionDetails extends ConnectionDetails {
   def getModel(): String = null
 }
 
+@Experimental
 object OllamaConnectionDetails {
 
   /** Creates an [[OllamaConnectionDetails]] instance pointing at `baseUrl` with an optional pre-pulled `model`. */

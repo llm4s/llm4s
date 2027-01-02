@@ -1,6 +1,7 @@
 package org.llm4s.spring;
 
 import java.lang.reflect.Method;
+import org.llm4s.annotation.Experimental;
 import org.springframework.boot.testcontainers.service.connection.ContainerConnectionDetailsFactory;
 import org.springframework.boot.testcontainers.service.connection.ContainerConnectionSource;
 import org.testcontainers.ollama.OllamaContainer;
@@ -16,7 +17,10 @@ import org.testcontainers.ollama.OllamaContainer;
  * <p>When the container exposes a {@code getModel(): String} method (as
  * {@code OllamaLlm4sContainer} does), its model is picked up automatically so no {@code llm4s.model}
  * property is required.
+ *
+ * <p>Experimental: the shape may change after a release of feedback.
  */
+@Experimental
 public final class OllamaContainerConnectionDetailsFactory
     extends ContainerConnectionDetailsFactory<OllamaContainer, OllamaConnectionDetails> {
 

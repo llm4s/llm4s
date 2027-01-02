@@ -71,15 +71,17 @@ private[spring] object ProviderSelection {
           )
         )
       case Some(model) =>
-        ProviderModules.guard(ProviderModules.Ollama, "@ServiceConnection OllamaContainer") {
-          LlmResult.success(
-            OllamaConfig(
-              model = ModelName(model),
-              baseUrl = BaseUrl(cd.getBaseUrl()),
-              contextWindow = properties.contextWindow,
-              reserveCompletion = properties.reserveCompletion
+        ProviderConfigParser.validateTokenLimits(properties).getOrElse {
+          ProviderModules.guard(ProviderModules.Ollama, "@ServiceConnection OllamaContainer") {
+            LlmResult.success(
+              OllamaConfig(
+                model = ModelName(model),
+                baseUrl = BaseUrl(cd.getBaseUrl()),
+                contextWindow = properties.contextWindow,
+                reserveCompletion = properties.reserveCompletion
+              )
             )
-          )
+          }
         }
     }
   }
