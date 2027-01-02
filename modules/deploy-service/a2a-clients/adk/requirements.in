@@ -1,0 +1,4 @@
+# Google ADK as an A2A client, for check.py. After a change here, or to update the pins, in this directory:
+#   uv pip compile --universal --python-version 3.11 --generate-hashes requirements.in -o requirements.txt
+google-adk[a2a]==2.17.1
+a2a-sdk==1.4.1
