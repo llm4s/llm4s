@@ -3,7 +3,9 @@ package org.llm4s.caliban
 import caliban.{ CalibanError, GraphQL, GraphQLInterpreter, InputValue }
 import caliban.CalibanError.ValidationError as CalibanValidationError
 import caliban.execution.ExecutionRequest
-import caliban.parsing.adt.{ Document, OperationType }
+import caliban.parsing.Parser
+import caliban.parsing.adt.Definition.ExecutableDefinition.{ FragmentDefinition, OperationDefinition }
+import caliban.parsing.adt.{ Document, OperationType, Selection }
 import caliban.wrappers.{ CostEstimation, Wrappers }
 import caliban.wrappers.Wrapper.ValidationWrapper
 import org.llm4s.annotation.Experimental
@@ -19,6 +21,7 @@ import org.llm4s.toolapi.{
   ToolRegistry
 }
 import org.llm4s.types.Result
+import org.slf4j.LoggerFactory
 import zio.{ Duration as ZDuration, Exit, Runtime, Unsafe, ZIO }
 
 import scala.util.Try
@@ -40,6 +43,7 @@ object CalibanTools {
   /** Default name of the tool returned by [[queryTool]]. */
   val DefaultQueryToolName: String = "graphql_query"
 
+  private val logger   = LoggerFactory.getLogger(getClass)
   private val ToolName = "[a-zA-Z0-9_-]{1,64}".r
 
   /** Selects a root `Query` field as a tool with the same name as the field. */
@@ -430,25 +434,121 @@ object CalibanTools {
     variables: Map[String, InputValue],
     options: CalibanOptions
   ): Either[String, ujson.Value] =
-    Unsafe.unsafe { implicit unsafe =>
-      Runtime.default.unsafe.run(interpreter.execute(query, operationName, variables)) match {
-        case Exit.Success(resp) if resp.errors.nonEmpty =>
-          val rendered = resp.errors.map(formatCalibanError).mkString("; ")
-          Left(GraphQLValues.truncate(s"GraphQL error: $rendered", options.maxOutputChars))
-        case Exit.Success(resp) =>
-          Right(GraphQLValues.toUJson(resp.data))
-        case Exit.Failure(cause) =>
-          Left(GraphQLValues.truncate(s"GraphQL execution failed: ${cause.prettyPrint}", options.maxOutputChars))
-      }
+    Parser.parseQuery(query) match {
+      case Left(err) =>
+        Left(GraphQLValues.truncate(s"GraphQL error: ${err.msg}", options.maxOutputChars))
+      case Right(doc) =>
+        checkDocumentLimits(doc, operationName, options) match {
+          case Left(limitError) =>
+            Left(GraphQLValues.truncate(s"GraphQL error: $limitError", options.maxOutputChars))
+          case Right(()) =>
+            Unsafe.unsafe { implicit unsafe =>
+              Runtime.default.unsafe.run(interpreter.execute(query, operationName, variables)) match {
+                case Exit.Success(resp) if resp.errors.nonEmpty =>
+                  val rendered = resp.errors.map(formatCalibanError).mkString("; ")
+                  Left(GraphQLValues.truncate(s"GraphQL error: $rendered", options.maxOutputChars))
+                case Exit.Success(resp) =>
+                  Right(GraphQLValues.toUJson(resp.data))
+                case Exit.Failure(cause) =>
+                  logger.warn("Caliban execution failed: {}", cause.prettyPrint)
+                  Left("GraphQL execution failed due to an internal error.")
+              }
+            }
+        }
     }
 
   private def formatCalibanError(error: CalibanError): String = error match {
     case exec: CalibanError.ExecutionError =>
-      val inner = exec.innerThrowable.flatMap(t => Option(t.getMessage).filter(_.nonEmpty))
-      inner match {
-        case Some(detail) if !exec.msg.contains(detail) => s"${exec.msg}: $detail"
-        case _                                          => exec.msg
+      exec.innerThrowable match {
+        case Some(t) =>
+          logger.warn("Caliban execution error: {}", exec.msg, t)
+          "An internal error occurred while executing the GraphQL query."
+        case None =>
+          exec.msg
       }
     case other => other.msg
+  }
+
+  /**
+   * Computes selection depth and expanded field count directly on the parsed AST before Caliban's wrappers run,
+   * memoising each named fragment so nested fragments that reference the next fragment multiple times are evaluated
+   * once instead of exponentially. Stops as soon as `maxDepth` or `maxCost` is exceeded or a cycle is detected.
+   */
+  private[caliban] def checkDocumentLimits(
+    doc: Document,
+    operationName: Option[String],
+    options: CalibanOptions
+  ): Either[String, Unit] = {
+    val fragments  = doc.definitions.collect { case f: FragmentDefinition => f.name -> f }.toMap
+    val operations = doc.definitions.collect { case op: OperationDefinition => op }
+    val targets = operationName match {
+      case Some(name) => operations.filter(_.name.contains(name))
+      case None       => operations
+    }
+
+    final case class Metrics(depth: Int, fields: Double)
+
+    def evalFragment(
+      name: String,
+      visiting: Set[String],
+      memo: Map[String, Metrics]
+    ): Either[String, (Metrics, Map[String, Metrics])] =
+      memo.get(name) match {
+        case Some(cached) => Right((cached, memo))
+        case None if visiting.contains(name) =>
+          Left(s"Cyclic fragment reference involving '$name'.")
+        case None =>
+          fragments.get(name) match {
+            case None => Right((Metrics(0, 0.0), memo))
+            case Some(frag) =>
+              evalSelections(frag.selectionSet, 0, visiting + name, memo).map { case (metrics, updated) =>
+                (metrics, updated + (name -> metrics))
+              }
+          }
+      }
+
+    def evalSelections(
+      selections: List[Selection],
+      baseDepth: Int,
+      visiting: Set[String],
+      memo: Map[String, Metrics]
+    ): Either[String, (Metrics, Map[String, Metrics])] =
+      selections.foldLeft[Either[String, (Metrics, Map[String, Metrics])]](Right((Metrics(0, 0.0), memo))) {
+        case (acc, sel) =>
+          acc.flatMap { case (total, currentMemo) =>
+            val next = sel match {
+              case f: Selection.Field =>
+                val fieldDepth = baseDepth + 1
+                if (fieldDepth > options.maxDepth)
+                  Left(s"Query is too deep: exceeds max depth ${options.maxDepth}.")
+                else if (f.selectionSet.isEmpty)
+                  Right((Metrics(1, 1.0), currentMemo))
+                else
+                  evalSelections(f.selectionSet, fieldDepth, visiting, currentMemo).map { case (sub, m) =>
+                    (Metrics(1 + sub.depth, 1.0 + sub.fields), m)
+                  }
+              case frag: Selection.InlineFragment =>
+                evalSelections(frag.selectionSet, baseDepth, visiting, currentMemo)
+              case spread: Selection.FragmentSpread =>
+                evalFragment(spread.name, visiting, currentMemo)
+            }
+            next.flatMap { case (child, nextMemo) =>
+              val combinedDepth  = total.depth.max(child.depth)
+              val combinedFields = total.fields + child.fields
+              if (baseDepth + combinedDepth > options.maxDepth)
+                Left(s"Query is too deep: exceeds max depth ${options.maxDepth}.")
+              else if (combinedFields > options.maxCost)
+                Left(s"Query costs too much: exceeds max cost ${options.maxCost}.")
+              else
+                Right((Metrics(combinedDepth, combinedFields), nextMemo))
+            }
+          }
+      }
+
+    targets
+      .foldLeft[Either[String, Map[String, Metrics]]](Right(Map.empty)) { (acc, op) =>
+        acc.flatMap(memo => evalSelections(op.selectionSet, 0, Set.empty, memo).map(_._2))
+      }
+      .map(_ => ())
   }
 }

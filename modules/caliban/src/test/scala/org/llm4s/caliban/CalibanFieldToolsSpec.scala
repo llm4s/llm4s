@@ -307,11 +307,15 @@ class CalibanFieldToolsSpec extends AnyFlatSpec with Matchers with EitherValues 
 
     val thrown = reg.tool("throwing_field").get.execute(ujson.Obj()).left.value
     thrown shouldBe a[ToolCallError.HandlerError]
-    thrown.asInstanceOf[ToolCallError.HandlerError].message should include("database connection lost")
+    val thrownMsg = thrown.asInstanceOf[ToolCallError.HandlerError].message
+    thrownMsg should include("internal error")
+    (thrownMsg should not).include("database connection lost")
 
     val failed = reg.tool("failing_effect").get.execute(ujson.Obj()).left.value
     failed shouldBe a[ToolCallError.HandlerError]
-    failed.asInstanceOf[ToolCallError.HandlerError].message should include("downstream timeout")
+    val failedMsg = failed.asInstanceOf[ToolCallError.HandlerError].message
+    failedMsg should include("internal error")
+    (failedMsg should not).include("downstream timeout")
 
     val slowReg = CalibanTools
       .registry(slowApi, CalibanOptions.default.withTimeout(50.millis), CalibanTools.query("slow"))
@@ -429,5 +433,45 @@ class CalibanFieldToolsSpec extends AnyFlatSpec with Matchers with EitherValues 
     GraphQLValues.toUJson(_root_.caliban.Value.EnumValue("SCIFI")).str shouldBe "SCIFI"
     GraphQLValues.toUJson(_root_.caliban.Value.IntValue(BigInt("999999999999999999999"))).str shouldBe
       "999999999999999999999"
+  }
+
+  it should "describe BigDecimal as number, BigInt and Long as integer, and other custom scalars as string" in {
+    val lib = new LibraryApi()
+    val reg = CalibanTools
+      .registry(
+        lib.api,
+        CalibanTools.query("echo_big_decimal", "echoBigDecimal"),
+        CalibanTools.query("echo_big_int", "echoBigInt"),
+        CalibanTools.query("echo_long", "echoLong"),
+        CalibanTools.query("echo_custom_tag", "echoCustomTag")
+      )
+      .value
+
+    val bdSchema = reg.tool("echo_big_decimal").get.schema.toJsonSchema(strict = false)
+    bdSchema("properties")("amount")("type").str shouldBe "number"
+
+    val biSchema = reg.tool("echo_big_int").get.schema.toJsonSchema(strict = false)
+    biSchema("properties")("total")("type").str shouldBe "integer"
+
+    val longSchema = reg.tool("echo_long").get.schema.toJsonSchema(strict = false)
+    longSchema("properties")("count")("type").str shouldBe "integer"
+
+    val customSchema = reg.tool("echo_custom_tag").get.schema.toJsonSchema(strict = false)
+    customSchema("properties")("tag")("type").str shouldBe "string"
+
+    reg.tool("echo_big_decimal").get.execute(ujson.Obj("amount" -> 12.5)).value.num shouldBe 12.5
+    reg.tool("echo_big_int").get.execute(ujson.Obj("total" -> 42)).value.num.toInt shouldBe 42
+    reg.tool("echo_long").get.execute(ujson.Obj("count" -> 100000)).value.num.toLong shouldBe 100000L
+    reg.tool("echo_custom_tag").get.execute(ujson.Obj("tag" -> "alpha")).value.str shouldBe "alpha"
+
+    reg.tool("echo_big_decimal").get.execute(ujson.Obj("amount" -> "12.5")).left.value shouldBe a[
+      ToolCallError.HandlerError
+    ]
+    reg.tool("echo_big_int").get.execute(ujson.Obj("total" -> 12.5)).left.value shouldBe a[
+      ToolCallError.HandlerError
+    ]
+    reg.tool("echo_long").get.execute(ujson.Obj("count" -> 12.5)).left.value shouldBe a[
+      ToolCallError.HandlerError
+    ]
   }
 }

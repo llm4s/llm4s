@@ -73,8 +73,8 @@ Schema from the field's arguments:
 | GraphQL type | JSON Schema |
 |---|---|
 | `String`, `ID` | `string` |
-| `Int` | `integer` |
-| `Float` | `number` |
+| `Int`, `Long`, `BigInt` | `integer` |
+| `Float`, `BigDecimal` | `number` |
 | `Boolean` | `boolean` |
 | Custom scalar | `string` (annotated with the scalar name) |
 | `Enum` | `string` with `enum` values |

@@ -103,6 +103,13 @@ object Fixtures {
 
   final case class FloatArgs(ratio: Double)
   final case class BoolArgs(flag: Boolean)
+  final case class BigDecimalArgs(amount: BigDecimal)
+  final case class BigIntArgs(total: BigInt)
+  final case class LongArgs(count: Long)
+  final case class CustomTag(value: String)
+  given Schema[Any, CustomTag] = Schema.stringSchema.contramap(_.value)
+  given ArgBuilder[CustomTag]  = ArgBuilder.string.map(CustomTag.apply)
+  final case class CustomTagArgs(tag: CustomTag)
   final case class NestedInput(requiredName: String, note: Option[String])
   final case class NestedInputArgs(item: NestedInput)
 
@@ -136,7 +143,15 @@ object Fixtures {
     @GQLDescription("Echo a boolean value")
     echoBool: BoolArgs => Boolean,
     @GQLDescription("Accept a required input object field")
-    echoNested: NestedInputArgs => String
+    echoNested: NestedInputArgs => String,
+    @GQLDescription("Echo a BigDecimal value")
+    echoBigDecimal: BigDecimalArgs => BigDecimal,
+    @GQLDescription("Echo a BigInt value")
+    echoBigInt: BigIntArgs => BigInt,
+    @GQLDescription("Echo a Long value")
+    echoLong: LongArgs => Long,
+    @GQLDescription("Echo a custom string-like scalar")
+    echoCustomTag: CustomTagArgs => CustomTag
   )
 
   @GQLDescription("Root mutation operations for the library")
@@ -235,6 +250,22 @@ object Fixtures {
       echoNested = args => {
         recordCall()
         args.item.requiredName
+      },
+      echoBigDecimal = args => {
+        recordCall()
+        args.amount
+      },
+      echoBigInt = args => {
+        recordCall()
+        args.total
+      },
+      echoLong = args => {
+        recordCall()
+        args.count
+      },
+      echoCustomTag = args => {
+        recordCall()
+        args.tag
       }
     )
 

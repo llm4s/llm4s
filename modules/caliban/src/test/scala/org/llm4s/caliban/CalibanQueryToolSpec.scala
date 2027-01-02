@@ -175,12 +175,78 @@ class CalibanQueryToolSpec extends AnyFlatSpec with Matchers with EitherValues {
 
     val thrown = tool.execute(ujson.Obj("query" -> "query { throwingField }")).left.value
     thrown shouldBe a[ToolCallError.HandlerError]
-    thrown.asInstanceOf[ToolCallError.HandlerError].message should include("database connection lost")
+    val thrownMsg = thrown.asInstanceOf[ToolCallError.HandlerError].message
+    thrownMsg should include("internal error")
+    (thrownMsg should not).include("database connection lost")
 
     val slowTool = CalibanTools.queryTool(slowApi, CalibanOptions.default.withTimeout(50.millis)).value
     val timedOut = slowTool.execute(ujson.Obj("query" -> "query { slow }")).left.value
     timedOut shouldBe a[ToolCallError.HandlerError]
     timedOut.asInstanceOf[ToolCallError.HandlerError].message should include("timeout")
+  }
+
+  it should "reject exponential nested fragment expansion and cyclic fragments quickly" in {
+    val lib = new LibraryApi()
+    val tool = CalibanTools
+      .queryTool(lib.api, CalibanOptions.default.withMaxDepth(10).withMaxCost(1000.0).withTimeout(2.seconds))
+      .value
+
+    val levels = 30
+    val nestedFragments = (0 until levels)
+      .map(i => s"fragment F$i on __Type { a: ofType { ...F${i + 1} } b: ofType { ...F${i + 1} } }")
+      .mkString("\n")
+    val bombQuery =
+      s"""{ __schema { types { ...F0 } } }
+         |$nestedFragments
+         |fragment F$levels on __Type { name }""".stripMargin
+
+    val startNanos = System.nanoTime()
+    val refused    = tool.execute(ujson.Obj("query" -> bombQuery)).left.value
+    val elapsedMs  = (System.nanoTime() - startNanos) / 1000000L
+
+    refused shouldBe a[ToolCallError.HandlerError]
+    refused.asInstanceOf[ToolCallError.HandlerError].message should include("costs too much")
+    elapsedMs should be < 1000L
+
+    // High cost budget: same 30-level doubling bomb still trips maxDepth immediately
+    val depthTool = CalibanTools
+      .queryTool(lib.api, CalibanOptions.default.withMaxDepth(10).withMaxCost(1e12).withTimeout(2.seconds))
+      .value
+    val depthStart   = System.nanoTime()
+    val depthRefused = depthTool.execute(ujson.Obj("query" -> bombQuery)).left.value
+    val depthElapsed = (System.nanoTime() - depthStart) / 1000000L
+
+    depthRefused shouldBe a[ToolCallError.HandlerError]
+    depthRefused.asInstanceOf[ToolCallError.HandlerError].message should include("too deep")
+    depthElapsed should be < 1000L
+
+    // Flat doubling fragments (constant depth, exponential expanded field count)
+    val flatFragments = (0 until levels)
+      .map(i => s"fragment F$i on __Type { ...F${i + 1} ...F${i + 1} }")
+      .mkString("\n")
+    val flatBomb =
+      s"""{ __schema { types { ...F0 } } }
+         |$flatFragments
+         |fragment F$levels on __Type { name }""".stripMargin
+
+    val flatStart   = System.nanoTime()
+    val flatRefused = tool.execute(ujson.Obj("query" -> flatBomb)).left.value
+    val flatElapsed = (System.nanoTime() - flatStart) / 1000000L
+
+    flatRefused shouldBe a[ToolCallError.HandlerError]
+    flatRefused.asInstanceOf[ToolCallError.HandlerError].message should include("costs too much")
+    flatElapsed should be < 1000L
+
+    // Cyclic fragment spreads
+    val cyclic =
+      """{ book(id: "b1") { ...A } }
+        |fragment A on Book { ...B }
+        |fragment B on Book { ...A }""".stripMargin
+    val cyclicRefused = tool.execute(ujson.Obj("query" -> cyclic)).left.value
+    cyclicRefused shouldBe a[ToolCallError.HandlerError]
+    cyclicRefused.asInstanceOf[ToolCallError.HandlerError].message should include("Cyclic fragment")
+
+    lib.resolverCalls.get() shouldBe 0
   }
 
   it should "validate tool name and options when constructing queryTool" in {

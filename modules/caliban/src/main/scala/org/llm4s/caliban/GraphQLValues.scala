@@ -119,6 +119,28 @@ private[caliban] object GraphQLValues {
           case ujson.Num(d)                              => Left(s"'$path' must be a finite Float, got $d")
           case other                                     => Left(s"'$path' must be a Float, got ${describeKind(other)}")
         }
+      case "Long" =>
+        value match {
+          case ujson.Num(d) if !d.isNaN && !d.isInfinite && d.isWhole =>
+            val bd = BigDecimal(d)
+            if (bd.isValidLong) Right(IntValue(bd.toLong))
+            else Left(s"'$path' must be a Long (whole 64-bit integer), got $d")
+          case ujson.Num(d) => Left(s"'$path' must be a Long (whole 64-bit integer), got $d")
+          case other        => Left(s"'$path' must be a Long, got ${describeKind(other)}")
+        }
+      case "BigInt" =>
+        value match {
+          case ujson.Num(d) if !d.isNaN && !d.isInfinite && d.isWhole =>
+            Right(IntValue(BigDecimal(d).toBigInt))
+          case ujson.Num(d) => Left(s"'$path' must be a BigInt (whole integer), got $d")
+          case other        => Left(s"'$path' must be a BigInt, got ${describeKind(other)}")
+        }
+      case "BigDecimal" =>
+        value match {
+          case ujson.Num(d) if !d.isNaN && !d.isInfinite => Right(FloatValue(BigDecimal(d)))
+          case ujson.Num(d)                              => Left(s"'$path' must be a finite BigDecimal, got $d")
+          case other => Left(s"'$path' must be a BigDecimal, got ${describeKind(other)}")
+        }
       case "Boolean" =>
         value match {
           case ujson.Bool(b) => Right(BooleanValue(b))

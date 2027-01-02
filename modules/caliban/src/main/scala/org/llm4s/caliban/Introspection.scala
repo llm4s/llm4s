@@ -399,11 +399,11 @@ private[caliban] object Introspection {
           info.kind match {
             case "SCALAR" =>
               typeName match {
-                case "String" | "ID" => Right(StringSchema(description))
-                case "Int"           => Right(IntegerSchema(description))
-                case "Float"         => Right(NumberSchema(description))
-                case "Boolean"       => Right(BooleanSchema(description))
-                case custom          => Right(StringSchema(s"$description (GraphQL scalar $custom)"))
+                case "String" | "ID"           => Right(StringSchema(description))
+                case "Int" | "Long" | "BigInt" => Right(IntegerSchema(description))
+                case "Float" | "BigDecimal"    => Right(NumberSchema(description))
+                case "Boolean"                 => Right(BooleanSchema(description))
+                case custom                    => Right(StringSchema(s"$description (GraphQL scalar $custom)"))
               }
             case "ENUM" =>
               val values = info.enumValues.map(_.name)
