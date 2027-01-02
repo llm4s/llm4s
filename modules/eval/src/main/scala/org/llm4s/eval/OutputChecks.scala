@@ -14,12 +14,14 @@ import org.llm4s.types.Result
  * @param passed                whether the output satisfied the check
  * @param failureMessage        explanation used when `passed` is `false`
  * @param negatedFailureMessage explanation used when a negated assertion expects `passed` to be `false`
+ * @param error                 error description when the underlying check errored rather than scoring an output
  */
 @Experimental
 final case class OutputCheckResult private[eval] (
   passed: Boolean,
   failureMessage: String,
-  negatedFailureMessage: String
+  negatedFailureMessage: String,
+  error: Option[String]
 )
 
 /**
@@ -96,18 +98,20 @@ object OutputChecks {
     result match {
       case Left(err) =>
         val msg = s"$label failed with error: ${err.message}"
-        new OutputCheckResult(passed = false, failureMessage = msg, negatedFailureMessage = msg)
+        new OutputCheckResult(passed = false, failureMessage = msg, negatedFailureMessage = msg, error = Some(msg))
       case Right(score) if score.passed.contains(true) =>
         new OutputCheckResult(
           passed = true,
           failureMessage = s"$label passed",
-          negatedFailureMessage = onPass(score)
+          negatedFailureMessage = onPass(score),
+          error = None
         )
       case Right(score) =>
         new OutputCheckResult(
           passed = false,
           failureMessage = onFail(score),
-          negatedFailureMessage = s"$label did not pass"
+          negatedFailureMessage = s"$label did not pass",
+          error = None
         )
     }
 

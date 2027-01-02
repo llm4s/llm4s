@@ -21,6 +21,15 @@ class LlmMatchersSpec extends AnyFlatSpec with Matchers with LlmMatchers with Ei
 
   final case class Refund(orderId: String, amount: Double) derives SchemaOf
 
+  enum PaymentStatus derives SchemaOf {
+    case Pending
+    case Paid(reference: String)
+  }
+
+  enum RefundReason derives SchemaOf {
+    case Damaged, Late
+  }
+
   private given ModelRegistryService = ModelRegistryService.default().value
 
   private val vectors = Map(
@@ -72,13 +81,18 @@ class LlmMatchersSpec extends AnyFlatSpec with Matchers with LlmMatchers with Ei
     "your refund is ready" should meanSimilarTo("refund approved")(0.9)
   }
 
-  it should "surface embedding provider errors clearly in test failures" in {
+  it should "surface embedding provider errors clearly in both positive and negated assertions" in {
     given EmbeddingClient = EmbeddingClient(tableProvider)
     val failure = intercept[TestFailedException] {
       "missing key" should meanSimilarTo("refund approved")(0.85)
     }
     failure.getMessage should include("failed with error")
     failure.getMessage should include("unknown input")
+
+    val negatedError = intercept[TestFailedException] {
+      "missing key" should not(meanSimilarTo("refund approved")(0.85))
+    }
+    negatedError.getMessage should include("failed with error")
   }
 
   "satisfy(judge(...))" should "pass or fail based on the scripted judge verdict and options" in {
@@ -110,6 +124,16 @@ class LlmMatchersSpec extends AnyFlatSpec with Matchers with LlmMatchers with Ei
     negatedFailure.getMessage should include("Polite tone and mentions the refund.")
   }
 
+  it should "fail rather than pass when a negated assertion encounters a judge error" in {
+    given ModelName         = ModelName("judge-model")
+    given ScriptedLLMClient = ScriptedLLMClient.always(Reply.text("not valid json"))
+
+    val negatedError = intercept[TestFailedException] {
+      "Thank you." should not(satisfy(judge("is polite")))
+    }
+    negatedError.getMessage should include("failed with error")
+  }
+
   "conformTo[A]" should "validate JSON against derived SchemaOf[A] and report schema errors on failure" in {
     """{"orderId": "ord-1", "amount": 19.95}""" should conformTo[Refund]
     "plain text" should not(conformTo[Refund])
@@ -130,5 +154,22 @@ class LlmMatchersSpec extends AnyFlatSpec with Matchers with LlmMatchers with Ei
       """{"orderId": "ord-1", "amount": 19.95}""" should not(conformTo[Refund])
     }
     negatedFailure.getMessage should include("Refund")
+
+    val extraFieldFailure = intercept[TestFailedException] {
+      """{"orderId": "ord-1", "amount": 19.95, "extra": true}""" should conformTo[Refund]
+    }
+    extraFieldFailure.getMessage should include("extra")
+
+    """"Pending"""" should conformTo[PaymentStatus]
+    """{"$type": "Paid", "reference": "tx-1"}""" should conformTo[PaymentStatus]
+    val sumFailure = intercept[TestFailedException] {
+      "42" should conformTo[PaymentStatus]
+    }
+    sumFailure.getMessage should include("PaymentStatus")
+
+    """"Late"""" should conformTo[RefundReason]
+    intercept[TestFailedException] {
+      "42" should conformTo[RefundReason]
+    }.getMessage should include("RefundReason")
   }
 }

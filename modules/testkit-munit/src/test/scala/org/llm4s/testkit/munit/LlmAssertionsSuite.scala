@@ -18,6 +18,15 @@ class LlmAssertionsSuite extends FunSuite with LlmAssertions {
 
   final case class Refund(orderId: String, amount: Double) derives SchemaOf
 
+  enum PaymentStatus derives SchemaOf {
+    case Pending
+    case Paid(reference: String)
+  }
+
+  enum RefundReason derives SchemaOf {
+    case Damaged, Late
+  }
+
   private given ModelRegistryService =
     ModelRegistryService.default().fold(e => fail(e.message), identity)
 
@@ -105,5 +114,23 @@ class LlmAssertionsSuite extends FunSuite with LlmAssertions {
     }
     assert(jsonFailure.getMessage.contains("Refund"), jsonFailure.getMessage)
     assert(jsonFailure.getMessage.contains("not JSON"), jsonFailure.getMessage)
+
+    val extraFieldFailure = intercept[FailException] {
+      assertConformsTo[Refund]("""{"orderId": "ord-1", "amount": 19.95, "extra": true}""")
+    }
+    assert(extraFieldFailure.getMessage.contains("extra"), extraFieldFailure.getMessage)
+
+    assertConformsTo[PaymentStatus](""""Pending"""")
+    assertConformsTo[PaymentStatus]("""{"$type": "Paid", "reference": "tx-1"}""")
+    val sumFailure = intercept[FailException] {
+      assertConformsTo[PaymentStatus]("42")
+    }
+    assert(sumFailure.getMessage.contains("PaymentStatus"), sumFailure.getMessage)
+
+    assertConformsTo[RefundReason](""""Damaged"""")
+    val enumFailure = intercept[FailException] {
+      assertConformsTo[RefundReason]("42")
+    }
+    assert(enumFailure.getMessage.contains("RefundReason"), enumFailure.getMessage)
   }
 }

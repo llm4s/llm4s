@@ -17,7 +17,6 @@ import org.llm4s.types.ProviderModelTypes.ModelName
  * The guide drift test (`TestingWithTestkitGuideSpec`) checks that the MUnit assertion snippet in that guide appears
  * here word for word. Change the guide and this suite together.
  */
-@org.llm4s.tags.DocsSpec
 class TestkitMatchersMUnitGuideSuite extends FunSuite {
 
   final case class Refund(orderId: String, amount: Double) derives SchemaOf

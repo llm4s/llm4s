@@ -40,6 +40,7 @@ class OutputChecksSpec extends AnyFlatSpec with Matchers with EitherValues {
     val res =
       OutputChecks.semanticSimilarity("your refund is processed", "refund approved", 0.85, embedClient, embedModel)
     res.passed shouldBe true
+    res.error shouldBe None
     res.negatedFailureMessage should include("1.000")
     res.negatedFailureMessage should include("0.85")
   }
@@ -47,6 +48,7 @@ class OutputChecksSpec extends AnyFlatSpec with Matchers with EitherValues {
   it should "fail with score and threshold when similarity is below the threshold" in {
     val res = OutputChecks.semanticSimilarity("unrelated answer", "refund approved", 0.85, embedClient, embedModel)
     res.passed shouldBe false
+    res.error shouldBe None
     res.failureMessage should include("0.500")
     res.failureMessage should include("0.85")
   }
@@ -54,6 +56,7 @@ class OutputChecksSpec extends AnyFlatSpec with Matchers with EitherValues {
   it should "fail cleanly with the error message when embedding fails or threshold is out of range" in {
     val errRes = OutputChecks.semanticSimilarity("unknown", "refund approved", 0.85, embedClient, embedModel)
     errRes.passed shouldBe false
+    errRes.error shouldBe Some(errRes.failureMessage)
     errRes.failureMessage should include("failed with error")
     errRes.failureMessage should include("unknown input")
 
@@ -85,6 +88,7 @@ class OutputChecksSpec extends AnyFlatSpec with Matchers with EitherValues {
     val client = ScriptedLLMClient.always(Reply.text("not valid json"))
     val res    = OutputChecks.satisfiesJudge("Hello.", "is polite", client, judgeModel)
     res.passed shouldBe false
+    res.error shouldBe Some(res.failureMessage)
     res.failureMessage should include("failed with error")
   }
 

@@ -19,7 +19,6 @@ import org.scalatest.matchers.should.Matchers
  * The guide drift test (`TestingWithTestkitGuideSpec`) checks that the matcher snippet in that guide appears here word
  * for word. Change the guide and this spec together.
  */
-@org.llm4s.tags.DocsSpec
 class TestkitMatchersScalaTestGuideSpec extends AnyFlatSpec with Matchers with EitherValues {
 
   final case class Refund(orderId: String, amount: Double) derives SchemaOf

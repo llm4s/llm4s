@@ -7,6 +7,7 @@ import org.llm4s.llmconnect.config.EmbeddingModelConfig
 import org.llm4s.llmconnect.model.CompletionOptions
 import org.llm4s.schema.SchemaOf
 import org.llm4s.types.ProviderModelTypes.ModelName
+import org.scalatest.Assertions
 import org.scalatest.matchers.{ MatchResult, Matcher }
 
 /**
@@ -73,6 +74,7 @@ trait LlmMatchers {
   private def fromResult(check: String => OutputCheckResult): Matcher[String] =
     (left: String) => {
       val result = check(left)
+      result.error.foreach(Assertions.fail(_))
       MatchResult(result.passed, result.failureMessage, result.negatedFailureMessage)
     }
 }

@@ -226,11 +226,91 @@ class JsonSchemaValidatorSpec extends AnyFlatSpec with Matchers {
     JsonSchemaValidator.validate(ujson.Str("blue"), ujson.Obj("enum" -> "red")) shouldBe Right(())
   }
 
+  "anyOf keyword" should "accept a value matching at least one alternative schema" in {
+    val schema = ujson.Obj(
+      "anyOf" -> ujson.Arr(
+        ujson.Obj("type" -> "string", "enum" -> ujson.Arr("Pending")),
+        ujson.Obj(
+          "type"                 -> "object",
+          "required"             -> ujson.Arr("amount"),
+          "properties"           -> ujson.Obj("amount" -> ujson.Obj("type" -> "number")),
+          "additionalProperties" -> false
+        )
+      )
+    )
+
+    JsonSchemaValidator.validate(ujson.Str("Pending"), schema) shouldBe Right(())
+    JsonSchemaValidator.validate(ujson.Obj("amount" -> 10.5), schema) shouldBe Right(())
+  }
+
+  it should "reject a value matching none of the anyOf schemas and report nested paths" in {
+    val unionSchema = ujson.Obj(
+      "anyOf" -> ujson.Arr(
+        ujson.Obj("type" -> "string", "enum"     -> ujson.Arr("Pending")),
+        ujson.Obj("type" -> "object", "required" -> ujson.Arr("id"))
+      )
+    )
+
+    val rootErrors = JsonSchemaValidator.validate(ujson.Num(42), unionSchema).swap.getOrElse(List.empty)
+    rootErrors should have size 1
+    rootErrors.head should include("anyOf")
+
+    val nestedSchema = ujson.Obj("properties" -> ujson.Obj("status" -> unionSchema))
+    val nestedErrors =
+      JsonSchemaValidator.validate(ujson.Obj("status" -> 42), nestedSchema).swap.getOrElse(List.empty)
+    nestedErrors should have size 1
+    nestedErrors.head should startWith("status:")
+  }
+
+  it should "ignore a non-array anyOf" in {
+    JsonSchemaValidator.validate(ujson.Num(42), ujson.Obj("anyOf" -> "invalid")) shouldBe Right(())
+  }
+
+  "additionalProperties keyword" should "reject unlisted keys when false and allow declared keys" in {
+    val schema = ujson.Obj(
+      "type"                 -> "object",
+      "properties"           -> ujson.Obj("orderId" -> ujson.Obj("type" -> "string")),
+      "additionalProperties" -> false
+    )
+
+    JsonSchemaValidator.validate(ujson.Obj("orderId" -> "ord-1"), schema) shouldBe Right(())
+
+    val extraErrors =
+      JsonSchemaValidator.validate(ujson.Obj("orderId" -> "ord-1", "extra" -> 1), schema).swap.getOrElse(List.empty)
+    extraErrors should have size 1
+    extraErrors.head should include("extra")
+
+    val nestedSchema = ujson.Obj("properties" -> ujson.Obj("meta" -> ujson.Obj("additionalProperties" -> false)))
+    val nestedErrors =
+      JsonSchemaValidator.validate(ujson.Obj("meta" -> ujson.Obj("k" -> 1)), nestedSchema).swap.getOrElse(List.empty)
+    nestedErrors should have size 1
+    nestedErrors.head should startWith("meta:")
+  }
+
+  it should "validate extra keys against a schema object and allow any when true" in {
+    val withSubSchema = ujson.Obj(
+      "properties"           -> ujson.Obj("id" -> ujson.Obj("type" -> "string")),
+      "additionalProperties" -> ujson.Obj("type" -> "number")
+    )
+
+    JsonSchemaValidator.validate(ujson.Obj("id" -> "1", "score" -> 2), withSubSchema) shouldBe Right(())
+    val errors =
+      JsonSchemaValidator.validate(ujson.Obj("id" -> "1", "score" -> "bad"), withSubSchema).swap.getOrElse(List.empty)
+    errors should have size 1
+    errors.head should startWith("score:")
+
+    val permissive = ujson.Obj(
+      "properties"           -> ujson.Obj("id" -> ujson.Obj("type" -> "string")),
+      "additionalProperties" -> true
+    )
+    JsonSchemaValidator.validate(ujson.Obj("id" -> "1", "extra" -> "anything"), permissive) shouldBe Right(())
+  }
+
   "unknown keywords" should "be silently ignored" in {
     val schema = ujson.Obj(
-      "type"                 -> ujson.Str("object"),
-      "additionalProperties" -> ujson.Bool(false),
-      "minLength"            -> ujson.Num(5)
+      "type"      -> ujson.Str("object"),
+      "pattern"   -> ujson.Str(".*"),
+      "minLength" -> ujson.Num(5)
     )
     val value = ujson.Obj("extra" -> ujson.Num(1))
 

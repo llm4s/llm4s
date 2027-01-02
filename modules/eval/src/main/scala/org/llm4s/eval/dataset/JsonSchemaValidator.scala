@@ -6,19 +6,23 @@ import scala.collection.mutable.ListBuffer
  * Lightweight structural validator for JSON values against a JSON Schema subset.
  *
  * Only the following schema keywords are recognised; all others are silently ignored:
- *  - `type`       — checks the JSON type of the value (`object`, `array`, `string`,
- *                   `number`, `integer`, `boolean`, `null`), or any of an array of them; unknown
- *                   type strings are skipped
- *  - `enum`       — verifies that the value equals one of the listed entries, by JSON equality; a non-array
- *                   `enum` is ignored
- *  - `items`      — when the value is a JSON array, validates each element against it
- *  - `required`   — when the value is a JSON object, verifies that each named key is present
- *  - `properties` — when the value is a JSON object, recursively validates each listed
- *                   property against its sub-schema
+ *  - `type`                 — checks the JSON type of the value (`object`, `array`, `string`,
+ *                             `number`, `integer`, `boolean`, `null`), or any of an array of them; unknown
+ *                             type strings are skipped
+ *  - `enum`                 — verifies that the value equals one of the listed entries, by JSON equality; a non-array
+ *                             `enum` is ignored
+ *  - `anyOf`                — verifies that the value passes validation against at least one schema in the array;
+ *                             a non-array `anyOf` is ignored
+ *  - `items`                — when the value is a JSON array, validates each element against it
+ *  - `required`             — when the value is a JSON object, verifies that each named key is present
+ *  - `properties`           — when the value is a JSON object, recursively validates each listed
+ *                             property against its sub-schema
+ *  - `additionalProperties` — when the value is a JSON object and `additionalProperties` is `false`, rejects keys not
+ *                             listed in `properties`; when it is a schema object, validates each unlisted key against it
  *
  * This is intentionally '''not''' a full JSON Schema implementation (no `if/then/else`,
- * `anyOf`, `$ref`, etc.). It is sufficient for validating the structure of
- * [[Example]] inputs and outputs in evaluation datasets.
+ * `$ref`, `allOf`, `oneOf`, etc.). It is sufficient for validating the structure of
+ * [[Example]] inputs and outputs in evaluation datasets and derived schemas.
  */
 object JsonSchemaValidator {
 
@@ -47,9 +51,24 @@ object JsonSchemaValidator {
     schema.objOpt.foreach { schemaObj =>
       checkType(value, schemaObj, errors, path)
       checkEnum(value, schemaObj, errors, path)
+      checkAnyOf(value, schemaObj, errors, path)
       checkRequired(value, schemaObj, errors, path)
       checkProperties(value, schemaObj, errors, path)
+      checkAdditionalProperties(value, schemaObj, errors, path)
       checkItems(value, schemaObj, errors, path)
+    }
+
+  private def checkAnyOf(
+    value: ujson.Value,
+    schemaObj: ujson.Obj,
+    errors: ListBuffer[String],
+    path: String
+  ): Unit =
+    schemaObj.value.get("anyOf").flatMap(_.arrOpt).foreach { alternatives =>
+      if (!alternatives.exists(sub => validate(value, sub).isRight)) {
+        val pathStr = if (path.isEmpty) "" else s"$path: "
+        errors += s"${pathStr}Value ${ujson.write(value)} did not match any schema in anyOf"
+      }
     }
 
   private def checkItems(
@@ -130,6 +149,32 @@ object JsonSchemaValidator {
             }
           }
         }
+      }
+    }
+
+  private def checkAdditionalProperties(
+    value: ujson.Value,
+    schemaObj: ujson.Obj,
+    errors: ListBuffer[String],
+    path: String
+  ): Unit =
+    value.objOpt.foreach { valueObj =>
+      schemaObj.value.get("additionalProperties").foreach {
+        case ujson.Bool(false) =>
+          val declared = schemaObj.value.get("properties").flatMap(_.objOpt).map(_.value.keySet).getOrElse(Set.empty)
+          valueObj.value.keys.filterNot(declared.contains).foreach { extraKey =>
+            val pathStr = if (path.isEmpty) "" else s"$path: "
+            errors += s"${pathStr}Unexpected additional property: $extraKey"
+          }
+        case subSchema: ujson.Obj =>
+          val declared = schemaObj.value.get("properties").flatMap(_.objOpt).map(_.value.keySet).getOrElse(Set.empty)
+          valueObj.value.foreach { case (key, propertyValue) =>
+            if (!declared.contains(key)) {
+              val newPath = if (path.isEmpty) key else s"$path.$key"
+              validateInternal(propertyValue, subSchema, errors, newPath)
+            }
+          }
+        case _ => ()
       }
     }
 
