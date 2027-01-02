@@ -11,6 +11,7 @@ import org.llm4s.toolapi.{
   NumberSchema,
   ObjectSchema,
   RawJsonSchema,
+  SafeParameterExtractor,
   SchemaDefinition,
   StringSchema,
   ToolFunction,
@@ -67,6 +68,16 @@ object Tool {
   def of[A, R](name: String, description: String)(
     handler: A => Either[String, R]
   )(using schemaOf: SchemaOf[A], reader: Reader[A], writer: ReadWriter[R]): Result[ToolFunction[R]] =
+    withDecoded[A, R](name, description)((arguments, _) => handler(arguments))
+
+  /**
+   * Builds a [[ToolFunction]] using [[SchemaOf]] parameter validation and decoding, passing the decoded `A` and raw
+   * [[SafeParameterExtractor]] to `handler`. Shared by effect bridges (`llm4s-effect`, `llm4s-zio`) so schema checking,
+   * decoding and error messages stay identical to [[of]].
+   */
+  private[llm4s] def withDecoded[A, R](name: String, description: String)(
+    handler: (A, SafeParameterExtractor) => Either[String, R]
+  )(using schemaOf: SchemaOf[A], reader: Reader[A], writer: ReadWriter[R]): Result[ToolFunction[R]] =
     parametersOf(name, schemaOf).map { parameters =>
       ToolFunction[R](
         name,
@@ -75,7 +86,7 @@ object Tool {
         extractor =>
           decode[A](parameters, extractor.params).left
             .map(refused)
-            .flatMap(arguments => handler(arguments).left.map(ToolHandlerError.failed))
+            .flatMap(arguments => handler(arguments, extractor).left.map(ToolHandlerError.failed))
       )
     }
 

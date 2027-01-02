@@ -784,6 +784,8 @@ propagate_downstream() {
       ;;
     schemaDerivation)
       set_add DOWNSTREAM_COMPILE schemaIron
+      set_add DOWNSTREAM_COMPILE llm4sEffect
+      set_add DOWNSTREAM_COMPILE llm4sZio
       set_add DOWNSTREAM_COMPILE samples
       set_add DOWNSTREAM_COMPILE workspaceSamples
       set_add DOWNSTREAM_COMPILE repl
