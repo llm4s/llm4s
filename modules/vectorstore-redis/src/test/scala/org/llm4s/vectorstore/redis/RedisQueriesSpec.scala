@@ -175,4 +175,19 @@ class RedisQueriesSpec extends AnyFlatSpec with Matchers {
       )
     cases.map(translate) should have size 8
   }
+
+  it should "render a long chain of And or Or without overflowing a 1 MB stack (#4682)" in {
+    def chain(join: (MetadataFilter, MetadataFilter) => MetadataFilter): MetadataFilter =
+      (0 until 10000).map(i => Equals("docId", s"d$i"): MetadataFilter).reduce(join)
+    @volatile var out: Seq[Query] = Seq.empty
+    val worker =
+      new Thread(null, () => out = Seq(translate(chain(And(_, _))), translate(chain(Or(_, _)))), "deep", 1L << 20)
+    worker.start()
+    worker.join()
+    out should have size 2
+    out.foreach {
+      case Expr(text) => text.count(_ == '@') shouldBe 10000
+      case other      => fail(s"expected an expression, got $other")
+    }
+  }
 }

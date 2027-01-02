@@ -420,12 +420,100 @@ object MetadataFilter {
     )
 
   /** Whether `leaf` holds for `filter` or, through `And`, `Or` and `Not`, for a filter inside it. */
-  private def holds(filter: MetadataFilter)(leaf: MetadataFilter => Boolean): Boolean = filter match {
-    case And(left, right) => holds(left)(leaf) || holds(right)(leaf)
-    case Or(left, right)  => holds(left)(leaf) || holds(right)(leaf)
-    case Not(inner)       => holds(inner)(leaf)
-    case other            => leaf(other)
+  private def holds(filter: MetadataFilter)(leaf: MetadataFilter => Boolean): Boolean = leaves(filter).exists(leaf)
+
+  /**
+   * The conditions in `filter`, left to right: every filter in it that is not an `And`, `Or` or `Not`. They are found
+   * with a list of the filters still to read, never by recursion, so a filter of any depth is read (#4682).
+   */
+  private[llm4s] def leaves(filter: MetadataFilter): Vector[MetadataFilter] = {
+    val found   = Vector.newBuilder[MetadataFilter]
+    var pending = List(filter)
+    while (pending.nonEmpty) {
+      val next = pending.head
+      pending = pending.tail
+      next match {
+        case And(left, right) => pending = left :: right :: pending
+        case Or(left, right)  => pending = left :: right :: pending
+        case Not(inner)       => pending = inner :: pending
+        case leaf             => found += leaf
+      }
+    }
+    found.result()
   }
+
+  /** The depth up to which [[balanced]] returns a filter as it is: no store's rendering comes near the stack's limit. */
+  private[llm4s] val BalancedDepth: Int = 64
+
+  /**
+   * `filter`, as deep as a store's recursive rendering can take (#4682). A filter at most [[BalancedDepth]] deep is
+   * returned as it is. A deeper one has each chain of `And` (and each of `Or`) rebuilt as a balanced tree of the same
+   * conditions in the same order, so `filters.reduce(And(_, _))` over 10,000 conditions is 14 deep rather than
+   * 10,000, and a `Not` of a `Not` is dropped. Both give the same matches. Only operators that alternate thousands of
+   * times, which no chain of conditions does, stay as deep as they were.
+   */
+  private[llm4s] def balanced(filter: MetadataFilter): MetadataFilter =
+    if (depth(filter) <= BalancedDepth) filter else rebalanced(filter)
+
+  /** How many filters deep `filter` is, found without recursion. */
+  private def depth(filter: MetadataFilter): Int = {
+    var deepest = 0
+    var pending = List(filter -> 1)
+    while (pending.nonEmpty) {
+      val (next, at) = pending.head
+      pending = pending.tail
+      deepest = math.max(deepest, at)
+      next match {
+        case And(left, right) => pending = (left -> (at + 1)) :: (right -> (at + 1)) :: pending
+        case Or(left, right)  => pending = (left -> (at + 1)) :: (right -> (at + 1)) :: pending
+        case Not(inner)       => pending = (inner -> (at + 1)) :: pending
+        case _                =>
+      }
+    }
+    deepest
+  }
+
+  private def rebalanced(filter: MetadataFilter): MetadataFilter = filter match {
+    case _: And => tree(chain(filter, and = true).map(rebalanced), And(_, _))
+    case _: Or  => tree(chain(filter, and = false).map(rebalanced), Or(_, _))
+    case Not(_) =>
+      // NOT NOT x is x: count the Nots of a run without recursion
+      var inner = filter
+      var nots  = 0
+      while (inner.isInstanceOf[Not]) {
+        inner = inner.asInstanceOf[Not].filter
+        nots += 1
+      }
+      if (nots % 2 == 0) rebalanced(inner) else Not(rebalanced(inner))
+    case leaf => leaf
+  }
+
+  /** The operands of the chain of `And` (or of `Or`) at the top of `filter`, left to right, found without recursion. */
+  private def chain(filter: MetadataFilter, and: Boolean): Vector[MetadataFilter] = {
+    val found   = Vector.newBuilder[MetadataFilter]
+    var pending = List(filter)
+    while (pending.nonEmpty) {
+      val next = pending.head
+      pending = pending.tail
+      next match {
+        case And(left, right) if and => pending = left :: right :: pending
+        case Or(left, right) if !and => pending = left :: right :: pending
+        case operand                 => found += operand
+      }
+    }
+    found.result()
+  }
+
+  /** `operands` joined by `join` as a balanced tree, in order. */
+  private def tree(
+    operands: Vector[MetadataFilter],
+    join: (MetadataFilter, MetadataFilter) => MetadataFilter
+  ): MetadataFilter =
+    if (operands.size == 1) operands.head
+    else {
+      val (left, right) = operands.splitAt(operands.size / 2)
+      join(tree(left, join), tree(right, join))
+    }
 
   /**
    * DSL for building filters.

@@ -142,7 +142,10 @@ private[vectorstore] object ElasticsearchQueries {
    * The query DSL clause for `filter`. `Equals` and `In` look an entry up by its [[indexedEntry]]. A `Contains` or `HasKey`
    * over [[MaxTermBytes]] is `match_none`: nothing that long is indexed as written, and Elasticsearch refuses such a term.
    */
-  def filterQuery(filter: MetadataFilter): ujson.Obj = filter match {
+  // balanced first: a long chain of And or Or is rendered as a tree of logarithmic depth, never overflowing the stack (#4682)
+  def filterQuery(filter: MetadataFilter): ujson.Obj = render(MetadataFilter.balanced(filter))
+
+  private def render(filter: MetadataFilter): ujson.Obj = filter match {
     case MetadataFilter.All =>
       MatchAll
 
@@ -179,18 +182,18 @@ private[vectorstore] object ElasticsearchQueries {
       MatchNone
 
     case MetadataFilter.And(left, right) =>
-      ujson.Obj("bool" -> ujson.Obj("filter" -> ujson.Arr(filterQuery(left), filterQuery(right))))
+      ujson.Obj("bool" -> ujson.Obj("filter" -> ujson.Arr(render(left), render(right))))
 
     case MetadataFilter.Or(left, right) =>
       ujson.Obj(
         "bool" -> ujson.Obj(
-          "should"               -> ujson.Arr(filterQuery(left), filterQuery(right)),
+          "should"               -> ujson.Arr(render(left), render(right)),
           "minimum_should_match" -> 1
         )
       )
 
     case MetadataFilter.Not(inner) =>
-      ujson.Obj("bool" -> ujson.Obj("must_not" -> ujson.Arr(filterQuery(inner))))
+      ujson.Obj("bool" -> ujson.Obj("must_not" -> ujson.Arr(render(inner))))
   }
 
   /** The query for an optional filter: every document when there is none. */
