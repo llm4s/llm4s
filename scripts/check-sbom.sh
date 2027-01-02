@@ -49,7 +49,7 @@ CORE_REQUIRED = [
     "com.github.pureconfig:pureconfig-core",
 ]
 # Modules that ship a test framework as part of their published API.
-MAY_CONTAIN_TEST_FRAMEWORK = {"llm4s-provider-testkit_3", "llm4s-agent-testkit_3", "llm4s-rag-testkit_3", "llm4s-rag-loader-testkit_3", "llm4s-memory-testkit_3"}
+MAY_CONTAIN_TEST_FRAMEWORK = {"llm4s-provider-testkit_3", "llm4s-agent-testkit_3", "llm4s-rag-testkit_3", "llm4s-rag-loader-testkit_3", "llm4s-memory-testkit_3", "llm4s-testkit-scalatest_3", "llm4s-testkit-munit_3"}
 TEST_FRAMEWORK = re.compile(r"scalatest|scalamock|scalacheck|junit|mockito|munit|weaver|specs2", re.I)
 BUILD_MACHINE_PATH = re.compile(r"(/Users/|/home/|/private/|/tmp/|[A-Za-z]:\\\\)")
 

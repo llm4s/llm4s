@@ -508,6 +508,8 @@ lazy val llm4s = (project in file("."))
     schemaIron,
     prompt,
     testkit,
+    testkitScalatest,
+    testkitMunit,
     capabilities,
     agentTestkit,
     agentCheckpointSqlite,
@@ -2052,6 +2054,37 @@ lazy val testkit = (project in file("modules/testkit"))
     )
   )
 
+// `llm4s-testkit-scalatest` (#4525, experimental): ScalaTest matchers (`meanSimilarTo`, `judge`/`satisfy`,
+// `conformTo`) backed by `llm4s-eval`'s `OutputChecks` and `llm4s-schema-derivation`'s `SchemaOf`.
+lazy val testkitScalatest = (project in file("modules/testkit-scalatest"))
+  .dependsOn(llm4sEval, schemaDerivation, core % "test->test", testkit % Test)
+  .settings(
+    name := "llm4s-testkit-scalatest",
+    commonSettings,
+    coverageFloor(90),
+    Compile / mainClass             := None,
+    Compile / discoveredMainClasses := Seq.empty,
+    libraryDependencies ++= Seq(
+      Deps.scalatest
+    )
+  )
+
+// `llm4s-testkit-munit` (#4525, experimental): MUnit assertions (`assertSemanticallySimilar`, `assertSatisfiesJudge`,
+// `assertConformsTo`) backed by `llm4s-eval`'s `OutputChecks` and `llm4s-schema-derivation`'s `SchemaOf`.
+lazy val testkitMunit = (project in file("modules/testkit-munit"))
+  .dependsOn(llm4sEval, schemaDerivation, core % "test->test", testkit % Test)
+  .settings(
+    name := "llm4s-testkit-munit",
+    commonSettings,
+    coverageFloor(90),
+    Compile / mainClass             := None,
+    Compile / discoveredMainClasses := Seq.empty,
+    libraryDependencies ++= Seq(
+      Deps.munit
+    ),
+    testFrameworks += new TestFramework("munit.Framework")
+  )
+
 // `llm4s-capabilities` (#2331, experimental): capability-typed clients. `client.requireCapabilities[Vision & Tools](provider,
 // model)` checks the model's `ModelMetadata` once, at the application's edge, and returns a `Capable[Vision & Tools]`;
 // operations that need a capability take a `Capable[...]` of it, so passing a client not checked for it is a compile
@@ -3276,6 +3309,8 @@ lazy val docs = (project in file("modules/docs"))
     schemaIron,
     prompt,
     testkit,
+    testkitScalatest,
+    testkitMunit,
     capabilities,
     doctor,
     repl,
@@ -3366,6 +3401,8 @@ lazy val docs = (project in file("modules/docs"))
       (schemaIron / Compile / sources).value,
       (prompt / Compile / sources).value,
       (testkit / Compile / sources).value,
+      (testkitScalatest / Compile / sources).value,
+      (testkitMunit / Compile / sources).value,
       (capabilities / Compile / sources).value,
       (doctor / Compile / sources).value,
       (repl / Compile / sources).value,
