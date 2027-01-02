@@ -1,6 +1,7 @@
 package org.llm4s.examples.http.ziohttp
 
 import org.llm4s.agent.Agent
+import org.llm4s.agent.agui.AguiScope
 import org.llm4s.config.Llm4sConfig
 import org.llm4s.error.LLMError
 import org.llm4s.examples.http.ChatAgent
@@ -59,7 +60,10 @@ object ZioChatServer {
         Server
           .install(
             Routes.fromIterable(
-              new ChatRoutes(AgentZ(agent), heartbeat).routes.routes ++ new AgentRunRoutes(agent).routes.routes
+              new ChatRoutes(AgentZ(agent), heartbeat).routes.routes ++ new AgentRunRoutes(
+                agent,
+                _ => AguiScope.Unscoped
+              ).routes.routes
             )
           )
           .provideEnvironment(server)
