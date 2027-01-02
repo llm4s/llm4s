@@ -31,4 +31,21 @@ class RoutesSpec extends AnyFlatSpec with Matchers {
     send(ChatRequest("second question", Some(threadId))) should contain(ChatEvent.Done(threadId))
     model.calls.last.conversation.messages.map(_.content) should contain("first question")
   }
+
+  it should "report a tool call and answer with the tool's result" in {
+    val tools = Tools.registry.fold(e => fail(e.message), identity)
+    val agent = LLMClientIO[IO](FakeModel()).agent("test")(_.withStreaming().withTools(tools)).unsafeRunSync()
+    val http  = Client.fromHttpApp(new Routes(agent).routes.orNotFound)
+    val body = http
+      .expect[String](Request[IO](Method.POST, uri"/chat").withEntity(write(ChatRequest("count one two three"))))
+      .unsafeRunSync()
+
+    body should include("count_words")
+    val reply = body.linesIterator
+      .filter(_.startsWith("data:"))
+      .map(line => read[ChatEvent](line.drop(5).trim))
+      .collect { case ChatEvent.Delta(_, text) => text }
+      .mkString
+    reply shouldBe "The tool says: 3 words"
+  }
 }
