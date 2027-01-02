@@ -216,7 +216,7 @@ final private[runner] class WebSocketCommandExecutor(
 
         try
           while ({
-            charsRead = reader.read(buffer)
+            charsRead = scala.concurrent.blocking(reader.read(buffer))
             charsRead != -1
           }) {
             val (take, used) = WebSocketCommandExecutor.fitting(buffer, charsRead, math.max(limit - captured, 0L))
@@ -250,7 +250,7 @@ final private[runner] class WebSocketCommandExecutor(
               timedOut = true
               finished = true
             } else {
-              finished = process.waitFor(500, TimeUnit.MILLISECONDS)
+              finished = scala.concurrent.blocking(process.waitFor(500, TimeUnit.MILLISECONDS))
             }
           if (running.cancelled.get()) {
             // a cancellation is an outcome only once the process is gone, as a timeout is

@@ -192,15 +192,20 @@ Brave also has image, video and news categories. These are the keys, as `llm4s-a
 | Tool | Key under `llm4s.tools` | Default | Environment variable |
 |------|-------------------------|---------|----------------------|
 | DuckDuckGo | `duckduckgo.apiUrl` | `https://api.duckduckgo.com/` | `DUCK_DUCK_GO_SEARCH_API_URL` |
+| | `duckduckgo.timeout` | `10 seconds` | none |
+| | `duckduckgo.maxResults` | `10` (at least 1) | none |
+| | `duckduckgo.safeSearch` | `true` | none |
 | Brave | `brave.apiKey` | none: required | `BRAVE_SEARCH_API_KEY` |
 | | `brave.apiUrl` | `https://api.search.brave.com/res/v1` | `BRAVE_SEARCH_API_URL` |
 | | `brave.count` | `5` | `BRAVE_SEARCH_COUNT` |
 | | `brave.safeSearch` | `moderate` | `BRAVE_SAFE_SEARCH` |
+| | `brave.timeout` | `10 seconds` | none |
 | Exa | `exa.apiKey` | none: required | `EXA_API_KEY` |
 | | `exa.apiUrl` | `https://api.exa.ai` | `EXA_API_URL` |
 | | `exa.numResults` | `10` | `EXA_NUM_RESULTS` |
 | | `exa.searchType` | `auto` (or `neural`, `fast`, `deep`) | `EXA_SEARCH_TYPE` |
 | | `exa.maxCharacters` | `500` | `EXA_MAX_CHARACTERS` |
+| | `exa.timeout` | `10 seconds` (from 1 second to 5 minutes) | none |
 
 `ExaSearchTool.create` rejects an empty API key when it builds the tool, so a missing key is an error at start-up and
 not in the middle of a conversation. DuckDuckGo needs no key and is best for definitions, facts and quick lookups,
@@ -499,8 +504,8 @@ needs. Add the shell only for a developer's own machine.
   positive timeout, Brave's `safeSearch` as `off`, `moderate` or `strict` and its `count` from 1 to the endpoint's
   maximum (20 for web search). A response is read at most 4 MiB, and the whole call within its timeout. Brave sends no
   `Accept-Encoding`. DuckDuckGo flattens grouped related topics and drops those without text before taking
-  `maxResults`. A `BraveSearchConfig` passed as `config` replaces the loaded `count` and `safeSearch`; it is not
-  merged with them.
+  `maxResults`. A `BraveSearchConfig`, `DuckDuckGoSearchConfig` or `ExaSearchConfig` passed as `config` replaces the
+  loaded settings, `timeout` included; it is not merged with them.
 - **The shell lists are POSIX programs.** `readOnly()` and `development()` name programs such as `ls` and `cat`, so
   on Windows give `ShellConfig` a list of your own.
 - **A call with a missing parameter is a `Left`.** For example `calculator` without `a` comes back as an error that

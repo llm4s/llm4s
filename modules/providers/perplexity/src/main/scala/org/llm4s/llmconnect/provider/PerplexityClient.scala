@@ -273,7 +273,7 @@ final class PerplexityClient private[provider] (
       estimatedCost = reply.cost
         .filter(_.isFinite)
         .map(BigDecimal.decimal)
-        .orElse(reply.usage.flatMap(CostEstimator.estimate(config.model, _))),
+        .orElse(reply.usage.flatMap(CostEstimator.estimate(provider, config.model, _))),
       citations = reply.citations,
       finishReason = finishReasonOf(reply)
     )
@@ -523,9 +523,12 @@ object PerplexityClient {
 
   /** A call's `arguments` as the Agent API takes them, a JSON string: an object rendered, anything else `{}`. */
   private[provider] def requestArguments(arguments: ujson.Value): String = arguments match {
-    case obj: ujson.Obj => ujson.write(obj)
+    case obj: ujson.Obj  => ujson.write(obj)
     case ujson.Str(text) =>
-      Try(ujson.read(text)).toOption match {
+      // the model's own text: a streamed call whose arguments did not parse keeps them as a string
+      // (StreamingAccumulator), too-deep ones included, so this parse is a boundary too. A string nested more than 512
+      // levels deep goes as `{}`, never parsed: rendering the object it builds overflowed the stack (#4687)
+      BoundedJson.read(text).toOption match {
         case Some(parsed: ujson.Obj) => ujson.write(parsed)
         case _                       => "{}"
       }

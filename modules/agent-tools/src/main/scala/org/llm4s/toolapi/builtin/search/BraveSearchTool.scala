@@ -336,7 +336,7 @@ object BraveSearchTool {
                 List("safeSearch")
               )
             )
-            .map(level => BraveSearchConfig(count = toolConfig.count, safeSearch = level))
+            .map(level => BraveSearchConfig(timeout = toolConfig.timeout, count = toolConfig.count, safeSearch = level))
       }
       _ <- SearchHttp.countInRange(finalConfig.count, category.maxCount)
       _ <- SearchHttp.positiveTimeout(finalConfig.timeout)

@@ -5,6 +5,7 @@ import org.llm4s.error.ValidationError
 import org.llm4s.tapir.Inputs.Step
 import org.llm4s.toolapi.{ ObjectSchema, ToolFunction, ToolHandlerError, ToolRegistry }
 import org.llm4s.types.Result
+import org.llm4s.util.BoundedJson
 import sttp.client3.{ asStringAlways, basicRequest, Identity, Response, SttpBackend }
 import sttp.model.{ Method, QueryParams, Uri }
 import sttp.tapir.{ Codec, CodecFormat, DecodeResult, Endpoint, EndpointIO, RawBodyType }
@@ -189,10 +190,10 @@ object EndpointTools {
         case Some(codec) =>
           codec.decode(body) match {
             case DecodeResult.Value(_) =>
-              Right(codec.format match {
+              codec.format match {
                 case _: CodecFormat.Json => json(body)
-                case _                   => ujson.Str(body)
-              })
+                case _                   => Right(ujson.Str(body))
+              }
             case failure: DecodeResult.Failure =>
               Left(
                 s"the service answered HTTP ${code.code} with a body that does not match the endpoint's " +
@@ -200,13 +201,21 @@ object EndpointTools {
               )
           }
         case None =>
-          Right(if (body.isEmpty) ujson.Obj("status" -> code.code) else json(body))
+          if (body.isEmpty) Right(ujson.Obj("status" -> code.code)) else json(body)
       }
       else if (code.isServerError) Left(s"the service failed with HTTP ${code.code}$quoted")
       else Left(s"the service rejected the call with HTTP ${code.code}$quoted")
     }
 
-    private def json(body: String): ujson.Value = Try(ujson.read(body)).getOrElse(ujson.Str(body))
+    /**
+     * The service's reply as JSON, or as text when it is not JSON. A reply nested more than `BoundedJson.MaxDepth`
+     * levels deep is refused unparsed (#4687): it is the tool's result, which the agent renders into its next request
+     * to the model, and rendering a value that deep overflows the stack, past every `Try` and `Result`.
+     */
+    private def json(body: String): Either[String, ujson.Value] =
+      if (BoundedJson.exceedsDepth(body))
+        Left(s"the service answered with JSON nested more than ${BoundedJson.MaxDepth} levels deep")
+      else Right(Try(ujson.read(body)).getOrElse(ujson.Str(body)))
   }
 
   private def stringCodec(body: EndpointIO.Body[?, ?]): Option[Codec[String, ?, CodecFormat]] = body match {

@@ -104,7 +104,10 @@ private[redis] object RedisQueries {
    * simplifies: `And` with nothing is nothing, `Or` with everything is everything, and so on. A query that matches
    * nothing is never sent.
    */
-  def translate(filter: MetadataFilter): Query = {
+  // balanced first: a long chain of And or Or is rendered as a tree of logarithmic depth, never overflowing the stack (#4682)
+  def translate(filter: MetadataFilter): Query = render(MetadataFilter.balanced(filter))
+
+  private def render(filter: MetadataFilter): Query = {
     import MetadataFilter.*
     import Query.*
     filter match {
@@ -121,21 +124,21 @@ private[redis] object RedisQueries {
         val pattern = if (substring.isEmpty) s"${keyTag(key)}x*" else s"${keyTag(key)}x*${hex(substring)}*"
         Expr(s"@$TagsField:{w'$pattern'}")
       case And(left, right) =>
-        (translate(left), translate(right)) match {
+        (render(left), render(right)) match {
           case (Nothing, _) | (_, Nothing) => Nothing
           case (Everything, other)         => other
           case (other, Everything)         => other
           case (Expr(a), Expr(b))          => Expr(s"($a) ($b)")
         }
       case Or(left, right) =>
-        (translate(left), translate(right)) match {
+        (render(left), render(right)) match {
           case (Everything, _) | (_, Everything) => Everything
           case (Nothing, other)                  => other
           case (other, Nothing)                  => other
           case (Expr(a), Expr(b))                => Expr(s"($a) | ($b)")
         }
       case Not(inner) =>
-        translate(inner) match {
+        render(inner) match {
           case Everything => Nothing
           case Nothing    => Everything
           case Expr(a)    => Expr(s"-($a)")

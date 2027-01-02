@@ -133,7 +133,7 @@ private[provider] object GeminiReply {
         )
         .flatMap(_ =>
           accumulator.toCompletion.map { c =>
-            val cost = c.usage.flatMap(u => CostEstimator.estimate(model, u))
+            val cost = c.usage.flatMap(estimatedCost(provider, model, _))
             // the accumulator holds the streamed thought summary as unsigned text; the signatures go beside it
             val message = c.message.withThinking(c.message.thinking ++ signatures.toSeq)
             finished(
@@ -199,6 +199,19 @@ private[provider] object GeminiReply {
         .flatMap(ToolCallRules.checked)
     }
 
+  /**
+   * The reply's cost. The registry's own id for Vertex AI is `vertex_ai`, and it lists some of the models Vertex AI
+   * serves only under `gemini`: those take the Gemini API's price, as `VertexAIConfig` takes its context window.
+   */
+  private def estimatedCost(provider: ProviderId, model: ModelName, usage: TokenUsage)(using
+    ModelRegistryService
+  ): Option[BigDecimal] =
+    if (provider == VertexAIProvider.id)
+      CostEstimator
+        .estimate(ProviderId("vertex_ai"), model, usage)
+        .orElse(CostEstimator.estimate(GeminiProvider.id, model, usage))
+    else CostEstimator.estimate(provider, model, usage)
+
   private def parseCandidate(provider: ProviderId, model: ModelName, service: String, json: ujson.Value)(using
     ModelRegistryService
   ): Result[Completion] =
@@ -228,8 +241,7 @@ private[provider] object GeminiReply {
           thinking = thinking
         )
 
-        // Estimate cost using CostEstimator
-        val cost = usageOpt.flatMap(u => CostEstimator.estimate(model, u))
+        val cost = usageOpt.flatMap(estimatedCost(provider, model, _))
 
         Right(
           Completion(
