@@ -68,6 +68,68 @@ class MarkdownChunkerSpec extends AnyFlatSpec with Matchers {
     chunks.exists(_.metadata.headings.nonEmpty) shouldBe true
   }
 
+  it should "omit heading metadata when preserveHeadings is false while preserving chunk boundaries (#4670)" in {
+    val text = "# Guide\n\nIntro text.\n\n## Refunds\n\nAllow five days.\n\n## Use\n\nRun it."
+    val on   = ChunkingConfig(targetSize = 40, maxSize = 80, overlap = 10, minChunkSize = 0)
+    val off  = on.copy(preserveHeadings = false)
+
+    val onChunks  = chunker.chunk(text, on)
+    val offChunks = chunker.chunk(text, off)
+
+    onChunks.exists(_.metadata.headings.nonEmpty) shouldBe true
+    onChunks.exists(_.metadata.allHeadings.nonEmpty) shouldBe true
+
+    offChunks.size shouldBe onChunks.size
+    offChunks.foreach { c =>
+      c.metadata.headings shouldBe empty
+      c.metadata.sectionHeadings shouldBe empty
+      c.metadata.allHeadings shouldBe empty
+    }
+    offChunks.map(c => (c.index, c.content, c.metadata.startOffset, c.metadata.endOffset)) shouldBe
+      onChunks.map(c => (c.index, c.content, c.metadata.startOffset, c.metadata.endOffset))
+  }
+
+  it should "omit heading metadata on merged, split, and code-block chunks when preserveHeadings is false (#4670)" in {
+    val longBody = (1 to 10).map(i => s"Line $i of a long section.").mkString("\n")
+    val text =
+      s"""# Guide
+         |
+         |## Install
+         |
+         |```bash
+         |echo hi
+         |```
+         |
+         |## Usage
+         |
+         |$longBody
+         |
+         |## End
+         |
+         |Tail.""".stripMargin
+    val on  = ChunkingConfig(targetSize = 80, maxSize = 100, overlap = 0, minChunkSize = 30, preserveCodeBlocks = true)
+    val off = on.copy(preserveHeadings = false)
+
+    val onChunks  = chunker.chunk(text, on)
+    val offChunks = chunker.chunk(text, off)
+
+    onChunks.exists(_.metadata.isCodeBlock) shouldBe true
+    onChunks.exists(c => c.metadata.isCodeBlock && c.metadata.headings.nonEmpty) shouldBe true
+    onChunks.exists(_.metadata.sectionHeadings.nonEmpty) shouldBe true
+
+    offChunks.foreach { c =>
+      c.metadata.headings shouldBe empty
+      c.metadata.sectionHeadings shouldBe empty
+      c.metadata.allHeadings shouldBe empty
+    }
+    offChunks.map(c =>
+      (c.index, c.content, c.metadata.startOffset, c.metadata.endOffset, c.metadata.isCodeBlock, c.metadata.language)
+    ) shouldBe
+      onChunks.map(c =>
+        (c.index, c.content, c.metadata.startOffset, c.metadata.endOffset, c.metadata.isCodeBlock, c.metadata.language)
+      )
+  }
+
   it should "keep code blocks intact when possible" in {
     val text = """# Code Example
                  |
