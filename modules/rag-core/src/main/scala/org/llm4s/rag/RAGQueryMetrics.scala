@@ -183,11 +183,13 @@ private[rag] object RAGTracing {
   val Rerank   = "rag.rerank"
   val Rewrite  = "rag.rewrite"
   val Condense = "rag.condense"
+  // the filter a SelfQuery takes from a question (#4675)
+  val SelfQuery = "rag.selfquery"
 
   /**
    * `client`, traced: each call as `TracingLLMClient` traces it (a `CompletionReceived` or an `ErrorOccurred`), and
    * its usage as a `TokenUsageRecorded` tagged with `operation`, so a backend can tell the answer from the rerank,
-   * rewrite and condense calls.
+   * rewrite, condense and self-query calls.
    */
   def llm(client: LLMClient, tracing: Tracing, operation: String): LLMClient =
     new OperationTracedClient(client, tracing, operation)

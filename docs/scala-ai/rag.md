@@ -148,6 +148,49 @@ def askTheEnglishDocs(rag: RAG, question: String): Result[RAGAnswerResult] =
   answer set with `withNoContextAnswer`, with no contexts and no usage. The streaming forms send that answer as a
   single chunk.
 
+### A filter from the question
+
+A question often names its filter in words: "refund rules in the 2024 policy" wants the chunks whose `year` is
+2024, which the words "2024 policy" may not rank first. A `SelfQuery` (#4675) takes the filter out of the question,
+from the metadata fields you declare:
+
+```scala
+import org.llm4s.llmconnect.LLMClient
+import org.llm4s.rag.{ FilterField, SelfQuery }
+import org.llm4s.rag.{ RAG, RAGAnswerResult, RAGQueryOptions }
+import org.llm4s.types.Result
+import org.llm4s.vectorstore.MetadataFilter
+
+def askWithinTenant(rag: RAG, small: LLMClient, tenant: String, question: String): Result[RAGAnswerResult] =
+  for {
+    selfQuery <- SelfQuery.llm(
+      small,
+      Seq(
+        FilterField.number("year", "the year the policy is for", min = Some(2000)),
+        FilterField.text("lang", "the language it is written in", allowed = Set("en", "fr"))
+      )
+    )
+    taken <- selfQuery.extract(question)
+    own = RAGQueryOptions().withFilter(MetadataFilter.Equals("tenant", tenant))
+    answer <- rag.queryWithAnswer(taken.question, taken.applyTo(own))
+  } yield answer
+```
+
+- **One model call**, at temperature 0. The fields are described in the system message, and the question is the
+  user's; the reply is read as JSON: the question to search with, and conditions (`eq` and `in` on text, `eq`, `gt`,
+  `gte`, `lt` and `lte` on numbers), ANDed.
+- **Only what you declared.** A condition on another field, with an operator its kind does not take, or with a value
+  outside its `allowed` set or its range is left out and listed in `taken.ignored`, and the search is then the
+  question as it is, so the words the condition took ("the 1999 policy") still count. A number field is compared as a
+  number, so "2024" and "2024.0" match alike. Qdrant, Elasticsearch, OpenSearch and Redis refuse number comparisons,
+  so with a number field a query there fails with a `ValidationError` once a question names a number: declare text
+  fields for those stores.
+- **It only narrows.** `applyTo` ANDs the filter onto the caller's own, so a question cannot reach past a tenant or
+  permission filter, whatever the model replies.
+- **A reply that is not the JSON asked for**, `conditions` that are neither a list nor a single condition, or more
+  than `SelfQuery.MaxConditions` (100) conditions search with the question as it is and no filter; a failed call is
+  the client's error. `withTracing` tags its calls `rag.selfquery`.
+
 ## Varied results
 
 The top `topK` chunks are the most relevant ones, and in a corpus with repeats (the same paragraph in three versions
