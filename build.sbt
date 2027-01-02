@@ -542,6 +542,7 @@ lazy val llm4s = (project in file("."))
     agent,
     agentTools,
     llm4sTapir,
+    llm4sCaliban,
     llm4sSttp,
     knowledgegraphNeo4j,
     knowledgegraphPostgres,
@@ -2448,6 +2449,8 @@ lazy val samples = (project in file("modules//samples"))
     agentTools,
     // The tapir sample (#2299) and docs/guide/tapir-tools.md's compiled snippets.
     llm4sTapir,
+    // The Caliban sample (#4512) and docs/guide/caliban-tools.md's compiled snippets.
+    llm4sCaliban,
     // docs/guide/http-transport.md's compiled snippets (#2341).
     llm4sSttp,
     agentCheckpointSqlite,
@@ -3037,6 +3040,28 @@ lazy val llm4sTapir = (project in file("modules/tapir"))
     )
   )
 
+// `llm4s-caliban` (#4512) turns Caliban GraphQL APIs into tools in two modes: one tool per selected query/mutation
+// field (argument schema derived from introspection) and a single `graphql_query` tool validated with depth, cost, and
+// operation guards before execution. Like `llm4s-tapir` it depends on core's tool API only, not on the agent runtime;
+// its end-to-end spec runs an agent, so agent and testkit are test dependencies. Experimental.
+lazy val llm4sCaliban = (project in file("modules/caliban"))
+  .dependsOn(core, agent % Test, testkit % Test)
+  .settings(
+    name := "llm4s-caliban",
+    commonSettings,
+    coverageFloor(85), // measured 87.44% statements (82.02% branches), 2027-01-01
+    Test / fork                     := true,
+    Test / parallelExecution        := false,
+    Compile / mainClass             := None,
+    Compile / discoveredMainClasses := Seq.empty,
+    libraryDependencies ++= Seq(
+      Deps.caliban,
+      Deps.zio,
+      Deps.ujson,
+      Deps.scalatest % Test
+    )
+  )
+
 // `llm4s-sttp` (#2341): `SttpLlm4sHttpClient`, the provider clients' `Llm4sHttpClient` over a caller's sttp 4
 // synchronous backend, so a service hands llm4s the backend (pool, proxy, logging, tracing, stub) it already has. It
 // depends on core and sttp client 4's core only. The transport contract runs against it and the default JDK client;
@@ -3314,6 +3339,7 @@ lazy val docs = (project in file("modules/docs"))
     agentAgui,
     agentTools,
     llm4sTapir,
+    llm4sCaliban,
     llm4sSttp,
     knowledgegraphNeo4j,
     knowledgegraphPostgres,
@@ -3405,6 +3431,7 @@ lazy val docs = (project in file("modules/docs"))
       (agentAgui / Compile / sources).value,
       (agentTools / Compile / sources).value,
       (llm4sTapir / Compile / sources).value,
+      (llm4sCaliban / Compile / sources).value,
       (llm4sSttp / Compile / sources).value,
       (knowledgegraphNeo4j / Compile / sources).value,
       (knowledgegraphPostgres / Compile / sources).value,

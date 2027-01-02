@@ -1792,6 +1792,20 @@ categories:
         needs_detail: ""
         modules: ["llm4s-agent", "llm4s-tapir", "llm4s-testkit"]
         run: "sbt \"samples/runMain org.llm4s.samples.tapir.TapirEndpointToolsExample\""
+  - name: "Caliban"
+    folder: "caliban"
+    anchor: "caliban-examples"
+    aliases: []
+    samples:
+      - name: "CalibanToolsExample"
+        anchor: "calibantoolsexample"
+        main: "org.llm4s.samples.caliban.CalibanToolsExample"
+        source: "modules/samples/src/main/scala/org/llm4s/samples/caliban/CalibanToolsExample.scala"
+        description: "A small in-process Caliban book catalog API exposed to an agent in both modes of `llm4s-caliban` (docs/guide/caliban-tools.md)."
+        needs: "none"
+        needs_detail: ""
+        modules: ["llm4s-agent", "llm4s-caliban", "llm4s-testkit"]
+        run: "sbt \"samples/runMain org.llm4s.samples.caliban.CalibanToolsExample\""
   - name: "Spring AI"
     folder: "springai"
     anchor: "spring-ai-examples"

@@ -256,6 +256,10 @@ flags:
     paths:
       - modules/tapir/src/main/scala
     carryforward: true
+  caliban:
+    paths:
+      - modules/caliban/src/main/scala
+    carryforward: true
   sttp:
     paths:
       - modules/sttp/src/main/scala
