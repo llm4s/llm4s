@@ -131,7 +131,7 @@ breaks a positional pattern on it, and that umbrella rewrites each one ([migrati
 to 17), `TraceEvent.ToolExecuted` (6 to 8), `TraceEvent.EmbeddingUsageRecorded` (7 to 8), `TraceEvent.CostRecorded`
 (6 to 7), `TraceEvent.RAGOperationCompleted` (8 to 9), `AnthropicConfig` (10 to 11), `OllamaConfig` (6 to 7),
 `VertexAIConfig` (10 to 11), `StringSchema`
-(4 to 5), `SweepPolicy` (3 to 4), `ThreadQuery` (7 to 9), `AgentInput` (3 to 4), `QueueEntry` (19 to 23),
+(4 to 5), `ToolQuestion` (2 to 3), `ToolQuestionRequest` (7 to 8), `SweepPolicy` (3 to 4), `ThreadQuery` (7 to 9), `AgentInput` (3 to 4), `QueueEntry` (19 to 23),
 `TakeRequest` (4 to 5), `RunQueueSettings` (3 to 5), `Submission` (8 to 12), `WorkerSettings` (9 to 12),
 `PostgresCheckpointerConfig` (4 to 5), `JevConfig` (6 to 7), `AwsSecretsManagerSettings` (8 to 10), `VaultSettings` (9
 to 12), `GraphQAConfig` (7 to 15), `GraphRAGConfig` (7 to 10), `MCPTool` (4 to 5), `MCPServerConfig` (4 to 7),
@@ -146,7 +146,7 @@ to 12), `GraphQAConfig` (7 to 15), `GraphRAGConfig` (7 to 10), `MCPTool` (4 to 5
 `BenchmarkRunnerOptions` (4 to 6), `MigrationStats` (4 to 5), `PgKeywordIndex.Config` (8 to 10),
 `SearchIndex.PgConfig` (8 to 9),
 `SQLiteKeywordIndex.Config` (2 to 3), `LangfuseConfig` (7 to 8), `OpenTelemetryConfig` (4 to 5), and the workspace protocol's `ExecuteCommandResponse`
-(6 to 7), `GetWorkspaceInfoResponse` (4 to 6) and `WorkspaceSandboxConfig` (8 to 15): 82 types, every public case
+(6 to 7), `GetWorkspaceInfoResponse` (4 to 6) and `WorkspaceSandboxConfig` (8 to 15): 87 types, every public case
 class of a published module whose constructor is longer than in 1.0.0. A pattern with any other number of arguments is
 left alone.
 
