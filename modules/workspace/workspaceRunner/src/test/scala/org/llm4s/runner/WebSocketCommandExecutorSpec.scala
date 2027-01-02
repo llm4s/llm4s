@@ -8,10 +8,10 @@ import org.scalatest.matchers.should.Matchers
 import java.nio.charset.StandardCharsets
 import java.nio.file.{ Files, Path }
 import java.util.Comparator
-import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.{ ConcurrentLinkedQueue, Executors, Semaphore }
 import java.util.concurrent.atomic.AtomicLong
 import scala.concurrent.duration._
-import scala.concurrent.{ Await, ExecutionContext, Promise }
+import scala.concurrent.{ Await, BlockContext, CanAwait, ExecutionContext, Promise }
 import scala.jdk.CollectionConverters._
 import scala.util.Try
 
@@ -350,6 +350,37 @@ class WebSocketCommandExecutorSpec extends AnyFlatSpec with TestTimeLimit with M
     // and says why: exit -1 alone does not
     channel.responses.head.stderr should include("timed out after 1s")
     elapsed should be < 15.seconds
+  }
+
+  it should "time a command out on a pool with no thread to spare for its output readers" in {
+    assume(!isWindowsHost, "POSIX tail")
+    // one task at a time, another only while the running one is inside `blocking`: the global pool when it is full
+    val threads = Executors.newCachedThreadPool()
+    val permit  = new Semaphore(1)
+    val lending = new BlockContext {
+      override def blockOn[T](thunk: => T)(implicit permission: CanAwait): T = {
+        permit.release()
+        try thunk
+        finally permit.acquire()
+      }
+    }
+    val fullPool = ExecutionContext.fromExecutor { task =>
+      threads.execute { () =>
+        permit.acquire()
+        try BlockContext.withBlockContext(lending)(task.run())
+        finally permit.release()
+      }
+    }
+
+    val channel  = new FakeChannel
+    val executor = new WebSocketCommandExecutor(interfaceFor(Permissive), 1024L * 1024L)(fullPool)
+    val cmd      = command("tail -f notes.txt", timeout = Some(500.millis))
+    executor.execute(cmd, channel.owner, channel.send)
+    val done = Try(Await.result(channel.completed.future, 10.seconds))
+    // not timed out when its readers keep the watcher from starting: then it is stopped here
+    if (done.isFailure) executor.cancel(cmd.commandId, channel.owner, channel.send)
+    threads.shutdown()
+    done.map(_.exitCode).toOption shouldBe Some(-1)
   }
 
   it should "time a command out by its monotonic clock, whatever the wall clock does" in {
